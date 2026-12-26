@@ -14,7 +14,7 @@ with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             passed += int(match[1])
             failed += int(match[2])
             ignored += int(match[3])
-        if re.search(r'\.\.\. FAILED|panicked at|assertion .*failed|^error|^\s*(left|right):', line):
+        if re.search(r'\.\.\. FAILED|panicked at|assertion .*failed|^error|^Error:|^ValueError:|^AssertionError:|^\s*(left|right):', line):
             detail = line.strip()[:420].replace('%', '%25').replace('\r', '%0D')
             print('::error::' + detail)
     code = task.wait()

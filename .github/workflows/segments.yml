@@ -1,0 +1,44 @@
+name: Verify Windows offline recordings
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/segments.yml', 'benches/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  segments:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify independent decoder
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          ffmpeg -version
+          ffprobe -version
+          python --version
+      - run: cargo build --locked -p studio-cli
+      - name: Decode synthetic Media Foundation MP4 and FLV
+        run: python -B benches/media_probe.py target/debug/studio-cli.exe --windows
+      - name: Verify independent segments and seeking on both profiles
+        if: success() || failure()
+        run: python -B benches/windows_segment_trial.py run target/debug/studio-cli.exe
+      - name: Recover from interruption and finish at deadline
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          python .github/cargo-check.py test --locked -p studio-cli --lib -- --ignored interrupted_windows_worker_preserves_first_segment windows_worker_finishes_counted_deadline_without_source_selection --test-threads=1
