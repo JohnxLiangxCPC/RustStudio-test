@@ -41,7 +41,7 @@ pub fn compare_pulses(seconds: u32) -> std::io::Result<()> {
     run_with(seconds, |_| {}, Some(pulses::Comparison::default()))
 }
 
-#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+#[cfg(any(windows, all(target_os = "linux", feature = "linux-pipewire")))]
 pub fn trace_pulses(seconds: u32) -> std::io::Result<()> {
     run_with(seconds, |_| {}, Some(pulses::Comparison::traced(seconds)?))
 }
@@ -99,7 +99,6 @@ fn run_with(
     inputs.finish(frames)?.print();
     if let Some(pulses) = pulses {
         let report = pulses.report(frames);
-        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
         if report.is_err()
             && let Some(counts) = pulses.rejection_counts()
         {

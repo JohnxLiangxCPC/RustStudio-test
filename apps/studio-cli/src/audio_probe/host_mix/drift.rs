@@ -107,7 +107,7 @@ fn compare_tone_bursts_across_independent_sample_clocks() {
     } else {
         4
     };
-    let mut mix = HostMix::for_probe(seconds, true).unwrap();
+    let mut mix = HostMix::for_probe(seconds, crate::PulseMode::Trace).unwrap();
     let mut next = [0_u64; 2];
     let duration = u64::from(seconds) * HZ;
     // A single wall-time oscillator sampled on two different device grids.
@@ -140,6 +140,24 @@ fn compare_tone_bursts_across_independent_sample_clocks() {
     assert_eq!(report.resets, [0, 0]);
     let pulses = report.pulses.as_ref().unwrap().as_ref().unwrap();
     println!("{report}\n{pulses}");
+    assert_eq!(pulses.lines().count(), 2 * seconds as usize + 1);
+    for (i, pair) in pulses.lines().skip(1).take(seconds as usize).enumerate() {
+        let (system, mic) = pair
+            .strip_prefix(&format!("Pulse pair {i}: system "))
+            .unwrap()
+            .split_once(", microphone ")
+            .unwrap();
+        let origin = i as u64 * HZ + OFFSET;
+        for onset in [system, mic] {
+            assert!(onset.parse::<u64>().unwrap().abs_diff(origin) <= 12);
+        }
+    }
+    for (i, line) in pulses.lines().skip(seconds as usize + 1).enumerate() {
+        assert_eq!(
+            line,
+            format!("Pulse second {i}: system missing 0, microphone missing 0")
+        );
+    }
     assert!(pulses.starts_with(&format!("Input pulses: {seconds} pairs at 48000 Hz, ")));
     // The existing independent-grid replay bounds relative error to 12 frames.
     for label in ["min ", "max "] {

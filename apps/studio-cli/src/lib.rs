@@ -53,9 +53,18 @@ pub use audio_probe::delays::run as compare_audio_delays;
 #[cfg(any(test, all(target_os = "macos", feature = "macos-capture")))]
 pub use audio_probe::host_mix;
 pub use audio_probe::run as probe_audio;
+
+/// Optional timing evidence for the dual-input host probe.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PulseMode {
+    Off,
+    Compare,
+    Trace,
+}
+
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub use audio_probe::run_traced as probe_audio_traced;
-#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+#[cfg(any(windows, all(target_os = "linux", feature = "linux-pipewire")))]
 pub use audio_probe::trace_pulses as trace_audio_pulses;
 pub use control::{
     Control, DequeueTiming, DropoutWindow, EncoderBacklog, GraphGaps, InputActivity,

@@ -606,7 +606,7 @@ fn probe_macos_av(
     cursor: bool,
     microphone: bool,
     profile: Option<RecordingProfile>,
-    compare_pulses: bool,
+    pulses: studio_recorder::PulseMode,
 ) -> io::Result<()> {
     use studio_platform::macos;
     let selection = if microphone {
@@ -624,7 +624,7 @@ fn probe_macos_av(
             })?
             .map(|r| (r.capture, r.mix, Some((r.conversion, r.playout))))
         } else {
-            studio_recorder::host_mix::probe_with_options(seconds, cursor, compare_pulses)?
+            studio_recorder::host_mix::probe_with_pulses(seconds, cursor, pulses)?
                 .map(|(capture, mix)| (capture, mix, None))
         };
         dual.map(|(r, mix, sync)| {
@@ -649,6 +649,9 @@ fn probe_macos_av(
         );
         if let Some((mic, timing, mix, sync)) = dual {
             println!("{mic}\n{timing}\n{mix}");
+            if let Some(counts) = mix.rejected_pulses {
+                println!("{counts}");
+            }
             if let Some(pulses) = mix.pulses {
                 println!("{}", pulses?);
             }
@@ -668,7 +671,7 @@ fn probe_macos_av(
     _: bool,
     _: bool,
     _: Option<RecordingProfile>,
-    _: bool,
+    _: studio_recorder::PulseMode,
 ) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -1523,22 +1526,26 @@ fn main() -> ExitCode {
                 [options @ .., flag] if flag == "--no-cursor" => (options, false),
                 _ => (rest, true),
             };
+            use studio_recorder::PulseMode;
             let (microphone, profile, pulses) = match options {
-                [] => (false, None, false),
-                [mic] if mic == "--microphone" => (true, None, false),
+                [] => (false, None, PulseMode::Off),
+                [mic] if mic == "--microphone" => (true, None, PulseMode::Off),
                 [mic, pulse] if mic == "--microphone" && pulse == "--compare-pulses" => {
-                    (true, None, true)
+                    (true, None, PulseMode::Compare)
+                }
+                [mic, pulse] if mic == "--microphone" && pulse == "--trace-pulses" => {
+                    (true, None, PulseMode::Trace)
                 }
                 [mic, flag, mode]
                     if mic == "--microphone"
                         && flag == "--nv12"
                         && let Some(profile) = recording_profile(mode) =>
                 {
-                    (true, Some(profile), false)
+                    (true, Some(profile), PulseMode::Off)
                 }
                 _ => {
                     eprintln!(
-                        "Usage: studio-cli probe-av <seconds> --system-audio [--microphone [--nv12 720p30|1080p30 | --compare-pulses]] [--no-cursor]"
+                        "Usage: studio-cli probe-av <seconds> --system-audio [--microphone [--nv12 720p30|1080p30 | --compare-pulses | --trace-pulses]] [--no-cursor]"
                     );
                     return ExitCode::from(2);
                 }
@@ -1547,8 +1554,8 @@ fn main() -> ExitCode {
                 eprintln!("probe-av --system-audio expects an integer from 1 to 28800.");
                 return ExitCode::from(2);
             };
-            if pulses && seconds < 3 {
-                eprintln!("--compare-pulses requires 3 through 28800 whole seconds.");
+            if pulses != PulseMode::Off && seconds < 3 {
+                eprintln!("Pulse measurement requires 3 through 28800 whole seconds.");
                 return ExitCode::from(2);
             }
             probe_macos_av(seconds, cursor, microphone, profile, pulses)
@@ -1942,13 +1949,7 @@ fn main() -> ExitCode {
         {
             let pulses = comparison == "--compare-pulses";
             let trace = comparison == "--trace-pulses";
-            let range = if pulses {
-                3..=28800
-            } else if trace {
-                3..=60
-            } else {
-                1..=60
-            };
+            let range = if pulses || trace { 3..=28800 } else { 1..=60 };
             let Some(seconds) = value
                 .to_str()
                 .and_then(|s| s.parse::<u32>().ok())
@@ -1962,27 +1963,30 @@ fn main() -> ExitCode {
                 );
                 return ExitCode::from(2);
             };
-            if pulses {
+            if pulses || trace {
                 #[cfg(any(windows, all(target_os = "linux", feature = "linux-pipewire")))]
                 {
-                    studio_recorder::compare_audio_pulses(seconds)
+                    if trace {
+                        studio_recorder::trace_audio_pulses(seconds)
+                    } else {
+                        studio_recorder::compare_audio_pulses(seconds)
+                    }
                 }
                 #[cfg(not(any(windows, all(target_os = "linux", feature = "linux-pipewire"))))]
                 {
                     let _ = seconds;
                     Err(io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "--compare-pulses requires Windows or Linux with --features linux-pipewire",
+                        format!(
+                            "{} requires Windows or Linux with --features linux-pipewire",
+                            comparison.to_string_lossy()
+                        ),
                     ))
                 }
             } else {
                 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
                 {
-                    if trace {
-                        studio_recorder::trace_audio_pulses(seconds)
-                    } else {
-                        studio_recorder::compare_audio_delays(seconds)
-                    }
+                    studio_recorder::compare_audio_delays(seconds)
                 }
                 #[cfg(not(all(target_os = "linux", feature = "linux-pipewire")))]
                 {
@@ -2029,7 +2033,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: studio-cli mock <new-output-directory> | preview-obs <collection.json> <scene-index> <new.png> [--canvas WIDTHxHEIGHT] [--image SOURCE FILE]... [--text-image SOURCE FILE]... [--video-image SOURCE FILE]... [--placeholder-image SOURCE FILE]... [--game-image SOURCE FILE]... [--media-image SOURCE FILE]... [--browser-image SOURCE FILE]... [--skip-browser SOURCE]... [--asset-root DIR [--use-matches] [--match SOURCE RELATIVE_PATH]...] | inspect-obs <collection.json> [--canvas WIDTHxHEIGHT] [--asset-root DIRECTORY] [--repairs | --repairs-json | --save-repairs NEW.json | --summary-json | --list-images | --scene-audio INDEX | --scene-video INDEX | --scene-preview INDEX | --source-uses ID] | probe-macos-access [--request] | probe-macos-mic-access [--request] | probe-macos-source | probe-portal [--no-cursor] | probe-video [--no-cursor] | probe-video --seconds N [--nv12 720p30|1080p30] [--no-cursor] | probe-video --software [--seconds N] [--no-cursor] | probe-av <seconds> --system-audio [--microphone [--nv12 720p30|1080p30 | --compare-pulses]] [--no-cursor] | probe-av <seconds> --software --system-and-mic [--no-cursor] [--profile 720p30|720p60|1080p30|1080p60] | probe-audio --microphone [--seconds N] | probe-audio --system-and-mic [--seconds N [--trace-gaps | --compare-delays | --compare-pulses | --trace-pulses]] | probe-encoders [--require <encoder> <profile> [--seconds 1..=60] [--sample <new-file.h264>]] | test-h264-macos <720p30|1080p30> <new-file.h264> [--require-hardware] | test-aac-macos <new-file.aac> | test-encode-macos <720p30|1080p30> <new-output-directory> [--require-hardware] | test-segments-macos <720p30|1080p30> <new-output-directory> [--require-hardware] | check-encode-linux [--profile 720p30|720p60|1080p30|1080p60] [--require vah264enc|vah264lpenc|nvh264enc] | test-encode-linux <new-output-directory> [--profile 720p30|720p60|1080p30|1080p60] [--trace-scheduler | --require vah264enc|vah264lpenc|nvh264enc] | test-encode-windows <new-output-directory> [--with-lead] | test-segments-windows <720p30|1080p30> <new-output-directory> | record-macos <new-output-directory> <seconds> --system-and-mic [--profile 720p30|1080p30] [--no-cursor] [--require-hardware] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory> [--same-microphone]] | record-linux <new-output-directory> <seconds> (--software | --require vah264enc|vah264lpenc|nvh264enc) --system-and-mic [--slices 2|4] [--trace-gaps [--encoder-nice 0|5]] [--no-cursor] [--profile 720p30|720p60|1080p30|1080p60] [--segment-seconds N] [--stop-on-enter] [(--retry-output <new-directory> | --retry-at-30fps <new-directory>) [--same-microphone]] | record-windows <new-output-directory> <seconds> --software --system-and-mic [--no-cursor] [--profile 720p30|1080p30] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory> [--same-microphone]]"
+                "Usage: studio-cli mock <new-output-directory> | preview-obs <collection.json> <scene-index> <new.png> [--canvas WIDTHxHEIGHT] [--image SOURCE FILE]... [--text-image SOURCE FILE]... [--video-image SOURCE FILE]... [--placeholder-image SOURCE FILE]... [--game-image SOURCE FILE]... [--media-image SOURCE FILE]... [--browser-image SOURCE FILE]... [--skip-browser SOURCE]... [--asset-root DIR [--use-matches] [--match SOURCE RELATIVE_PATH]...] | inspect-obs <collection.json> [--canvas WIDTHxHEIGHT] [--asset-root DIRECTORY] [--repairs | --repairs-json | --save-repairs NEW.json | --summary-json | --list-images | --scene-audio INDEX | --scene-video INDEX | --scene-preview INDEX | --source-uses ID] | probe-macos-access [--request] | probe-macos-mic-access [--request] | probe-macos-source | probe-portal [--no-cursor] | probe-video [--no-cursor] | probe-video --seconds N [--nv12 720p30|1080p30] [--no-cursor] | probe-video --software [--seconds N] [--no-cursor] | probe-av <seconds> --system-audio [--microphone [--nv12 720p30|1080p30 | --compare-pulses | --trace-pulses]] [--no-cursor] | probe-av <seconds> --software --system-and-mic [--no-cursor] [--profile 720p30|720p60|1080p30|1080p60] | probe-audio --microphone [--seconds N] | probe-audio --system-and-mic [--seconds N [--trace-gaps | --compare-delays | --compare-pulses | --trace-pulses]] | probe-encoders [--require <encoder> <profile> [--seconds 1..=60] [--sample <new-file.h264>]] | test-h264-macos <720p30|1080p30> <new-file.h264> [--require-hardware] | test-aac-macos <new-file.aac> | test-encode-macos <720p30|1080p30> <new-output-directory> [--require-hardware] | test-segments-macos <720p30|1080p30> <new-output-directory> [--require-hardware] | check-encode-linux [--profile 720p30|720p60|1080p30|1080p60] [--require vah264enc|vah264lpenc|nvh264enc] | test-encode-linux <new-output-directory> [--profile 720p30|720p60|1080p30|1080p60] [--trace-scheduler | --require vah264enc|vah264lpenc|nvh264enc] | test-encode-windows <new-output-directory> [--with-lead] | test-segments-windows <720p30|1080p30> <new-output-directory> | record-macos <new-output-directory> <seconds> --system-and-mic [--profile 720p30|1080p30] [--no-cursor] [--require-hardware] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory> [--same-microphone]] | record-linux <new-output-directory> <seconds> (--software | --require vah264enc|vah264lpenc|nvh264enc) --system-and-mic [--slices 2|4] [--trace-gaps [--encoder-nice 0|5]] [--no-cursor] [--profile 720p30|720p60|1080p30|1080p60] [--segment-seconds N] [--stop-on-enter] [(--retry-output <new-directory> | --retry-at-30fps <new-directory>) [--same-microphone]] | record-windows <new-output-directory> <seconds> --software --system-and-mic [--no-cursor] [--profile 720p30|1080p30] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory> [--same-microphone]]"
             );
             return ExitCode::from(2);
         }

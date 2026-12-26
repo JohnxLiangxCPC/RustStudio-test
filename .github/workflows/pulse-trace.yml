@@ -1,0 +1,44 @@
+name: Native pulse trace checks
+on:
+  push:
+    branches: [probe/pulse-trace]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+jobs:
+  pulses:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check CLI arguments without opening a device
+        run: |
+          set -euo pipefail
+          cargo test --locked -p studio-cli --all-features --test probe_video joint_macos_capture
+          cargo test --locked -p studio-cli --all-features --test probe_video pulse_comparison_requires_both_inputs
+      - name: Check bounded traces and pulse comparisons
+        run: cargo test --locked -p studio-cli --all-features --lib pulse
+      - name: Replay two independent clocks for one simulated hour
+        env:
+          RUSTSTUDIO_TEST_AUDIO_HOUR: "1"
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/pulses.txt"
+          cargo test --locked -p studio-cli --all-features --lib audio_probe::host_mix::drift -- --nocapture --test-threads=1 >"$log" 2>&1 || { tail -n 24 "$log"; exit 1; }
+          grep -F "test result: ok. 2 passed" "$log"
+          grep -F "Pulse second 3599: system missing 0, microphone missing 0" "$log"
+          summary=$(grep -F 'Input pulses: 3600 pairs at 48000 Hz' "$log")
+          echo "::notice title=One hour of simulated input::$summary"

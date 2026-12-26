@@ -86,11 +86,13 @@ pub(super) struct Comparison {
     trace: Option<Trace>,
 }
 
-// Only the short Linux probe opts in. Reserve all arrays before polling.
+// Only explicit dual-input traces opt in. Each second can contain at
+// most 48,000 missing frames per input, and fewer marker onsets.
+// Reserve all three arrays before polling, including one extra edge pair.
 struct Trace {
     pairs: Vec<[u64; 2]>,
-    missing: Vec<[usize; 2]>,
-    markers: Vec<[usize; 2]>,
+    missing: Vec<[u16; 2]>,
+    markers: Vec<[u16; 2]>,
 }
 
 impl Trace {
@@ -118,22 +120,48 @@ fn offset([system, mic]: [u64; 2]) -> i64 {
 }
 
 impl Comparison {
-    #[cfg(any(test, all(target_os = "linux", feature = "linux-pipewire")))]
+    #[cfg(any(test, windows, all(target_os = "linux", feature = "linux-pipewire")))]
     pub(super) fn traced(seconds: u32) -> io::Result<Self> {
-        if !(3..=60).contains(&seconds) {
+        if !(3..=28800).contains(&seconds) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "pulse trace requires 3 through 60 seconds",
+                "pulse trace requires 3 through 28800 seconds",
             ));
         }
-        Ok(Self {
+        Ok(Self::with_trace_capacity(seconds))
+    }
+
+    pub(super) fn with_trace_capacity(seconds: u32) -> Self {
+        Self {
             trace: Some(Trace {
                 pairs: Vec::with_capacity(seconds as usize + 1),
                 missing: vec![[0; 2]; seconds as usize],
                 markers: vec![[0; 2]; seconds as usize],
             }),
             ..Self::default()
-        })
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "macos", feature = "macos-capture")))]
+    pub(super) fn check_block(&self, start: u64) -> io::Result<()> {
+        if let Some(trace) = &self.trace
+            && start / SECOND >= trace.missing.len() as u64
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Host pulse trace exceeded its time budget.",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "macos", feature = "macos-capture")))]
+    pub(super) fn trim_host_trace(&mut self, frames: u64) {
+        if let Some(trace) = &mut self.trace {
+            let seconds = frames.div_ceil(SECOND) as usize;
+            trace.missing.truncate(seconds);
+            trace.markers.truncate(seconds);
+        }
     }
 
     pub(super) fn observe(
@@ -145,7 +173,8 @@ impl Comparison {
     ) {
         if let Some(trace) = &mut self.trace {
             // All observations are aligned 10 ms blocks starting at mix offset zero.
-            trace.missing[(start / SECOND) as usize][index] += FRAMES - coverage.received();
+            trace.missing[(start / SECOND) as usize][index] +=
+                (FRAMES - coverage.received()) as u16;
         }
         let mut gaps = coverage.missing_offsets().peekable();
         for (i, &sample) in block.iter().enumerate() {
@@ -194,7 +223,6 @@ impl Comparison {
     }
 
     /// After a rejected train, report only independent detector counts and losses.
-    #[cfg(any(test, all(target_os = "linux", feature = "linux-pipewire")))]
     pub(super) fn rejection_counts(&self) -> Option<String> {
         let trace = self.trace.as_ref()?;
         let mut lines = Vec::with_capacity(trace.missing.len());
@@ -294,7 +322,7 @@ mod tests {
 
     #[test]
     fn short_trace_counts_missing_frames_separately_from_marker_timing() {
-        for seconds in [0, 2, 61, u32::MAX] {
+        for seconds in [0, 2, 28801, u32::MAX] {
             assert!(Comparison::traced(seconds).is_err());
         }
         let report = compare_with(
@@ -342,7 +370,29 @@ mod tests {
     }
 
     #[test]
-    fn extra_onsets_do_not_grow_the_short_trace() {
+    fn eight_hour_trace_preserves_interior_excursions_without_growing() {
+        let mut comparison = Comparison::traced(28_800).unwrap();
+        let trace = comparison.trace.as_ref().unwrap();
+        let capacity = trace.pairs.capacity();
+        assert_eq!(trace.missing.len(), 28_800);
+        for i in 0..28_800 {
+            let system = i * SECOND + SECOND / 2;
+            comparison.accept(0, system);
+            comparison.accept(1, system + if i == 14_400 { 480 } else { 0 });
+        }
+        assert_eq!(
+            comparison.trace.as_ref().unwrap().pairs.capacity(),
+            capacity
+        );
+        let report = comparison.report(28_800 * SECOND).unwrap();
+        assert_eq!(report.lines().count(), 57_601);
+        assert!(report.contains("min 0, max 480, change 0 frames"));
+        assert!(report.contains("Pulse pair 14400: system 691224000, microphone 691224480"));
+        assert!(report.ends_with("Pulse second 28799: system missing 0, microphone missing 0"));
+    }
+
+    #[test]
+    fn extra_onsets_do_not_grow_the_trace() {
         let mut comparison = Comparison::traced(3).unwrap();
         for at in 0..1000 {
             comparison.accept(0, at);

@@ -1,6 +1,7 @@
 //! Mix the shared part of two host-timed streams, independent of callback order.
 //! A new packet start on both tracks confirms the preceding interval.
 use super::Levels;
+use crate::PulseMode;
 use std::{fmt, io};
 use studio_core::audio::{ClockedInput, FRAMES, GapStats, MixBlock};
 use studio_media::{SAMPLE_RATE, Stereo};
@@ -53,6 +54,7 @@ pub struct MixReport {
     pub rms: f64,
     /// An ambiguous calibration does not invalidate measured mix coverage.
     pub pulses: Option<io::Result<String>>,
+    pub rejected_pulses: Option<String>,
 }
 
 impl fmt::Display for MixReport {
@@ -197,6 +199,7 @@ impl HostMix {
             // Both tracks use the later first host timestamp as their origin.
             // Calibration positions are relative to that shared interval.
             let mut block = if let Some(pulses) = &mut self.pulses {
+                pulses.check_block(self.mixed)?;
                 self.levels
                     .sum_observed(&mut self.inputs, position, |i, pcm, coverage| {
                         pulses.observe(i, self.mixed, pcm, coverage);
@@ -230,15 +233,22 @@ impl HostMix {
         }
     }
 
-    fn for_probe(seconds: u32, compare_pulses: bool) -> io::Result<Self> {
-        if compare_pulses && !(3..=28_800).contains(&seconds) {
+    fn for_probe(seconds: u32, mode: PulseMode) -> io::Result<Self> {
+        if mode != PulseMode::Off && !(3..=28_800).contains(&seconds) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "pulse comparison requires 3 through 28800 seconds",
             ));
         }
         Ok(Self {
-            pulses: compare_pulses.then(Box::default),
+            pulses: match mode {
+                PulseMode::Off => None,
+                PulseMode::Compare => Some(Box::default()),
+                // The last host callbacks can straddle the requested end.
+                PulseMode::Trace => Some(Box::new(super::pulses::Comparison::with_trace_capacity(
+                    seconds + 1,
+                ))),
+            },
             ..Self::default()
         })
     }
@@ -249,7 +259,7 @@ impl HostMix {
             .transpose()
     }
 
-    pub fn finish(self) -> io::Result<MixReport> {
+    pub fn finish(mut self) -> io::Result<MixReport> {
         if self.failed {
             self.interrupted();
             return Err(io::Error::other("Incomplete host mix delivery."));
@@ -260,6 +270,15 @@ impl HostMix {
                 "No usable samples from both sources in complete mix blocks.",
             ));
         }
+        let mut rejected_pulses = None;
+        let pulses = self.pulses.as_mut().map(|comparison| {
+            comparison.trim_host_trace(self.mixed);
+            let report = comparison.report(self.mixed);
+            if report.is_err() {
+                rejected_pulses = comparison.rejection_counts();
+            }
+            report
+        });
         Ok(MixReport {
             timing: self.publish_diagnostics(),
             mixed: self.mixed,
@@ -277,7 +296,8 @@ impl HostMix {
             resets: self.tracks.each_ref().map(|track| track.resets),
             peak: self.levels.master,
             rms: (self.energy / (2 * self.mixed) as f64).sqrt(),
-            pulses: self.pulses.map(|p| p.report(self.mixed)),
+            pulses,
+            rejected_pulses,
         })
     }
 }
@@ -299,8 +319,22 @@ pub fn probe_with_options(
     cursor: bool,
     compare_pulses: bool,
 ) -> io::Result<Option<(studio_platform::macos::DualReport, MixReport)>> {
+    let mode = if compare_pulses {
+        PulseMode::Compare
+    } else {
+        PulseMode::Off
+    };
+    probe_with_pulses(seconds, cursor, mode)
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-capture"))]
+pub fn probe_with_pulses(
+    seconds: u32,
+    cursor: bool,
+    mode: PulseMode,
+) -> io::Result<Option<(studio_platform::macos::DualReport, MixReport)>> {
     use studio_platform::macos::{InputKind, probe_dual_audio_with_pcm};
-    let mut mix = HostMix::for_probe(seconds, compare_pulses)?;
+    let mut mix = HostMix::for_probe(seconds, mode)?;
     let report = probe_dual_audio_with_pcm(seconds, cursor, |kind, first, pcm| {
         let input = match kind {
             InputKind::Playback => Input::Playback,
@@ -648,7 +682,7 @@ mod pulse_tests {
 
     // Start playback half a block before the microphone. With 247 callbacks
     // per track the final shared block ends at 2.45 s, not the requested 3 s.
-    fn trial(enabled: bool, gap: bool) -> MixReport {
+    fn trial(enabled: PulseMode, gap: bool) -> MixReport {
         const ORIGIN: u64 = 9_000_000_000;
         let mut mix = HostMix::for_probe(3, enabled).unwrap();
         mix.levels.control.set_volume([0, 0]);
@@ -684,9 +718,9 @@ mod pulse_tests {
 
     #[test]
     fn shared_interval_preserves_pulse_offsets_before_mute() {
-        let normal = trial(false, false);
+        let normal = trial(PulseMode::Off, false);
         assert!(normal.pulses.is_none());
-        let calibrated = trial(true, false);
+        let calibrated = trial(PulseMode::Compare, false);
         assert_eq!(calibrated.mixed, 117600);
         assert_eq!(calibrated.missing, [0, 0]);
         assert_eq!(calibrated.peak, 0.0);
@@ -699,7 +733,7 @@ mod pulse_tests {
 
     #[test]
     fn missing_marker_fails_comparison_but_preserves_coverage() {
-        let report = trial(true, true);
+        let report = trial(PulseMode::Compare, true);
         assert_eq!(report.missing, [0, 480]);
         assert_eq!(
             report.pulses.unwrap().unwrap_err().kind(),
@@ -708,13 +742,55 @@ mod pulse_tests {
     }
 
     #[test]
+    fn trace_ends_with_the_partial_common_second_even_when_markers_are_rejected() {
+        let report = trial(PulseMode::Trace, false);
+        assert_eq!(report.mixed, 117_600);
+        assert!(report.rejected_pulses.is_none());
+        let trace = report.pulses.unwrap().unwrap();
+        assert_eq!(trace.lines().count(), 7);
+        assert!(trace.contains("Pulse pair 2: system 105723, microphone 105771"));
+        assert!(trace.ends_with("Pulse second 2: system missing 0, microphone missing 0"));
+
+        let rejected = trial(PulseMode::Trace, true);
+        assert!(rejected.pulses.unwrap().is_err());
+        let counts = rejected.rejected_pulses.unwrap();
+        assert_eq!(counts.lines().count(), 3);
+        assert!(
+            counts.contains(
+                "second 1: system missing 0, markers 1, microphone missing 480, markers 0"
+            )
+        );
+        assert!(!counts.contains("Pulse pair"));
+    }
+
+    #[test]
+    fn trace_is_bounded_even_if_both_host_clocks_advance_beyond_the_request() {
+        let mut mix = HostMix::for_probe(3, PulseMode::Trace).unwrap();
+        let packet = [[0.1; 2]; FRAMES];
+        for n in 0..=400 {
+            for input in [Input::Playback, Input::Microphone] {
+                mix.push(input, n * FRAMES as u64, &packet).unwrap();
+            }
+        }
+        mix.push(Input::Playback, 401 * FRAMES as u64, &packet)
+            .unwrap();
+        let error = mix
+            .push(Input::Microphone, 401 * FRAMES as u64, &packet)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(mix.finish_probe(Some(())).is_err());
+        let cancelled = HostMix::for_probe(28_800, PulseMode::Trace).unwrap();
+        assert!(cancelled.finish_probe::<()>(None).unwrap().is_none());
+    }
+
+    #[test]
     fn cancellation_and_failed_delivery_cannot_produce_a_report() {
         for seconds in [0, 2, 28801] {
-            assert!(HostMix::for_probe(seconds, true).is_err());
+            assert!(HostMix::for_probe(seconds, PulseMode::Compare).is_err());
         }
-        let mix = HostMix::for_probe(28800, true).unwrap();
+        let mix = HostMix::for_probe(28800, PulseMode::Compare).unwrap();
         assert!(mix.finish_probe::<()>(None).unwrap().is_none());
-        let mut mix = HostMix::for_probe(3, true).unwrap();
+        let mut mix = HostMix::for_probe(3, PulseMode::Compare).unwrap();
         for source in [Input::Playback, Input::Microphone] {
             mix.push(source, 0, &[[0.1; 2]; 480]).unwrap();
         }
