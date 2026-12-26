@@ -24,6 +24,8 @@ type Pair = [Batch; 2];
 /// One post-poll reading on the worker that owns both native streams.
 #[derive(Clone, Copy)]
 pub struct DispatchSample {
+    poll_start: Instant,
+    poll_number: u64,
     at: Instant,
     counters: [u64; 3],
 }
@@ -36,7 +38,47 @@ pub struct DispatchTiming {
     pub timeslices: u64,
 }
 
+/// Time from the previous queue dispatch to the next native dequeue.
+/// The final poll can include waiting and callbacks for either input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativePollTiming {
+    pub intervening_polls: u64,
+    pub before_final_poll: Duration,
+    pub until_dequeue: Duration,
+}
+
 impl DispatchSample {
+    #[cfg(test)]
+    fn mock(at: Instant, counters: [u64; 3]) -> Self {
+        Self {
+            at,
+            counters,
+            poll_start: at,
+            poll_number: 0,
+        }
+    }
+
+    /// Use only two distinct polls on this worker. An intervening poll may
+    /// have delivered the other input, so its duration is not idle time.
+    pub fn poll_since(
+        self,
+        prior: Self,
+        prior_dispatch: Instant,
+        dequeued: Instant,
+    ) -> Option<NativePollTiming> {
+        if prior.at > prior_dispatch || dequeued > self.at || self.poll_number == u64::MAX {
+            return None;
+        }
+        Some(NativePollTiming {
+            intervening_polls: self
+                .poll_number
+                .checked_sub(prior.poll_number)?
+                .checked_sub(1)?,
+            before_final_poll: self.poll_start.checked_duration_since(prior_dispatch)?,
+            until_dequeue: dequeued.checked_duration_since(self.poll_start)?,
+        })
+    }
+
     /// Compare successive packets from one endpoint on the same worker.
     /// Two packets returned by the same poll have no distinct observations.
     pub fn since(self, prior: Self) -> Option<DispatchTiming> {
@@ -58,14 +100,8 @@ impl DispatchSample {
 #[test]
 fn scheduler_deltas_distinguish_missing_batches_resets_and_measured_zero() {
     let at = Instant::now();
-    let prior = DispatchSample {
-        at,
-        counters: [10, 20, 30],
-    };
-    let sample = |counters| DispatchSample {
-        at: at + Duration::from_millis(20),
-        counters,
-    };
+    let prior = DispatchSample::mock(at, [10, 20, 30]);
+    let sample = |counters| DispatchSample::mock(at + Duration::from_millis(20), counters);
     let next = sample([50, 20, 31]);
     assert_eq!(
         next.since(prior),
@@ -91,10 +127,10 @@ fn scheduler_observations_survive_a_delayed_queue_drain() {
     for i in 0..3 {
         source.append(i, &[0; 8]).unwrap();
         if i > 0 {
-            source.mark_scheduler(DispatchSample {
-                at: start + Duration::from_millis(i),
-                counters: [10 * i, 2 * i, i],
-            });
+            source.mark_scheduler(DispatchSample::mock(
+                start + Duration::from_millis(i),
+                [10 * i, 2 * i, i],
+            ));
         }
         source
             .transfer(
@@ -502,8 +538,10 @@ impl Pending {
             return Ok(());
         }
         let scheduler = std::cell::LazyCell::new(Reader::current);
+        let mut poll_number = 0u64;
         while !self.stop.load(Ordering::Acquire) {
             let tracing = self.trace_scheduler.load(Ordering::Relaxed);
+            let poll_start = tracing.then(Instant::now);
             let has_data = streams.poll(tracing)?;
             if !has_data && !tracing {
                 continue;
@@ -512,11 +550,15 @@ impl Pending {
             let [system, mic] = &streams.inputs;
             // No procfs access in a PipeWire callback, under the queue lock,
             // or during ordinary capture. One read covers both endpoints.
-            let sample = if tracing {
+            let sample = if let Some(poll_start) = poll_start {
+                // Count empty iterations and failed schedstat reads as well.
+                poll_number = poll_number.saturating_add(1);
                 scheduler
                     .as_ref()
                     .and_then(Reader::sample)
                     .map(|counters| DispatchSample {
+                        poll_start,
+                        poll_number,
                         at: Instant::now(),
                         counters,
                     })
@@ -1062,10 +1104,10 @@ fn empty_polls_share_the_last_data_baseline_and_stop_at_reset_or_resumption() {
     let mut mic = Batch::new();
     let start = Instant::now();
     let sample = |n| {
-        Some(DispatchSample {
-            at: start + Duration::from_millis(n),
-            counters: [n, 2 * n, n],
-        })
+        Some(DispatchSample::mock(
+            start + Duration::from_millis(n),
+            [n, 2 * n, n],
+        ))
     };
     let mut publish = |queue: &mut Queue, n| {
         mic.append(n, &[0; 8]).unwrap();
@@ -1118,10 +1160,7 @@ fn scheduler_windows_use_only_actual_poll_edges() {
     let at = |i| epoch + Duration::from_millis(i);
     let mut history = DispatchHistory::new();
     for i in 1..=5 {
-        history.record(Some(DispatchSample {
-            at: at(i * 10),
-            counters: [i * 100, i * 7, i],
-        }));
+        history.record(Some(DispatchSample::mock(at(i * 10), [i * 100, i * 7, i])));
     }
     let [inside, around] = history.windows(at(11), at(49));
     let (start, inner) = inside.unwrap();
@@ -1147,12 +1186,7 @@ fn scheduler_windows_use_only_actual_poll_edges() {
 fn scheduler_history_does_not_bridge_missing_samples_or_eviction() {
     let epoch = Instant::now();
     let at = |i| epoch + Duration::from_millis(i);
-    let sample = |i, n| {
-        Some(DispatchSample {
-            at: at(i),
-            counters: [n; 3],
-        })
-    };
+    let sample = |i, n| Some(DispatchSample::mock(at(i), [n; 3]));
     let mut history = DispatchHistory::new();
     let last = DispatchHistory::LIMIT as u64;
     for i in 0..=last {
@@ -1174,12 +1208,7 @@ fn scheduler_history_does_not_bridge_missing_samples_or_eviction() {
 fn watched_scheduler_windows_wait_for_the_end_and_survive_eviction() {
     let epoch = Instant::now();
     let at = |i| epoch + Duration::from_millis(i);
-    let sample = |i| {
-        Some(DispatchSample {
-            at: at(i),
-            counters: [i; 3],
-        })
-    };
+    let sample = |i| Some(DispatchSample::mock(at(i), [i; 3]));
     let mut history = DispatchHistory::new();
     let watch = DispatchWatch::default();
     history.watch(watch.clone());
@@ -1227,10 +1256,43 @@ fn watched_scheduler_windows_never_join_different_runs() {
     history.watch(watch.clone());
     watch.publish([Some((at(1), at(5))), None, None]);
     for i in [0, 2, 4, 6, 8] {
-        history.record((i != 4).then(|| DispatchSample {
-            at: at(i),
-            counters: [i; 3],
-        }));
+        history.record((i != 4).then(|| DispatchSample::mock(at(i), [i; 3])));
     }
     assert_eq!(history.windows(at(1), at(5)), [None; 2]);
+}
+
+#[test]
+fn native_poll_timing_splits_the_final_iteration_only_for_ordered_dispatches() {
+    let start = Instant::now();
+    let at = |us| start + Duration::from_micros(us);
+    let prior = DispatchSample {
+        poll_number: 10,
+        ..DispatchSample::mock(at(1), [0; 3])
+    };
+    let next = DispatchSample {
+        poll_start: at(15),
+        poll_number: 13,
+        ..DispatchSample::mock(at(29), [0; 3])
+    };
+    let timing = next.poll_since(prior, at(3), at(26)).unwrap();
+    assert_eq!(timing.intervening_polls, 2);
+    assert_eq!(timing.before_final_poll, Duration::from_micros(12));
+    assert_eq!(timing.until_dequeue, Duration::from_micros(11));
+    let adjacent = DispatchSample {
+        poll_number: 11,
+        ..next
+    };
+    let zero = adjacent.poll_since(prior, at(15), at(15)).unwrap();
+    assert_eq!(zero.intervening_polls, 0);
+    assert_eq!(zero.before_final_poll + zero.until_dequeue, Duration::ZERO);
+    for (dispatch, dequeue) in [(0, 26), (16, 26), (3, 14), (3, 30)] {
+        assert_eq!(next.poll_since(prior, at(dispatch), at(dequeue)), None);
+    }
+    for poll_number in [9, 10, u64::MAX] {
+        let invalid = DispatchSample {
+            poll_number,
+            ..next
+        };
+        assert_eq!(invalid.poll_since(prior, at(3), at(26)), None);
+    }
 }

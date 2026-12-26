@@ -8,7 +8,7 @@ mod pin;
 mod reasons;
 pub use dispatch::{
     DispatchHistory, DispatchOverflowTiming, DispatchSample, DispatchTiming, DispatchWatch,
-    DualInput, EmptyPolls, FirstBatch, PollTiming, WaitOutcome,
+    DualInput, EmptyPolls, FirstBatch, NativePollTiming, PollTiming, WaitOutcome,
 };
 pub use empty::EmptySpan;
 pub use failure::AudioFailure;

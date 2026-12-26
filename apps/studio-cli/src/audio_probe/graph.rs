@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use studio_core::audio::TIMESTAMP_TOLERANCE;
 use studio_platform::linux::audio::{
-    DispatchSample, DispatchTiming, EmptySpan, GapReasons, GraphTime, Packet,
+    DispatchSample, DispatchTiming, EmptySpan, GapReasons, GraphTime, NativePollTiming, Packet,
 };
 
 const MAX_GAPS: usize = 64;
@@ -69,6 +69,14 @@ impl Boundary {
         self.scheduler?.since(prior.scheduler?)
     }
 
+    fn poll_since(&self, prior: &Boundary) -> Option<NativePollTiming> {
+        if self.dispatch <= prior.dispatch {
+            return None;
+        }
+        self.scheduler?
+            .poll_since(prior.scheduler?, prior.dispatch, self.dequeued)
+    }
+
     fn handoff(&self) -> Handoff {
         Handoff {
             hold: self.requeued.duration_since(self.dequeued),
@@ -110,6 +118,7 @@ struct Interval {
     after_return: Duration,
     prior_frames: u64,
     scheduler: Option<DispatchTiming>,
+    native_poll: Option<NativePollTiming>,
 }
 
 fn relative_ns(at: Instant, origin: Instant) -> i128 {
@@ -472,6 +481,7 @@ impl Stats {
                 missing: timestamp - length,
                 prior_frames: length,
                 scheduler: current.scheduler_since(&prior),
+                native_poll: current.poll_since(&prior),
                 dispatch: [prior.dispatch, current.dispatch],
                 prior_delivery: prior.delivered,
                 prior: prior.handoff(),
@@ -650,6 +660,7 @@ impl Stats {
             self.write_deliveries(out, name, origin)?;
             writeln!(out, "{name} gap handoffs: {} pairs", trace.len())?;
             writeln!(out, "{name} gap scheduler: {} pairs", trace.len())?;
+            writeln!(out, "{name} gap polls: {} pairs", trace.len())?;
             writeln!(
                 out,
                 "{name} gap native pairs: {} with reasons and empty spans",
@@ -708,6 +719,17 @@ impl Stats {
                 )?;
                 write!(out, "{name} gap dispatch: {index} ")?;
                 write_scheduler(out, interval.scheduler)?;
+                write!(out, "{name} gap poll: {index} ")?;
+                match interval.native_poll {
+                    Some(poll) => writeln!(
+                        out,
+                        "{} intervening, before final poll {} ns, until dequeue {} ns",
+                        poll.intervening_polls,
+                        poll.before_final_poll.as_nanos(),
+                        poll.until_dequeue.as_nanos(),
+                    )?,
+                    None => writeln!(out, "unavailable")?,
+                }
             }
         }
         writeln!(
@@ -1020,6 +1042,8 @@ mod tests {
                 "gap buffer: 1 prior 480 frames",
                 "gap handoff: 1 prior producer",
                 "gap dispatch: 1 unavailable",
+                "gap polls: 2 pairs",
+                "gap poll: 1 unavailable",
                 "dequeue: 0 late intervals",
                 "delivery: 0 late intervals",
             ] {
@@ -1370,6 +1394,33 @@ mod tests {
                 assert!(rows.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn gap_poll_trace_keeps_intervening_iterations_and_measured_zero() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for i in 0..3 {
+            stats.observe(time(i * 960, i * 960), i * 960, 480);
+        }
+        stats.trace.as_mut().unwrap()[1].native_poll = Some(NativePollTiming {
+            intervening_polls: 2,
+            before_final_poll: Duration::from_nanos(17),
+            until_dequeue: Duration::ZERO,
+        });
+        let mut out = Vec::new();
+        stats.write_report(&mut out, "system", 2, 0).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(
+            text.lines()
+                .filter(|s| s.starts_with("system gap poll"))
+                .collect::<Vec<_>>(),
+            [
+                "system gap polls: 2 pairs",
+                "system gap poll: 0 unavailable",
+                "system gap poll: 1 2 intervening, before final poll 17 ns, until dequeue 0 ns",
+            ]
+        );
     }
 
     #[test]
