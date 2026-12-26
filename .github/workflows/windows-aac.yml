@@ -1,0 +1,30 @@
+name: Compare Media Foundation AAC startup
+on:
+  push:
+    branches: [probe/windows-aac]
+permissions:
+  contents: read
+jobs:
+  decode:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check independent decoder
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          ffmpeg -version
+      - name: Decode identical AAC payloads twice
+        shell: bash
+        run: |
+          set -o pipefail
+          python .github/cargo-check.py test --locked -p studio-cli --bin studio-cli windows_compare_aac_startup_with_and_without_priming -- --ignored --nocapture 2>&1 | tee startup.log
+          grep 'AAC startup priming=' startup.log | sed 's/^/::notice::/'

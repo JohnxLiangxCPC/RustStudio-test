@@ -178,6 +178,86 @@ mod tests {
         assert!(adts(8185).is_err());
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires Windows Media Foundation and FFmpeg"]
+    fn windows_compare_aac_startup_with_and_without_priming() -> io::Result<()> {
+        use studio_platform::windows::encoder::{AAC_FRAMES, SoftwareCodecs};
+
+        // Feed the same two stereo markers as the native container diagnostic.
+        // One encoder run supplies both decoder inputs.
+        let mut encoder = SoftwareCodecs::open()?;
+        let mut packets = Vec::new();
+        for block in 0..96_000usize.div_ceil(AAC_FRAMES) {
+            let samples = std::array::from_fn(|i| {
+                let phase = (block * AAC_FRAMES + i) % 48_000;
+                let amplitude = if block * AAC_FRAMES + i >= 96_000 || phase >= 480 {
+                    0.0
+                } else if phase % 48 < 24 {
+                    0.25
+                } else {
+                    -0.25
+                };
+                [amplitude; 2]
+            });
+            packets.extend(encoder.audio(&samples)?);
+        }
+        packets.extend(encoder.finish()?.1);
+        let priming = usize::from(packets.first().is_some_and(|p| p.ticks == -1024));
+        assert_eq!(packets.len(), 94 + priming);
+        for (index, packet) in packets.iter().enumerate() {
+            assert_eq!(packet.ticks, (index as i64 - priming as i64) * 1024);
+        }
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("startup.aac");
+        for skip in [true, false] {
+            let omitted = if skip { priming } else { 0 };
+            let mut file = std::fs::File::create(&path)?;
+            for packet in &packets[omitted..] {
+                file.write_all(&adts(packet.bytes.len())?)?;
+                file.write_all(&packet.bytes)?;
+            }
+            drop(file);
+            let output = std::process::Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-xerror", "-f", "aac", "-i"])
+                .arg(&path)
+                .args(["-f", "f32le", "-"])
+                .output()?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let pcm = output.stdout;
+            assert_eq!(pcm.len(), (packets.len() - omitted) * AAC_FRAMES * 8);
+            for channel in 0..2 {
+                let peak = |second: usize| {
+                    let start: usize = second * 48_000 + (priming - omitted) * AAC_FRAMES;
+                    pcm[start * 8..(start + 480) * 8]
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|pair| {
+                            f32::from_le_bytes(
+                                pair[channel * 4..channel * 4 + 4].try_into().unwrap(),
+                            )
+                            .abs()
+                        })
+                        .fold(0.0_f32, f32::max)
+                };
+                let (first, second) = (peak(0), peak(1));
+                eprintln!(
+                    "AAC startup priming={priming} omitted={omitted} channel={channel} first={first:.6} second={second:.6}"
+                );
+                assert!(second >= 0.1);
+                if omitted == 0 {
+                    assert!(first >= 0.1);
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[derive(Default)]
     struct Mock {
         submitted: i64,
