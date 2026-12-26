@@ -2,6 +2,8 @@ name: Native OBS collection round trip
 on:
   push:
     branches: [probe/obs-native]
+env:
+  PYTHONIOENCODING: utf-8
 permissions:
   contents: read
 jobs:
