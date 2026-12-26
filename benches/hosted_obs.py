@@ -126,8 +126,14 @@ def verify(scene, version):
         raise ValueError("unexpected path or URL")
     print(f"::notice::Verified saved collection {len(raw)} bytes, SHA-256 {sha256(raw).hexdigest()}")
     # Preserve formatting and exact byte identity for comparison via Checks.
-    text = raw.decode("utf-8").replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    print("::notice::Synthetic OBS collection " + text)
+    # Each Checks annotation is limited to 4096 bytes. Escape line breaks
+    # as JSON string content so CRLF is preserved across platforms.
+    text = raw.decode("utf-8")
+    for offset in range(0, len(text), 2700):
+        part = json.dumps(text[offset:offset + 2700], ensure_ascii=False)
+        if len(part.encode("utf-8")) > 4000:
+            raise ValueError("oversize synthetic report")
+        print(f"::notice::Synthetic OBS offset {offset} " + part.replace("%", "%25"))
     Path("synthetic.json").write_bytes(raw)
 
 
