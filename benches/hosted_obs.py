@@ -52,8 +52,8 @@ def prepare(config):
     scene = config / "basic/scenes/Prototype.json"
     scene.parent.mkdir()
     scene.write_bytes(SEED.read_bytes())
-    for file in ["global.ini", "user.ini"]:
-        (config / file).write_text("""[General]
+    # OBS 31 migrates global.ini to user.ini on first launch.
+    (config / "global.ini").write_text("""[General]
 FirstRun=true
 MacOSPermissionsDialogLastShown=10
 EnableAutoUpdates=false
@@ -125,6 +125,9 @@ def verify(scene, version):
     if any(token in raw for token in (b":/", b":\\", b"/Users/", b"/home/", b"/private/", b"/Volumes/")):
         raise ValueError("unexpected path or URL")
     print(f"::notice::Verified saved collection {len(raw)} bytes, SHA-256 {sha256(raw).hexdigest()}")
+    # Preserve formatting and exact byte identity for comparison via Checks.
+    text = raw.decode("utf-8").replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print("::notice::Synthetic OBS collection " + text)
     Path("synthetic.json").write_bytes(raw)
 
 
