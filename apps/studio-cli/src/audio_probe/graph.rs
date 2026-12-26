@@ -721,13 +721,19 @@ impl Stats {
                 write_scheduler(out, interval.scheduler)?;
                 write!(out, "{name} gap poll: {index} ")?;
                 match interval.native_poll {
-                    Some(poll) => writeln!(
-                        out,
-                        "{} intervening, before final poll {} ns, until dequeue {} ns",
-                        poll.intervening_polls,
-                        poll.before_final_poll.as_nanos(),
-                        poll.until_dequeue.as_nanos(),
-                    )?,
+                    Some(poll) => {
+                        write!(
+                            out,
+                            "{} intervening, before final poll {} ns, until dequeue {} ns, first callback ",
+                            poll.intervening_polls,
+                            poll.before_final_poll.as_nanos(),
+                            poll.until_dequeue.as_nanos(),
+                        )?;
+                        match poll.until_first_process {
+                            Some(elapsed) => writeln!(out, "{} ns", elapsed.as_nanos())?,
+                            None => writeln!(out, "unavailable")?,
+                        }
+                    }
                     None => writeln!(out, "unavailable")?,
                 }
             }
@@ -1407,6 +1413,7 @@ mod tests {
             intervening_polls: 2,
             before_final_poll: Duration::from_nanos(17),
             until_dequeue: Duration::ZERO,
+            until_first_process: Some(Duration::ZERO),
         });
         let mut out = Vec::new();
         stats.write_report(&mut out, "system", 2, 0).unwrap();
@@ -1418,7 +1425,7 @@ mod tests {
             [
                 "system gap polls: 2 pairs",
                 "system gap poll: 0 unavailable",
-                "system gap poll: 1 2 intervening, before final poll 17 ns, until dequeue 0 ns",
+                "system gap poll: 1 2 intervening, before final poll 17 ns, until dequeue 0 ns, first callback 0 ns",
             ]
         );
     }

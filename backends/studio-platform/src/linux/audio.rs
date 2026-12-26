@@ -176,6 +176,7 @@ struct State {
     error: Cell<Option<StreamIssue>>,
     negotiated: Cell<bool>,
     tracing: Cell<bool>,
+    first_process: Cell<Option<std::time::Instant>>,
 }
 
 struct Input {
@@ -219,6 +220,7 @@ impl Input {
             error: Cell::new(None),
             negotiated: Cell::new(false),
             tracing: Cell::new(false),
+            first_process: Cell::new(None),
         });
         let listener = stream
             .add_local_listener_with_user_data(state.clone())
@@ -250,6 +252,10 @@ impl Input {
                 state.negotiated.set(true);
             })
             .process(|stream, state| {
+                // Include empty callbacks. Do not infer a dequeue from entry.
+                if state.tracing.get() && state.first_process.get().is_none() {
+                    state.first_process.set(Some(std::time::Instant::now()));
+                }
                 if state.error.get().is_some() || !state.negotiated.get() {
                     return;
                 }
@@ -326,6 +332,7 @@ impl Streams {
     fn poll(&mut self, tracing: bool) -> io::Result<bool> {
         if tracing {
             for input in &self.inputs {
+                input.state.first_process.set(None);
                 input.state.tracing.set(true);
             }
         }

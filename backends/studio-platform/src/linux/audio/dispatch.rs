@@ -25,6 +25,7 @@ type Pair = [Batch; 2];
 #[derive(Clone, Copy)]
 pub struct DispatchSample {
     poll_start: Instant,
+    first_process: Option<Instant>,
     poll_number: u64,
     at: Instant,
     counters: [u64; 3],
@@ -45,6 +46,8 @@ pub struct NativePollTiming {
     pub intervening_polls: u64,
     pub before_final_poll: Duration,
     pub until_dequeue: Duration,
+    /// First audio process callback on either stream in the final poll.
+    pub until_first_process: Option<Duration>,
 }
 
 impl DispatchSample {
@@ -54,6 +57,7 @@ impl DispatchSample {
             at,
             counters,
             poll_start: at,
+            first_process: None,
             poll_number: 0,
         }
     }
@@ -76,6 +80,10 @@ impl DispatchSample {
                 .checked_sub(1)?,
             before_final_poll: self.poll_start.checked_duration_since(prior_dispatch)?,
             until_dequeue: dequeued.checked_duration_since(self.poll_start)?,
+            until_first_process: self
+                .first_process
+                .filter(|&entry| entry <= dequeued)
+                .and_then(|entry| entry.checked_duration_since(self.poll_start)),
         })
     }
 
@@ -558,6 +566,11 @@ impl Pending {
                     .and_then(Reader::sample)
                     .map(|counters| DispatchSample {
                         poll_start,
+                        first_process: streams
+                            .inputs
+                            .iter()
+                            .filter_map(|input| input.state.first_process.get())
+                            .min(),
                         poll_number,
                         at: Instant::now(),
                         counters,
@@ -1294,5 +1307,33 @@ fn native_poll_timing_splits_the_final_iteration_only_for_ordered_dispatches() {
             ..next
         };
         assert_eq!(invalid.poll_since(prior, at(3), at(26)), None);
+    }
+}
+
+#[test]
+fn native_poll_entry_must_belong_to_the_current_dispatch_before_dequeue() {
+    let now = Instant::now();
+    let at = |us| now + Duration::from_micros(us);
+    let prior = DispatchSample::mock(now, [0; 3]);
+    for (first_process, expected) in [
+        (None, None),
+        (Some(at(4)), None),
+        (Some(at(5)), Some(0)),
+        (Some(at(23)), Some(18)),
+        (Some(at(25)), Some(20)),
+        (Some(at(26)), None),
+    ] {
+        let next = DispatchSample {
+            poll_number: 1,
+            poll_start: at(5),
+            first_process,
+            ..DispatchSample::mock(at(30), [0; 3])
+        };
+        let poll = next.poll_since(prior, at(1), at(25)).unwrap();
+        assert_eq!(
+            poll.until_first_process,
+            expected.map(Duration::from_micros)
+        );
+        assert_eq!(poll.until_dequeue, Duration::from_micros(20));
     }
 }

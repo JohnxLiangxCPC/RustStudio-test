@@ -129,11 +129,17 @@ fn moved_directory_preserves_earlier_files_and_stops_publication() {
     }
     let first = fs::read(out.join("00001.mp4")).unwrap();
     let moved = tmp.path().join("original");
+    // Windows can rename the open partial but refuses to move its parent
+    // while the writer still has a child open. Stage it outside both roots.
+    let partial = "00002.partial.mp4";
+    let staged = tmp.path().join(partial);
+    fs::rename(out.join(partial), &staged).unwrap();
     fs::rename(&out, &moved).unwrap();
     fs::create_dir(&out).unwrap();
+    fs::rename(&staged, moved.join(partial)).unwrap();
     // The second partial is the very same file. Only the directory differs.
-    let partial = "00002.partial.mp4";
     fs::hard_link(moved.join(partial), out.join(partial)).unwrap();
+    assert!(same_file::is_same_file(moved.join(partial), out.join(partial)).unwrap());
     let error = sink.finish().unwrap_err();
     assert!(RecordingProgress::directory_unverified(&error), "{error}");
     assert!(error.to_string().contains("Published MP4: 00001.mp4"));
