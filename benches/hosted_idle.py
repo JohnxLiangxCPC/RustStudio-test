@@ -121,7 +121,7 @@ def main():
             or sys.platform not in ("win32", "darwin")):
         raise ValueError("requires disposable native GitHub worker")
     root = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
-    lite = Path("target/release", "desktop.exe" if WINDOWS else "desktop").resolve(strict=True)
+    lite = Path(os.environ["IDLE_LITE"]).resolve(strict=True)
     folder = Path(os.environ["LOCALAPPDATA"]) if WINDOWS else Path.home() / "Library/Application Support"
     if (folder / "RustStudio/lite.json").exists():
         raise RuntimeError("existing preferences")

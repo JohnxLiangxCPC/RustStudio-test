@@ -1,7 +1,7 @@
 name: Visible blank windows
 on:
   push:
-    branches: [probe/idle]
+    branches: [probe/idle-windows]
 permissions:
   contents: read
 env:
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15-intel]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -21,5 +21,22 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo build --locked --release --all-features -p desktop
+      - name: Use Mesa llvmpipe for the Lite test on the virtual display
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP mesa.7z
+          $dir = Join-Path $env:RUNNER_TEMP mesa
+          Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $package
+          if ((Get-FileHash $package -Algorithm SHA256).Hash -ne "13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c") { throw "Wrong Mesa archive" }
+          7z x $package "-o$dir" "x64/*"
+          if ($LASTEXITCODE -ne 0) { throw "Extraction failed" }
+          $graphics = Join-Path $dir x64
+          if (!(Test-Path "$graphics/opengl32.dll")) { throw "Missing OpenGL" }
+          Copy-Item target/release/desktop.exe $graphics
+          "IDLE_LITE=$graphics/desktop.exe" >> $env:GITHUB_ENV
+          "GALLIUM_DRIVER=llvmpipe" >> $env:GITHUB_ENV
+          $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          $mem = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+          Write-Output "::notice::Machine $cpu RAM $mem"
       - run: python3 -B benches/hosted_idle.py smoke
       - run: python3 -B benches/hosted_idle.py full
