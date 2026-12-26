@@ -64,11 +64,35 @@ def decode(path, lead_in, *, fps=30, marker_shift=0, check_edge=False):
             peak = check_levels(lines, lead_in, fps=fps, marker_shift=marker_shift,
                                 full_hd_lead=lead_luma if check_edge else None)
 
-    hashes = result.splitlines()
-    if len(hashes) != 2 or any(not re.fullmatch(prefix + r"[0-9a-fA-F]{64}", line)
-                               for prefix, line in zip(("0,v,SHA256=", "1,a,SHA256="), hashes)):
+    return stream_hashes(result), peak
+
+
+def stream_hashes(result):
+    """Validate the two mapped tracks before comparing decoded output."""
+    lines = result.splitlines()
+    if len(lines) == 2:
+        prefixes = ("0,v,SHA256=", "1,a,SHA256=")
+        if all(re.fullmatch(prefix + r"[0-9a-fA-F]{64}", line)
+               for prefix, line in zip(prefixes, lines)):
+            return lines
         raise ValueError("missing decoded video or audio digest")
-    return hashes, peak
+
+    # FFmpeg 9 streamhash v2 moves algorithm and media type to the header.
+    # Keep the decoded byte count alongside the digest in the comparison.
+    if (lines[:3] != ["#format: stream checksums", "#version: 2", "#hash: SHA256"]
+            or lines[-3] != "#stream#, size, hash" or any(not line.startswith("#") for line in lines[:-2])):
+        raise ValueError("invalid streamhash header")
+    for field, values in (("media_type", ("video", "audio")), ("codec_id", ("rawvideo", "pcm_f32le"))):
+        expected = [f"#{field} {index}: {value}" for index, value in enumerate(values)]
+        if [line for line in lines if line.startswith(f"#{field} ")] != expected:
+            raise ValueError("unexpected decoded track layout")
+    hashes = []
+    for index, line in enumerate(lines[-2:]):
+        match = re.fullmatch(rf"{index}, +([1-9][0-9]{{0,19}}), +([0-9a-fA-F]{{64}})", line)
+        if not match:
+            raise ValueError("invalid decoded stream size or digest")
+        hashes.append((int(match[1]), match[2]))
+    return hashes
 
 
 def compare_decoded(mp4, flv, lead_in, *, fps=30, marker_shift=0, check_edge=False):
