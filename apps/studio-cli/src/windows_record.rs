@@ -463,8 +463,10 @@ pub fn capture(
                 continue;
             };
             // Derive every deadline from the first picture, avoiding cumulative rounding.
-            let deadline = Duration::from_millis(50)
-                + Duration::from_nanos((u64::from(next) + 1) * 1_000_000_000 / 30);
+            let target = |slot: u64| {
+                Duration::from_millis(50) + Duration::from_nanos((slot + 1) * 1_000_000_000 / 30)
+            };
+            let deadline = target(u64::from(next));
             let Some(late) = clock.elapsed().checked_sub(deadline) else {
                 continue;
             };
@@ -483,7 +485,7 @@ pub fn capture(
                 next,
                 (studio_platform::Yuv420Layout::Nv12, &video),
                 receipt,
-                *clock + deadline,
+                *clock + target(u64::from(next) + 1),
                 waiting,
                 || {
                     let clipping = studio_core::audio::limit_interval(&mut samples[..]);

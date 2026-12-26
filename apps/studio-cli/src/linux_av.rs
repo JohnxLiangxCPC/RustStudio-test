@@ -645,7 +645,7 @@ fn play_active(
             slot,
             (picture.layout(), picture.pixels()),
             picture.source.received,
-            due,
+            *clock + playout_offset(mode, slot + 1),
             waiting,
             submit,
         )?;

@@ -1,0 +1,32 @@
+name: Preview timing and recording handoff
+on:
+  push:
+    branches: [probe/preview-budget]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+jobs:
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check thumbnail deadlines and recording handoff with generated media
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --locked -p studio-cli --all-features --lib -- preview thumbnail present_respects only_a_successful_retry | tee preview.log
+          grep -F 'preview_yields_only_after_a_fresh_read_and_keeps_recording_counters_clean ... ok' preview.log
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            grep -F 'overdue_preview_yields_without_losing_recording_slots_at_start ... ok' preview.log
+          fi

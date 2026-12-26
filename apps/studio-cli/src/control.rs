@@ -149,8 +149,8 @@ impl PreviewImage {
         self.conversion_started + Self::INTERVAL
     }
 
-    fn expired(&self) -> bool {
-        self.conversion_started.elapsed() > Control::PREVIEW_MAX_AGE
+    fn expired_at(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.conversion_started) > Control::PREVIEW_MAX_AGE
     }
 }
 
@@ -196,6 +196,7 @@ struct Shared {
     waiting: AtomicBool,
     preview: Option<Mutex<Option<PreviewImage>>>,
     preview_hidden: AtomicBool,
+    preview_delivered: AtomicBool,
     preview_pause: AtomicU8,
     preview_skips: AtomicU32,
     early_encoder_skips: AtomicU32,
@@ -672,6 +673,7 @@ impl Control {
             && let Ok(mut pending) = preview.try_lock()
         {
             *pending = None;
+            self.0.preview_delivered.store(false, Ordering::Relaxed);
             self.0.preview_hidden.store(false, Ordering::Release);
         }
     }
@@ -745,6 +747,10 @@ impl Control {
     /// Never wait for the producer. Hidden, stale and unusable slots do not
     /// justify a faster polling interval.
     pub fn poll_preview(&self) -> PreviewRead {
+        self.poll_preview_with_clock(Instant::now)
+    }
+
+    fn poll_preview_with_clock(&self, now: impl FnOnce() -> Instant) -> PreviewRead {
         use std::sync::TryLockError;
         if !self.preview_enabled() {
             return PreviewRead::Empty;
@@ -762,24 +768,28 @@ impl Control {
         };
         // A restored window should wait for current media rather than
         // uploading a stale picture from before it was minimized.
-        if image.expired() {
+        if image.expired_at(now()) {
             self.0.expired_previews.fetch_add(1, Ordering::Relaxed);
             return PreviewRead::Empty;
         }
+        // An expired or unread image cannot enable Start. Only a fresh read
+        // lets the producer abandon subsequent pre-recording thumbnails.
+        self.0.preview_delivered.store(true, Ordering::Relaxed);
         self.0.preview_pause.store(0, Ordering::Release);
         PreviewRead::Ready(image)
     }
 
     /// Submit the live interval before spending time on optional UI work.
     /// Use the worker's timeline state for this slot. A concurrent Start
-    /// must never cause a preview interval to enter the recording.
+    /// must never cause a preview interval to enter the recording. The next
+    /// slot may be closer than one nominal frame during clock recovery.
     #[cfg(any(windows, test, all(target_os = "linux", feature = "linux-pipewire")))]
     pub(crate) fn present(
         &self,
         slot: u32,
         frame: (studio_platform::Yuv420Layout, &[u8]),
         received: Instant,
-        due: Instant,
+        next_due: Instant,
         waiting: bool,
         submit: impl FnOnce() -> std::io::Result<()>,
     ) -> std::io::Result<Option<crate::preview::Conversion>> {
@@ -787,7 +797,7 @@ impl Control {
             submit()?;
             self.submitted(slot + 1);
         }
-        Ok(self.show(slot, frame, received, || due.elapsed()))
+        Ok(self.show_until(slot, frame, received, || Instant::now() >= next_due))
     }
 
     #[cfg(any(
@@ -805,18 +815,31 @@ impl Control {
         self.0.preview_pause.store(reason as u8, Ordering::Release);
     }
 
-    #[cfg(any(
-        windows,
-        test,
-        all(target_os = "macos", feature = "macos-capture"),
-        all(target_os = "linux", feature = "linux-pipewire")
-    ))]
+    #[cfg(any(test, all(target_os = "macos", feature = "macos-capture")))]
     pub(crate) fn show(
         &self,
         slot: u32,
         frame: (studio_platform::Yuv420Layout, &[u8]),
         received: Instant,
         mut elapsed: impl FnMut() -> Duration,
+    ) -> Option<crate::preview::Conversion> {
+        self.show_until(slot, frame, received, || {
+            elapsed().as_nanos() * u128::from(self.mode().fps()) >= 1_000_000_000
+        })
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    fn show_until(
+        &self,
+        slot: u32,
+        frame: (studio_platform::Yuv420Layout, &[u8]),
+        received: Instant,
+        mut due: impl FnMut() -> bool,
     ) -> Option<crate::preview::Conversion> {
         let fps = self.mode().fps();
         if !self.preview_enabled() || !slot.is_multiple_of(fps / PreviewImage::FPS) {
@@ -829,7 +852,7 @@ impl Control {
         // A delayed UI may have missed multiple intervals. Never let a
         // picture the reader must reject prevent a fresh conversion.
         if let Some(pending) = image.as_ref() {
-            if !pending.expired() {
+            if !pending.expired_at(Instant::now()) {
                 self.0.preview_reader_skips.fetch_add(1, Ordering::Relaxed);
                 return None;
             }
@@ -839,7 +862,6 @@ impl Control {
         // Check the worker's submitted count instead of the UI Start
         // flag. Initial preview must still work on a slow machine.
         let recording = self.frames() != 0;
-        let mut due = || elapsed().as_nanos() * u128::from(fps) >= 1_000_000_000;
         if due() {
             if recording {
                 self.pause_preview(PreviewPause::Deadline);
@@ -865,8 +887,11 @@ impl Control {
             }
         }
         let conversion_started = Instant::now();
+        // Both phases service the same audio loop. Keep the first preview
+        // usable on slower machines, then give the next slot priority.
+        let interruptible = recording || self.0.preview_delivered.load(Ordering::Relaxed);
         let mut convert =
-            || crate::preview::thumbnail(self.profile(), frame, || recording && due());
+            || crate::preview::thumbnail(self.profile(), frame, || interruptible && due());
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
         let (pixels, thread) = if self.0.trace_preview {
             let (pixels, cost) = studio_platform::linux::measure_thread(convert);
@@ -891,7 +916,7 @@ impl Control {
                 converted,
                 rgb,
             });
-        } else {
+        } else if recording {
             self.pause_preview(PreviewPause::Deadline);
         }
         Some(conversion)
@@ -1655,12 +1680,28 @@ fn present_respects_the_slot_phase_and_prioritizes_submission() {
     assert!(session.take_preview().is_none());
 }
 
+#[cfg(test)]
+fn read_preview_at_age(ui: &Control, age: Duration) -> PreviewRead {
+    let start =
+        ui.0.preview
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .conversion_started;
+    ui.poll_preview_with_clock(|| start + age)
+}
+
 #[test]
 fn an_unread_expired_thumbnail_is_replaced_before_the_ui_polls_again() {
     let control = Control::with_preview();
     let ui = control.clone();
     let mut nv12 = vec![128; control.profile().nv12_bytes()];
     nv12[..1280 * 720].fill(235);
+    // Exercise the reader at a known age regardless of how long the host
+    // took to convert the test frame or schedule this thread.
     let expire = || {
         *control.0.preview.as_ref().unwrap().lock().unwrap() = Some(PreviewImage {
             received: Instant::now(),
@@ -1683,7 +1724,10 @@ fn an_unread_expired_thumbnail_is_replaced_before_the_ui_polls_again() {
             .show(3, (Nv12, &nv12), Instant::now(), || Duration::ZERO)
             .is_some()
     );
-    assert_eq!(ui.take_preview().unwrap()[0], 255);
+    let PreviewRead::Ready(replacement) = read_preview_at_age(&ui, Control::PREVIEW_MAX_AGE) else {
+        panic!("replacement must remain readable through the age limit");
+    };
+    assert_eq!(replacement.rgb[0], 255);
     assert_eq!(ui.expired_previews(), 1);
     assert_eq!(ui.preview_reader_skips(), 0);
 
@@ -1700,11 +1744,17 @@ fn an_unread_expired_thumbnail_is_replaced_before_the_ui_polls_again() {
     assert_eq!(ui.expired_previews(), 2);
 
     expire();
-    assert!(ui.take_preview().is_none());
+    assert!(matches!(
+        read_preview_at_age(&ui, Control::PREVIEW_MAX_AGE + Duration::from_nanos(1)),
+        PreviewRead::Empty
+    ));
     assert_eq!(ui.expired_previews(), 3);
     assert!(ui.preview_paused());
     control.show(9, (Nv12, &nv12), Instant::now(), || Duration::ZERO);
-    assert!(ui.take_preview().is_some());
+    assert!(matches!(
+        read_preview_at_age(&ui, Duration::ZERO),
+        PreviewRead::Ready(_)
+    ));
     assert!(!ui.preview_paused());
     assert_eq!(control.next_attempt().expired_previews(), 0);
 }
@@ -1822,6 +1872,66 @@ fn hiding_the_window_suspends_only_thumbnails_and_restores_fresh_pixels() {
     let cli = Control::default();
     cli.set_preview_visible(true);
     assert!(!cli.preview_enabled());
+}
+
+#[test]
+fn preview_yields_only_after_a_fresh_read_and_keeps_recording_counters_clean() {
+    use studio_platform::Yuv420Layout::I420;
+    for mode in crate::RecordingMode::ALL {
+        let session = Control(Arc::new(Shared::preview(mode)));
+        let frame = vec![128; mode.nv12_bytes()];
+        let step = mode.fps() / PreviewImage::FPS;
+        let budget = Duration::from_nanos(1_000_000_000 / u64::from(mode.fps()));
+        let attempt = |control: &Control, slot, expected_checks| {
+            let mut checks = 0;
+            let result = control.show(slot, (I420, &frame), Instant::now(), || {
+                checks += 1;
+                if checks < 4 {
+                    budget
+                } else {
+                    budget + Duration::from_nanos(1)
+                }
+            });
+            assert!(result.is_some());
+            assert_eq!(checks, expected_checks);
+        };
+        // Expiry alone must not make the next preview interruptible.
+        attempt(&session, 0, 1);
+        assert!(matches!(
+            read_preview_at_age(&session, Duration::from_secs(1)),
+            PreviewRead::Empty
+        ));
+        attempt(&session, step, 1);
+        assert!(matches!(
+            read_preview_at_age(&session, Duration::ZERO),
+            PreviewRead::Ready(_)
+        ));
+        attempt(&session, step * 2, 4);
+        assert!(session.take_pending_preview().is_none());
+        assert!(session.waiting());
+        assert_eq!(session.frames(), 0);
+        assert_eq!(session.preview_pause(), None);
+        assert_eq!(session.preview_deadline_skips(), 0);
+        session.show(step * 3, (I420, &frame), Instant::now(), || budget);
+        assert!(
+            matches!(read_preview_at_age(&session, Duration::ZERO), PreviewRead::Ready(image) if !image.recording)
+        );
+        attempt(&session.next_attempt(), 0, 1);
+        session.set_preview_visible(false);
+        session.set_preview_visible(true);
+        attempt(&session, step * 4, 1);
+        assert!(matches!(
+            read_preview_at_age(&session, Duration::ZERO),
+            PreviewRead::Ready(_)
+        ));
+        // Start during a preview slot must not expose partial RGB or count
+        // the abandoned work against the first submitted recording frame.
+        session.start();
+        attempt(&session, step * 5, 4);
+        assert!(session.take_pending_preview().is_none());
+        assert_eq!(session.preview_deadline_skips(), 0);
+        assert_eq!(session.frames(), 0);
+    }
 }
 
 #[test]
