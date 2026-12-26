@@ -73,7 +73,10 @@ use std::{io, num::NonZeroU32, path::Path};
 pub use studio_core::recording::{RecordingMode, RecordingProfile, StorageEstimate};
 pub use studio_platform::DeliveryStall;
 #[cfg(windows)]
-pub use windows_record::{synthetic as test_windows, synthetic_segments as test_windows_segments};
+pub use windows_record::{
+    synthetic as test_windows, synthetic_segments as test_windows_segments,
+    synthetic_with_lead as test_windows_with_lead,
+};
 
 /// Format the slowest completed MP4 from one recording attempt for CLI and Lite.
 pub fn finalization_report(timing: studio_core::recording::SegmentTiming) -> String {

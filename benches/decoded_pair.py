@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 
-def check_levels(lines, lead_in, *, fps=30, full_hd_lead=None):
+def check_levels(lines, lead_in, *, fps=30, marker_shift=0, full_hd_lead=None):
     frames = []
     for line in lines:
         if line.startswith("frame:"):
@@ -21,7 +21,7 @@ def check_levels(lines, lead_in, *, fps=30, full_hd_lead=None):
 
     peak = [0, 0, 0]
     for index, stats in enumerate(frames):
-        luma = 235 if index - lead_in in (0, fps) else 16
+        luma = 235 if index - lead_in - marker_shift in (0, fps) else 16
         for c, (channel, target) in enumerate(zip("YUV", (luma, 128, 128))):
             for suffix in ("MIN", "MAX"):
                 level = stats.get(channel + suffix)
@@ -42,7 +42,7 @@ def check_levels(lines, lead_in, *, fps=30, full_hd_lead=None):
     return tuple(peak)
 
 
-def decode(path, lead_in, *, fps=30, check_edge=False):
+def decode(path, lead_in, *, fps=30, marker_shift=0, check_edge=False):
     def lead_luma(index):
         return subprocess.check_output([
             "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path.resolve(),
@@ -61,7 +61,7 @@ def decode(path, lead_in, *, fps=30, check_edge=False):
             "-c:a", "pcm_f32le", "-f", "streamhash", "-hash", "sha256", "-"
         ], cwd=tmp, text=True, timeout=60)
         with (Path(tmp) / "levels.txt").open(encoding="utf-8") as lines:
-            peak = check_levels(lines, lead_in, fps=fps,
+            peak = check_levels(lines, lead_in, fps=fps, marker_shift=marker_shift,
                                 full_hd_lead=lead_luma if check_edge else None)
 
     hashes = result.splitlines()
@@ -71,9 +71,9 @@ def decode(path, lead_in, *, fps=30, check_edge=False):
     return hashes, peak
 
 
-def compare_decoded(mp4, flv, lead_in, *, fps=30, check_edge=False):
-    left, peak = decode(mp4, lead_in, fps=fps, check_edge=check_edge)
-    right, _ = decode(flv, lead_in, fps=fps, check_edge=check_edge)
+def compare_decoded(mp4, flv, lead_in, *, fps=30, marker_shift=0, check_edge=False):
+    left, peak = decode(mp4, lead_in, fps=fps, marker_shift=marker_shift, check_edge=check_edge)
+    right, _ = decode(flv, lead_in, fps=fps, marker_shift=marker_shift, check_edge=check_edge)
     for track, a, b in zip(("video", "audio"), left, right, strict=True):
         if a != b:
             raise ValueError(f"decoded {track} mismatch")

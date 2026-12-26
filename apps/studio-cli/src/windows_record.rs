@@ -183,11 +183,19 @@ fn run_worker(
 
 /// Exercise the entire codec and muxing path without requesting capture.
 pub fn synthetic(path: &Path) -> io::Result<()> {
+    run_synthetic(path, false)
+}
+
+pub fn synthetic_with_lead(path: &Path) -> io::Result<()> {
+    run_synthetic(path, true)
+}
+
+fn run_synthetic(path: &Path, with_lead: bool) -> io::Result<()> {
     let session = RecordingSession::diagnostic(path)?;
     session.preflight(60, studio_platform::windows::available_space)?;
     let count = run(session, 60, None, |tx| {
         for i in 0..60 {
-            let (nv12, audio) = crate::test_signal::frame(i, crate::RecordingProfile::default());
+            let (nv12, audio) = crate::test_signal::windows_trial(i, with_lead);
             tx.offline(Input {
                 video: Arc::new(nv12),
                 audio,

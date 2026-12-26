@@ -1,7 +1,7 @@
 name: Verify Windows offline recordings
 on:
   push:
-    branches: [main]
+    branches: [main, probe/windows-pair]
     paths: ['.github/workflows/segments.yml', 'benches/**']
   workflow_dispatch:
 
@@ -36,7 +36,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python -B benches/media_probe.py target/debug/studio-cli.exe --windows 2>&1 | tee pair.log || {
+          python -B benches/media_probe.py target/debug/studio-cli.exe --windows --with-lead 2>&1 | tee pair.log || {
             tail -10 pair.log | cut -c1-420 | sed 's/^/::error::/'
             exit 1
           }
@@ -45,7 +45,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          target/debug/studio-cli.exe test-encode-windows pair-trial
+          target/debug/studio-cli.exe test-encode-windows pair-trial --with-lead
           python -B - <<'PY'
           from pathlib import Path
           import struct, subprocess

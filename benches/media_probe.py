@@ -23,7 +23,7 @@ def probe(path, *options):
     ]))
 
 
-def check_flashes(luma, lead_in=0, *, fps=30):
+def check_flashes(luma, lead_in=0, *, fps=30, marker_shift=0):
     # Each decoded picture is area-averaged to a 16 x 9 grid.
     size = 16 * 9
     frames = 2 * fps + lead_in
@@ -31,16 +31,16 @@ def check_flashes(luma, lead_in=0, *, fps=30):
         raise ValueError(f"expected {frames} frames including the lead-in")
     for frame in range(frames):
         pixels = luma[frame * size:(frame + 1) * size]
-        white = frame in (lead_in, lead_in + fps)
+        white = frame - marker_shift in (lead_in, lead_in + fps)
         if (white and min(pixels) < 220) or (not white and max(pixels) > 32):
             raise ValueError(f"unexpected brightness at frame {frame}")
 
 
-def check_linux_pulses(samples):
+def check_aligned_pulses(samples, packets):
     # Both decoded channels must retain the initial transient and the
     # following pulse. Include the lead-in and the final AAC padding.
-    if len(samples) != 2 * 96 * 1024:
-        raise ValueError("unexpected Linux AAC decoder length")
+    if len(samples) != 2 * packets * 1024:
+        raise ValueError("unexpected AAC decoder length")
     for channel in (0, 1):
         pcm = samples[channel::2]
         for second in (0, 1):
@@ -49,10 +49,10 @@ def check_linux_pulses(samples):
             active = [i for i, value in enumerate(pcm[start:end]) if abs(value) >= 0.1]
             if (not active or abs(active[0] - 1600) > 8
                     or abs(active[-1] - 2079) > 8 or len(active) < 400):
-                raise ValueError(f"misaligned Linux pulse on channel {channel} at second {second}")
+                raise ValueError(f"misaligned pulse on channel {channel} at second {second}")
 
 
-def verify(path, *, flashes=False, lead_in=0, profile="720p30"):
+def verify(path, *, flashes=False, lead_in=0, profile="720p30", marker_shift=0):
     metadata = probe(path, "-count_frames", "-show_streams")["streams"]
     if len(metadata) != 2:
         raise ValueError(f"{path.name}: expected two streams")
@@ -71,7 +71,7 @@ def verify(path, *, flashes=False, lead_in=0, profile="720p30"):
         check_flashes(subprocess.check_output(decode + [
             "-map", "0:v", "-fps_mode", "passthrough", "-vf", "scale=16:9:flags=area",
             "-pix_fmt", "gray", "-f", "rawvideo", "-"
-        ]), lead_in, fps=mode.fps)
+        ]), lead_in, fps=mode.fps, marker_shift=marker_shift)
     else:
         rgb = subprocess.check_output(decode + [
             "-map", "0:v", "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"
@@ -96,10 +96,10 @@ def verify(path, *, flashes=False, lead_in=0, profile="720p30"):
     delay = round((float(video["start_time"]) - float(audio["start_time"])) * 48000)
     if not 0 <= delay <= 1100 or len(samples) < 2 * (delay + 96000):
         raise ValueError(f"{path.name}: unexpected audio duration or delay")
-    if lead_in:
-        check_linux_pulses(samples)
+    if lead_in or marker_shift:
+        check_aligned_pulses(samples, (frames * mode.step + 1023) // 1024)
     for second in (0, 1):
-        start = 2 * (delay + mode.step * lead_in + second * 48000)
+        start = 2 * (delay + mode.step * (lead_in + marker_shift) + second * 48000)
         for channel in (0, 1):
             signal = samples[start + channel:start + 96000:2]
             if max(map(abs, signal[:480])) < 0.1 or max(map(abs, signal[1440:47000])) > 0.02:
@@ -170,18 +170,21 @@ def check_sync(directory, platform, *, fps=30):
         raise ValueError("native pulse offsets or change exceeded sync limits")
 
 
-def verify_native(output, backend, traced=None, *, profile="720p30", require=None):
+def verify_native(output, backend, traced=None, *, profile="720p30", require=None, with_lead=False):
     mode = MODES[profile]
     lead_in = mode.linux_lead if backend == "linux" else 0
+    # Windows moves the markers inside the existing 60 pictures. Linux adds
+    # a codec lead to the duration, so count those pictures separately.
+    marker_shift = int(with_lead)
     frames = 2 * mode.fps + lead_in
     check_native_files(output, (frames, (frames * mode.step + 1023) // 1024),
                        video_step=mode.step)
-    mp4 = verify(output / "00001.mp4", flashes=True, lead_in=lead_in, profile=profile)
-    flv = verify(output / "shared.flv", flashes=True, lead_in=lead_in, profile=profile)
+    mp4 = verify(output / "00001.mp4", flashes=True, lead_in=lead_in, profile=profile, marker_shift=marker_shift)
+    flv = verify(output / "shared.flv", flashes=True, lead_in=lead_in, profile=profile, marker_shift=marker_shift)
     compare(mp4, flv)
     check_sync(output, backend, fps=mode.fps)
     peak = compare_decoded(output / "00001.mp4", output / "shared.flv", lead_in, fps=mode.fps,
-                           check_edge=backend == "linux" and not require and mode.height == 1080)
+                           marker_shift=marker_shift, check_edge=backend == "linux" and not require and mode.height == 1080)
     print(f"Decoded YUV420P and stereo PCM match. Peak Y/U/V errors: {peak}.")
     if traced is not None:
         if traced != [len(track) for track in mp4]:
@@ -198,12 +201,16 @@ def main():
                         help="run the Windows synthetic Media Foundation diagnostic")
     native.add_argument("--linux", dest="backend", action="store_const", const="linux",
                         help="run the Linux synthetic GStreamer diagnostic")
+    parser.add_argument("--with-lead", action="store_true",
+                        help="move Windows markers one picture later without extending the two-second trial")
     parser.add_argument("--require-clean-openh264", action="store_true",
                         help="also reject the legacy OpenH264 EOS diagnostic on Linux")
     parser.add_argument("--profile", choices=MODES, help="Linux recording profile (default 720p30)")
     parser.add_argument("--require", choices=HARDWARE_TYPES,
                         help="require this Linux hardware encoder without software fallback")
     args = parser.parse_args()
+    if args.with_lead and args.backend != "windows":
+        parser.error("--with-lead requires --windows")
     if args.require and (args.backend != "linux" or args.require_clean_openh264):
         parser.error("--require needs --linux and cannot be combined with --require-clean-openh264")
     if args.profile and args.backend != "linux":
@@ -223,8 +230,11 @@ def main():
                     require_clean=args.require_clean_openh264, profile=profile, require=args.require)
                 verify_trial(report, MODES[profile].fps, args.require)
             else:
-                subprocess.run([args.cli.resolve(), "test-encode-windows", output], check=True)
-            verify_native(output, args.backend, traced, profile=profile, require=args.require)
+                command = [args.cli.resolve(), "test-encode-windows", output]
+                if args.with_lead:
+                    command.append("--with-lead")
+                subprocess.run(command, check=True)
+            verify_native(output, args.backend, traced, profile=profile, require=args.require, with_lead=args.with_lead)
             return
         subprocess.run([args.cli.resolve(), "mock", root / "input"], check=True)
         subprocess.run([
