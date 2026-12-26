@@ -182,6 +182,14 @@ mod tests {
     #[test]
     #[ignore = "requires Windows Media Foundation and FFmpeg"]
     fn windows_compare_aac_startup_with_and_without_priming() -> io::Result<()> {
+        for lead in [0, 1600] {
+            check_windows_markers(lead)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn check_windows_markers(lead: usize) -> io::Result<()> {
         use studio_platform::windows::encoder::{AAC_FRAMES, SoftwareCodecs};
 
         // Feed the same two stereo markers as the native container diagnostic.
@@ -190,8 +198,9 @@ mod tests {
         let mut packets = Vec::new();
         for block in 0..96_000usize.div_ceil(AAC_FRAMES) {
             let samples = std::array::from_fn(|i| {
-                let phase = (block * AAC_FRAMES + i) % 48_000;
-                let amplitude = if block * AAC_FRAMES + i >= 96_000 || phase >= 480 {
+                let position = block * AAC_FRAMES + i;
+                let phase = position.saturating_sub(lead) % 48_000;
+                let amplitude = if !(lead..96_000).contains(&position) || phase >= 480 {
                     0.0
                 } else if phase % 48 < 24 {
                     0.25
@@ -232,7 +241,7 @@ mod tests {
             assert_eq!(pcm.len(), (packets.len() - omitted) * AAC_FRAMES * 8);
             for channel in 0..2 {
                 let peak = |second: usize| {
-                    let start: usize = second * 48_000 + (priming - omitted) * AAC_FRAMES;
+                    let start = lead + second * 48_000 + (priming - omitted) * AAC_FRAMES;
                     pcm[start * 8..(start + 480) * 8]
                         .as_chunks::<8>()
                         .0
@@ -247,10 +256,12 @@ mod tests {
                 };
                 let (first, second) = (peak(0), peak(1));
                 eprintln!(
-                    "AAC startup priming={priming} omitted={omitted} channel={channel} first={first:.6} second={second:.6}"
+                    "AAC startup lead={lead} priming={priming} omitted={omitted} channel={channel} first={first:.6} second={second:.6}"
                 );
                 assert!(second >= 0.1);
-                if omitted == 0 {
+                // Zero lead is a control for measuring startup attenuation.
+                // Both markers must survive after a one-frame silent lead.
+                if lead != 0 {
                     assert!(first >= 0.1);
                 }
             }

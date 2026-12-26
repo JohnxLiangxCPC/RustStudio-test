@@ -26,5 +26,5 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python .github/cargo-check.py test --locked -p studio-cli --bin studio-cli windows_compare_aac_startup_with_and_without_priming -- --ignored --nocapture 2>&1 | tee startup.log
-          grep 'AAC startup priming=' startup.log | sed 's/^/::notice::/'
+          python .github/cargo-check.py test --locked -p studio-cli --bin studio-cli windows_compare_aac_startup_with_and_without_priming -- --ignored --nocapture 2>&1 | tee startup.log || { grep "AAC startup lead=" startup.log | sed "s|^|::notice::|"; exit 1; }
+          grep "AAC startup lead=" startup.log | sed 's/^/::notice::/'
