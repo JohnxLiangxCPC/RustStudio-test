@@ -1,0 +1,13 @@
+{
+  "DesktopAudioDevice1": {
+    "id": "wasapi_output_capture", "name": "電腦聲音", "uuid": "playback"
+  },
+  "AuxAudioDevice1": {
+    "id": "wasapi_input_capture", "name": "麥克風", "uuid": "microphone",
+    "volume": 0.5, "muted": true, "settings": {"device_id": "private-device"}
+  },
+  "sources": [
+    {"id": "scene", "name": "教學", "settings":{"items":[{"visible":true,"source_uuid":"microphone"}]}},
+    {"id": "scene", "name": "休息", "settings":{"items":[{"visible":true,"source_uuid":"microphone"}]}}
+  ]
+}

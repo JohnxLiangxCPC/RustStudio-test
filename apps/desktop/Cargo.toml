@@ -1,0 +1,27 @@
+[package]
+name = "desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+studio-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui_system_font_provider = { version = "0.38.1", default-features = false }
+studio-recorder = { package = "studio-cli", path = "../studio-cli" }
+
+[features]
+macos-recording = ["studio-platform/macos-folder", "studio-platform/macos-shortcuts", "studio-recorder/macos-capture", "studio-recorder/macos-codecs"]
+linux-recording = ["studio-recorder/linux-pipewire", "studio-recorder/linux-codecs", "studio-platform/linux-shortcuts", "studio-platform/linux-folder"]
+
+[target.'cfg(windows)'.dependencies]
+studio-platform.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+studio-platform = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+studio-platform = { workspace = true, optional = true }

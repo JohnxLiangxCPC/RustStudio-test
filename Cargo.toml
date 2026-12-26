@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/desktop",
+    "apps/studio-cli",
+    "crates/studio-media",
+    "crates/studio-core",
+    "crates/studio-import-obs",
+    "backends/studio-platform",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+studio-media = { path = "crates/studio-media" }
+studio-core = { path = "crates/studio-core" }
+studio-platform = { path = "backends/studio-platform" }

@@ -1,0 +1,16 @@
+{
+  "name": "Synthetic grouped overlay",
+  "scene_order": [{"name":"教學"}],
+  "sources": [
+    {"id":"scene","name":"教學","settings":{"items":[
+      {"source_uuid":"overlay","visible":true},
+      {"source_uuid":"logo","group_item_backup":true}
+    ]}},
+    {"id":"image_source","name":"圖標","uuid":"logo"}
+  ],
+  "groups": [
+    {"id":"group","name":"標題列","uuid":"overlay","settings":{"items":[
+      {"source_uuid":"logo","visible":true,"locked":true}
+    ]}}
+  ]
+}

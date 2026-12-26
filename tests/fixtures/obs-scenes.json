@@ -1,0 +1,9 @@
+{
+  "name": "Synthetic collection",
+  "sources": [
+    { "id": "image_source", "name": "Logo" },
+    { "id": "scene", "name": "開場" },
+    { "id": "scene" },
+    { "id": "scene", "name": "Studio" }
+  ]
+}

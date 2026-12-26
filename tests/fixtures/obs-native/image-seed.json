@@ -1,0 +1,140 @@
+{
+  "name": "Prototype",
+  "current_scene": "教學",
+  "current_program_scene": "教學",
+  "scene_order": [
+    {
+      "name": "教學"
+    },
+    {
+      "name": "休息"
+    }
+  ],
+  "current_transition": "Fade",
+  "transition_duration": 300,
+  "sources": [
+    {
+      "id": "image_source",
+      "versioned_id": "image_source",
+      "name": "共用標誌",
+      "uuid": "00000000-0000-4000-8000-000000000001",
+      "settings": {
+        "file": "素材/標誌.PNG",
+        "linear_alpha": true
+      },
+      "enabled": true
+    },
+    {
+      "id": "image_source",
+      "versioned_id": "image_source",
+      "name": "保留符號",
+      "uuid": "00000000-0000-4000-8000-000000000002",
+      "settings": {
+        "file": "素材/遮罩#1.png"
+      },
+      "enabled": true
+    },
+    {
+      "id": "image_source",
+      "versioned_id": "image_source",
+      "name": "空白",
+      "uuid": "00000000-0000-4000-8000-000000000003",
+      "settings": {
+        "file": ""
+      },
+      "enabled": true
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "教學",
+      "uuid": "00000000-0000-4000-8000-000000000004",
+      "settings": {
+        "items": [
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "共用標誌",
+            "id": 1,
+            "pos": {
+              "x": 16,
+              "y": 32
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": true
+          },
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000002",
+            "name": "保留符號",
+            "id": 2,
+            "pos": {
+              "x": 64,
+              "y": 48
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": false
+          },
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000003",
+            "name": "空白",
+            "id": 3,
+            "pos": {
+              "x": 128,
+              "y": 96
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": false
+          }
+        ]
+      },
+      "enabled": true
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "休息",
+      "uuid": "00000000-0000-4000-8000-000000000005",
+      "settings": {
+        "items": [
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "共用標誌",
+            "id": 1,
+            "pos": {
+              "x": 320,
+              "y": 144
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": false
+          }
+        ]
+      },
+      "enabled": true
+    }
+  ],
+  "groups": [],
+  "transitions": []
+}

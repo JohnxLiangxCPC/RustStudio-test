@@ -1,0 +1,32 @@
+{
+  "name": "Synthetic visual inputs",
+  "resolution": {"x": 1280, "y": 720},
+  "scene_order": [{"name": "教學"}, {"name": "休息"}],
+  "sources": [
+    {"id": "scene", "name": "休息", "uuid": "break", "settings": {"items": [
+      {"source_uuid": "camera", "visible": false, "pos": {"x": 12, "y": 24}},
+      {"source_uuid": "display", "visible": true, "locked": true}
+    ]}},
+    {"id": "scene", "name": "教學", "settings": {"items": [
+      {"source_uuid": "break", "visible": true},
+      {"source_uuid": "camera", "visible": true, "locked": true, "pos": {"x": 200, "y": 120}},
+      {"source_uuid": "group", "visible": true},
+      {"source_uuid": "window", "group_item_backup": true, "visible": true},
+      {"source_uuid": "browser", "visible": true}
+    ]}},
+    {"id": "dshow_input", "name": "講者鏡頭", "uuid": "camera",
+     "settings": {"video_device_id": "private-camera"}},
+    {"id": "monitor_capture", "uuid": "display",
+     "settings": {"monitor_id": "private-monitor", "capture_cursor": false}},
+    {"id": "window_capture", "uuid": "window",
+     "settings": {"window": "private-title", "cursor": true}},
+    {"id": "browser_source", "uuid": "browser",
+     "settings": {"url": "https://example.invalid/private-page"}}
+  ],
+  "groups": [
+    {"id": "group", "uuid": "group", "settings": {"items": [
+      {"source_uuid": "window", "visible": true},
+      {"source_uuid": "camera", "visible": true}
+    ]}}
+  ]
+}

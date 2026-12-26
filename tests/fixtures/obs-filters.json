@@ -1,0 +1,15 @@
+{
+  "resolution":{"x":1920,"y":1080},
+  "sources":[
+    {"id":"scene","name":"教學","settings":{"items":[{"visible":true,"source_uuid":"logo"}]}},
+    {"id":"scene","name":"休息","settings":{"items":[{"visible":true,"source_uuid":"logo"}]}},
+    {"id":"image_source","name":"圖標","uuid":"logo",
+     "settings":{"file":"private-logo.png","filters":[{"id":"not-a-filter"}]},
+     "filters":[
+       {"id":"mask_filter","name":"遮罩","settings":{"image_path":"private-mask.png"}},
+       {"id":"third_party","name":"自訂效果","enabled":false,
+        "filters":[{"id":"nested_effect","enabled":true,"settings":{"url":"https://never-open/"}}]}
+     ]},
+    {"id":"color_source","filters":[{"id":"color_filter","enabled":false}]}
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "name": "Synthetic references",
+  "scene_order": [{"name":"休息"}, {"name":"教學"}],
+  "sources": [
+    { "id": "scene", "name": "教學", "uuid": "scene-a", "settings": { "items": [
+      { "name": "同名", "source_uuid": "camera", "visible": false, "locked": true },
+      {"visible":true, "name": "同名" },
+      {"visible":true, "name": "Logo", "source_uuid": "removed" },
+      {"visible":true, "name": "Logo" },
+      {"visible":true, "source_uuid": "scene-b" },
+      { "name": "備份", "group_item_backup": true }
+    ] } },
+    { "id": "scene", "name": "休息", "uuid": "scene-b", "settings": { "items": [
+      {"visible":true, "source_uuid": "camera" },
+      {"visible":true, "source_uuid": "scene-a" }
+    ] } },
+    { "id": "dshow_input", "name": "同名", "uuid": "camera" },
+    { "id": "browser_source", "name": "同名", "settings": { "url": "https://example.invalid/never-open" } },
+    { "id": "image_source", "name": "Logo", "settings": { "file": "private-path.png" } }
+  ]
+}

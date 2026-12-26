@@ -1,0 +1,15 @@
+[
+  {"scale":[1,1],"align":0,"rot":0,"bounds_type":3,"bounds_align":0,"bounds":[250,187],"draw":[835,447,2.56164384,0,0,2.56164384],"pixels":[835,447,1083,634]},
+  {"scale":[-1,1],"align":0,"rot":0,"bounds_type":3,"bounds_align":0,"bounds":[250,187],"draw":[1086.08215,447,-2.56164384,0,0,2.56164384],"pixels":[838,447,1086,634]},
+  {"scale":[-1,1],"align":0,"rot":0,"bounds_type":3,"bounds_align":1,"bounds":[250,187],"draw":[1085,447,-2.56164384,0,0,2.56164384],"pixels":[834,447,1085,634]},
+  {"scale":[-1,1],"align":0,"rot":0,"bounds_type":3,"bounds_align":2,"bounds":[250,187],"draw":[1085.08215,447,-2.56164384,0,0,2.56164384],"pixels":[834,447,1085,634]},
+  {"scale":[1,1],"align":5,"rot":0,"bounds_type":5,"bounds_align":1,"bounds":[205,256],"draw":[960,540,3.50684929,0,0,3.50684929],"pixels":[960,540,1163,796]},
+  {"scale":[1,1],"align":5,"rot":0,"bounds_type":5,"bounds_align":2,"bounds":[205,256],"draw":[960,540,3.50684929,0,0,3.50684929],"pixels":[960,540,1163,796]},
+  {"scale":[1,-1],"align":10,"rot":0,"bounds_type":4,"bounds_align":4,"bounds":[450,178],"draw":[510,540,3.65853667,0,0,-3.65853667],"pixels":[510,361,960,540]},
+  {"scale":[1,-1],"align":10,"rot":0,"bounds_type":4,"bounds_align":8,"bounds":[450,178],"draw":[510,540.073181,3.65853667,0,0,-3.65853667],"pixels":[510,361,960,540]},
+  {"scale":[1,1],"align":10,"rot":0,"bounds_type":4,"bounds_align":0,"bounds":[450,178],"draw":[510,362,3.65853667,0,0,3.65853667],"pixels":[510,362,960,541]},
+  {"scale":[1,-1],"align":10,"rot":0,"bounds_type":4,"bounds_align":0,"bounds":[450,178],"draw":[510,541.073181,3.65853667,0,0,-3.65853667],"pixels":[510,362,960,541]},
+  {"scale":[1,1],"align":0,"rot":90,"bounds_type":3,"bounds_align":0,"bounds":[250,187],"draw":[1053,415,0,2.56164384,-2.56164384,0],"pixels":[866,415,1053,663]},
+  {"scale":[-1,1],"align":0,"rot":90,"bounds_type":3,"bounds_align":0,"bounds":[250,187],"draw":[1053,666.082153,0,-2.56164384,-2.56164384,0],"pixels":[866,418,1053,666]},
+  {"scale":[-1,-1],"align":5,"rot":0,"bounds_type":3,"bounds_align":5,"bounds":[394,197],"draw":[1354,737,-3.20325208,0,0,-3.20325208],"pixels":[960,542,1354,737]}
+]

@@ -1,0 +1,438 @@
+//! Align irregular 48 kHz packets to a common device clock without retaining
+//! more than 200 ms. A presence bit is meaningful only inside the current
+//! retention window. Clear skipped positions when advancing the window.
+
+use super::{FRAMES, MixBlock};
+use studio_media::Stereo;
+
+mod presence;
+use presence::Presence;
+mod late;
+pub use late::LateFrames;
+mod loss_window;
+pub use loss_window::{LossWindow, RecentLoss};
+
+const CAPACITY: usize = FRAMES * 20;
+
+/// At most two contiguous regions for a retained range, in playback order.
+fn regions(first: u64, len: usize) -> [std::ops::Range<usize>; 2] {
+    debug_assert!(len <= CAPACITY);
+    let start = (first % CAPACITY as u64) as usize;
+    let head = len.min(CAPACITY - start);
+    [start..start + head, 0..len - head]
+}
+
+/// Consecutive runs of missing stereo frames in requested output intervals.
+/// Source-provided silence counts as present, even at a block boundary.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GapStats {
+    pub runs: u64,
+    /// Absolute position of the first missing sample requested by the mixer.
+    pub first_start: Option<u64>,
+    /// Exclusive end of the newest corrected PCM at that first miss.
+    /// None if no packet had reached this timeline yet.
+    pub first_buffer_end: Option<u64>,
+    /// Requested positions older than the retained history.
+    pub expired: u64,
+    /// Unfilled positions within the retained range before the newest PCM.
+    pub holes: u64,
+    /// Requested positions at or beyond the end of available input.
+    pub underrun: u64,
+    /// Uninterrupted missing frames at the end of the most recent read.
+    pub current_frames: u64,
+    pub longest_frames: u64,
+    /// Absolute start of the first longest run on the requested sample grid.
+    pub longest_start: Option<u64>,
+}
+
+/// Availability mask for one requested 10 ms block, independent of sample
+/// amplitudes. No samples or earlier masks are retained.
+#[derive(Debug)]
+pub struct BlockCoverage {
+    first: u64,
+    oldest: u64,
+    latest: u64,
+    missing: [u64; FRAMES.div_ceil(64)],
+}
+
+impl BlockCoverage {
+    pub fn received(&self) -> usize {
+        FRAMES
+            - self
+                .missing
+                .iter()
+                .map(|bits| bits.count_ones() as usize)
+                .sum::<usize>()
+    }
+
+    /// Missing positions relative to this block, in playback order. Skip
+    /// present frames without inspecting the sample data or allocating.
+    pub fn missing_offsets(&self) -> impl Iterator<Item = usize> + '_ {
+        self.missing
+            .iter()
+            .copied()
+            .enumerate()
+            .flat_map(|(word, mut bits)| {
+                std::iter::from_fn(move || {
+                    if bits == 0 {
+                        return None;
+                    }
+                    let offset = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    Some(word * 64 + offset)
+                })
+            })
+    }
+
+    /// Count positions missing on both inputs, only for matching intervals.
+    pub fn shared_missing(&self, other: &Self) -> Option<usize> {
+        (self.first == other.first).then(|| {
+            self.missing
+                .iter()
+                .zip(other.missing)
+                .map(|(left, right)| (left & right).count_ones() as usize)
+                .sum()
+        })
+    }
+}
+
+/// Read-time classification of missing stereo frames within one shared gap.
+/// The three counts are mutually exclusive for each source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GapBreakdown {
+    pub expired: u64,
+    pub holes: u64,
+    pub underrun: u64,
+}
+
+impl GapBreakdown {
+    // Return both class boundaries so shared totals can split the opposite
+    // input at exactly the same positions without rescanning the masks.
+    fn add(&mut self, block: &BlockCoverage, start: u64, end: u64) -> (u64, u64) {
+        // Use the same bounds as read_coverage, before later packets can
+        // change a read-time underrun into a hole or an expired position.
+        let retained = block.oldest.clamp(start, end);
+        let pending = block.latest.clamp(retained, end);
+        self.expired += retained - start;
+        self.holes += pending - retained;
+        self.underrun += end - pending;
+        (retained, pending)
+    }
+}
+
+/// Counts for every position missing from both inputs. Fields describe
+/// the left input at read time. Each row classifies the right input over
+/// exactly those positions, even when its retention window differs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SharedLoss {
+    pub expired: GapBreakdown,
+    pub holes: GapBreakdown,
+    pub underrun: GapBreakdown,
+}
+
+/// Iterate set runs in one coverage word, including runs ending at bit 63.
+fn missing_runs(base: u64, mut bits: u64) -> impl Iterator<Item = std::ops::Range<u64>> {
+    std::iter::from_fn(move || {
+        if bits == 0 {
+            return None;
+        }
+        let offset = bits.trailing_zeros();
+        let len = (bits >> offset).trailing_ones();
+        bits &= u64::MAX.checked_shl(offset + len).unwrap_or(0);
+        let start = base + u64::from(offset);
+        Some(start..start + u64::from(len))
+    })
+}
+
+/// Consecutive positions missing on either or both inputs before gain. Keep only
+/// indices and counters, never PCM or earlier block masks.
+#[derive(Default)]
+pub struct SharedGaps {
+    incomplete: std::ops::Range<u64>,
+    longest_incomplete: std::ops::Range<u64>,
+    current: std::ops::Range<u64>,
+    longest: std::ops::Range<u64>,
+    current_counts: [GapBreakdown; 2],
+    longest_counts: [GapBreakdown; 2],
+    totals: SharedLoss,
+    trace: Option<Vec<std::ops::Range<u64>>>,
+    omitted: u64,
+}
+
+impl SharedGaps {
+    const TRACE_LIMIT: usize = 64;
+
+    /// Retain the first 64 simultaneous gaps in observation order. Allocate
+    /// before mixing, never while processing a block. Default tracking has no trace.
+    pub fn traced() -> Self {
+        Self {
+            trace: Some(Vec::with_capacity(Self::TRACE_LIMIT)),
+            ..Self::default()
+        }
+    }
+
+    /// Absolute, half-open frame ranges and the number of *runs* omitted.
+    /// The last retained run can keep growing across block boundaries.
+    pub fn trace(&self) -> Option<(&[std::ops::Range<u64>], u64)> {
+        Some((self.trace.as_deref()?, self.omitted))
+    }
+
+    /// Count this block's common misses and extend runs across adjacent blocks.
+    /// Both inputs must cover the same representable interval.
+    pub fn observe(&mut self, left: &BlockCoverage, right: &BlockCoverage) -> Option<usize> {
+        if left.first != right.first {
+            return None;
+        }
+        let end = left.first.checked_add(FRAMES as u64)?;
+        if self.incomplete.end != left.first {
+            self.incomplete = left.first..left.first;
+        }
+        let mut missing = 0;
+        for (word, (a, b)) in left.missing.iter().zip(right.missing).enumerate() {
+            let base = left.first + word as u64 * 64;
+            // A handoff from one missing input to the other can continue
+            // a single interruption even without any simultaneous loss.
+            for run in missing_runs(base, a | b) {
+                if self.incomplete.end != run.start {
+                    self.incomplete.start = run.start;
+                }
+                self.incomplete.end = run.end;
+                if self.incomplete.end - self.incomplete.start
+                    > self.longest_incomplete.end - self.longest_incomplete.start
+                {
+                    self.longest_incomplete = self.incomplete.clone();
+                }
+            }
+            for run in missing_runs(base, a & b) {
+                let start = run.start;
+                let new_gap = self.current.is_empty() || self.current.end != start;
+                if let Some(trace) = &mut self.trace {
+                    if new_gap {
+                        if trace.len() < Self::TRACE_LIMIT {
+                            trace.push(run.clone());
+                        } else {
+                            self.omitted += 1;
+                        }
+                    } else if self.omitted == 0 {
+                        trace.last_mut().expect("continuation of a traced gap").end = run.end;
+                    }
+                }
+                if new_gap {
+                    self.current.start = start;
+                    self.current_counts = Default::default();
+                }
+                self.current.end = run.end;
+                let (retained, pending) = self.current_counts[0].add(left, start, self.current.end);
+                self.current_counts[1].add(right, start, self.current.end);
+                self.totals.expired.add(right, start, retained);
+                self.totals.holes.add(right, retained, pending);
+                self.totals.underrun.add(right, pending, self.current.end);
+                if self.current.end - self.current.start > self.longest.end - self.longest.start {
+                    self.longest = self.current.clone();
+                    self.longest_counts = self.current_counts;
+                }
+                missing += (run.end - start) as usize;
+            }
+        }
+        if self.incomplete.end != end {
+            self.incomplete = end..end;
+        }
+        Some(missing)
+    }
+
+    /// Length of the trailing run with at least one input missing.
+    pub fn current_incomplete_frames(&self) -> u64 {
+        self.incomplete.end - self.incomplete.start
+    }
+
+    /// First longest interval where at least one input lacked PCM.
+    /// The affected input may change within this absolute frame range.
+    pub fn longest_incomplete(&self) -> Option<std::ops::Range<u64>> {
+        (!self.longest_incomplete.is_empty()).then(|| self.longest_incomplete.clone())
+    }
+
+    /// Session totals across all observed pairs of aligned blocks.
+    pub fn totals(&self) -> SharedLoss {
+        self.totals
+    }
+
+    /// Per-input counts for exactly the interval returned by longest().
+    /// All zeros before the first simultaneous loss.
+    pub fn longest_breakdown(&self) -> [GapBreakdown; 2] {
+        self.longest_counts
+    }
+
+    /// First longest common gap, in absolute 48 kHz stereo frames.
+    pub fn longest(&self) -> Option<std::ops::Range<u64>> {
+        (!self.longest.is_empty()).then(|| self.longest.clone())
+    }
+}
+
+pub struct TimelineBuffer {
+    samples: Box<[Stereo]>,
+    present: Presence,
+    consumed: u64,
+    latest: u64,
+    gaps: GapStats,
+    late: late::Tracker,
+}
+
+impl Default for TimelineBuffer {
+    fn default() -> Self {
+        Self {
+            samples: vec![[0.0; 2]; CAPACITY].into_boxed_slice(),
+            present: Presence::default(),
+            consumed: 0,
+            latest: 0,
+            gaps: GapStats::default(),
+            late: late::Tracker::default(),
+        }
+    }
+}
+
+impl TimelineBuffer {
+    pub fn gaps(&self) -> GapStats {
+        self.gaps
+    }
+
+    /// A subset of read-time underruns matched by subsequent pushes.
+    pub fn late_frames(&self) -> LateFrames {
+        self.late.counts
+    }
+
+    /// A new clock sequence supersedes the old one from its first packet.
+    /// Clear the discarded tail before moving the retention window back:
+    /// the same slots now refer to earlier, possibly never received samples.
+    pub(super) fn truncate_after(&mut self, end: u64) {
+        if end < self.latest {
+            let discarded = (self.latest - end).min(CAPACITY as u64) as usize;
+            for range in regions(end, discarded) {
+                self.present.mark(range, false);
+            }
+            self.latest = end;
+        }
+    }
+
+    /// Both sources must map timestamps to the same 48 kHz epoch.
+    /// Late or superseded samples are ignored. Returns the accepted count.
+    pub fn push(&mut self, first: u64, samples: &[Stereo]) -> usize {
+        let Some(end) = first.checked_add(samples.len() as u64) else {
+            return 0;
+        };
+        if first < self.consumed {
+            self.late.observe(first, end, self.consumed);
+        }
+        if samples.is_empty() || end <= self.consumed {
+            return 0;
+        }
+        // For a forward jump, reused ring positions may still contain
+        // samples from a prior lap. The packet overwrites its own range.
+        // Late packets fill holes without disturbing newer samples.
+        if first > self.latest && self.latest != 0 {
+            let gap = (first - self.latest).min(CAPACITY as u64) as usize;
+            for range in regions(self.latest, gap) {
+                self.present.mark(range, false);
+            }
+        }
+        self.latest = self.latest.max(end);
+        let oldest = self
+            .consumed
+            .max(self.latest.saturating_sub(CAPACITY as u64));
+        let start = first.max(oldest);
+        if start >= end {
+            return 0;
+        }
+        let mut rest = &samples[(start - first) as usize..];
+        for range in regions(start, rest.len()) {
+            let (part, tail) = rest.split_at(range.len());
+            self.samples[range.clone()].copy_from_slice(part);
+            self.present.mark(range, true);
+            rest = tail;
+        }
+        (end - start) as usize
+    }
+
+    /// Pull a non-overlapping 10 ms interval. Return the number of real
+    /// frames, leaving silence for every missing or expired frame.
+    pub fn read(&mut self, first: u64, output: &mut MixBlock) -> usize {
+        self.read_coverage(first, output).received()
+    }
+
+    pub fn read_coverage(&mut self, first: u64, output: &mut MixBlock) -> BlockCoverage {
+        let oldest = self
+            .consumed
+            .max(self.latest.saturating_sub(CAPACITY as u64));
+        if first > self.consumed {
+            // A skipped interval cannot extend the prior run.
+            self.gaps.current_frames = 0;
+        }
+        let coverage = BlockCoverage {
+            first,
+            oldest,
+            latest: self.latest,
+            missing: self.present.missing(first, oldest, self.latest),
+        };
+        let [head, tail] = regions(first, FRAMES);
+        let (left, right) = output.split_at_mut(head.len());
+        left.copy_from_slice(&self.samples[head]);
+        right.copy_from_slice(&self.samples[tail]);
+        if coverage.missing.iter().all(|&word| word == 0) {
+            self.gaps.current_frames = 0;
+            self.consumed = first + FRAMES as u64;
+            return coverage;
+        }
+
+        // Masks also cover expired and already consumed samples. Silence
+        // every absent position, but charge only the new part of a read.
+        let mut cursor = self.consumed.saturating_sub(first);
+        let mut origin = first
+            .max(self.consumed)
+            .saturating_sub(self.gaps.current_frames);
+        for (word, &bits) in coverage.missing.iter().enumerate() {
+            for run in missing_runs(word as u64 * 64, bits) {
+                output[run.start as usize..run.end as usize].fill([0.0; 2]);
+                if run.end <= cursor {
+                    continue;
+                }
+                if run.start > cursor {
+                    origin = first.saturating_add(run.start);
+                    self.gaps.current_frames = 0;
+                }
+                let start = run.start.max(cursor);
+                self.record_gap(first.saturating_add(start), run.end - start, oldest, origin);
+                cursor = run.end;
+            }
+        }
+        if cursor < FRAMES as u64 {
+            self.gaps.current_frames = 0;
+        }
+        self.consumed = self.consumed.max(first.saturating_add(FRAMES as u64));
+        coverage
+    }
+
+    fn record_gap(&mut self, start: u64, len: u64, oldest: u64, origin: u64) {
+        let gaps = &mut self.gaps;
+        if gaps.first_start.is_none() {
+            gaps.first_start = Some(start);
+            gaps.first_buffer_end = (self.latest != 0).then_some(self.latest);
+        }
+        // One contiguous run can cross both retention boundaries.
+        let expired = oldest.saturating_sub(start).min(len);
+        let buffered = self.latest.saturating_sub(start).clamp(expired, len);
+        gaps.expired = gaps.expired.saturating_add(expired);
+        gaps.holes = gaps.holes.saturating_add(buffered - expired);
+        gaps.underrun = gaps.underrun.saturating_add(len - buffered);
+        if buffered < len {
+            self.late
+                .miss(start.saturating_add(buffered), start.saturating_add(len));
+        }
+        if gaps.current_frames == 0 {
+            gaps.runs = gaps.runs.saturating_add(1);
+        }
+        gaps.current_frames = gaps.current_frames.saturating_add(len);
+        if gaps.current_frames > gaps.longest_frames {
+            gaps.longest_frames = gaps.current_frames;
+            gaps.longest_start = Some(origin);
+        }
+    }
+}

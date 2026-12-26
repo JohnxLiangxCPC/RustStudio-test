@@ -1,0 +1,180 @@
+{
+  "resolution": {
+    "x": 256,
+    "y": 208
+  },
+  "sources": [
+    {
+      "name": "sample",
+      "id": "scene",
+      "settings": {
+        "items": [
+          {
+            "visible": true,
+            "name": "bg"
+          },
+          {
+            "visible": true,
+            "name": "default",
+            "pos": {
+              "x": 4,
+              "y": 4
+            },
+            "scale": {
+              "x": 1.25,
+              "y": 1.5
+            },
+            "scale_filter": "disable"
+          },
+          {
+            "visible": true,
+            "name": "default",
+            "pos": {
+              "x": 8,
+              "y": 60
+            },
+            "scale": {
+              "x": 0.625,
+              "y": 0.75
+            },
+            "scale_filter": "disable"
+          },
+          {
+            "visible": true,
+            "name": "default",
+            "pos": {
+              "x": 120,
+              "y": 92
+            },
+            "scale": {
+              "x": -1.25,
+              "y": 1.75
+            },
+            "scale_filter": "disable",
+            "crop_left": 8,
+            "crop_bottom": 8
+          },
+          {
+            "visible": true,
+            "name": "default",
+            "pos": {
+              "x": 8.5,
+              "y": 144.5
+            },
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "scale_filter": "disable"
+          },
+          {
+            "visible": true,
+            "name": "default",
+            "pos": {
+              "x": 8,
+              "y": 184
+            },
+            "scale": {
+              "x": 0.5,
+              "y": 0.5
+            },
+            "scale_filter": "disable"
+          },
+          {
+            "visible": true,
+            "name": "linear",
+            "pos": {
+              "x": 132,
+              "y": 4
+            },
+            "scale": {
+              "x": 1.25,
+              "y": 1.5
+            },
+            "scale_filter": "disable"
+          },
+          {
+            "visible": true,
+            "name": "linear",
+            "pos": {
+              "x": 136,
+              "y": 60
+            },
+            "scale": {
+              "x": 0.625,
+              "y": 0.75
+            },
+            "scale_filter": "disable"
+          },
+          {
+            "visible": true,
+            "name": "linear",
+            "pos": {
+              "x": 248,
+              "y": 92
+            },
+            "scale": {
+              "x": -1.25,
+              "y": 1.75
+            },
+            "scale_filter": "disable",
+            "crop_left": 8,
+            "crop_bottom": 8
+          },
+          {
+            "visible": true,
+            "name": "linear",
+            "pos": {
+              "x": 136.5,
+              "y": 144.5
+            },
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "scale_filter": "disable"
+          },
+          {
+            "visible": true,
+            "name": "linear",
+            "pos": {
+              "x": 136,
+              "y": 184
+            },
+            "scale": {
+              "x": 0.5,
+              "y": 0.5
+            },
+            "scale_filter": "disable"
+          }
+        ]
+      }
+    },
+    {
+      "id": "color_source",
+      "versioned_id": "color_source_v3",
+      "name": "bg",
+      "settings": {
+        "width": 256,
+        "height": 208,
+        "color": 4284493840
+      }
+    },
+    {
+      "id": "image_source",
+      "name": "default",
+      "settings": {
+        "file": "alpha.png",
+        "linear_alpha": false
+      }
+    },
+    {
+      "id": "image_source",
+      "name": "linear",
+      "settings": {
+        "file": "alpha.png",
+        "linear_alpha": true
+      }
+    }
+  ]
+}

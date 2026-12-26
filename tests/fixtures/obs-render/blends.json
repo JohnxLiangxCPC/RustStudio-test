@@ -1,0 +1,376 @@
+{
+  "resolution": {
+    "x": 256,
+    "y": 208
+  },
+  "sources": [
+    {
+      "name": "sample",
+      "id": "scene",
+      "settings": {
+        "items": [
+          {
+            "visible": true,
+            "name": "bg"
+          },
+          {
+            "visible": true,
+            "name": "shared-0",
+            "pos": {
+              "x": 8,
+              "y": 8
+            },
+            "blend_type": "normal"
+          },
+          {
+            "visible": true,
+            "name": "shared-0",
+            "pos": {
+              "x": 48,
+              "y": 8
+            },
+            "blend_type": "additive"
+          },
+          {
+            "visible": true,
+            "name": "shared-0",
+            "pos": {
+              "x": 88,
+              "y": 8
+            },
+            "blend_type": "screen"
+          },
+          {
+            "visible": true,
+            "name": "shared-1",
+            "pos": {
+              "x": 8,
+              "y": 48
+            },
+            "blend_type": "normal"
+          },
+          {
+            "visible": true,
+            "name": "shared-1",
+            "pos": {
+              "x": 48,
+              "y": 48
+            },
+            "blend_type": "additive"
+          },
+          {
+            "visible": true,
+            "name": "shared-1",
+            "pos": {
+              "x": 88,
+              "y": 48
+            },
+            "blend_type": "screen"
+          },
+          {
+            "visible": true,
+            "name": "shared-2",
+            "pos": {
+              "x": 8,
+              "y": 88
+            },
+            "blend_type": "normal"
+          },
+          {
+            "visible": true,
+            "name": "shared-2",
+            "pos": {
+              "x": 48,
+              "y": 88
+            },
+            "blend_type": "additive"
+          },
+          {
+            "visible": true,
+            "name": "shared-2",
+            "pos": {
+              "x": 88,
+              "y": 88
+            },
+            "blend_type": "screen"
+          },
+          {
+            "visible": true,
+            "name": "shared-3",
+            "pos": {
+              "x": 8,
+              "y": 128
+            },
+            "blend_type": "normal"
+          },
+          {
+            "visible": true,
+            "name": "shared-3",
+            "pos": {
+              "x": 48,
+              "y": 128
+            },
+            "blend_type": "additive"
+          },
+          {
+            "visible": true,
+            "name": "shared-3",
+            "pos": {
+              "x": 88,
+              "y": 128
+            },
+            "blend_type": "screen"
+          },
+          {
+            "visible": true,
+            "name": "shared-4",
+            "pos": {
+              "x": 8,
+              "y": 168
+            },
+            "blend_type": "normal"
+          },
+          {
+            "visible": true,
+            "name": "shared-4",
+            "pos": {
+              "x": 48,
+              "y": 168
+            },
+            "blend_type": "additive"
+          },
+          {
+            "visible": true,
+            "name": "shared-4",
+            "pos": {
+              "x": 88,
+              "y": 168
+            },
+            "blend_type": "screen"
+          },
+          {
+            "visible": true,
+            "name": "child",
+            "pos": {
+              "x": 136,
+              "y": 0
+            },
+            "crop_left": 8,
+            "crop_right": 216,
+            "blend_type": "normal"
+          },
+          {
+            "visible": true,
+            "name": "child",
+            "pos": {
+              "x": 176,
+              "y": 0
+            },
+            "crop_left": 48,
+            "crop_right": 176,
+            "blend_type": "additive"
+          },
+          {
+            "visible": true,
+            "name": "child",
+            "pos": {
+              "x": 216,
+              "y": 0
+            },
+            "crop_left": 88,
+            "crop_right": 136,
+            "blend_type": "screen"
+          }
+        ]
+      }
+    },
+    {
+      "name": "child",
+      "id": "scene",
+      "settings": {
+        "items": [
+          {
+            "visible": true,
+            "name": "shared-0",
+            "pos": {
+              "x": 8,
+              "y": 8
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-0",
+            "pos": {
+              "x": 48,
+              "y": 8
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-0",
+            "pos": {
+              "x": 88,
+              "y": 8
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-1",
+            "pos": {
+              "x": 8,
+              "y": 48
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-1",
+            "pos": {
+              "x": 48,
+              "y": 48
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-1",
+            "pos": {
+              "x": 88,
+              "y": 48
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-2",
+            "pos": {
+              "x": 8,
+              "y": 88
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-2",
+            "pos": {
+              "x": 48,
+              "y": 88
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-2",
+            "pos": {
+              "x": 88,
+              "y": 88
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-3",
+            "pos": {
+              "x": 8,
+              "y": 128
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-3",
+            "pos": {
+              "x": 48,
+              "y": 128
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-3",
+            "pos": {
+              "x": 88,
+              "y": 128
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-4",
+            "pos": {
+              "x": 8,
+              "y": 168
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-4",
+            "pos": {
+              "x": 48,
+              "y": 168
+            }
+          },
+          {
+            "visible": true,
+            "name": "shared-4",
+            "pos": {
+              "x": 88,
+              "y": 168
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "bg",
+      "id": "color_source",
+      "versioned_id": "color_source_v3",
+      "settings": {
+        "width": 256,
+        "height": 208,
+        "color": 4284493840
+      }
+    },
+    {
+      "name": "shared-0",
+      "id": "color_source",
+      "versioned_id": "color_source_v3",
+      "settings": {
+        "width": 32,
+        "height": 32,
+        "color": 16416832
+      }
+    },
+    {
+      "name": "shared-1",
+      "id": "color_source",
+      "versioned_id": "color_source_v3",
+      "settings": {
+        "width": 32,
+        "height": 32,
+        "color": 553287744
+      }
+    },
+    {
+      "name": "shared-2",
+      "id": "color_source",
+      "versioned_id": "color_source_v3",
+      "settings": {
+        "width": 32,
+        "height": 32,
+        "color": 2163900480
+      }
+    },
+    {
+      "name": "shared-3",
+      "id": "color_source",
+      "versioned_id": "color_source_v3",
+      "settings": {
+        "width": 32,
+        "height": 32,
+        "color": 3774513216
+      }
+    },
+    {
+      "name": "shared-4",
+      "id": "color_source",
+      "versioned_id": "color_source_v3",
+      "settings": {
+        "width": 32,
+        "height": 32,
+        "color": 4294606912
+      }
+    }
+  ]
+}

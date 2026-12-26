@@ -1,0 +1,720 @@
+//! Copy audio measurements independently of paths and error messages.
+use super::{Desktop, Ui};
+use std::fmt::Write;
+use studio_core::audio::Clipping;
+
+pub(super) fn audio_time(first: u64) -> String {
+    let ms = first / 48;
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        ms / 3_600_000,
+        ms / 60_000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+
+impl Desktop {
+    pub(super) fn offer_audio_report(&mut self, ui: &mut Ui) {
+        let take = &self.recorder;
+        let Some(files) = take.saved_files() else {
+            return;
+        };
+        if ui
+            .button("Copy audio report")
+            .on_hover_text(
+                "Copy input activity, clipping, gaps and clock estimates from the last saved take without paths or device names.",
+            )
+            .clicked()
+        {
+            ui.ctx().copy_text(self.audio_report());
+        }
+        if let Some(clip) = take.master_clipping() {
+            let text = format!("Mix clipped  ·  First at {}", audio_time(clip.first));
+            ui.add(eframe::egui::Label::new(super::RichText::new(text).size(12.0).color(super::CORAL)).wrap())
+                .on_hover_text("From the first recorded audio sample across all segments. Lower one or both volumes before the next take.");
+        }
+        if let Some(total) = take.saved_incomplete_frames().filter(|&n| n > 0) {
+            let text = format!("Input gaps  ·  {} ms total", total.div_ceil(48));
+            ui.label(super::RichText::new(text).size(12.0).color(super::AMBER))
+                .on_hover_text("Time missing one or both inputs before volume changes. Overlapping gaps count once.");
+            if let Some(gap) = &take.saved_incomplete_gap
+                && let Some(time) = self.saved_gap_time(gap, total)
+            {
+                ui.add(eframe::egui::Label::new(super::RichText::new(time).size(12.0).color(super::MUTED)).wrap())
+                    .on_hover_text("Listen near this time in the full mix. The missing input can change during the gap. Individual MP4 files have their own timelines.");
+                self.viewer.input_gap(ui, files, false);
+            }
+        }
+    }
+
+    fn audio_report(&self) -> String {
+        let mut report = String::from(
+            "Saved take input coverage (48 kHz stereo, before volume)\n\
+             Time starts at the first mixed block across all segments. Frame ranges exclude the end.\n\
+             Overlap is already included in each input total.",
+        );
+        let take = &self.recorder;
+        if let Some(total) = take.saved_incomplete_frames() {
+            let [system, mic] = take.missing.map(|n| n - take.both_missing);
+            write!(
+                report,
+                "\nIncomplete mix  ·  {total} stereo frames ({} ms)  ·  Missing from system only {system}, microphone only {mic}, both {}",
+                total.div_ceil(48), take.both_missing,
+            ).unwrap();
+            if let Some(gap) = &take.saved_incomplete_gap
+                && let Some(time) = self.saved_gap_time(gap, total)
+            {
+                write!(
+                    report,
+                    "  ·  {time} (frame range {}..{})",
+                    gap.start, gap.end
+                )
+                .unwrap();
+                if let Some(span) = take.saved_files().and_then(|files| files.input_gap?.span) {
+                    write!(report,
+                        "\nPublished input gap  ·  {:05}.mp4 frame {} to {:05}.mp4 frame {} (end excluded)  ·  {} stereo frames",
+                        span.first, span.start, span.last, span.end, span.frames
+                    ).unwrap();
+                }
+            }
+        }
+        for (name, missing, longest) in [
+            ("System audio", take.missing[0], take.saved_gaps[0].as_ref()),
+            ("Microphone", take.missing[1], take.saved_gaps[1].as_ref()),
+            (
+                "Both inputs",
+                take.both_missing,
+                take.saved_shared_gap.as_ref(),
+            ),
+        ] {
+            let unit = if missing == 1 { "frame" } else { "frames" };
+            write!(
+                report,
+                "\n{name}  ·  {missing} missing stereo {unit} ({} ms)",
+                missing.div_ceil(48)
+            )
+            .unwrap();
+            if let Some(gap) = longest
+                && let Some(time) = self.saved_gap_time(gap, missing)
+            {
+                write!(
+                    report,
+                    "  ·  {time} (frame range {}..{})",
+                    gap.start, gap.end
+                )
+                .unwrap();
+            }
+        }
+        for (i, name) in ["System audio", "Microphone"].iter().enumerate() {
+            if let Some(inputs) = &take.saved_inputs {
+                append_input(&mut report, name, take.missing[i], &inputs[i]);
+            }
+            let Some(window) = &take.saved_dropouts[i] else {
+                continue;
+            };
+            let loss = window.loss;
+            let range = &window.range;
+            if loss.runs < 2
+                || u64::from(loss.frames) > take.missing[i]
+                || u64::from(loss.frames) > range.end.saturating_sub(range.start)
+            {
+                continue;
+            }
+            write!(
+                report,
+                "\nPeak repeated loss  ·  {name}  ·  {} gaps, {} missing frames ({} ms) in up to 1 s from {} (frame range {}..{})",
+                loss.runs, loss.frames, loss.frames.div_ceil(48),
+                audio_time(range.start),
+                range.start, range.end,
+            ).unwrap();
+        }
+        if let Some(inputs) = &take.saved_inputs {
+            append_activity(&mut report, inputs);
+        }
+        if let Some(clip) = take.master_clipping() {
+            let unit = if clip.frames == 1 { "frame" } else { "frames" };
+            write!(
+                report,
+                "\n\nMaster mix (48 kHz stereo, after volume, before AAC)\nClipped  ·  {} stereo {unit}  ·  First at {} (frame {} from the first recorded sample, excluding encoder lead-in)",
+                clip.frames, audio_time(clip.first), clip.first,
+            ).unwrap();
+        }
+        report
+    }
+}
+
+pub(super) fn valid_clip(clip: Clipping, length: u64) -> Option<Clipping> {
+    (clip.frames > 0 && clip.frames <= length.checked_sub(clip.first)?).then_some(clip)
+}
+
+fn append_activity(report: &mut String, inputs: &[studio_recorder::InputDiagnostics; 2]) {
+    report.push_str(
+        "\n\nComplete 10 ms input blocks after volume, before mixing\nBlocks with missing samples are excluded. Counts may include audio beyond the saved files.",
+    );
+    for (name, input) in ["System audio", "Microphone"].into_iter().zip(inputs) {
+        let activity = input.activity;
+        write!(
+            report,
+            "\nInput activity  ·  {name}  ·  {} with signal, {} silent, {} muted or at zero volume",
+            activity.signal_blocks, activity.silent_blocks, activity.muted_blocks
+        )
+        .unwrap();
+    }
+}
+
+fn append_submitted_mix(
+    report: &mut String,
+    length: u64,
+    published: Option<u64>,
+    clip: Option<Clipping>,
+) {
+    // The worker can stop with queued PCM or unsubmitted mixer lookahead.
+    // Only count accepted intervals, without claiming publication.
+    if length == 0 {
+        return;
+    }
+    write!(
+        report,
+        "\n\nSubmitted master mix (48 kHz stereo, after volume, before AAC)\n{length} stereo frames sent to the encoder."
+    ).unwrap();
+    if let Some(saved) = published.filter(|&frames| frames <= length) {
+        let outside = length - saved;
+        write!(report, "\nSubmitted stereo frames  ·  {saved} within published video, {outside} outside (excluding lead-in and padding).").unwrap();
+    } else {
+        report.push_str(" May include unsaved audio.");
+    }
+    match clip {
+        None => report.push_str("\nNo clipping detected in submitted audio."),
+        Some(clip) => {
+            let Some(clip) = valid_clip(clip, length) else {
+                report.push_str("\nClipping count unavailable.");
+                return;
+            };
+            let unit = if clip.frames == 1 { "frame" } else { "frames" };
+            write!(
+                report,
+                "\nClipped  ·  {} stereo {unit}  ·  First at {} (frame {} from the first submitted sample, excluding encoder lead-in)\nLower one or both volumes before retrying.",
+                clip.frames, audio_time(clip.first), clip.first
+            ).unwrap();
+        }
+    }
+}
+
+/// Freeze the joined worker's measurements before a retry replaces it.
+/// Use the mix summary alone, never the surrounding error or destination.
+pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>) -> Option<String> {
+    if control.frames() == 0 || control.waiting() {
+        return None;
+    }
+    let inputs = control.input_diagnostics()?;
+    let mut report = format!(
+        "Interrupted take audio  ·  {}  ·  48 kHz stereo, before volume\n{}",
+        control.mode().name(),
+        mix.unwrap_or("No missing input frames in the measured mix. May include unsaved audio.")
+    );
+    for (name, input) in ["System audio", "Microphone"].into_iter().zip(&inputs) {
+        append_timing(&mut report, name, input);
+    }
+    append_activity(&mut report, &inputs);
+    let length = u64::from(control.frames()) * u64::from(control.mode().ticks_per_frame());
+    append_submitted_mix(
+        &mut report,
+        length,
+        control.published_submission_frames(),
+        control.submitted_clipping(),
+    );
+    Some(report)
+}
+
+pub(super) fn copy_interrupted(ui: &mut Ui, text: &str, previous: bool) {
+    let label = if previous {
+        "Copy previous audio report"
+    } else {
+        "Copy interrupted audio report"
+    };
+    if ui.button(label)
+        .on_hover_text("Copy input activity, loss, timing, clock estimates and submitted mix clipping without paths or device names. May include unsaved audio.")
+        .clicked()
+    {
+        ui.ctx().copy_text(text.to_owned());
+    }
+}
+
+// Only waiting positions can be matched to later arrivals. Expired audio
+// and holes inside a buffer belong to separate categories.
+fn unmatched_waiting_frames(
+    missing: u64,
+    input: &studio_recorder::InputDiagnostics,
+) -> Option<u64> {
+    let gaps = input.gaps;
+    let late = input.late;
+    if gaps
+        .expired
+        .checked_add(gaps.holes)?
+        .checked_add(gaps.underrun)?
+        != missing
+    {
+        return None;
+    }
+    gaps.underrun
+        .checked_sub(late.within_10ms)?
+        .checked_sub(late.through_50ms)?
+        .checked_sub(late.through_200ms)
+}
+
+fn append_input(
+    report: &mut String,
+    name: &str,
+    missing: u64,
+    input: &studio_recorder::InputDiagnostics,
+) {
+    let gaps = input.gaps;
+    let late = input.late;
+    let Some(unmatched) = unmatched_waiting_frames(missing, input) else {
+        return;
+    };
+    if missing > 0 {
+        write!(
+            report,
+            "\nMissing frames  ·  {name}  ·  {} expired, {} in buffer gaps, {} waiting for input",
+            gaps.expired, gaps.holes, gaps.underrun
+        )
+        .unwrap();
+    }
+    if gaps.underrun > 0 {
+        write!(report,
+            "\nReceived after mixing  ·  {name}  ·  {} of {} waiting frames up to 200 ms behind the mix cursor",
+            late.total(), gaps.underrun
+        ).unwrap();
+        write!(report,
+            "\nWaiting frames by mix position  ·  {name}  ·  {} within 10 ms, {} over 10 to 50 ms, {} over 50 to 200 ms, {unmatched} unmatched",
+            late.within_10ms, late.through_50ms, late.through_200ms
+        ).unwrap();
+    }
+    append_timing(report, name, input);
+}
+
+fn append_timing(report: &mut String, name: &str, input: &studio_recorder::InputDiagnostics) {
+    if let Some(timing) = input.timing {
+        write!(
+            report,
+            "\nInput timestamp gaps  ·  {name}  ·  {} before mixing, widest {} frames",
+            timing.gaps, timing.widest_frames
+        )
+        .unwrap();
+        if let Some(graph) = timing.graph {
+            write!(
+                report,
+                "  ·  {} matched PipeWire driver jumps, {} unavailable for comparison",
+                graph.driver_matches, graph.unmapped
+            )
+            .unwrap();
+            if timing.gaps > 0 {
+                write!(
+                    report,
+                    "  ·  {} without a discontinuity flag",
+                    graph.unmarked
+                )
+                .unwrap();
+            }
+        }
+        if let Some(t) = timing.dequeue {
+            write!(
+                report,
+                "\nPipeWire dequeue  ·  {name}  ·  {} packets, {} intervals over 2 ms late ({} with timestamp gaps), max excess {} us, max handoff {} us, backlog {} packets, peak {} buffers",
+                t.packets, t.late, t.late_with_gap, t.max_excess.as_micros(), t.max_handoff.as_micros(),
+                t.backlog_packets, t.peak_buffers
+            )
+            .unwrap();
+        }
+    }
+    let clock = input.clock;
+    let rate = clock
+        .mean_ppm()
+        .map_or_else(|| "unavailable".to_owned(), |ppm| format!("{ppm:+.2} ppm"));
+    write!(report,
+        "\nClock estimate  ·  {name}  ·  {rate}  ·  {} of {} accepted input frames measured ({} interrupted, {} pending)",
+        clock.input_frames, clock.accepted_frames(), clock.interrupted_frames, clock.pending_frames
+    ).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{draw, egui, retry::click_text};
+
+    #[test]
+    fn preview_and_unsampled_errors_have_no_interrupted_report() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new(false);
+        app.recorder.launch("private".into(), [100; 2], |control| {
+            assert!(control.waiting());
+            assert!(interrupted(&control, None).is_none());
+            Err(std::io::Error::other("preview failed"))
+        });
+        while app.recorder.control().is_some() {
+            app.recorder.poll();
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            app.recorder.result.as_ref().unwrap().as_ref().unwrap_err(),
+            "preview failed"
+        );
+        assert!(app.recorder.interrupted_audio.is_none());
+        let (frame, _) = draw(&ctx, &mut app, None, false);
+        assert!(frame.platform_output.commands.is_empty());
+        assert!(
+            !frame
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text() == "Copy interrupted audio report"))
+        );
+    }
+
+    #[test]
+    fn saved_activity_keeps_silence_mute_and_partial_coverage_distinct() {
+        let mut app = Desktop::new(false);
+        assert!(!app.audio_report().contains("Input activity"));
+        let mut inputs = [studio_recorder::InputDiagnostics::default(); 2];
+        inputs[0].activity = studio_recorder::InputActivity {
+            signal_blocks: 27,
+            silent_blocks: 5,
+            muted_blocks: 3,
+        };
+        app.recorder.missing = [1, 480];
+        app.recorder.saved_inputs = Some(inputs);
+        let text = app.audio_report();
+        assert!(text.contains("Complete 10 ms input blocks after volume, before mixing"));
+        assert!(text.contains("Counts may include audio beyond the saved files."));
+        assert!(text.contains("System audio  ·  1 missing stereo frame"));
+        assert!(text.contains("Input activity  ·  System audio  ·  27 with signal, 5 silent, 3 muted or at zero volume"));
+        assert!(text.contains(
+            "Input activity  ·  Microphone  ·  0 with signal, 0 silent, 0 muted or at zero volume"
+        ));
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert!(!app.audio_report().contains("Input activity"));
+    }
+
+    #[test]
+    fn input_timestamp_gaps_are_independent_of_mix_loss_and_device_names() {
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
+        let mut app = Desktop::new(false);
+        let system = InputDiagnostics {
+            timing: Some(InputTiming {
+                gaps: 4,
+                widest_frames: 1024,
+                dequeue: Some(studio_recorder::DequeueTiming {
+                    packets: 9,
+                    late: 3,
+                    late_with_gap: 1,
+                    max_excess: std::time::Duration::from_micros(8123),
+                    max_handoff: std::time::Duration::from_micros(456),
+                    backlog_packets: 2,
+                    peak_buffers: 1,
+                }),
+                graph: Some(GraphGaps {
+                    driver_matches: 2,
+                    unmarked: 3,
+                    unmapped: 1,
+                }),
+            }),
+            ..Default::default()
+        };
+        let mic = InputDiagnostics {
+            timing: Some(InputTiming::default()),
+            ..Default::default()
+        };
+        app.recorder.saved_inputs = Some([system, mic]);
+        let text = app.audio_report();
+        assert!(text.contains("Input timestamp gaps  ·  System audio  ·  4 before mixing, widest 1024 frames  ·  2 matched PipeWire driver jumps, 1 unavailable for comparison  ·  3 without a discontinuity flag"));
+        assert!(text.lines().any(|line| line
+            == "Input timestamp gaps  ·  Microphone  ·  0 before mixing, widest 0 frames"));
+        assert_eq!(text.matches("PipeWire dequeue").count(), 1);
+        assert!(text.contains("PipeWire dequeue  ·  System audio  ·  9 packets, 3 intervals over 2 ms late (1 with timestamp gaps), max excess 8123 us, max handoff 456 us, backlog 2 packets, peak 1 buffers"));
+        assert!(!text.contains("Missing frames  ·"));
+        app.recorder.saved_inputs = Some([Default::default(); 2]);
+        assert!(!app.audio_report().contains("Input timestamp gaps"));
+    }
+
+    #[test]
+    fn show_only_consistent_counts_for_each_saved_track_and_skip_preview_history() {
+        let mut app = Desktop::new(false);
+        let mut mic = studio_recorder::InputDiagnostics::default();
+        mic.gaps.expired = 2;
+        mic.gaps.holes = 3;
+        mic.gaps.underrun = 42;
+        mic.late.within_10ms = 30;
+        mic.late.through_200ms = 1;
+        mic.clock.input_frames = 48000;
+        mic.clock.elapsed_ticks = 48010;
+        mic.clock.interrupted_frames = 512;
+        mic.clock.pending_frames = 480;
+        app.recorder.saved_inputs = Some([Default::default(), mic]);
+        app.recorder.missing = [0, 47];
+        let text = app.audio_report();
+        assert!(text.contains("Clock estimate  ·  System audio  ·  unavailable"));
+        assert!(text.contains(
+            "Missing frames  ·  Microphone  ·  2 expired, 3 in buffer gaps, 42 waiting for input"
+        ));
+        assert!(text.contains("Received after mixing  ·  Microphone  ·  31 of 42 waiting frames"));
+        assert!(text.contains("Waiting frames by mix position  ·  Microphone  ·  30 within 10 ms, 0 over 10 to 50 ms, 1 over 50 to 200 ms, 11 unmatched"));
+        assert_eq!(text.matches("Waiting frames by mix position").count(), 1);
+        assert!(text.contains("Clock estimate  ·  Microphone  ·  -208.29 ppm  ·  48000 of 48992 accepted input frames measured (512 interrupted, 480 pending)"));
+        app.recorder.missing[1] = 46;
+        assert!(!app.audio_report().contains("Clock estimate  ·  Microphone"));
+        app.recorder.missing[1] = 47;
+        mic.late.within_10ms = 42;
+        app.recorder.saved_inputs = Some([Default::default(), mic]);
+        assert!(!app.audio_report().contains("Received after mixing"));
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert!(app.recorder.saved_inputs.is_none());
+    }
+
+    #[test]
+    fn waiting_positions_are_counted_once_and_invalid_totals_are_omitted() {
+        let mut track = studio_recorder::InputDiagnostics::default();
+        track.gaps.holes = 3;
+        track.gaps.underrun = 21;
+        assert_eq!(unmatched_waiting_frames(24, &track), Some(21));
+        track.late.within_10ms = 5;
+        track.late.through_50ms = 7;
+        track.late.through_200ms = 9;
+        assert_eq!(unmatched_waiting_frames(24, &track), Some(0));
+        track.late.through_200ms = u64::MAX;
+        assert_eq!(unmatched_waiting_frames(24, &track), None);
+        track.gaps.holes = u64::MAX;
+        assert_eq!(unmatched_waiting_frames(20, &track), None);
+    }
+
+    fn finish_take(take: &mut crate::Recorder, segments: u32) {
+        take.launch("/private/take".into(), [100; 2], move |_| {
+            Ok(studio_recorder::Outcome::Saved { segments })
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while take.control().is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            take.poll();
+            std::thread::yield_now();
+        }
+        assert!(take.has_saved_take());
+    }
+
+    #[test]
+    fn interrupted_audio_separates_published_time_from_queued_or_partial_output() {
+        for (total, published, outside) in [(50400, 50400, 0), (52800, 46400, 6400), (800, 0, 800)]
+        {
+            let mut report = String::new();
+            append_submitted_mix(&mut report, total, Some(published), None);
+            assert!(report.contains(&format!(
+                "{published} within published video, {outside} outside"
+            )));
+            assert!(!report.contains("May include unsaved audio."));
+        }
+        let mut invalid = String::new();
+        append_submitted_mix(&mut invalid, 800, Some(1600), None);
+        assert!(invalid.contains("May include unsaved audio."));
+        assert!(!invalid.contains("within published video"));
+    }
+
+    #[test]
+    fn interrupted_clipping_excludes_lookahead_and_preserves_the_submitted_clock() {
+        let render = |length, clip| {
+            let mut text = String::new();
+            append_submitted_mix(&mut text, length, None, clip);
+            text
+        };
+        assert!(render(0, None).is_empty());
+        assert!(render(800, None).contains("No clipping detected in submitted audio."));
+        for mode in studio_recorder::RecordingMode::ALL {
+            let length = u64::from(mode.ticks_per_frame()) * u64::from(mode.fps());
+            let one = render(
+                length,
+                Some(Clipping {
+                    first: length - 1,
+                    frames: 1,
+                }),
+            );
+            assert!(
+                one.contains("48000 stereo frames sent to the encoder. May include unsaved audio.")
+            );
+            assert!(one.contains("1 stereo frame  ·  First at 00:00:00.999 (frame 47999"));
+            assert!(one.contains("Lower one or both volumes"));
+            let two = render(
+                length,
+                Some(Clipping {
+                    first: 48,
+                    frames: 2,
+                }),
+            );
+            assert!(two.contains("2 stereo frames  ·  First at 00:00:00.001 (frame 48"));
+            for (first, frames) in [(0, 0), (length, 1), (length - 1, 2), (u64::MAX, 1)] {
+                let invalid = render(length, Some(Clipping { first, frames }));
+                assert!(invalid.ends_with("Clipping count unavailable."));
+                assert!(!invalid.contains("First at"));
+            }
+        }
+    }
+
+    #[test]
+    fn saved_clipping_uses_the_recorded_clock_and_only_valid_stereo_counts() {
+        let mut app = Desktop::new(false);
+        let take = &mut app.recorder;
+        take.saved_clipping = Some(Clipping {
+            first: 0,
+            frames: 1,
+        });
+        assert_eq!(take.master_clipping(), None);
+        finish_take(take, 3);
+        take.frames = 108001;
+        take.saved_clipping = Some(Clipping {
+            first: 172800479,
+            frames: 1,
+        });
+        let report = app.audio_report();
+        assert!(
+            report
+                .contains("Clipped  ·  1 stereo frame  ·  First at 01:00:00.009 (frame 172800479")
+        );
+        assert!(!report.contains("private"));
+        let (frame, _) = draw(&egui::Context::default(), &mut app, None, false);
+        assert!(
+            frame
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text() == "Mix clipped  ·  First at 01:00:00.009"))
+        );
+        let take = &mut app.recorder;
+        for (first, frames) in [(0, 0), (172801600, 1), (172801599, 2), (u64::MAX, 1)] {
+            take.saved_clipping = Some(Clipping { first, frames });
+            assert_eq!(take.master_clipping(), None);
+        }
+        take.saved_clipping = Some(Clipping {
+            first: 172801599,
+            frames: 1,
+        });
+        assert!(take.master_clipping().is_some());
+        take.select("", true, 1, 1, [100; 2]);
+        assert_eq!(take.saved_clipping, None);
+    }
+
+    #[test]
+    fn saved_mix_shows_the_continuous_gap_across_a_change_of_input() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new(false);
+        let visible = |app: &mut Desktop| {
+            let (frame, _) = draw(&ctx, app, None, false);
+            frame.shapes.iter().any(|shape| {
+                matches!(&shape.shape,
+                egui::Shape::Text(t) if t.galley.text() == "Longest gap  ·  2 ms at 00:00:00.999"
+                    && shape.clip_rect.contains(t.visual_bounding_rect().center()))
+            })
+        };
+        finish_take(&mut app.recorder, 2);
+        app.recorder.frames = 75;
+        app.recorder.missing = [24, 25];
+        app.recorder.saved_gaps = [Some(47976..48000), Some(48000..48025)];
+        assert!(!visible(&mut app));
+        app.recorder.saved_incomplete_gap = Some(47976..48025);
+        assert!(visible(&mut app));
+        assert!(
+            app.audio_report()
+                .contains("Longest gap  ·  2 ms at 00:00:00.999 (frame range 47976..48025)")
+        );
+        app.recorder.missing[1] = 24;
+        assert!(!visible(&mut app));
+        app.recorder.missing[1] = 25;
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert!(!visible(&mut app));
+    }
+
+    #[test]
+    fn copy_only_after_a_save_and_exclude_private_fields_and_stale_ranges() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new(false);
+        let visible = |app: &mut Desktop| {
+            let (frame, _) = draw(&ctx, app, None, false);
+            assert!(
+                !frame
+                    .platform_output
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::OutputCommand::CopyText(_)))
+            );
+            frame.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="Copy audio report"))
+        };
+        app.recorder.result = Some(Ok("Cancelled".into()));
+        assert!(!visible(&mut app));
+        app.recorder.frames = 75;
+        app.recorder.result = Some(Err("failed recording".into()));
+        assert!(!visible(&mut app));
+        app.folder = "/private/new destination".into();
+        finish_take(&mut app.recorder, 2);
+        assert!(visible(&mut app));
+        assert_eq!(
+            app.audio_report()
+                .matches("0 missing stereo frames")
+                .count(),
+            3
+        );
+        assert_eq!(app.recorder.saved_incomplete_frames(), Some(0));
+        assert!(
+            app.audio_report()
+                .contains("Incomplete mix  ·  0 stereo frames (0 ms)")
+        );
+        app.recorder.missing = [48, 100];
+        app.recorder.both_missing = 24;
+        app.recorder.saved_gaps = [Some(0..49), Some(48001..48098)];
+        app.recorder.saved_shared_gap = Some(48001..48025);
+        app.recorder.saved_incomplete_gap = Some(47977..48098);
+        assert_eq!(app.recorder.saved_incomplete_frames(), Some(124));
+        app.recorder.frames = 75;
+        app.recorder.saved_clipping = Some(studio_core::audio::Clipping {
+            first: 48_001,
+            frames: 2,
+        });
+        assert!(visible(&mut app));
+        let result = click_text(&ctx, &mut app, "Copy audio report");
+        let mut copied = result
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                egui::OutputCommand::CopyText(value) => Some(value),
+                _ => None,
+            });
+        let report = copied.next().unwrap();
+        assert!(copied.next().is_none());
+        assert!(!report.contains("private"));
+        assert!(report.contains("Incomplete mix  ·  124 stereo frames (3 ms)  ·  Missing from system only 24, microphone only 76, both 24  ·  Longest gap  ·  3 ms at 00:00:00.999 (frame range 47977..48098)"));
+        assert!(report.contains("System audio  ·  48 missing stereo frames (1 ms)\n"));
+        assert!(report.contains("Microphone  ·  100 missing stereo frames (3 ms)  ·  Longest gap  ·  3 ms at 00:00:01.000 (frame range 48001..48098)"));
+        assert!(report.contains("Both inputs  ·  24 missing stereo frames (1 ms)"));
+        assert!(report.contains("(frame range 48001..48025)"));
+        assert!(report.contains("Master mix (48 kHz stereo, after volume, before AAC)"));
+        assert!(
+            report.contains("Clipped  ·  2 stereo frames  ·  First at 00:00:01.000 (frame 48001")
+        );
+        app.recorder.saved_clipping = None;
+        let peak = studio_recorder::DropoutWindow {
+            range: 172_800_480..172_848_480,
+            loss: studio_core::audio::RecentLoss {
+                frames: 99,
+                runs: 2,
+            },
+        };
+        app.recorder.saved_dropouts = [Some(peak.clone()), Some(peak)];
+        let report = app.audio_report();
+        assert_eq!(report.matches("Peak repeated loss").count(), 1);
+        assert!(report.ends_with("Peak repeated loss  ·  Microphone  ·  2 gaps, 99 missing frames (3 ms) in up to 1 s from 01:00:00.010 (frame range 172800480..172848480)"));
+        app.recorder.both_missing = 49;
+        assert!(!app.audio_report().contains("Incomplete mix"));
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert_eq!(app.recorder.saved_incomplete_gap, None);
+        assert_eq!(app.recorder.saved_incomplete_frames(), None);
+        assert_eq!(app.recorder.saved_dropouts, [None, None]);
+        assert!(!visible(&mut app));
+    }
+}

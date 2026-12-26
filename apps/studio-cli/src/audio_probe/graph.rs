@@ -1,0 +1,1520 @@
+//! Compare the driver, monotonic cycle and delay-adjusted timestamps
+//! only in terms of elapsed 48 kHz frames. Their origins may differ.
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+use studio_core::audio::TIMESTAMP_TOLERANCE;
+use studio_platform::linux::audio::{
+    DispatchSample, DispatchTiming, EmptySpan, GapReasons, GraphTime, Packet,
+};
+
+const MAX_GAPS: usize = 64;
+
+#[derive(Clone, Copy, Default)]
+struct Native {
+    available: u32,
+    reasons: GapReasons,
+    empty_span: EmptySpan,
+}
+
+#[derive(Clone, Copy)]
+struct Boundary {
+    native: Native,
+    graph: GraphTime,
+    first: u64,
+    frames: u64,
+    dequeued: Instant,
+    requeued: Instant,
+    dispatch: Instant,
+    scheduler: Option<DispatchSample>,
+    delivered: Instant,
+}
+
+// Only the following packet's skipped buffers belong to this gap. Offset
+// zero is the first expected sample after the preceding packet.
+fn write_empty_span(
+    out: &mut impl std::io::Write,
+    span: EmptySpan,
+    first_missing: u64,
+) -> std::io::Result<()> {
+    let state = match span {
+        EmptySpan::None => "none",
+        EmptySpan::Untraced => "untraced",
+        EmptySpan::Corrupt => "corrupt",
+        EmptySpan::Layout => "layout",
+        EmptySpan::Clock => "clock",
+        EmptySpan::Disjoint => "disjoint",
+        EmptySpan::Positioned {
+            first,
+            frames,
+            chunks,
+        } => {
+            let offset = i128::from(first) - i128::from(first_missing);
+            return writeln!(out, "{chunks} chunks {frames} frames at {offset}");
+        }
+    };
+    writeln!(out, "{state}")
+}
+
+struct Handoff {
+    hold: Duration,
+    producer: Duration,
+    consumer: Duration,
+}
+
+impl Boundary {
+    fn scheduler_since(&self, prior: &Boundary) -> Option<DispatchTiming> {
+        if self.dispatch <= prior.dispatch {
+            return None;
+        }
+        self.scheduler?.since(prior.scheduler?)
+    }
+
+    fn handoff(&self) -> Handoff {
+        Handoff {
+            hold: self.requeued.duration_since(self.dequeued),
+            producer: self.dispatch.duration_since(self.requeued),
+            consumer: self.delivered.duration_since(self.dispatch),
+        }
+    }
+}
+
+/// Poll activity between consecutive raw deliveries on one input. The
+/// audio clock used for alignment can advance on the other input.
+#[derive(Default)]
+struct VideoWindow {
+    polls: u64,
+    pictures: u64,
+    last: Option<Picture>,
+}
+
+struct Picture {
+    poll: Instant,
+    video: u64,
+    audio: u64,
+}
+
+struct Interval {
+    // Zero-based delivery index immediately after the gap.
+    packet: u64,
+    driver: Option<u64>,
+    native: [Native; 2],
+    video: VideoWindow,
+    before: u64,
+    after: u64,
+    first_missing: u64,
+    missing: u64,
+    dispatch: [Instant; 2],
+    prior_delivery: Instant,
+    prior: Handoff,
+    next: Handoff,
+    after_return: Duration,
+    prior_frames: u64,
+    scheduler: Option<DispatchTiming>,
+}
+
+fn relative_ns(at: Instant, origin: Instant) -> i128 {
+    if at >= origin {
+        at.duration_since(origin).as_nanos() as i128
+    } else {
+        -(origin.duration_since(at).as_nanos() as i128)
+    }
+}
+
+impl Interval {
+    fn position(&self, origin: u64) -> i128 {
+        i128::from(self.first_missing) - i128::from(origin)
+    }
+}
+
+// Bounds relative to the preceding return let the reader check that both
+// samples were taken between native buffer return and queue dispatch.
+struct DeliveryTiming {
+    prior_producer: Duration,
+    next_return: Duration,
+    next_dispatch: Duration,
+    timing: DispatchTiming,
+}
+
+impl DeliveryTiming {
+    fn between(prior: &Boundary, next: &Boundary) -> Option<Self> {
+        Some(Self {
+            timing: next.scheduler_since(prior)?,
+            prior_producer: prior.dispatch.duration_since(prior.requeued),
+            next_return: next.requeued.duration_since(prior.requeued),
+            next_dispatch: next.dispatch.duration_since(prior.requeued),
+        })
+    }
+}
+
+fn write_scheduler(
+    out: &mut impl std::io::Write,
+    timing: Option<DispatchTiming>,
+) -> std::io::Result<()> {
+    if let Some(timing) = timing {
+        writeln!(
+            out,
+            "elapsed {} ns, CPU {} ns, runnable wait {} ns, timeslices {}",
+            timing.elapsed.as_nanos(),
+            timing.runtime_ns,
+            timing.runnable_wait_ns,
+            timing.timeslices
+        )
+    } else {
+        writeln!(out, "unavailable")
+    }
+}
+
+// A continuous timestamp does not guarantee a nonzero payload. Only the
+// private diagnostic records positions, never PCM or partial sample values.
+struct ZeroPacket {
+    dispatch: Option<DeliveryTiming>,
+    sequence: u64,
+    cycle: u64,
+    previous: Option<(u64, i128)>,
+    next: Option<(u64, i128)>,
+    first: u64,
+    frames: usize,
+    channels: u8,
+}
+
+impl ZeroPacket {
+    fn cycles(&self) -> String {
+        let neighbor = |value: Option<(u64, i128)>| match value {
+            Some((cycle, offset)) => format!("{cycle} offset {offset}"),
+            None => "none".to_owned(),
+        };
+        format!(
+            "packet {} cycle {}, previous {}, next {}",
+            self.sequence,
+            self.cycle,
+            neighbor(self.previous),
+            neighbor(self.next)
+        )
+    }
+}
+
+// Keep the first and last zero-channel packets intact. When the trace
+// fills, sample the packets leaving the tail over a longer time span.
+// All three regions stay in delivery order, even across clock resets.
+const ZERO_EDGE: usize = 16;
+const ZERO_HISTORY: usize = MAX_GAPS - 2 * ZERO_EDGE;
+const ZERO_STRIDE: u64 = 8;
+
+#[derive(Default)]
+struct ZeroTrace {
+    first: Vec<ZeroPacket>,
+    history: VecDeque<ZeroPacket>,
+    last: VecDeque<ZeroPacket>,
+    omitted: u64,
+}
+
+impl ZeroTrace {
+    fn enabled() -> Self {
+        Self {
+            first: Vec::with_capacity(ZERO_EDGE),
+            history: VecDeque::with_capacity(ZERO_HISTORY),
+            last: VecDeque::with_capacity(ZERO_EDGE),
+            omitted: 0,
+        }
+    }
+
+    fn push(&mut self, packet: ZeroPacket) {
+        if self.first.len() < ZERO_EDGE {
+            self.first.push(packet);
+            return;
+        }
+        if self.last.len() == ZERO_EDGE {
+            let outgoing = self.last.pop_front().unwrap();
+            if self.history.len() < ZERO_HISTORY {
+                self.history.push_back(outgoing);
+            } else {
+                self.omitted += 1;
+                if self.omitted.is_multiple_of(ZERO_STRIDE) {
+                    self.history.pop_front();
+                    self.history.push_back(outgoing);
+                }
+            }
+        }
+        self.last.push_back(packet);
+    }
+
+    fn last_mut(&mut self) -> Option<&mut ZeroPacket> {
+        self.last.back_mut().or_else(|| self.first.last_mut())
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &ZeroPacket> {
+        self.first.iter().chain(&self.history).chain(&self.last)
+    }
+
+    fn len(&self) -> usize {
+        self.first.len() + self.history.len() + self.last.len()
+    }
+
+    #[cfg(test)]
+    fn capacity(&self) -> usize {
+        self.first.capacity() + self.history.capacity() + self.last.capacity()
+    }
+}
+
+// Sample contiguous deliveries independently of profiler activity. Keep
+// the cap separate so a long run of silence cannot displace controls.
+struct ControlPair {
+    dispatch: Option<DeliveryTiming>,
+    sequence: u64,
+    first: u64,
+    frames: usize,
+    before: u64,
+    after: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Stats {
+    controls: Vec<ControlPair>,
+    omitted_controls: u64,
+    previous_nonzero: bool,
+    zero_packets: ZeroTrace,
+    trace: Option<Vec<Interval>>,
+    previous: Option<Boundary>,
+    pending_video: VideoWindow,
+    total_hold: Duration,
+    peak_hold: Duration,
+    packets: u64,
+    comparable: u64,
+    driver_jumps: u64,
+    driver_with_gap: u64,
+    driver_matches: u64,
+    unmarked: u64,
+    unmapped: u64,
+    cycle_matches: u64,
+    first: Option<Gap>,
+    widest: Option<Gap>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Gap {
+    length: u64,
+    driver: Option<u64>,
+    cycle: i128,
+    timestamp: u64,
+}
+
+impl Stats {
+    pub(super) fn snapshot(&self) -> crate::GraphGaps {
+        crate::GraphGaps {
+            driver_matches: self.driver_matches,
+            unmarked: self.unmarked,
+            unmapped: self.unmapped,
+        }
+    }
+
+    pub(super) fn enable_trace(&mut self) {
+        self.trace = Some(Vec::with_capacity(MAX_GAPS));
+        self.zero_packets = ZeroTrace::enabled();
+        self.controls = Vec::with_capacity(MAX_GAPS);
+    }
+
+    fn trace_zeros(&mut self, current: &Boundary, samples: &[studio_media::Stereo]) {
+        if self.trace.is_none() || samples.is_empty() {
+            return;
+        }
+        let first = current.first;
+        let cycle = current.graph.cycle;
+        // A nonzero delivery also closes the immediately preceding packet.
+        // Keep chronological neighbors even across a timestamp reset.
+        if let Some(prior) = self.zero_packets.last_mut()
+            && prior.next.is_none()
+        {
+            let offset = i128::from(first) - i128::from(prior.first) - prior.frames as i128;
+            prior.next = Some((cycle, offset));
+        }
+        let left = samples.iter().all(|frame| frame[0] == 0.0);
+        let right = samples.iter().all(|frame| frame[1] == 0.0);
+        let prior_nonzero = std::mem::replace(&mut self.previous_nonzero, !left && !right);
+        if !left && !right {
+            if prior_nonzero
+                && self.packets.is_multiple_of(8)
+                && let Some(prior) = self.previous
+                && prior.first.checked_add(prior.frames) == Some(first)
+            {
+                if self.controls.len() == MAX_GAPS {
+                    self.omitted_controls += 1;
+                } else {
+                    self.controls.push(ControlPair {
+                        dispatch: DeliveryTiming::between(&prior, current),
+                        sequence: self.packets,
+                        first,
+                        frames: samples.len(),
+                        before: prior.graph.cycle,
+                        after: cycle,
+                    });
+                }
+            }
+            return;
+        }
+        self.zero_packets.push(ZeroPacket {
+            dispatch: self
+                .previous
+                .as_ref()
+                .and_then(|prior| DeliveryTiming::between(prior, current)),
+            sequence: self.packets,
+            cycle,
+            previous: self.previous.map(|prior| {
+                let offset = i128::from(first) - i128::from(prior.first) - i128::from(prior.frames);
+                (prior.graph.cycle, offset)
+            }),
+            next: None,
+            first,
+            frames: samples.len(),
+            channels: u8::from(left) | (u8::from(right) << 1),
+        });
+    }
+
+    pub(super) fn observe_packet(&mut self, packet: &Packet<'_>, delivered: Instant) {
+        let current = Boundary {
+            native: Native {
+                available: packet.available,
+                reasons: packet.reasons,
+                empty_span: packet.empty_span,
+            },
+            graph: packet.graph,
+            first: packet.first_sample,
+            frames: packet.samples.len() as u64,
+            dequeued: packet.dequeued,
+            requeued: packet.requeued,
+            dispatch: packet.dispatch,
+            scheduler: packet.scheduler,
+            delivered,
+        };
+        self.trace_zeros(&current, packet.samples);
+        self.observe_boundary(current);
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe(&mut self, graph: GraphTime, first: u64, frames: u64) {
+        self.observe_boundary(Self::test_boundary(graph, first, frames));
+    }
+
+    #[cfg(test)]
+    fn test_boundary(graph: GraphTime, first: u64, frames: u64) -> Boundary {
+        let now = Instant::now();
+        Boundary {
+            native: Native::default(),
+            graph,
+            first,
+            frames,
+            dequeued: now,
+            requeued: now,
+            dispatch: now,
+            scheduler: None,
+            delivered: now,
+        }
+    }
+
+    pub(super) fn video_poll(&mut self, poll: Instant, audio: u64, batch: Option<(u64, u64)>) {
+        if self.trace.is_none() || self.previous.is_none() {
+            return;
+        }
+        self.pending_video.polls += 1;
+        if let Some((count, video)) = batch {
+            self.pending_video.pictures += count;
+            self.pending_video.last = Some(Picture { poll, video, audio });
+        }
+    }
+
+    fn observe_boundary(&mut self, current: Boundary) {
+        if self.trace.is_some() {
+            let hold = current.requeued.duration_since(current.dequeued);
+            self.packets += 1;
+            self.total_hold += hold;
+            self.peak_hold = self.peak_hold.max(hold);
+        }
+        let Boundary {
+            graph,
+            first,
+            dequeued,
+            ..
+        } = current;
+        let Some(prior) = self.previous.replace(current) else {
+            return;
+        };
+        let Boundary {
+            graph: previous,
+            first: start,
+            frames: length,
+            ..
+        } = prior;
+        let driver = graph.advance(previous);
+        let jump = driver.is_some_and(|step| step.saturating_sub(length) > TIMESTAMP_TOLERANCE);
+        self.comparable += u64::from(driver.is_some());
+        self.driver_jumps += u64::from(jump);
+
+        // Every delivery closes a window, even a rejected or contiguous
+        // packet. Several packets can be drained before a single video poll.
+        let video = std::mem::take(&mut self.pending_video);
+        let timestamp = first.saturating_sub(start);
+        if timestamp.saturating_sub(length) <= TIMESTAMP_TOLERANCE {
+            return;
+        }
+        // The flag on the following packet describes the break. Count every
+        // forward gap, including those beyond the optional interval trace.
+        self.unmarked += u64::from(!current.native.reasons.marked());
+        if let Some(trace) = &mut self.trace
+            && trace.len() < MAX_GAPS
+        {
+            trace.push(Interval {
+                packet: self.packets - 1,
+                driver,
+                native: [prior.native, current.native],
+                video,
+                before: previous.cycle,
+                after: graph.cycle,
+                first_missing: first - (timestamp - length),
+                missing: timestamp - length,
+                prior_frames: length,
+                scheduler: current.scheduler_since(&prior),
+                dispatch: [prior.dispatch, current.dispatch],
+                prior_delivery: prior.delivered,
+                prior: prior.handoff(),
+                next: current.handoff(),
+                after_return: dequeued.duration_since(prior.requeued),
+            });
+        }
+        let cycle = i128::from(graph.cycle) - i128::from(previous.cycle);
+        self.unmapped += u64::from(driver.is_none());
+        self.driver_with_gap += u64::from(jump);
+        self.driver_matches +=
+            u64::from(jump && driver.is_some_and(|d| d.abs_diff(timestamp) <= TIMESTAMP_TOLERANCE));
+        self.cycle_matches +=
+            u64::from(cycle.abs_diff(i128::from(timestamp)) <= u128::from(TIMESTAMP_TOLERANCE));
+        let gap = Gap {
+            length,
+            driver,
+            cycle,
+            timestamp,
+        };
+        self.first.get_or_insert(gap);
+        // Keep the first tie, matching InputStamps::widest_start. A long
+        // previous packet can have a large step but only a short gap.
+        if self
+            .widest
+            .is_none_or(|old| timestamp - length > old.timestamp - old.length)
+        {
+            self.widest = Some(gap);
+        }
+    }
+
+    // Keep both dispatches on the same clock as the interrupted encoder peak.
+    // The earlier final input is the anchor, so either sign is possible.
+    fn write_dispatch_spans(
+        &self,
+        out: &mut impl std::io::Write,
+        name: &str,
+        anchor: Instant,
+    ) -> std::io::Result<()> {
+        if let Some(trace) = &self.trace {
+            writeln!(
+                out,
+                "{name} dispatch spans: {} intervals from first final dispatch",
+                trace.len()
+            )?;
+            for (i, gap) in trace.iter().enumerate() {
+                let [before, after] = gap.dispatch;
+                writeln!(
+                    out,
+                    "{name} dispatch span: {i} packet {} from {} to {} ns",
+                    gap.packet,
+                    relative_ns(before, anchor),
+                    relative_ns(after, anchor)
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Associate raw gap boundaries with the audio poll for the peak picture.
+    /// Format after capture, without revealing the process clock origin.
+    pub(super) fn clock_trace(&self, name: &str, poll: Instant) -> Option<String> {
+        use std::fmt::Write;
+        let trace = self.trace.as_ref()?;
+        let mut result = format!("{name} gap clocks: {} intervals", trace.len());
+        for (index, gap) in trace.iter().enumerate() {
+            let offset = relative_ns(poll, gap.prior_delivery);
+            write!(
+                result,
+                "\n{name} gap clock: {index} peak poll minus prior delivery {offset} ns"
+            )
+            .unwrap();
+        }
+        write!(result, "\n{name} gap pictures: {} intervals", trace.len()).unwrap();
+        for (index, gap) in trace.iter().enumerate() {
+            let video = &gap.video;
+            write!(
+                result,
+                "\n{name} gap picture: {index} {} polls, {} pictures",
+                video.polls, video.pictures
+            )
+            .unwrap();
+            if let Some(last) = &video.last {
+                write!(result, ", newest {} samples from gap start, {} vs latest audio, poll {} ns after prior delivery",
+                    i128::from(last.video) - i128::from(gap.first_missing),
+                    i128::from(last.video) - i128::from(last.audio),
+                    last.poll.duration_since(gap.prior_delivery).as_nanos()).unwrap();
+            }
+        }
+        Some(result)
+    }
+
+    fn write_deliveries(
+        &self,
+        out: &mut impl std::io::Write,
+        name: &str,
+        origin: u64,
+    ) -> std::io::Result<()> {
+        writeln!(
+            out,
+            "{name} zero packets: {} retained, {} omitted",
+            self.zero_packets.len(),
+            self.zero_packets.omitted
+        )?;
+        if self.zero_packets.omitted != 0 {
+            writeln!(
+                out,
+                "{name} zero sampling: {ZERO_EDGE} first, {ZERO_HISTORY} rolling every {ZERO_STRIDE}, {ZERO_EDGE} last"
+            )?;
+        }
+        for (index, packet) in self.zero_packets.iter().enumerate() {
+            writeln!(
+                out,
+                "{name} zero packet: {index} starts {} for {} frames, channels {}",
+                i128::from(packet.first) - i128::from(origin),
+                packet.frames,
+                packet.channels
+            )?;
+            writeln!(out, "{name} zero cycles: {index} {}", packet.cycles())?;
+        }
+        writeln!(
+            out,
+            "{name} control pairs: {} retained, {} omitted",
+            self.controls.len(),
+            self.omitted_controls
+        )?;
+        for pair in &self.controls {
+            writeln!(
+                out,
+                "{name} control pair: packet {} starts {} for {} frames, cycles {} to {}",
+                pair.sequence,
+                i128::from(pair.first) - i128::from(origin),
+                pair.frames,
+                pair.before,
+                pair.after
+            )?;
+        }
+        writeln!(
+            out,
+            "{name} delivery scheduler: {} pairs",
+            self.zero_packets.len() + self.controls.len()
+        )?;
+        let zeros = self.zero_packets.iter().map(|p| (p.sequence, &p.dispatch));
+        let controls = self.controls.iter().map(|p| (p.sequence, &p.dispatch));
+        for (sequence, sample) in zeros.chain(controls) {
+            write!(out, "{name} delivery dispatch: packet {sequence} ")?;
+            if let Some(bounds) = sample {
+                write!(
+                    out,
+                    "prior producer {} ns, next return {} ns, next dispatch {} ns, ",
+                    bounds.prior_producer.as_nanos(),
+                    bounds.next_return.as_nanos(),
+                    bounds.next_dispatch.as_nanos()
+                )?;
+            }
+            write_scheduler(out, sample.as_ref().map(|s| s.timing))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn write_report(
+        &self,
+        out: &mut impl std::io::Write,
+        name: &str,
+        gaps: u64,
+        origin: u64,
+    ) -> std::io::Result<()> {
+        if let Some(trace) = &self.trace {
+            writeln!(
+                out,
+                "{name} gap trace: {} intervals, {} omitted",
+                trace.len(),
+                gaps - trace.len() as u64
+            )?;
+            writeln!(out, "{name} gap positions: {} from mix start", trace.len())?;
+            self.write_deliveries(out, name, origin)?;
+            writeln!(out, "{name} gap handoffs: {} pairs", trace.len())?;
+            writeln!(out, "{name} gap scheduler: {} pairs", trace.len())?;
+            writeln!(
+                out,
+                "{name} gap native pairs: {} with reasons and empty spans",
+                trace.len()
+            )?;
+            writeln!(
+                out,
+                "{name} buffer holds: {} packets, total {} ns, peak {} ns",
+                self.packets,
+                self.total_hold.as_nanos(),
+                self.peak_hold.as_nanos()
+            )?;
+            for (index, interval) in trace.iter().enumerate() {
+                writeln!(
+                    out,
+                    "{name} gap cycles: {} to {}, missing {} input frames",
+                    interval.before, interval.after, interval.missing
+                )?;
+                writeln!(
+                    out,
+                    "{name} gap position: {index} starts {} for {} frames",
+                    interval.position(origin),
+                    interval.missing
+                )?;
+                writeln!(
+                    out,
+                    "{name} gap buffer: {index} prior {} frames held {} ns, next dequeue {} ns after return",
+                    interval.prior_frames,
+                    interval.prior.hold.as_nanos(),
+                    interval.after_return.as_nanos()
+                )?;
+                let [before, after] = interval.native;
+                let driver = interval
+                    .driver
+                    .map_or_else(|| "unknown".to_owned(), |step| step.to_string());
+                write!(
+                    out,
+                    "{name} gap native: {index} packet {} driver {driver}, available {} to {}, discontinuity {} to {}, reasons {} to {}, empty ",
+                    interval.packet,
+                    before.available,
+                    after.available,
+                    before.reasons.marked(),
+                    after.reasons.marked(),
+                    before.reasons,
+                    after.reasons,
+                )?;
+                write_empty_span(out, after.empty_span, interval.first_missing)?;
+                writeln!(
+                    out,
+                    "{name} gap handoff: {index} prior producer {} ns consumer {} ns, next held {} ns producer {} ns consumer {} ns",
+                    interval.prior.producer.as_nanos(),
+                    interval.prior.consumer.as_nanos(),
+                    interval.next.hold.as_nanos(),
+                    interval.next.producer.as_nanos(),
+                    interval.next.consumer.as_nanos(),
+                )?;
+                write!(out, "{name} gap dispatch: {index} ")?;
+                write_scheduler(out, interval.scheduler)?;
+            }
+        }
+        writeln!(
+            out,
+            "{name} gap markers: {} of {gaps} forward gaps without a discontinuity flag",
+            self.unmarked
+        )?;
+        let first = describe(self.first);
+        writeln!(out, "{name} widest graph gap: {}", describe(self.widest))?;
+        writeln!(
+            out,
+            "{name} graph: {} comparable, {} driver jumps, {} with timestamp gaps, {} driver matches, {} unmapped gaps, {} cycle matches, first gap {first}",
+            self.comparable,
+            self.driver_jumps,
+            self.driver_with_gap,
+            self.driver_matches,
+            self.unmapped,
+            self.cycle_matches,
+        )
+    }
+}
+
+// Both endpoints belong to one capture worker. Compare its last two
+// endpoint observations, not the later time at which the mixer stopped.
+fn last_batches(
+    out: &mut impl std::io::Write,
+    system: Boundary,
+    mic: Boundary,
+    origin: u64,
+) -> std::io::Result<()> {
+    let mut pair = [("system", system), ("microphone", mic)];
+    pair.sort_by_key(|(_, packet)| packet.dispatch);
+    for (name, packet) in pair {
+        writeln!(
+            out,
+            "{name} last input: cycle {} starts {} for {} frames, producer {} ns",
+            packet.graph.cycle,
+            i128::from(packet.first) - i128::from(origin),
+            packet.frames,
+            packet.handoff().producer.as_nanos(),
+        )?;
+    }
+    let [(_, first), (_, last)] = pair;
+    let step = last.dispatch.duration_since(first.dispatch);
+    write!(out, "Last input batches: {} ns apart, ", step.as_nanos())?;
+    write_scheduler(out, last.scheduler_since(&first))
+}
+
+/// The final callback may have read ahead of the last accepted picture.
+/// These are observed deliveries, not a claim that any MP4 was published.
+pub(super) fn interrupted_deliveries(
+    out: &mut impl std::io::Write,
+    endpoints: &[super::EndpointStats; 2],
+    origin: Option<u64>,
+    submitted: u32,
+) -> std::io::Result<Option<Instant>> {
+    let Some(origin) = origin else {
+        return Ok(None);
+    };
+    if submitted == 0 || endpoints.iter().any(|s| s.dispatch.graph.trace.is_none()) {
+        return Ok(None);
+    }
+    writeln!(
+        out,
+        "Interrupted deliveries: {submitted} submitted pictures"
+    )?;
+    let anchor = if let [Some(system), Some(mic)] = endpoints
+        .each_ref()
+        .map(|stats| stats.dispatch.graph.previous)
+    {
+        last_batches(out, system, mic, origin)?;
+        Some(system.dispatch.min(mic.dispatch))
+    } else {
+        None
+    };
+    for (name, stats) in ["system", "microphone"].into_iter().zip(endpoints) {
+        writeln!(
+            out,
+            "{name} interrupted input: {} packets, {} raw frames, min {}, max {}",
+            stats.stamps.packets, stats.raw_frames, stats.shortest, stats.longest
+        )?;
+        let stamps = &stats.stamps;
+        let offset = |sample: u64| i128::from(sample) - i128::from(origin);
+        let first = stamps.first_gap.as_ref().map_or_else(
+            || "none".to_string(),
+            |range| format!("{}+{}", offset(range.start), range.end - range.start),
+        );
+        let widest = stamps.widest_start.map_or_else(
+            || "none".to_string(),
+            |start| format!("{}+{}", offset(start), stamps.widest),
+        );
+        writeln!(
+            out,
+            "{name} interrupted gaps: {} intervals, first {first}, widest {widest}",
+            stamps.gaps
+        )?;
+        stats
+            .dispatch
+            .graph
+            .write_report(out, name, stamps.gaps, origin)?;
+        if let Some(anchor) = anchor {
+            stats
+                .dispatch
+                .graph
+                .write_dispatch_spans(out, name, anchor)?;
+        }
+        stats.write_dequeue(out, name)?;
+        stats.write_delivery(out, name)?;
+    }
+    Ok(anchor)
+}
+
+/// Format only after the last mix block. Input traces can cover preroll,
+/// while a shared missing run can only start on the requested mix timeline.
+pub(super) fn mix_trace(levels: &super::Levels) -> Option<String> {
+    use std::fmt::Write;
+    let (gaps, omitted) = levels.shared.trace()?;
+    let origin = levels.origin?;
+    let mut result = format!(
+        "Shared mix trace: {} intervals, {omitted} omitted",
+        gaps.len()
+    );
+    for (index, gap) in gaps.iter().enumerate() {
+        let start = gap.start.checked_sub(origin)?;
+        writeln!(result).unwrap();
+        write!(
+            result,
+            "Shared mix gap: {index} starts {start} for {} frames",
+            gap.end - gap.start
+        )
+        .unwrap();
+    }
+    Some(result)
+}
+
+fn describe(gap: Option<Gap>) -> String {
+    let Some(gap) = gap else {
+        return "none".to_owned();
+    };
+    let driver = gap
+        .driver
+        .map_or_else(|| "unknown".to_owned(), |d| d.to_string());
+    format!(
+        "length {} driver {driver} cycle {} timestamp {}",
+        gap.length, gap.cycle, gap.timestamp
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trace(stats: &mut Stats, cycle: u64, first: u64, samples: &[studio_media::Stereo]) {
+        let current = Stats::test_boundary(time(cycle, cycle), first, samples.len() as u64);
+        stats.trace_zeros(&current, samples);
+    }
+
+    #[test]
+    fn delivery_scheduler_keeps_unavailable_and_measured_zero_distinct() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for i in 0..=8 {
+            let level = if i == 0 { 0.0 } else { 0.1 };
+            trace(&mut stats, i, i, &[[level, level]]);
+            stats.observe(time(i, i), i, 1);
+        }
+        assert!(stats.controls[0].dispatch.is_none());
+        stats.controls[0].dispatch = Some(DeliveryTiming {
+            prior_producer: Duration::from_nanos(3),
+            next_return: Duration::from_nanos(50),
+            next_dispatch: Duration::from_nanos(54),
+            timing: DispatchTiming {
+                elapsed: Duration::from_nanos(52),
+                runtime_ns: 2,
+                runnable_wait_ns: 0,
+                timeslices: 1,
+            },
+        });
+        let mut out = Vec::new();
+        stats.write_deliveries(&mut out, "system", 0).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.ends_with(concat!(
+            "system delivery scheduler: 2 pairs\n",
+            "system delivery dispatch: packet 0 unavailable\n",
+            "system delivery dispatch: packet 8 prior producer 3 ns, next return 50 ns, next dispatch 54 ns, ",
+            "elapsed 52 ns, CPU 2 ns, runnable wait 0 ns, timeslices 1\n"
+        )));
+    }
+
+    #[test]
+    fn last_inputs_follow_dispatch_order_even_when_raw_clocks_disagree() {
+        let mut graph = super::super::EndpointStats::default();
+        graph.dispatch.graph.observe(time(77, 88), 1050, 480);
+        let mic = graph.dispatch.graph.previous.unwrap();
+        let mut system = mic;
+        system.first = 990;
+        system.dispatch += Duration::from_millis(8);
+        system.requeued = system.dispatch - Duration::from_micros(2);
+        let mut out = Vec::new();
+        last_batches(&mut out, system, mic, 1000).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("microphone last input:"));
+        assert!(text.contains("starts -10 for 480 frames, producer 2000 ns"));
+        assert!(text.ends_with("Last input batches: 8000000 ns apart, unavailable\n"));
+        let mut same = Vec::new();
+        last_batches(&mut same, mic, mic, 1000).unwrap();
+        assert!(same.ends_with(b"Last input batches: 0 ns apart, unavailable\n"));
+    }
+
+    #[test]
+    fn interrupted_deliveries_require_tracing_and_a_submitted_timeline() {
+        let mut stats = [
+            super::super::EndpointStats::default(),
+            super::super::EndpointStats::default(),
+        ];
+        let mut out = Vec::new();
+        interrupted_deliveries(&mut out, &stats, Some(100), 1).unwrap();
+        for endpoint in &mut stats {
+            let graph = &mut endpoint.dispatch.graph;
+            graph.enable_trace();
+            trace(graph, 42, 98, &[[0.0, 0.1]; 4]);
+            graph.observe(time(42, 42), 98, 4);
+            endpoint.observe(&mut Default::default(), 98, &[[0.0, 0.1]; 4], false);
+        }
+        interrupted_deliveries(&mut out, &stats, None, 1).unwrap();
+        interrupted_deliveries(&mut out, &stats, Some(100), 0).unwrap();
+        assert!(out.is_empty());
+        let anchor = interrupted_deliveries(&mut out, &stats, Some(100), 1).unwrap();
+        assert_eq!(anchor, stats[0].dispatch.graph.previous.map(|p| p.dispatch));
+        let result = String::from_utf8(out).unwrap();
+        assert!(result.starts_with("Interrupted deliveries: 1 submitted pictures\n"));
+        for name in ["system", "microphone"] {
+            assert!(result.contains(&format!(
+                "{name} interrupted input: 1 packets, 4 raw frames, min 4, max 4"
+            )));
+            assert!(result.contains(&format!(
+                "{name} zero packet: 0 starts -2 for 4 frames, channels 1"
+            )));
+            assert!(result.contains(&format!("{name} control pairs: 0 retained, 0 omitted")));
+        }
+        assert!(interrupted_deliveries(&mut &mut [0u8; 1][..], &stats, Some(100), 1).is_err());
+    }
+
+    #[test]
+    fn dispatch_spans_keep_both_signs_and_packets_from_a_single_poll() {
+        let mut stats = Stats::default();
+        let anchor = Instant::now() + Duration::from_millis(5);
+        let mut out = Vec::new();
+        stats
+            .write_dispatch_spans(&mut out, "system", anchor)
+            .unwrap();
+        assert!(out.is_empty());
+        stats.enable_trace();
+        for (i, ms) in [3, 6, 6].into_iter().enumerate() {
+            let start = (i as u64) * 960;
+            let at = anchor - Duration::from_millis(5) + Duration::from_millis(ms);
+            stats.observe_boundary(Boundary {
+                dequeued: at,
+                requeued: at,
+                dispatch: at,
+                delivered: at,
+                ..Stats::test_boundary(time(start, start), start, 480)
+            });
+        }
+        stats
+            .write_dispatch_spans(&mut out, "system", anchor)
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            concat!(
+                "system dispatch spans: 2 intervals from first final dispatch\n",
+                "system dispatch span: 0 packet 1 from -2000000 to 1000000 ns\n",
+                "system dispatch span: 1 packet 2 from 1000000 to 1000000 ns\n"
+            )
+        );
+    }
+
+    #[test]
+    fn interrupted_gaps_keep_signed_offsets_and_worker_observations() {
+        let mut stats = std::array::from_fn(|_| super::super::EndpointStats::default());
+        for endpoint in &mut stats {
+            endpoint.dispatch.graph.enable_trace();
+            let now = Instant::now();
+            for start in [0, 960, 2160] {
+                endpoint
+                    .dispatch
+                    .graph
+                    .observe(time(start, start * 2), start, 480);
+                endpoint.dispatch.native.observe(start, 480, now);
+                endpoint.observe_at(
+                    &mut Default::default(),
+                    start,
+                    &[[0.1, 0.1]; 480],
+                    false,
+                    now,
+                    now,
+                );
+            }
+        }
+        let mut out = Vec::new();
+        interrupted_deliveries(&mut out, &stats, Some(500), 1).unwrap();
+        let result = String::from_utf8(out).unwrap();
+        for name in ["system", "microphone"] {
+            for detail in [
+                "interrupted gaps: 2 intervals, first -20+480, widest 940+720",
+                "gap trace: 2 intervals, 0 omitted",
+                "dispatch spans: 2 intervals from first final dispatch",
+                "gap position: 0 starts -20 for 480 frames",
+                "gap cycles: 960 to 2160, missing 720 input frames",
+                "gap buffer: 1 prior 480 frames",
+                "gap handoff: 1 prior producer",
+                "gap dispatch: 1 unavailable",
+                "dequeue: 0 late intervals",
+                "delivery: 0 late intervals",
+            ] {
+                assert!(result.contains(&format!("{name} {detail}")), "{detail}");
+            }
+        }
+    }
+
+    #[test]
+    fn zero_packets_require_a_whole_channel_and_explicit_tracing() {
+        let mut stats = Stats::default();
+        trace(&mut stats, 100, 1, &[[0.0, 0.0]]);
+        assert_eq!(stats.zero_packets.capacity(), 0);
+        stats.enable_trace();
+        trace(&mut stats, 100, 2, &[]);
+        trace(&mut stats, 100, 3, &[[0.0, 1.0], [0.001, 0.0]]);
+        trace(&mut stats, 100, 5, &[[0.0, 0.0], [-0.0, 0.1]]);
+        trace(&mut stats, 100, 7, &[[0.5, 0.0]]);
+        trace(&mut stats, 100, 8, &[[0.0, 0.0]; 512]);
+        let packets: Vec<_> = stats
+            .zero_packets
+            .iter()
+            .map(|p| (p.first, p.frames, p.channels))
+            .collect();
+        assert_eq!(packets, [(5, 2, 1), (7, 1, 2), (8, 512, 3)]);
+    }
+
+    #[test]
+    fn zero_packet_neighbors_are_actual_deliveries_including_timestamp_resets() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for (cycle, first, level) in [
+            (10, 100, 0.0),
+            (20, 103, 0.0),
+            (30, 98, 0.5),
+            (40, 100, 0.0),
+        ] {
+            trace(&mut stats, cycle, first, &[[level, level]; 2]);
+            stats.observe(time(cycle, cycle), first, 2);
+        }
+        let rows: Vec<_> = stats.zero_packets.iter().map(ZeroPacket::cycles).collect();
+        assert_eq!(
+            rows,
+            [
+                "packet 0 cycle 10, previous none, next 20 offset 1",
+                "packet 1 cycle 20, previous 10 offset 1, next 30 offset -7",
+                "packet 3 cycle 40, previous 30 offset 0, next none",
+            ]
+        );
+    }
+
+    #[test]
+    fn controls_require_two_nonzero_contiguous_deliveries_at_fixed_indices() {
+        let mut stats = Stats::default();
+        assert_eq!(stats.controls.capacity(), 0);
+        stats.enable_trace();
+        for i in 0..=40 {
+            let first = if i == 24 { 100 } else { i };
+            let right = if matches!(i, 7 | 16) { 0.0 } else { 0.1 };
+            trace(&mut stats, 200 + i, first, &[[0.5, right]]);
+            stats.observe(time(200 + i, i), first, 1);
+        }
+        let observed: Vec<_> = stats
+            .controls
+            .iter()
+            .map(|p| (p.sequence, p.first, p.frames, p.before, p.after))
+            .collect();
+        assert_eq!(observed, [(32, 32, 1, 231, 232), (40, 40, 1, 239, 240)]);
+    }
+
+    #[test]
+    fn controls_are_bounded_independently_from_zero_packets() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        let capacity = stats.controls.capacity();
+        for i in 0..=8 * (MAX_GAPS as u64 + 3) {
+            trace(&mut stats, i, i, &[[0.1, 0.1]]);
+            stats.observe(time(i, i), i, 1);
+        }
+        assert_eq!(stats.controls.capacity(), capacity);
+        assert_eq!(stats.controls.len(), MAX_GAPS);
+        assert_eq!(stats.omitted_controls, 3);
+        assert_eq!(stats.zero_packets.len(), 0);
+    }
+
+    #[test]
+    fn zero_packet_trace_keeps_all_short_runs_and_fixed_storage() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        let capacity = stats.zero_packets.capacity();
+        assert_eq!(capacity, MAX_GAPS);
+        for i in 0..=4096 {
+            trace(&mut stats, i, i, &[[0.0, 0.0]]);
+            stats.observe(time(i, i), i, 1);
+            let packets = &stats.zero_packets;
+            assert_eq!(packets.capacity(), capacity);
+            assert_eq!(packets.len() as u64 + packets.omitted, i + 1);
+            assert_eq!(packets.len(), (i as usize + 1).min(MAX_GAPS));
+            if i < MAX_GAPS as u64 {
+                assert!(packets.iter().map(|p| p.sequence).eq(0..=i));
+            }
+        }
+        let ids: Vec<_> = stats.zero_packets.iter().map(|p| p.sequence).collect();
+        assert!(ids[..16].iter().copied().eq(0..16));
+        assert!(ids[16..48].iter().copied().eq((3831..4080).step_by(8)));
+        assert!(ids[48..].iter().copied().eq(4081..=4096));
+    }
+
+    #[test]
+    fn sampled_zeros_keep_actual_neighbors_and_scheduler_order() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for i in 0..=144 {
+            let level = if i % 2 == 0 { 0.5 } else { 0.0 };
+            trace(&mut stats, i + 100, i * 2, &[[level, level]; 2]);
+            stats.observe(time(i + 100, i), i * 2, 2);
+        }
+        let mut output = Vec::new();
+        stats.write_deliveries(&mut output, "system", 4).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("system zero packets: 64 retained, 8 omitted"));
+        assert!(output.contains("system zero sampling: 16 first, 32 rolling every 8, 16 last"));
+        assert!(output.contains("system zero packet: 0 starts -2 for 2 frames, channels 3"));
+        assert!(output.contains(
+            "system zero cycles: 63 packet 143 cycle 243, previous 242 offset 0, next 244 offset 0"
+        ));
+        let mut dispatch = output
+            .lines()
+            .filter(|s| s.starts_with("system delivery dispatch:"));
+        for p in stats.zero_packets.iter() {
+            assert_eq!(p.previous, Some((p.cycle - 1, 0)));
+            assert_eq!(p.next, Some((p.cycle + 1, 0)));
+            assert_eq!(
+                dispatch.next().unwrap(),
+                format!(
+                    "system delivery dispatch: packet {} unavailable",
+                    p.sequence
+                )
+            );
+        }
+        assert_eq!(dispatch.next(), None);
+    }
+
+    #[test]
+    fn shared_trace_only_contains_relative_recording_gaps() {
+        use studio_core::audio::{FRAMES, SharedGaps, TimelineBuffer};
+        let origin = u64::MAX - 10_000;
+        let mut levels = super::super::Levels {
+            origin: Some(origin),
+            ..Default::default()
+        };
+        assert_eq!(mix_trace(&levels), None);
+        levels.shared = SharedGaps::traced();
+        assert_eq!(
+            mix_trace(&levels).unwrap(),
+            "Shared mix trace: 0 intervals, 0 omitted"
+        );
+        let mut source = TimelineBuffer::default();
+        source.push(origin + 90, &[[0.0; 2]; 10]);
+        for start in [origin, origin + FRAMES as u64] {
+            let block = source.read_coverage(start, &mut [[0.0; 2]; FRAMES]);
+            levels.shared.observe(&block, &block).unwrap();
+        }
+        assert_eq!(
+            mix_trace(&levels).unwrap(),
+            concat!(
+                "Shared mix trace: 2 intervals, 0 omitted\n",
+                "Shared mix gap: 0 starts 0 for 90 frames\n",
+                "Shared mix gap: 1 starts 100 for 860 frames"
+            )
+        );
+    }
+
+    fn time(cycle: u64, ticks: u64) -> GraphTime {
+        GraphTime {
+            cycle,
+            ticks,
+            rate: (1, 96_000),
+        }
+    }
+
+    #[test]
+    fn peak_poll_offsets_are_signed_and_omit_untraced_inputs() {
+        let base = Instant::now();
+        let mut stats = Stats::default();
+        assert!(stats.clock_trace("system", base).is_none());
+        stats.enable_trace();
+        assert_eq!(
+            stats.clock_trace("system", base).unwrap(),
+            "system gap clocks: 0 intervals\nsystem gap pictures: 0 intervals"
+        );
+        for i in 0..4 {
+            let at = base + Duration::from_millis(i * 20);
+            stats.observe_boundary(Boundary {
+                native: Native::default(),
+                graph: time(960 * i, 960 * i),
+                first: 960 * i,
+                frames: 480,
+                dequeued: at,
+                requeued: at,
+                dispatch: at,
+                scheduler: None,
+                delivered: at + Duration::from_millis(1),
+            });
+        }
+        assert_eq!(
+            stats
+                .clock_trace("system", base + Duration::from_millis(21))
+                .unwrap()
+                .split("\nsystem gap pictures:")
+                .next()
+                .unwrap(),
+            "system gap clocks: 3 intervals\nsystem gap clock: 0 peak poll minus prior delivery 20000000 ns\nsystem gap clock: 1 peak poll minus prior delivery 0 ns\nsystem gap clock: 2 peak poll minus prior delivery -20000000 ns"
+        );
+    }
+
+    #[test]
+    fn gap_pictures_close_on_each_delivery_and_keep_the_newest_comparison() {
+        let base = Instant::now();
+        let at = |ms| base + Duration::from_millis(ms);
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        let origin = u64::MAX - 50_000;
+        let deliver = |stats: &mut Stats, ms, stamp| {
+            stats.observe_boundary(Boundary {
+                native: Native::default(),
+                graph: time(stamp, stamp),
+                first: origin + stamp,
+                frames: 480,
+                dequeued: at(ms),
+                requeued: at(ms),
+                dispatch: at(ms),
+                scheduler: None,
+                delivered: at(ms),
+            })
+        };
+        deliver(&mut stats, 0, 0);
+        stats.video_poll(at(1), origin, Some((1, origin + 80)));
+        deliver(&mut stats, 10, 480); // contiguous, discard previous picture
+        stats.video_poll(at(11), origin + 480, Some((2, origin + 800)));
+        stats.video_poll(at(15), origin + 1440, Some((1, origin + 1200)));
+        stats.video_poll(at(20), origin + 1440, None);
+        deliver(&mut stats, 30, 1440);
+        deliver(&mut stats, 30, 2400); // same drain, no opportunity to compare
+        stats.video_poll(at(35), origin + 2400, None);
+        deliver(&mut stats, 50, 3360);
+        let report = stats.clock_trace("system", at(11)).unwrap();
+        assert!(report.ends_with(concat!(
+            "system gap pictures: 3 intervals\n",
+            "system gap picture: 0 3 polls, 3 pictures, newest 240 samples from gap start, -240 vs latest audio, poll 5000000 ns after prior delivery\n",
+            "system gap picture: 1 0 polls, 0 pictures\n",
+            "system gap picture: 2 1 polls, 0 pictures"
+        )));
+    }
+
+    #[test]
+    fn neutral_spans_report_only_signed_positions_relative_to_the_gap() {
+        let mut out = Vec::new();
+        for (first, origin) in [(0, u64::MAX), (900, 900), (u64::MAX - 1024, 0)] {
+            write_empty_span(
+                &mut out,
+                EmptySpan::Positioned {
+                    first,
+                    frames: 1024,
+                    chunks: 2,
+                },
+                origin,
+            )
+            .unwrap();
+        }
+        for span in [
+            EmptySpan::Untraced,
+            EmptySpan::Clock,
+            EmptySpan::Layout,
+            EmptySpan::Corrupt,
+            EmptySpan::Disjoint,
+        ] {
+            write_empty_span(&mut out, span, u64::MAX).unwrap();
+        }
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!(
+                "2 chunks 1024 frames at -{}\n2 chunks 1024 frames at 0\n2 chunks 1024 frames at {}\nuntraced\nclock\nlayout\ncorrupt\ndisjoint\n",
+                u64::MAX,
+                u64::MAX - 1024
+            )
+        );
+    }
+
+    #[test]
+    fn native_gap_pairs_keep_both_packet_states_and_driver_resets_only_when_traced() {
+        use studio_platform::linux::audio::Endpoint;
+        let now = Instant::now();
+        for traced in [false, true] {
+            let mut stats = Stats::default();
+            if traced {
+                stats.enable_trace();
+            }
+            for (first, ticks, available, discontinuity) in [
+                (0, 0, 3, false),
+                (480, 960, 2, true),
+                (1440, 2880, 0, false),
+                (2400, 0, 1, true),
+            ] {
+                stats.observe_packet(
+                    &Packet {
+                        graph: time(first, ticks),
+                        first_sample: first,
+                        endpoint: Endpoint::Microphone,
+                        samples: &[[0.1, 0.2]; 480],
+                        discontinuity,
+                        empty_span: Default::default(),
+                        reasons: if discontinuity {
+                            GapReasons::HEADER
+                        } else {
+                            Default::default()
+                        },
+                        dequeued: now,
+                        requeued: now,
+                        dispatch: now,
+                        scheduler: None,
+                        available,
+                    },
+                    now,
+                );
+            }
+            let mut bytes = Vec::new();
+            stats.write_report(&mut bytes, "mic", 2, 0).unwrap();
+            let text = String::from_utf8(bytes).unwrap();
+            assert_eq!(stats.snapshot().unmarked, 1);
+            assert!(
+                text.contains("mic gap markers: 1 of 2 forward gaps without a discontinuity flag")
+            );
+            let rows = text
+                .lines()
+                .filter(|line| line.contains("gap native"))
+                .collect::<Vec<_>>();
+            if traced {
+                assert_eq!(
+                    rows,
+                    [
+                        "mic gap native pairs: 2 with reasons and empty spans",
+                        "mic gap native: 0 packet 2 driver 960, available 2 to 0, discontinuity true to false, reasons header to none, empty none",
+                        "mic gap native: 1 packet 3 driver unknown, available 0 to 1, discontinuity false to true, reasons none to header, empty none",
+                    ]
+                );
+            } else {
+                assert!(rows.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn traced_gap_splits_the_previous_buffer_hold_from_the_next_dequeue() {
+        let base = Instant::now();
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for (first, frames, us, hold) in [
+            (0, 480, 0, 35),
+            (480, 240, 10000, 82),
+            (1440, 960, 30000, 10),
+        ] {
+            let dequeued = base + Duration::from_micros(us);
+            stats.observe_boundary(Boundary {
+                native: Native::default(),
+                graph: time(first, first * 2),
+                first,
+                frames,
+                dequeued,
+                requeued: dequeued + Duration::from_micros(hold),
+                dispatch: dequeued + Duration::from_micros(hold + 17),
+                scheduler: None,
+                delivered: dequeued + Duration::from_micros(hold + 17 + frames),
+            });
+        }
+        assert_eq!(stats.packets, 3);
+        assert_eq!(stats.total_hold, Duration::from_micros(127));
+        assert_eq!(stats.peak_hold, Duration::from_micros(82));
+        let rows = stats.trace.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].prior_frames, rows[0].missing), (240, 720));
+        assert_eq!(rows[0].prior.hold, Duration::from_micros(82));
+        assert_eq!(rows[0].prior.producer, Duration::from_micros(17));
+        assert_eq!(rows[0].prior.consumer, Duration::from_micros(240));
+        assert_eq!(rows[0].next.hold, Duration::from_micros(10));
+        assert_eq!(rows[0].next.producer, Duration::from_micros(17));
+        assert_eq!(rows[0].next.consumer, Duration::from_micros(960));
+        assert_eq!(rows[0].after_return, Duration::from_micros(19918));
+        assert_eq!(rows[0].scheduler, None);
+    }
+
+    #[test]
+    fn widest_gap_uses_missing_frames_and_keeps_all_steps_from_the_first_tie() {
+        let mut stats = Stats::default();
+        stats.observe(time(0, 0), 100, 960);
+        assert_eq!(describe(stats.widest), "none");
+        stats.observe(time(1088, 2176), 1188, 240); // 128 missing
+        stats.observe(time(1808, 3616), 1908, 480); // 480 missing
+        stats.observe(time(1792, 3200), 2868, 480); // tied after driver reset
+        assert_eq!(
+            describe(stats.first),
+            "length 960 driver 1088 cycle 1088 timestamp 1088"
+        );
+        assert_eq!(
+            describe(stats.widest),
+            "length 240 driver 720 cycle 720 timestamp 720"
+        );
+    }
+
+    #[test]
+    fn positions_follow_packet_ends_across_preroll_and_repeated_timestamps() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        let origin = u64::MAX - 4096;
+        stats.observe(time(0, 0), origin - 720, 240);
+        stats.observe(time(480, 960), origin, 960);
+        stats.observe(time(960, 1920), origin, 480);
+        stats.observe(time(1440, 2880), origin + 720, 480);
+        let trace = stats.trace.unwrap();
+        assert_eq!(trace.len(), 2);
+        assert_eq!((trace[0].position(origin), trace[0].missing), (-480, 480));
+        assert_eq!((trace[1].position(origin), trace[1].missing), (480, 240));
+    }
+
+    #[test]
+    fn trace_only_forward_input_gaps_and_bound_storage_without_losing_totals() {
+        let mut stats = Stats::default();
+        stats.observe(time(2000, 100), 0, 480);
+        stats.observe(time(2480, 1060), 576, 480);
+        assert!(stats.trace.is_none());
+        stats.enable_trace();
+        stats.observe(time(2960, 2020), 1152, 480);
+        assert!(stats.trace.as_ref().unwrap().is_empty());
+        for i in 0..70 {
+            stats.observe(time(2000 + i * 960, 100 + i * 1920), 2112 + i * 960, 480);
+        }
+        assert_eq!(stats.snapshot().unmarked, 70);
+        let trace = stats.trace.unwrap();
+        assert_eq!(trace.len(), MAX_GAPS);
+        assert_eq!(
+            (trace[0].before, trace[0].after, trace[0].missing),
+            (2960, 2000, 480)
+        );
+        assert_eq!(stats.driver_with_gap + stats.unmapped, 70);
+    }
+
+    #[test]
+    fn delay_correction_can_move_timestamps_independently_of_both_clocks() {
+        let mut stats = Stats::default();
+        stats.observe(time(5000, 0), 0, 480);
+        stats.observe(time(5480, 960), 960, 384);
+        assert_eq!(
+            stats.first,
+            Some(Gap {
+                length: 480,
+                driver: Some(480),
+                cycle: 480,
+                timestamp: 960
+            })
+        );
+        assert_eq!((stats.driver_jumps, stats.cycle_matches), (0, 0));
+        stats.observe(time(6248, 2496), 1728, 480);
+        stats.observe(time(7000, 4000), 1728, 480);
+        assert_eq!(
+            (stats.comparable, stats.driver_jumps, stats.driver_with_gap),
+            (3, 2, 1)
+        );
+        assert_eq!((stats.driver_matches, stats.cycle_matches), (1, 1));
+        assert_eq!(stats.first.unwrap().length, 480);
+    }
+
+    #[test]
+    fn driver_reset_does_not_hide_cycle_reversal_or_subsequent_recovery() {
+        let mut stats = Stats::default();
+        stats.observe(time(1000, 1000), 0, 480);
+        stats.observe(time(500, 0), 960, 480);
+        stats.observe(time(1460, 2112), 1920, 480);
+        stats.observe(time(1940, 3264), 2496, 480);
+        assert_eq!(
+            stats.first,
+            Some(Gap {
+                length: 480,
+                driver: None,
+                cycle: -500,
+                timestamp: 960
+            })
+        );
+        assert_eq!((stats.comparable, stats.unmapped), (2, 1));
+        assert_eq!(
+            (
+                stats.driver_jumps,
+                stats.driver_matches,
+                stats.cycle_matches
+            ),
+            (1, 1, 1)
+        );
+    }
+}

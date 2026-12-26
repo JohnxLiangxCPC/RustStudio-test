@@ -1,0 +1,33 @@
+[package]
+name = "studio-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+png = "0.18"
+tempfile = "3"
+studio-core.workspace = true
+studio-platform.workspace = true
+studio-import-obs = { path = "../../crates/studio-import-obs" }
+
+[target.'cfg(windows)'.dependencies]
+studio-media.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+studio-media = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+studio-media.workspace = true
+
+[features]
+macos-codecs = ["studio-platform/macos-codecs", "dep:studio-media"]
+macos-capture = ["studio-platform/macos-capture", "dep:studio-media"]
+linux-codecs = ["studio-platform/linux-codecs", "dep:studio-media"]
+linux-portal = ["studio-platform/linux-portal"]
+linux-pipewire = ["linux-portal", "studio-platform/linux-pipewire", "dep:studio-media"]
+
+[lib]
+name = "studio_recorder"

@@ -1,0 +1,119 @@
+{
+  "name": "Prototype",
+  "current_scene": "文字",
+  "current_program_scene": "文字",
+  "scene_order": [
+    {
+      "name": "文字"
+    }
+  ],
+  "current_transition": "Fade",
+  "transition_duration": 300,
+  "sources": [
+    {
+      "id": "text_ft2_source",
+      "versioned_id": "text_ft2_source_v2",
+      "name": "標題",
+      "uuid": "00000000-0000-4000-8000-000000000001",
+      "settings": {
+        "font": {
+          "face": "DejaVu Sans",
+          "style": "Book",
+          "size": 36,
+          "flags": 0
+        },
+        "text": "RustStudio\nScene 1",
+        "antialiasing": true,
+        "color1": 4294967295,
+        "color2": 4294967295
+      },
+      "enabled": true
+    },
+    {
+      "id": "text_ft2_source",
+      "versioned_id": "text_ft2_source_v2",
+      "name": "說明",
+      "uuid": "00000000-0000-4000-8000-000000000002",
+      "settings": {
+        "font": {
+          "face": "DejaVu Sans",
+          "style": "Book",
+          "size": 28,
+          "flags": 0
+        },
+        "text": "Text preview",
+        "antialiasing": false,
+        "color1": 4286628095,
+        "color2": 4284493856,
+        "custom_width": 304,
+        "outline": true,
+        "drop_shadow": true
+      },
+      "enabled": true
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "文字",
+      "uuid": "00000000-0000-4000-8000-000000000003",
+      "settings": {
+        "items": [
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "標題",
+            "id": 1,
+            "pos": {
+              "x": 24,
+              "y": 16
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": false
+          },
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000002",
+            "name": "說明",
+            "id": 2,
+            "pos": {
+              "x": 48,
+              "y": 184
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": false
+          },
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "標題",
+            "id": 3,
+            "pos": {
+              "x": 640,
+              "y": 384
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": true
+          }
+        ]
+      },
+      "enabled": true
+    }
+  ],
+  "groups": [],
+  "transitions": []
+}

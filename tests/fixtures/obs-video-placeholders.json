@@ -1,0 +1,25 @@
+{
+  "resolution": {"x": 3, "y": 1},
+  "sources": [
+    {"id": "scene", "name": "private-main", "settings": {"items": [
+      {"name": "private-game", "visible": true, "align": 5},
+      {"name": "private-group", "visible": true, "align": 5, "pos": {"x": 1, "y": 0}},
+      {"name": "private-list", "visible": true, "align": 5, "pos": {"x": 2, "y": 0}}
+    ]}},
+    {"id": "scene", "name": "private-break", "settings": {"items": [
+      {"name": "private-game", "visible": false},
+      {"name": "private-clip", "visible": true, "align": 5}
+    ]}},
+    {"id": "game_capture", "name": "private-game", "settings": {"window": "private-title:Game:private.exe"}},
+    {"id": "ffmpeg_source", "versioned_id": "ffmpeg_source", "name": "private-clip",
+      "settings": {"local_file": "private.mp4", "input": "https://private.invalid/stream"}},
+    {"id": "vlc_source", "versioned_id": "", "name": "private-list",
+      "settings": {"playlist": [{"value": "private-list.mp4"}]}}
+  ],
+  "groups": [
+    {"id": "group", "name": "private-group", "settings": {"items": [
+      {"name": "private-game", "visible": true, "group_item_backup": true},
+      {"name": "private-clip", "visible": true, "align": 5}
+    ]}}
+  ]
+}

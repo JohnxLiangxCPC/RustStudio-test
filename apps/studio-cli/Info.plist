@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.JohnxLiangxCPC.RustStudio.cli</string>
+    <key>CFBundleName</key>
+    <string>RustStudio CLI</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>RustStudio uses the microphone for sound checks and to mix your voice into MP4 recordings you start. Sound checks do not save audio.</string>
+</dict>
+</plist>

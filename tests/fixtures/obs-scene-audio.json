@@ -1,0 +1,30 @@
+{
+  "name": "Synthetic shared inputs",
+  "resolution": {"x": 8, "y": 6},
+  "scene_order": [{"name": "教學"}, {"name": "休息"}],
+  "sources": [
+    {"id": "scene", "name": "休息", "uuid": "pause", "settings": {"items": [
+      {"source_uuid": "mic", "visible": false},
+      {"visible": true, "source_uuid": "global"},
+      {"visible": true, "source_uuid": "card"}
+    ]}},
+    {"id": "scene", "name": "教學", "settings": {"items": [
+      {"visible": true, "source_uuid": "pause"},
+      {"visible": true, "source_uuid": "mic", "locked": true},
+      {"visible": true, "source_uuid": "group"},
+      {"source_uuid": "playback", "group_item_backup": true}
+    ]}},
+    {"id": "wasapi_input_capture", "name": "講者", "uuid": "mic", "volume": 0.25, "muted": true,
+     "settings": {"device_id": "private-mic"}},
+    {"id": "wasapi_output_capture", "uuid": "playback", "volume": 1.5,
+     "settings": {"device_id": "private-playback"}},
+    {"id": "color_source", "uuid": "card", "settings": {"width": 8, "height": 6, "color": 4278190335}}
+  ],
+  "groups": [
+    {"id": "group", "uuid": "group", "settings": {"items": [
+      {"visible": true, "source_uuid": "mic"}, {"visible": true, "source_uuid": "playback"}, {"visible": true, "source_uuid": "card"}
+    ]}}
+  ],
+  "DesktopAudioDevice1": {"id": "wasapi_output_capture", "uuid": "global",
+                          "settings": {"device_id": "private-global"}}
+}

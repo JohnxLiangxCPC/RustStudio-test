@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "resolution": {"x": 1920, "y": 1080},
+  "sources": [
+    {"id":"scene","name":"教學","settings":{"items":[
+      {"visible":true,"name":"色塊"}, {"visible":true,"name":"標題"}, {"visible":true,"name":"字幕"}, {"visible":true,"name":"檔案文字"}
+    ]}},
+    {"id":"color_source","versioned_id":"color_source_v3","name":"色塊","settings":{"color":2151686160,"width":320,"height":48}},
+    {"id":"text_gdiplus","versioned_id":"text_gdiplus_v3","name":"標題","settings":{
+      "text":"第一堂課\n歡迎參加", "font":{"face":"Test Family","size":54,"flags":3},
+      "color":197121,"opacity":50,"gradient":true,"gradient_color":16711680,"gradient_opacity":75
+    }},
+    {"id":"text_ft2_source","versioned_id":"text_ft2_source_v2","name":"字幕","settings":{
+      "text":"下一節開始", "font":{"style":"Regular","flags":12},
+      "color1":2151686160, "color2":-1
+    }},
+    {"id":"text_ft2_source","name":"檔案文字","settings":{
+      "from_file":true,"text_file":"//never-read/share/private.txt","text":"不應使用的舊快取"
+    }}
+  ]
+}

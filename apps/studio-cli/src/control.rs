@@ -1,0 +1,2061 @@
+//! Per-session controls and telemetry shared with the recording worker.
+mod backlog;
+pub use backlog::EncoderBacklog;
+mod interrupted_mix;
+pub use interrupted_mix::InputGapPublication;
+mod pictures;
+#[cfg(any(windows, test))]
+mod windows_recovery;
+#[cfg(any(
+    test,
+    windows,
+    all(target_os = "linux", feature = "linux-pipewire"),
+    all(target_os = "macos", feature = "macos-capture")
+))]
+pub(crate) use pictures::PictureTracker;
+pub use pictures::PictureUse;
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
+};
+use std::time::{Duration, Instant};
+use studio_core::{audio::RecentLoss, recording::RecordingProgress};
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+use studio_platform::linux::audio::{DispatchWatch, MicrophonePin};
+#[cfg(all(target_os = "macos", feature = "macos-capture"))]
+use studio_platform::macos::MicrophonePin;
+#[cfg(windows)]
+use studio_platform::windows::audio::MicrophonePin;
+
+/// The H.264 encoder opened for a single recording attempt. Hardware status
+/// comes from the prepared session, never a device capability list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingEncoder {
+    OpenH264 {
+        preflight: Duration,
+    },
+    LinuxHardware {
+        factory: &'static str,
+        preflight: Duration,
+    },
+    MediaFoundationSoftware {
+        preflight: Duration,
+    },
+    VideoToolbox {
+        hardware: bool,
+    },
+}
+
+/// Why the last eligible live thumbnail was deferred. A fresh delivery clears it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PreviewPause {
+    Encoder = 1,
+    Deadline = 2,
+}
+
+/// A mix-relative interval containing multiple distinct input gaps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DropoutWindow {
+    pub range: std::ops::Range<u64>,
+    pub loss: RecentLoss,
+}
+
+/// Forward gaps between adjacent raw packet timestamps before clock
+/// correction. These can include pre-roll and need not equal mixed losses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputTiming {
+    pub gaps: u64,
+    pub widest_frames: u64,
+    /// Only present for inputs with PipeWire graph clock measurements.
+    pub graph: Option<GraphGaps>,
+    /// Available only when the input reports native packet dequeue times.
+    pub dequeue: Option<DequeueTiming>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DequeueTiming {
+    pub packets: u64,
+    /// Adjacent dequeue intervals exceeding the previous packet by over 2 ms.
+    pub late: u64,
+    pub late_with_gap: u64,
+    pub max_excess: Duration,
+    /// Elapsed time from dequeue to consumption on the mixing thread.
+    pub max_handoff: Duration,
+    pub backlog_packets: u64,
+    pub peak_buffers: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GraphGaps {
+    /// Forward timestamp gaps whose next input packet carried no discontinuity marker.
+    pub unmarked: u64,
+    /// Gaps with a matching driver jump, within the 2 ms timestamp tolerance.
+    pub driver_matches: u64,
+    /// Gaps where a driver reset or rate change prevented comparison.
+    pub unmapped: u64,
+}
+
+/// Fully received 10 ms mixer blocks per input, measured before summing.
+/// A partial block belongs to none of these categories. The mixer can run
+/// ahead of the encoder, including on an interrupted recording.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputActivity {
+    /// Enabled with a non-zero peak after gain.
+    pub signal_blocks: u64,
+    /// Enabled with a zero peak on both channels after gain.
+    pub silent_blocks: u64,
+    /// Muted or set to zero volume, regardless of the input samples.
+    pub muted_blocks: u64,
+}
+
+/// One endpoint at capture completion. No PCM or device identity.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct InputDiagnostics {
+    pub activity: InputActivity,
+    pub timing: Option<InputTiming>,
+    pub gaps: studio_core::audio::GapBreakdown,
+    pub late: studio_core::audio::LateFrames,
+    pub clock: studio_core::audio::RateStats,
+}
+
+/// Result of a nonblocking read of the single thumbnail slot.
+pub enum PreviewRead {
+    Empty,
+    /// Another thread owns the slot. A short retry may find a new image.
+    Busy,
+    Ready(PreviewImage),
+}
+
+/// A delivered thumbnail. The same source receipt may span many output
+/// slots if a screen is static. Only slot residence controls expiry.
+pub struct PreviewImage {
+    pub received: Instant,
+    pub recording: bool,
+    pub rgb: Vec<u8>,
+    /// The conversion interval excludes queueing and UI work.
+    pub conversion_started: Instant,
+    pub converted: Instant,
+}
+
+impl PreviewImage {
+    const FPS: u32 = 10;
+    /// Time between eligible thumbnails at any recording frame rate.
+    pub const INTERVAL: Duration = Duration::from_millis(1000 / Self::FPS as u64);
+
+    /// Estimate the next playout slot eligible for a thumbnail.
+    /// Held source pixels still follow the worker's publication cadence.
+    pub fn next_preview_at(&self) -> Instant {
+        self.conversion_started + Self::INTERVAL
+    }
+
+    fn expired(&self) -> bool {
+        self.conversion_started.elapsed() > Control::PREVIEW_MAX_AGE
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Control(Arc<Shared>);
+
+#[derive(Default)]
+struct Commands {
+    #[cfg(all(target_os = "linux", feature = "linux-codecs"))]
+    slices: studio_platform::linux_codecs::VideoSlices,
+    #[cfg(any(
+        windows,
+        all(target_os = "linux", feature = "linux-pipewire"),
+        all(target_os = "macos", feature = "macos-capture")
+    ))]
+    microphone: Option<Arc<MicrophonePin>>,
+    stop: OnceLock<Instant>,
+    attenuation: [AtomicU8; 2],
+}
+
+#[derive(Default)]
+struct Shared {
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    trace_preview: bool,
+    mode: crate::RecordingMode,
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    required: Option<studio_platform::linux_codecs::hardware::Backend>,
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    encoder_nice: Option<studio_platform::linux_codecs::EncoderNice>,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    trace_recording_gaps: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    dispatch_watch: OnceLock<DispatchWatch>,
+    commands: Arc<Commands>,
+    waiting: AtomicBool,
+    preview: Option<Mutex<Option<PreviewImage>>>,
+    preview_hidden: AtomicBool,
+    preview_pause: AtomicU8,
+    preview_skips: AtomicU32,
+    early_encoder_skips: AtomicU32,
+    preview_deadline_skips: AtomicU32,
+    preview_reader_skips: AtomicU32,
+    expired_previews: AtomicU32,
+    frames: AtomicU32,
+    pictures: OnceLock<PictureUse>,
+    queue: OnceLock<Arc<backlog::ReceiverProgress>>,
+    encoder: OnceLock<RecordingEncoder>,
+    publication: OnceLock<RecordingProgress>,
+    peaks: [AtomicU32; 2],
+    rms: [AtomicU32; 2],
+    silent: [AtomicBool; 2],
+    clip_hold: AtomicU8,
+    first_clip: AtomicU64,
+    clipped_frames: AtomicU64,
+    current_gap: [AtomicU64; 2],
+    recent_loss: [AtomicU32; 2],
+    peak_dropouts: [AtomicU64; 2],
+    longest_gap: [AtomicU64; 2],
+    both_missing: AtomicU64,
+    longest_shared_gap: AtomicU64,
+    current_incomplete: AtomicU64,
+    longest_incomplete: AtomicU64,
+    mixed_frames: AtomicU64,
+    mix_preroll: AtomicU64,
+    missing: [AtomicU64; 2],
+    diagnostics: Mutex<Option<[InputDiagnostics; 2]>>,
+}
+
+impl Shared {
+    fn preview(mode: impl Into<crate::RecordingMode>) -> Self {
+        Self {
+            mode: mode.into(),
+            waiting: AtomicBool::new(true),
+            preview: Some(Mutex::default()),
+            ..Self::default()
+        }
+    }
+}
+
+impl Control {
+    /// Oldest thumbnail the UI may take, including its RGB conversion time.
+    pub const PREVIEW_MAX_AGE: Duration = Duration::from_millis(200);
+
+    /// Start immediately at the selected resolution.
+    pub fn with_profile(profile: crate::RecordingProfile) -> Self {
+        Self(Arc::new(Shared {
+            mode: profile.mode(),
+            ..Shared::default()
+        }))
+    }
+
+    /// Keep the first microphone source across attempts. Creating
+    /// this control does not query or open any device.
+    #[cfg(any(
+        windows,
+        all(target_os = "linux", feature = "linux-pipewire"),
+        all(target_os = "macos", feature = "macos-capture")
+    ))]
+    pub fn with_fixed_microphone(profile: crate::RecordingProfile) -> Self {
+        Self(Arc::new(Shared {
+            mode: profile.mode(),
+            commands: Arc::new(Commands {
+                microphone: Some(Default::default()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+    }
+
+    #[cfg(any(
+        windows,
+        all(target_os = "linux", feature = "linux-pipewire"),
+        all(target_os = "macos", feature = "macos-capture")
+    ))]
+    pub(crate) fn microphone_pin(&self) -> Option<&Arc<MicrophonePin>> {
+        self.0.commands.microphone.as_ref()
+    }
+
+    /// A fresh preview may reuse the microphone selection without inheriting
+    /// a prior stop request, gains, frames or telemetry.
+    #[cfg(any(
+        windows,
+        all(target_os = "linux", feature = "linux-pipewire"),
+        all(target_os = "macos", feature = "macos-capture")
+    ))]
+    pub fn preview_with_fixed_microphone(
+        profile: crate::RecordingProfile,
+        microphone: Arc<MicrophonePin>,
+    ) -> Self {
+        Self(Arc::new(Shared {
+            commands: Arc::new(Commands {
+                microphone: Some(microphone),
+                ..Default::default()
+            }),
+            ..Shared::preview(profile)
+        }))
+    }
+
+    /// Require the same backend on every attempt, including after a new grant.
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn require_linux_hardware(
+        profile: crate::RecordingProfile,
+        backend: studio_platform::linux_codecs::hardware::Backend,
+    ) -> Self {
+        Self::linux_recording(profile, Some(backend), None)
+    }
+
+    /// Select encoder and microphone policies independently.
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn linux_recording(
+        mode: impl Into<crate::RecordingMode>,
+        required: Option<studio_platform::linux_codecs::hardware::Backend>,
+        microphone: Option<Arc<MicrophonePin>>,
+    ) -> Self {
+        Self::linux_recording_with_trace(mode, required, microphone, false)
+    }
+
+    /// Opt in to the bounded input, shared mix and encoder timing traces
+    /// for this attempt only. A successful recording prints monotonic times.
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn linux_recording_with_trace(
+        mode: impl Into<crate::RecordingMode>,
+        required: Option<studio_platform::linux_codecs::hardware::Backend>,
+        microphone: Option<Arc<MicrophonePin>>,
+        trace_recording_gaps: bool,
+    ) -> Self {
+        if required.is_none() {
+            return Self::linux_software(
+                mode,
+                microphone,
+                trace_recording_gaps,
+                Default::default(),
+            );
+        }
+        Self(Arc::new(Shared {
+            required,
+            trace_recording_gaps,
+            commands: Arc::new(Commands {
+                microphone,
+                ..Default::default()
+            }),
+            mode: mode.into(),
+            ..Shared::default()
+        }))
+    }
+
+    /// Only for an isolated CLI process. This option is local to this take.
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn linux_priority_trial(
+        mode: crate::RecordingMode,
+        nice: studio_platform::linux_codecs::EncoderNice,
+    ) -> Self {
+        Self(Arc::new(Shared {
+            mode,
+            trace_recording_gaps: true,
+            encoder_nice: Some(nice),
+            ..Shared::default()
+        }))
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn encoder_nice(&self) -> Option<studio_platform::linux_codecs::EncoderNice> {
+        self.0.encoder_nice
+    }
+
+    /// Keep an explicit software slice request across retries, including a
+    /// user-requested change to 30 fps. Tracing remains per attempt.
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn linux_software(
+        mode: impl Into<crate::RecordingMode>,
+        microphone: Option<Arc<MicrophonePin>>,
+        trace_recording_gaps: bool,
+        slices: studio_platform::linux_codecs::VideoSlices,
+    ) -> Self {
+        Self(Arc::new(Shared {
+            trace_recording_gaps,
+            commands: Arc::new(Commands {
+                microphone,
+                slices,
+                ..Default::default()
+            }),
+            mode: mode.into(),
+            ..Shared::default()
+        }))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-codecs"))]
+    pub fn software_slices(&self) -> studio_platform::linux_codecs::VideoSlices {
+        self.0.commands.slices
+    }
+
+    /// Wait for an explicit Start while requiring the selected encoder.
+    /// Constructing a preview never loads plugins or opens a device.
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn preview_with_linux_hardware(
+        profile: crate::RecordingProfile,
+        backend: studio_platform::linux_codecs::hardware::Backend,
+    ) -> Self {
+        Self::linux_preview(profile, Some(backend), None)
+    }
+
+    /// Select encoder and microphone policies independently.
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn linux_preview(
+        mode: impl Into<crate::RecordingMode>,
+        required: Option<studio_platform::linux_codecs::hardware::Backend>,
+        microphone: Option<Arc<MicrophonePin>>,
+    ) -> Self {
+        Self(Arc::new(Shared {
+            required,
+            commands: Arc::new(Commands {
+                microphone,
+                ..Default::default()
+            }),
+            ..Shared::preview(mode)
+        }))
+    }
+
+    /// Requested Linux backend. Use encoder() for the prepared session.
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn required_backend(&self) -> Option<studio_platform::linux_codecs::hardware::Backend> {
+        self.0.required
+    }
+
+    /// A new capture timeline shares user commands and input selection. An
+    /// Enter key received while reopening the picker must not be lost.
+    pub(crate) fn next_attempt(&self) -> Self {
+        self.restart(self.mode())
+    }
+
+    pub(crate) fn retry_at_30fps(&self) -> Option<Self> {
+        if self.mode().fps() != 60 || self.0.preview.is_some() {
+            return None;
+        }
+        #[cfg(all(
+            target_os = "linux",
+            feature = "linux-codecs",
+            feature = "linux-pipewire"
+        ))]
+        if self.required_backend().is_some() {
+            return None;
+        }
+        Some(self.restart(self.profile().mode()))
+    }
+
+    fn restart(&self, mode: crate::RecordingMode) -> Self {
+        let fresh = if self.0.preview.is_some() {
+            Shared::preview(mode)
+        } else {
+            Shared {
+                mode,
+                ..Shared::default()
+            }
+        };
+        Self(Arc::new(Shared {
+            #[cfg(all(
+                target_os = "linux",
+                feature = "linux-codecs",
+                feature = "linux-pipewire"
+            ))]
+            required: self.0.required,
+            commands: self.0.commands.clone(),
+            ..fresh
+        }))
+    }
+
+    /// Selected recording clock for the current session.
+    pub fn mode(&self) -> crate::RecordingMode {
+        self.0.mode
+    }
+
+    /// Fixed-rate profile for the preview dimensions. Use mode() for timing,
+    /// bitrate and storage calculations.
+    pub fn profile(&self) -> crate::RecordingProfile {
+        use crate::{RecordingMode, RecordingProfile};
+        match self.mode() {
+            RecordingMode::Hd30 | RecordingMode::Hd60 => RecordingProfile::Hd30,
+            RecordingMode::FullHd30 | RecordingMode::FullHd60 => RecordingProfile::FullHd30,
+        }
+    }
+
+    /// Select once and monitor the source without submitting media for
+    /// encoding until start() is called. Default sessions start immediately.
+    pub fn with_preview() -> Self {
+        Self::preview_for(crate::RecordingProfile::default())
+    }
+
+    pub fn preview_for(profile: crate::RecordingProfile) -> Self {
+        Self(Arc::new(Shared::preview(profile)))
+    }
+
+    /// Diagnostic preview for an isolated PipeWire graph. After Start,
+    /// successful completion prints up to 64 monotonic cycle pairs per
+    /// input and up to 64 over-budget encoder work intervals. Never trace
+    /// the selection, preview or a subsequent retry.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn preview_with_gap_trace(mode: impl Into<crate::RecordingMode>) -> Self {
+        Self::timed_preview(mode, true)
+    }
+
+    /// Measure thumbnail CPU and runnable wait independently of the audio
+    /// trace. A replacement preview must never trace the first take's gaps.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn timed_preview(
+        mode: impl Into<crate::RecordingMode>,
+        trace_recording_gaps: bool,
+    ) -> Self {
+        Self(Arc::new(Shared {
+            trace_preview: true,
+            trace_recording_gaps,
+            ..Shared::preview(mode)
+        }))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn trace_recording_gaps(&self) -> bool {
+        self.0.trace_recording_gaps
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-pipewire",
+        feature = "linux-codecs"
+    ))]
+    pub(crate) fn watch_encoder_intervals(&self) -> DispatchWatch {
+        self.0
+            .dispatch_watch
+            .get_or_init(DispatchWatch::default)
+            .clone()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn dispatch_watch(&self) -> Option<DispatchWatch> {
+        self.0.dispatch_watch.get().cloned()
+    }
+
+    /// Number of MP4 files published by this attempt, excluding partial
+    /// files. The count can still increase during stop until the worker joins.
+    pub fn completed_segments(&self) -> u32 {
+        self.0
+            .publication
+            .get()
+            .map_or(0, RecordingProgress::completed_segments)
+    }
+
+    /// Video duration of confirmed MP4s, including any encoder lead-in.
+    /// This can advance during stop, independently of submitted frames.
+    pub fn published_video_duration(&self) -> Duration {
+        self.0
+            .publication
+            .get()
+            .map_or(Duration::ZERO, RecordingProgress::published_video_duration)
+    }
+
+    /// Number of submitted 48 kHz stereo frames within the confirmed
+    /// video timeline. Read after join. Exclude codec lead-in, open files
+    /// and AAC padding. Mixer preroll never reaches the submission clock.
+    pub fn published_submission_frames(&self) -> Option<u64> {
+        let progress = self.0.publication.get()?;
+        let submitted = self.frames();
+        if submitted == 0 || self.waiting() {
+            return None;
+        }
+        let ticks = progress.published_video_ticks();
+        if progress.completed_segments() == 0 {
+            return (ticks == 0).then_some(0);
+        }
+        let step = u64::from(self.mode().ticks_per_frame());
+        let lead = u64::from(crate::recording_lead_frames(self.mode())) * step;
+        let frames = ticks.checked_sub(lead)?;
+        (frames.is_multiple_of(step) && frames <= u64::from(submitted) * step).then_some(frames)
+    }
+
+    /// Read after the recorder exits, before replacing this attempt on retry.
+    /// Pending files and submitted frames do not establish a saved duration.
+    pub fn published_video_report(&self) -> Option<String> {
+        let segments = self.completed_segments();
+        (segments > 0).then(|| {
+            format!(
+                "Published video {} segments={segments} duration_ms={}",
+                self.mode().name(),
+                self.published_video_duration().as_millis(),
+            )
+        })
+    }
+
+    /// From the first explicit stop request through final MP4 cleanup.
+    /// Read on a successful recording result. A retry shares stop commands
+    /// but has its own publication history. No polling or join time is added.
+    pub fn stop_to_finalization(&self) -> Option<Duration> {
+        self.0
+            .publication
+            .get()?
+            .time_to_finish(*self.0.commands.stop.get()?)
+    }
+
+    /// Slowest fully finalized MP4 for this attempt, available after worker exit.
+    pub fn slowest_finalization(&self) -> Option<studio_core::recording::SegmentTiming> {
+        self.0.publication.get()?.slowest_finalization()
+    }
+
+    /// None while opening the encoders, or if setup failed before they were ready.
+    pub fn encoder(&self) -> Option<RecordingEncoder> {
+        self.0.encoder.get().copied()
+    }
+
+    /// Wall time for the generated software codec check in this session.
+    /// None before it passes and on platforms without this check.
+    pub fn software_preflight(&self) -> Option<Duration> {
+        match self.encoder()? {
+            RecordingEncoder::OpenH264 { preflight }
+            | RecordingEncoder::MediaFoundationSoftware { preflight } => Some(preflight),
+            _ => None,
+        }
+    }
+
+    pub fn start(&self) {
+        self.0.waiting.store(false, Ordering::Release);
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.0.waiting.load(Ordering::Acquire)
+    }
+
+    /// Call on each window update. Never wait for a conversion that was
+    /// already running when the window was hidden. On restore, discard any
+    /// pre-hide pixels before allowing another thumbnail to be generated.
+    pub fn set_preview_visible(&self, visible: bool) {
+        let Some(preview) = &self.0.preview else {
+            return;
+        };
+        if !visible {
+            self.0.preview_hidden.store(true, Ordering::Release);
+        } else if self.0.preview_hidden.load(Ordering::Acquire)
+            && let Ok(mut pending) = preview.try_lock()
+        {
+            *pending = None;
+            self.0.preview_hidden.store(false, Ordering::Release);
+        }
+    }
+
+    /// Whether the UI requests previews, independently of encoder load.
+    pub fn preview_enabled(&self) -> bool {
+        self.0.preview.is_some() && !self.0.preview_hidden.load(Ordering::Acquire)
+    }
+
+    /// The last cause stays visible until the reader takes a fresh image.
+    pub fn preview_pause(&self) -> Option<PreviewPause> {
+        match self.0.preview_pause.load(Ordering::Acquire) {
+            n if n == PreviewPause::Encoder as u8 => Some(PreviewPause::Encoder),
+            n if n == PreviewPause::Deadline as u8 => Some(PreviewPause::Deadline),
+            _ => None,
+        }
+    }
+
+    /// Recording and audio meters continue while the preview is paused.
+    pub fn preview_paused(&self) -> bool {
+        self.preview_pause().is_some()
+    }
+
+    /// Eligible thumbnails skipped specifically for encoder backlog.
+    pub fn preview_skips(&self) -> u32 {
+        self.0.preview_skips.load(Ordering::Relaxed)
+    }
+
+    /// Subset of encoder skips while the queue was below half capacity
+    /// but a single active interval already took a full preview period.
+    pub fn early_encoder_skips(&self) -> u32 {
+        self.0.early_encoder_skips.load(Ordering::Relaxed)
+    }
+
+    /// Recording thumbnails skipped or abandoned when the next frame came due.
+    pub fn preview_deadline_skips(&self) -> u32 {
+        self.0.preview_deadline_skips.load(Ordering::Relaxed)
+    }
+
+    /// Eligible updates skipped while the slot was busy or held a readable picture.
+    pub fn preview_reader_skips(&self) -> u32 {
+        self.0.preview_reader_skips.load(Ordering::Relaxed)
+    }
+
+    /// Completed pictures discarded for age, counted once by either producer or reader.
+    pub fn expired_previews(&self) -> u32 {
+        self.0.expired_previews.load(Ordering::Relaxed)
+    }
+
+    /// Inspect a single-threaded replay's published slot before the UI
+    /// applies wall-clock expiry. Live reader behavior is tested separately.
+    #[cfg(test)]
+    pub(crate) fn take_pending_preview(&self) -> Option<PreviewImage> {
+        self.0.preview.as_ref()?.lock().unwrap().take()
+    }
+
+    /// Packed RGB at PREVIEW_SIZE. A slow reader skips updates.
+    pub fn take_preview(&self) -> Option<Vec<u8>> {
+        self.take_preview_timed().map(|image| image.rgb)
+    }
+
+    /// The worker determines the phase before publishing, independently
+    /// of any Start action that arrives while this image is pending.
+    pub fn take_preview_timed(&self) -> Option<PreviewImage> {
+        match self.poll_preview() {
+            PreviewRead::Ready(image) => Some(image),
+            PreviewRead::Empty | PreviewRead::Busy => None,
+        }
+    }
+
+    /// Never wait for the producer. Hidden, stale and unusable slots do not
+    /// justify a faster polling interval.
+    pub fn poll_preview(&self) -> PreviewRead {
+        use std::sync::TryLockError;
+        if !self.preview_enabled() {
+            return PreviewRead::Empty;
+        }
+        let Some(slot) = &self.0.preview else {
+            return PreviewRead::Empty;
+        };
+        let mut pending = match slot.try_lock() {
+            Ok(pending) => pending,
+            Err(TryLockError::WouldBlock) => return PreviewRead::Busy,
+            Err(TryLockError::Poisoned(_)) => return PreviewRead::Empty,
+        };
+        let Some(image) = pending.take() else {
+            return PreviewRead::Empty;
+        };
+        // A restored window should wait for current media rather than
+        // uploading a stale picture from before it was minimized.
+        if image.expired() {
+            self.0.expired_previews.fetch_add(1, Ordering::Relaxed);
+            return PreviewRead::Empty;
+        }
+        self.0.preview_pause.store(0, Ordering::Release);
+        PreviewRead::Ready(image)
+    }
+
+    /// Submit the live interval before spending time on optional UI work.
+    /// Use the worker's timeline state for this slot. A concurrent Start
+    /// must never cause a preview interval to enter the recording.
+    #[cfg(any(windows, test, all(target_os = "linux", feature = "linux-pipewire")))]
+    pub(crate) fn present(
+        &self,
+        slot: u32,
+        frame: (studio_platform::Yuv420Layout, &[u8]),
+        received: Instant,
+        due: Instant,
+        waiting: bool,
+        submit: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<Option<crate::preview::Conversion>> {
+        if !waiting {
+            submit()?;
+            self.submitted(slot + 1);
+        }
+        Ok(self.show(slot, frame, received, || due.elapsed()))
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    fn pause_preview(&self, reason: PreviewPause) {
+        let counter = match reason {
+            PreviewPause::Encoder => &self.0.preview_skips,
+            PreviewPause::Deadline => &self.0.preview_deadline_skips,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        self.0.preview_pause.store(reason as u8, Ordering::Release);
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn show(
+        &self,
+        slot: u32,
+        frame: (studio_platform::Yuv420Layout, &[u8]),
+        received: Instant,
+        mut elapsed: impl FnMut() -> Duration,
+    ) -> Option<crate::preview::Conversion> {
+        let fps = self.mode().fps();
+        if !self.preview_enabled() || !slot.is_multiple_of(fps / PreviewImage::FPS) {
+            return None;
+        }
+        let Ok(mut image) = self.0.preview.as_ref()?.try_lock() else {
+            self.0.preview_reader_skips.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        // A delayed UI may have missed multiple intervals. Never let a
+        // picture the reader must reject prevent a fresh conversion.
+        if let Some(pending) = image.as_ref() {
+            if !pending.expired() {
+                self.0.preview_reader_skips.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            *image = None;
+            self.0.expired_previews.fetch_add(1, Ordering::Relaxed);
+        }
+        // Check the worker's submitted count instead of the UI Start
+        // flag. Initial preview must still work on a slow machine.
+        let recording = self.frames() != 0;
+        let mut due = || elapsed().as_nanos() * u128::from(fps) >= 1_000_000_000;
+        if due() {
+            if recording {
+                self.pause_preview(PreviewPause::Deadline);
+            }
+            return None;
+        }
+        // Reserve the remaining half of a bounded encoder queue for
+        // catching up. The current A/V interval is already submitted.
+        if let Some(queue) = self.encoder_backlog().filter(|q| q.waiting > 0) {
+            if queue.waiting >= queue.capacity.div_ceil(2) {
+                self.pause_preview(PreviewPause::Encoder);
+                return None;
+            }
+            // One long encode or file write can stall a shallow queue.
+            // Yield this thumbnail only while the worker is still busy.
+            if self
+                .active_encoder_time()
+                .is_some_and(|elapsed| elapsed >= PreviewImage::INTERVAL)
+            {
+                self.pause_preview(PreviewPause::Encoder);
+                self.0.early_encoder_skips.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+        }
+        let conversion_started = Instant::now();
+        let mut convert =
+            || crate::preview::thumbnail(self.profile(), frame, || recording && due());
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        let (pixels, thread) = if self.0.trace_preview {
+            let (pixels, cost) = studio_platform::linux::measure_thread(convert);
+            (pixels, Some(cost))
+        } else {
+            (convert(), None)
+        };
+        #[cfg(not(all(target_os = "linux", feature = "linux-pipewire")))]
+        let pixels = convert();
+        let converted = Instant::now();
+        let conversion = crate::preview::Conversion {
+            #[cfg(any(test, all(target_os = "linux", feature = "linux-pipewire")))]
+            elapsed: converted - conversion_started,
+            #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+            thread,
+        };
+        if let Some(rgb) = pixels {
+            *image = Some(PreviewImage {
+                received,
+                recording,
+                conversion_started,
+                converted,
+                rgb,
+            });
+        } else {
+            self.pause_preview(PreviewPause::Deadline);
+        }
+        Some(conversion)
+    }
+
+    /// Linear percentages in system, microphone order. Zero mutes the
+    /// source but continues to track its clock and sample coverage.
+    pub fn set_volume(&self, percent: [u8; 2]) {
+        for (value, attenuation) in percent.into_iter().zip(&self.0.commands.attenuation) {
+            attenuation.store(100_u8.saturating_sub(value), Ordering::Relaxed);
+        }
+    }
+
+    /// Mixed positions with no input from either device before gain or mute.
+    pub fn both_missing_frames(&self) -> u64 {
+        self.0.both_missing.load(Ordering::Relaxed)
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn add_both_missing(&self, frames: usize, origin: u64, gap: std::ops::Range<u64>) {
+        Self::publish_gap(
+            &self.0.longest_shared_gap,
+            Some(gap.start),
+            origin,
+            gap.end - gap.start,
+        );
+        self.0
+            .both_missing
+            .fetch_add(frames as u64, Ordering::Relaxed);
+    }
+
+    /// Trailing 48 kHz frames with at least one input missing, before gain.
+    /// This can span a switch between devices even if one is muted.
+    pub fn current_incomplete_frames(&self) -> u64 {
+        self.0.current_incomplete.load(Ordering::Relaxed)
+    }
+
+    /// First longest stretch of missing data on one or both inputs, relative
+    /// to mix start. Read after the recording worker exits for the final range.
+    pub fn longest_incomplete_gap(&self) -> Option<std::ops::Range<u64>> {
+        Self::gap_range(&self.0.longest_incomplete)
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn record_incomplete(
+        &self,
+        origin: u64,
+        end: u64,
+        gaps: &studio_core::audio::SharedGaps,
+    ) {
+        self.0.mixed_frames.store(end, Ordering::Relaxed);
+        self.0
+            .current_incomplete
+            .store(gaps.current_incomplete_frames(), Ordering::Relaxed);
+        if let Some(gap) = gaps.longest_incomplete() {
+            Self::publish_gap(
+                &self.0.longest_incomplete,
+                Some(gap.start),
+                origin,
+                gap.end - gap.start,
+            );
+        }
+    }
+
+    /// Pre-gain system and microphone losses in the last second of mixed
+    /// audio. Read each endpoint's frame and interval counts atomically.
+    pub fn recent_audio_loss(&self) -> [RecentLoss; 2] {
+        self.0.recent_loss.each_ref().map(|slot| {
+            let packed = slot.load(Ordering::Relaxed);
+            RecentLoss {
+                frames: packed as u16,
+                runs: (packed >> 16) as u16,
+            }
+        })
+    }
+
+    /// First trailing second with the highest missing frame count among
+    /// windows touching at least two gaps. Startup windows can be shorter.
+    /// Each snapshot spans at most 48,000 frames and survives recovery.
+    pub fn peak_audio_dropouts(&self) -> [Option<DropoutWindow>; 2] {
+        self.0.peak_dropouts.each_ref().map(|slot| {
+            let packed = slot.load(Ordering::Relaxed);
+            let end = packed >> 32;
+            (end != 0).then(|| DropoutWindow {
+                range: end.saturating_sub(u64::from(RecentLoss::WINDOW_FRAMES))..end,
+                loss: RecentLoss {
+                    frames: packed as u16,
+                    runs: (packed >> 16) as u16,
+                },
+            })
+        })
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn record_recent_loss(&self, index: usize, recent: RecentLoss, end: u64) {
+        let packed = (u32::from(recent.runs) << 16) | u32::from(recent.frames);
+        self.0.recent_loss[index].store(packed, Ordering::Relaxed);
+        // One mixer writes each endpoint. Keep the first tie and publish the
+        // exclusive end and both counts together, even for long recordings.
+        let peak = &self.0.peak_dropouts[index];
+        if recent.runs >= 2
+            && recent.frames > peak.load(Ordering::Relaxed) as u16
+            && let Ok(end) = u32::try_from(end)
+        {
+            peak.store(
+                (u64::from(end) << 32) | u64::from(packed),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// Current uninterrupted loss at the last mixed sample, in 48 kHz
+    /// frames before gain. Zero means the gap has ended or never started.
+    pub fn current_audio_gaps(&self) -> [u64; 2] {
+        self.0
+            .current_gap
+            .each_ref()
+            .map(|v| v.load(Ordering::Relaxed))
+    }
+
+    /// First longest missing interval per input, in 48 kHz stereo frames
+    /// relative to the first mixed block. A range ends just after the loss.
+    /// Return None for no loss or a range beyond our compact representation.
+    pub fn longest_audio_gaps(&self) -> [Option<std::ops::Range<u64>>; 2] {
+        self.0.longest_gap.each_ref().map(Self::gap_range)
+    }
+
+    /// First longest interval missing from both inputs at the same time,
+    /// relative to the first mixed block, regardless of mute or signal level.
+    pub fn longest_shared_gap(&self) -> Option<std::ops::Range<u64>> {
+        Self::gap_range(&self.0.longest_shared_gap)
+    }
+
+    fn gap_range(slot: &AtomicU64) -> Option<std::ops::Range<u64>> {
+        let packed = slot.load(Ordering::Relaxed);
+        let start = packed >> 32;
+        let len = packed & u64::from(u32::MAX);
+        (len != 0).then_some(start..start + len)
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    fn publish_gap(slot: &AtomicU64, start: Option<u64>, origin: u64, length: u64) {
+        // One atomic snapshot. Both numbers fit for eight hours at 48 kHz.
+        let start = start
+            .and_then(|s| s.checked_sub(origin))
+            .and_then(|s| u32::try_from(s).ok());
+        let packed = start
+            .zip(u32::try_from(length).ok())
+            .map_or(0, |(start, length)| {
+                (u64::from(start) << 32) | u64::from(length)
+            });
+        slot.store(packed, Ordering::Relaxed);
+    }
+
+    /// Missing stereo frames at 48 kHz in system, microphone order. These
+    /// totals cover mixed blocks, including at most one block of lookahead.
+    /// The worker clears preview totals when it starts a new timeline.
+    pub fn missing_audio_frames(&self) -> [u64; 2] {
+        self.0
+            .missing
+            .each_ref()
+            .map(|value| value.load(Ordering::Relaxed))
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn audio_coverage(
+        &self,
+        index: usize,
+        received: usize,
+        origin: u64,
+        gaps: &studio_core::audio::GapStats,
+    ) {
+        self.0.current_gap[index].store(gaps.current_frames, Ordering::Relaxed);
+        let missing = studio_core::audio::FRAMES - received;
+        if missing > 0 {
+            Self::publish_gap(
+                &self.0.longest_gap[index],
+                gaps.longest_start,
+                origin,
+                gaps.longest_frames,
+            );
+            self.0.missing[index].fetch_add(missing as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// Read after the worker has joined. A finalized mix alone does not
+    /// establish that the encoder and file publication succeeded.
+    pub fn input_diagnostics(&self) -> Option<[InputDiagnostics; 2]> {
+        *self.0.diagnostics.lock().ok()?
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn finish_audio(
+        &self,
+        inputs: &[studio_core::audio::ClockedInput; 2],
+        timing: Option<[InputTiming; 2]>,
+        activity: [InputActivity; 2],
+    ) {
+        let snapshot = std::array::from_fn(|i| {
+            let input = &inputs[i];
+            let gaps = input.gaps();
+            InputDiagnostics {
+                activity: activity[i],
+                timing: timing.map(|pair| pair[i]),
+                gaps: studio_core::audio::GapBreakdown {
+                    expired: gaps.expired,
+                    holes: gaps.holes,
+                    underrun: gaps.underrun,
+                },
+                late: input.late_frames(),
+                clock: input.rate_stats(),
+            }
+        });
+        if let Ok(mut diagnostics) = self.0.diagnostics.lock() {
+            *diagnostics = Some(snapshot);
+        }
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn reset_audio(&self) {
+        if let Ok(mut diagnostics) = self.0.diagnostics.lock() {
+            *diagnostics = None;
+        }
+        self.0.both_missing.store(0, Ordering::Relaxed);
+        self.0.longest_shared_gap.store(0, Ordering::Relaxed);
+        self.0.current_incomplete.store(0, Ordering::Relaxed);
+        self.0.longest_incomplete.store(0, Ordering::Relaxed);
+        self.0.mixed_frames.store(0, Ordering::Relaxed);
+        self.0.mix_preroll.store(0, Ordering::Relaxed);
+        for value in &self.0.longest_gap {
+            value.store(0, Ordering::Relaxed);
+        }
+        for value in &self.0.peak_dropouts {
+            value.store(0, Ordering::Relaxed);
+        }
+        for value in &self.0.recent_loss {
+            value.store(0, Ordering::Relaxed);
+        }
+        for value in &self.0.current_gap {
+            value.store(0, Ordering::Relaxed);
+        }
+        for value in &self.0.missing {
+            value.store(0, Ordering::Relaxed);
+        }
+        for value in &self.0.silent {
+            value.store(false, Ordering::Relaxed);
+        }
+        self.0.clip_hold.store(0, Ordering::Relaxed);
+        self.0.first_clip.store(0, Ordering::Relaxed);
+        self.0.clipped_frames.store(0, Ordering::Relaxed);
+        self.take_peaks();
+        for rms in &self.0.rms {
+            rms.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// An enabled input has supplied three seconds of complete silent PCM.
+    pub fn silent_inputs(&self) -> [bool; 2] {
+        self.0
+            .silent
+            .each_ref()
+            .map(|value| value.load(Ordering::Relaxed))
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn set_silent(&self, index: usize, silent: bool) {
+        self.0.silent[index].store(silent, Ordering::Relaxed);
+    }
+
+    /// Did the master limiter clip a sample in the last second of mixed audio?
+    pub fn mix_clipped(&self) -> bool {
+        self.0.clip_hold.load(Ordering::Relaxed) != 0
+    }
+
+    /// Stereo frames clipped in accepted intervals, relative to the first
+    /// submitted PCM frame. Only a successfully saved take confirms publication.
+    pub fn submitted_clipping(&self) -> Option<studio_core::audio::Clipping> {
+        let frames = self.0.clipped_frames.load(Ordering::Acquire);
+        (frames != 0).then(|| studio_core::audio::Clipping {
+            first: self.0.first_clip.load(Ordering::Relaxed),
+            frames,
+        })
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn accept_audio(&self, slot: u32, clipping: Option<studio_core::audio::Clipping>) {
+        let Some(clipping) = clipping else { return };
+        // The playout thread is the sole writer. Publish the offset before the count.
+        let previous = self.0.clipped_frames.load(Ordering::Relaxed);
+        if previous == 0 {
+            let start = u64::from(slot) * u64::from(self.mode().ticks_per_frame());
+            self.0
+                .first_clip
+                .store(start + clipping.first, Ordering::Relaxed);
+        }
+        self.0
+            .clipped_frames
+            .store(previous + clipping.frames, Ordering::Release);
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn meter_master(&self, peak: f32) {
+        // Only the mixer writes this counter. UI polling never consumes a transient.
+        let remaining = self.0.clip_hold.load(Ordering::Relaxed);
+        if peak > 1.0 {
+            self.0.clip_hold.store(100, Ordering::Relaxed);
+        } else if remaining != 0 {
+            self.0.clip_hold.store(remaining - 1, Ordering::Relaxed);
+        }
+    }
+
+    /// Post-gain stereo RMS for each source's most recent 10 ms mixer block.
+    pub fn rms(&self) -> [f32; 2] {
+        self.0
+            .rms
+            .each_ref()
+            .map(|r| f32::from_bits(r.load(Ordering::Relaxed)))
+    }
+
+    /// Read and reset the peak reached on each input since the last call.
+    pub fn take_peaks(&self) -> [f32; 2] {
+        self.0
+            .peaks
+            .each_ref()
+            .map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn gain(&self, index: usize) -> f32 {
+        f32::from(100 - self.0.commands.attenuation[index].load(Ordering::Relaxed)) / 100.0
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn meter(&self, index: usize, levels: studio_core::audio::Levels) {
+        let studio_core::audio::Levels { peak, rms } = levels;
+        self.0.rms[index].store(rms.to_bits(), Ordering::Relaxed);
+        // Finite nonnegative IEEE floats retain their order as unsigned bits.
+        if peak.is_finite() && peak > 0.0 {
+            self.0.peaks[index].fetch_max(peak.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Number of complete picture intervals handed to the encoder.
+    pub fn frames(&self) -> u32 {
+        self.0.frames.load(Ordering::Acquire)
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn submitted(&self, frames: u32) {
+        self.0.frames.store(frames, Ordering::Release);
+    }
+
+    pub fn stop_requested(&self) -> bool {
+        self.0.commands.stop.get().is_some()
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn stopping(&self, frames: u32) -> bool {
+        self.stopping_at(frames, self.mode())
+    }
+
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn stopping_at(
+        &self,
+        frames: u32,
+        mode: studio_core::recording::RecordingMode,
+    ) -> bool {
+        (u64::from(frames) * u64::from(mode.ticks_per_frame()))
+            .is_multiple_of(studio_core::audio::FRAMES as u64)
+            && self.stop_requested()
+    }
+
+    pub fn stop(&self) {
+        self.0.commands.stop.get_or_init(Instant::now);
+    }
+}
+
+#[cfg(any(
+    test,
+    windows,
+    all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ),
+    all(
+        target_os = "macos",
+        feature = "macos-codecs",
+        feature = "macos-capture"
+    )
+))]
+impl Control {
+    pub(crate) fn track_publication(&self, progress: RecordingProgress) -> std::io::Result<()> {
+        self.0.publication.set(progress).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Expected a fresh recording control.",
+            )
+        })
+    }
+
+    pub(crate) fn encoder_ready(&self, encoder: RecordingEncoder) -> std::io::Result<()> {
+        #[cfg(all(
+            target_os = "linux",
+            feature = "linux-codecs",
+            feature = "linux-pipewire"
+        ))]
+        {
+            let actual = match encoder {
+                RecordingEncoder::LinuxHardware { factory, .. } => Some(factory),
+                _ => None,
+            };
+            if actual != self.required_backend().map(|backend| backend.factory()) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Prepared encoder does not match the requested Linux backend.",
+                ));
+            }
+        }
+        self.0.encoder.set(encoder).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Encoder already registered for this recording.",
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+use studio_platform::Yuv420Layout::Nv12;
+
+#[test]
+fn published_gap_follows_the_aac_cut_and_ignores_unsaved_samples() {
+    use std::num::NonZeroU32;
+    use studio_core::recording::{RecordingMode, RecordingSession};
+    use studio_media::codec::Track;
+
+    let root = tempfile::tempdir().unwrap();
+    for mode in [RecordingMode::Hd30, RecordingMode::Hd60] {
+        let control = Control(Arc::new(Shared {
+            mode,
+            ..Default::default()
+        }));
+        let mut session =
+            RecordingSession::with_profile(&root.path().join(mode.name()), NonZeroU32::MIN, mode)
+                .unwrap();
+        assert_eq!(control.published_submission_frames(), None);
+        control.track_publication(session.progress()).unwrap();
+        assert_eq!(control.published_submission_frames(), None);
+        let submitted = mode.fps() + 3 - crate::recording_lead_frames(mode);
+        control.submitted(submitted);
+        assert_eq!(control.published_submission_frames(), Some(0));
+        session
+            .header(&[0, 0, 1, 0x67, 66, 0, 31, 0, 0, 1, 0x68, 0x80])
+            .unwrap();
+        let lead = if cfg!(target_os = "linux") { 1600 } else { 0 };
+        let gap = |start, len| {
+            Control::publish_gap(&control.0.longest_incomplete, Some(start), 0, len);
+            control.published_input_gap()
+        };
+        assert_eq!(gap(0, 1), None);
+        let step = i64::from(mode.ticks_per_frame());
+        let mut audio = 0;
+        for i in 0..mode.fps() + 3 {
+            let pts = i64::from(i) * step;
+            session
+                .push(Track::Video, pts, vec![0, 0, 1, 0x65, 1])
+                .unwrap();
+            while audio < pts + step {
+                session.push(Track::Audio, audio, vec![1]).unwrap();
+                audio += 1024;
+            }
+        }
+        assert_eq!(control.completed_segments(), 1);
+        assert_eq!(control.published_submission_frames(), Some(48000 - lead));
+        assert_eq!(gap(48000 - lead, 128), None);
+        assert_eq!(gap(47999 - lead, 200).unwrap().frames, 1);
+        assert_eq!(session.finish(mode.fps() + 3).unwrap(), 2);
+        let span = gap(48127 - lead, 2).unwrap();
+        assert_eq!(
+            (span.first.get(), span.start, span.last.get(), span.end),
+            (1, 48127, 2, 1)
+        );
+        control.set_mix_preroll(120);
+        assert_eq!(gap(0, 120), None);
+        assert_eq!(
+            control.published_submission_frames(),
+            Some(u64::from(submitted * mode.ticks_per_frame()))
+        );
+        assert_eq!(control.next_attempt().published_submission_frames(), None);
+        control.submitted(submitted - 1);
+        assert_eq!(control.published_submission_frames(), None);
+        let trimmed = gap(119, 2).unwrap();
+        assert_eq!((trimmed.start, trimmed.frames), (lead, 1));
+        assert_eq!(control.next_attempt().published_input_gap(), None);
+        control.reset_audio();
+        assert_eq!(control.published_input_gap(), None);
+    }
+}
+
+#[test]
+fn only_the_stopped_attempt_measures_a_completed_mp4() {
+    use studio_core::recording::RecordingSession;
+    use studio_media::codec::Track;
+
+    let root = tempfile::tempdir().unwrap();
+    let original = Control::default();
+    let retry = original.next_attempt();
+    let finish = |control: &Control, name: &str, stop: bool| {
+        let mut session = RecordingSession::new(&root.path().join(name)).unwrap();
+        control.track_publication(session.progress()).unwrap();
+        session
+            .header(&[0, 0, 1, 0x67, 66, 0, 31, 0, 0, 1, 0x68, 0x80])
+            .unwrap();
+        session
+            .push(Track::Video, 0, vec![0, 0, 1, 0x65, 1])
+            .unwrap();
+        for tick in [0, 1024] {
+            session.push(Track::Audio, tick, vec![1, 2]).unwrap();
+        }
+        if stop {
+            original.stop();
+            assert!(control.stop_requested());
+            assert_eq!(control.stop_to_finalization(), None);
+        }
+        assert_eq!(control.published_video_report(), None);
+        assert_eq!(session.finish(1).unwrap(), 1);
+        assert_eq!(
+            control.published_video_report().as_deref(),
+            Some("Published video 720p30 segments=1 duration_ms=33")
+        );
+    };
+    let automatic = Control::default();
+    finish(&automatic, "limit", false);
+    assert_eq!(automatic.stop_to_finalization(), None);
+    finish(&retry, "retry", true);
+    let first = *retry.0.commands.stop.get().unwrap();
+    let elapsed = retry.stop_to_finalization().unwrap();
+    retry.stop();
+    assert_eq!(retry.0.commands.stop.get(), Some(&first));
+    assert_eq!(retry.stop_to_finalization(), Some(elapsed));
+    assert_eq!(original.stop_to_finalization(), None);
+    assert_eq!(original.published_video_report(), None);
+    assert_eq!(retry.next_attempt().published_video_report(), None);
+}
+
+#[test]
+fn stop_is_latched_until_the_next_full_audio_block() {
+    let control = Control::default();
+    assert!(!control.stopping(0));
+    assert!(!control.stopping(30));
+    control.clone().stop();
+    control.stop();
+    assert!(control.stopping(0));
+    for i in 1..=30 {
+        assert_eq!(control.stopping(i), i % 3 == 0);
+    }
+}
+
+#[test]
+fn only_the_current_controller_observes_delivered_frames() {
+    let session = Control::default();
+    session.clone().submitted(29);
+    session.stop();
+    let next = Control::default();
+    assert_eq!(session.frames(), 29);
+    assert_eq!(next.frames(), 0);
+    assert!(!next.stop_requested());
+}
+
+#[test]
+fn preview_keeps_only_one_picture_and_never_waits_for_the_ui() {
+    let session = Control::with_preview();
+    assert!(session.waiting());
+    let mut nv12 = vec![128; 1280 * 720 * 3 / 2];
+    nv12[..1280 * 720].fill(16);
+    session.show(0, (Nv12, &nv12), Instant::now(), || Duration::ZERO);
+    nv12[..1280 * 720].fill(235);
+    session.show(1, (Nv12, &nv12), Instant::now(), || Duration::ZERO);
+    assert_eq!(session.take_preview().unwrap()[0], 0);
+    let guard = session.0.preview.as_ref().unwrap().lock().unwrap();
+    session.show(3, (Nv12, &nv12), Instant::now(), || Duration::ZERO);
+    drop(guard);
+    assert_eq!(session.preview_reader_skips(), 1);
+    assert!(session.take_preview().is_none());
+    session.show(6, (Nv12, &nv12), Instant::now(), || Duration::ZERO);
+    // Empty input would panic if a skipped slot requested conversion.
+    session.show(9, (Nv12, &[]), Instant::now(), || Duration::ZERO);
+    assert_eq!(session.preview_reader_skips(), 2);
+    assert_eq!(session.next_attempt().preview_reader_skips(), 0);
+    assert_eq!(session.expired_previews(), 0);
+    assert_eq!(session.take_preview().unwrap()[0], 255);
+    assert!(session.take_preview().is_none());
+    session.clone().start();
+    assert!(!session.waiting());
+    Control::default().show(0, (Nv12, &[]), Instant::now(), || Duration::ZERO);
+}
+
+#[test]
+fn thumbnail_clock_matches_the_worker_and_excludes_source_age() {
+    let session = Control::with_preview();
+    let nv12 = vec![128; session.profile().nv12_bytes()];
+    let received = Instant::now() - Duration::from_secs(2);
+    let before = Instant::now();
+    let conversion = session
+        .show(0, (Nv12, &nv12), received, || Duration::ZERO)
+        .unwrap();
+    let after = Instant::now();
+    let image = session.take_preview_timed().unwrap();
+    assert!(received < before && before <= image.conversion_started);
+    assert!(image.converted <= after);
+    assert_eq!(
+        image.converted - image.conversion_started,
+        conversion.elapsed
+    );
+    assert_eq!(
+        (image.conversion_started - received) + conversion.elapsed + (after - image.converted),
+        after - received
+    );
+}
+
+#[test]
+fn pending_preview_retains_the_worker_phase_across_start() {
+    let session = Control::with_preview();
+    let nv12 = vec![128; session.profile().nv12_bytes()];
+    let received = Instant::now() - Duration::from_secs(1);
+    session.show(0, (Nv12, &nv12), received, || Duration::ZERO);
+    session.start();
+    session.submitted(1);
+    let image = session.take_preview_timed().unwrap();
+    assert!(!image.recording);
+    assert_eq!(
+        image.next_preview_at() - image.conversion_started,
+        Duration::from_millis(100)
+    );
+    assert_eq!(image.received, received);
+    assert!(session.take_preview().is_none());
+    session.show(3, (Nv12, &nv12), received, || Duration::ZERO);
+    let repeated = session.take_preview_timed().unwrap();
+    assert!(repeated.recording);
+    assert_eq!(repeated.received, received);
+}
+
+#[test]
+fn present_respects_the_slot_phase_and_prioritizes_submission() {
+    use std::io::{Error, ErrorKind};
+    let session = Control::with_preview();
+    let nv12 = vec![128; session.profile().nv12_bytes()];
+    let due = Instant::now() + Duration::from_secs(2);
+    // The UI already requested recording, but this picture belongs to preview.
+    session.start();
+    session
+        .present(0, (Nv12, &nv12), Instant::now(), due, true, || {
+            panic!("preview submitted")
+        })
+        .unwrap();
+    assert_eq!(session.frames(), 0);
+    assert!(session.take_preview().is_some());
+    let error = session
+        .present(0, (Nv12, &[]), Instant::now(), due, false, || {
+            Err(Error::from(ErrorKind::BrokenPipe))
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+    assert_eq!(session.frames(), 0);
+    session
+        .present(0, (Nv12, &nv12), Instant::now(), due, false, || {
+            assert!(session.take_preview().is_none());
+            assert_eq!(session.frames(), 0);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.frames(), 1);
+    assert!(session.take_preview().is_some());
+    session
+        .present(
+            3,
+            (Nv12, &[]),
+            Instant::now(),
+            Instant::now() - Duration::from_millis(34),
+            false,
+            || Ok(()),
+        )
+        .unwrap();
+    assert_eq!(session.frames(), 4);
+    assert!(session.take_preview().is_none());
+}
+
+#[test]
+fn an_unread_expired_thumbnail_is_replaced_before_the_ui_polls_again() {
+    let control = Control::with_preview();
+    let ui = control.clone();
+    let mut nv12 = vec![128; control.profile().nv12_bytes()];
+    nv12[..1280 * 720].fill(235);
+    let expire = || {
+        *control.0.preview.as_ref().unwrap().lock().unwrap() = Some(PreviewImage {
+            received: Instant::now(),
+            recording: false,
+            conversion_started: Instant::now() - Duration::from_secs(1),
+            converted: Instant::now() - Duration::from_secs(1),
+            rgb: vec![0; 3],
+        });
+    };
+
+    expire();
+    assert!(
+        control
+            .show(1, (Nv12, &[]), Instant::now(), || Duration::ZERO)
+            .is_none()
+    );
+    assert_eq!(ui.expired_previews(), 0);
+    assert!(
+        control
+            .show(3, (Nv12, &nv12), Instant::now(), || Duration::ZERO)
+            .is_some()
+    );
+    assert_eq!(ui.take_preview().unwrap()[0], 255);
+    assert_eq!(ui.expired_previews(), 1);
+    assert_eq!(ui.preview_reader_skips(), 0);
+
+    // Discard before checking recording deadlines. Expiry describes an
+    // earlier picture, not why the current conversion was skipped.
+    control.start();
+    control.submitted(1);
+    expire();
+    control.show(6, (Nv12, &[]), Instant::now(), || Duration::from_millis(34));
+    assert_eq!(ui.preview_pause(), Some(PreviewPause::Deadline));
+    assert_eq!(ui.preview_deadline_skips(), 1);
+    assert_eq!(ui.expired_previews(), 2);
+    assert!(ui.take_preview().is_none());
+    assert_eq!(ui.expired_previews(), 2);
+
+    expire();
+    assert!(ui.take_preview().is_none());
+    assert_eq!(ui.expired_previews(), 3);
+    assert!(ui.preview_paused());
+    control.show(9, (Nv12, &nv12), Instant::now(), || Duration::ZERO);
+    assert!(ui.take_preview().is_some());
+    assert!(!ui.preview_paused());
+    assert_eq!(control.next_attempt().expired_previews(), 0);
+}
+
+#[test]
+fn preview_polling_only_reports_contention_for_a_visible_live_slot() {
+    let control = Control::with_preview();
+    assert!(matches!(
+        Control::default().poll_preview(),
+        PreviewRead::Empty
+    ));
+    assert!(matches!(control.poll_preview(), PreviewRead::Empty));
+    let guard = control.0.preview.as_ref().unwrap().lock().unwrap();
+    assert!(matches!(control.poll_preview(), PreviewRead::Busy));
+    assert!(control.take_preview_timed().is_none());
+    control.set_preview_visible(false);
+    assert!(matches!(control.poll_preview(), PreviewRead::Empty));
+    drop(guard);
+    control.set_preview_visible(true);
+    let pixels = vec![128; 1280 * 720 * 3 / 2];
+    control.show(0, (Nv12, &pixels), Instant::now(), || Duration::ZERO);
+    assert!(matches!(control.poll_preview(), PreviewRead::Ready(_)));
+    assert!(matches!(control.poll_preview(), PreviewRead::Empty));
+    assert_eq!(control.preview_reader_skips(), 0);
+}
+
+#[test]
+fn late_or_stale_previews_are_skipped_and_the_next_frame_can_resume() {
+    let session = Control::with_preview();
+    session.start();
+    session.show(3, (Nv12, &[]), Instant::now(), || {
+        Duration::from_nanos(33_333_334)
+    });
+    assert!(session.take_preview().is_none());
+    *session.0.preview.as_ref().unwrap().lock().unwrap() = Some(PreviewImage {
+        received: Instant::now(),
+        recording: false,
+        conversion_started: Instant::now() - Duration::from_secs(1),
+        converted: Instant::now() - Duration::from_secs(1),
+        rgb: vec![0; 3],
+    });
+    assert!(session.take_preview().is_none());
+    let nv12 = vec![128; 1280 * 720 * 3 / 2];
+    session.show(6, (Nv12, &nv12), Instant::now(), || {
+        Duration::from_nanos(33_333_333)
+    });
+    assert!(session.take_preview().is_some());
+}
+
+#[test]
+fn codec_check_is_shared_with_the_window_for_one_session_only() {
+    let control = Control::with_preview();
+    let worker = control.clone();
+    assert_eq!(control.software_preflight(), None);
+    let elapsed = Duration::from_millis(250);
+    assert_eq!(control.encoder(), None);
+    let encoder = RecordingEncoder::OpenH264 { preflight: elapsed };
+    worker.encoder_ready(encoder).unwrap();
+    assert_eq!(control.encoder(), Some(encoder));
+    assert!(
+        worker
+            .encoder_ready(RecordingEncoder::MediaFoundationSoftware {
+                preflight: Duration::from_millis(100)
+            })
+            .is_err()
+    );
+    control.start();
+    assert_eq!(control.encoder(), Some(encoder));
+    let retry = control.next_attempt();
+    assert_eq!(retry.encoder(), None);
+    retry
+        .encoder_ready(RecordingEncoder::MediaFoundationSoftware {
+            preflight: Duration::from_millis(100),
+        })
+        .unwrap();
+    assert_eq!(retry.software_preflight(), Some(Duration::from_millis(100)));
+    assert_eq!(control.software_preflight(), Some(elapsed));
+    assert_eq!(Control::with_preview().software_preflight(), None);
+}
+
+#[test]
+fn hiding_the_window_suspends_only_thumbnails_and_restores_fresh_pixels() {
+    let session = Control::with_preview();
+    let mut picture = vec![128; 1280 * 720 * 3 / 2];
+    picture[..1280 * 720].fill(16);
+    session.show(0, (Nv12, &picture), Instant::now(), || Duration::ZERO);
+    let converting = session.0.preview.as_ref().unwrap().lock().unwrap();
+    session.set_preview_visible(false);
+    session.set_preview_visible(true); // never wait on the producer
+    assert!(!session.preview_enabled());
+    drop(converting);
+    assert!(session.take_preview().is_none());
+    session.start();
+    session
+        .present(
+            0,
+            (Nv12, &[]),
+            Instant::now(),
+            Instant::now(),
+            false,
+            || Ok(()),
+        )
+        .unwrap();
+    assert_eq!(session.frames(), 1);
+    assert_eq!(session.preview_skips(), 0);
+    assert_eq!(session.preview_reader_skips(), 0);
+    assert_eq!(session.expired_previews(), 0);
+    session.set_preview_visible(true);
+    assert!(session.preview_enabled());
+    assert!(session.take_preview().is_none());
+    picture[..1280 * 720].fill(235);
+    session.show(3, (Nv12, &picture), Instant::now(), || Duration::ZERO);
+    session.set_preview_visible(true);
+    assert_eq!(session.take_preview().unwrap()[0], 255);
+    let cli = Control::default();
+    cli.set_preview_visible(true);
+    assert!(!cli.preview_enabled());
+}
+
+#[test]
+fn a_thumbnail_can_yield_mid_frame_and_resume_without_publishing_partial_pixels() {
+    for profile in [
+        crate::RecordingProfile::Hd30,
+        crate::RecordingProfile::FullHd30,
+    ] {
+        let session = Control::preview_for(profile);
+        let picture = vec![128; profile.nv12_bytes()];
+        let in_time = Duration::from_nanos(33_333_333);
+        let expired = Duration::from_nanos(33_333_334);
+        session.start(); // start arrived during a preview-only slot
+        let mut clocks = [in_time].into_iter();
+        session.show(0, (Nv12, &picture), Instant::now(), || {
+            clocks.next().unwrap()
+        });
+        assert!(session.take_preview().is_some());
+        session.submitted(1);
+        let mut clocks = [in_time, in_time, in_time, expired].into_iter();
+        assert!(
+            session
+                .show(0, (Nv12, &picture), Instant::now(), || clocks
+                    .next()
+                    .unwrap())
+                .is_some()
+        );
+        assert_eq!(clocks.len(), 0);
+        assert!(session.take_preview().is_none());
+        assert_eq!(session.frames(), 1);
+        assert_eq!(session.preview_deadline_skips(), 1);
+        assert_eq!(session.preview_pause(), Some(PreviewPause::Deadline));
+        assert_eq!(session.preview_skips(), 0);
+        assert!(
+            session
+                .show(3, (Nv12, &[]), Instant::now(), || expired)
+                .is_none()
+        );
+        assert_eq!(session.preview_deadline_skips(), 2);
+        session.show(6, (Nv12, &picture), Instant::now(), || in_time);
+        session.show(9, (Nv12, &[]), Instant::now(), || {
+            panic!("pending image must skip the clock")
+        });
+        assert_eq!(session.take_preview().unwrap().len(), 320 * 180 * 3);
+        assert_eq!(session.preview_deadline_skips(), 2);
+        assert_eq!(session.preview_pause(), None);
+        assert_eq!(session.next_attempt().preview_deadline_skips(), 0);
+    }
+}
+
+#[test]
+fn dropout_peak_preserves_the_first_tie_and_supports_eight_hours() {
+    let control = Control::default();
+    let end = 8 * 3600 * 48_000;
+    let loss = RecentLoss {
+        frames: 3840,
+        runs: 2,
+    };
+    control.record_recent_loss(
+        1,
+        RecentLoss {
+            frames: 48_000,
+            runs: 1,
+        },
+        48_000,
+    );
+    assert_eq!(control.peak_audio_dropouts(), [None, None]);
+    control.record_recent_loss(
+        1,
+        RecentLoss {
+            frames: 2400,
+            runs: 5,
+        },
+        96_000,
+    );
+    control.record_recent_loss(1, loss, end);
+    control.record_recent_loss(1, RecentLoss { runs: 3, ..loss }, end + 480);
+    control.record_recent_loss(
+        1,
+        RecentLoss {
+            frames: 4320,
+            runs: 4,
+        },
+        1 << 32,
+    );
+    assert_eq!(
+        control.peak_audio_dropouts(),
+        [
+            None,
+            Some(DropoutWindow {
+                range: end - 48_000..end,
+                loss
+            })
+        ]
+    );
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+fn gap_trace_requires_opt_in_and_is_local_to_the_attempt() {
+    let profile = crate::RecordingProfile::FullHd30;
+    assert!(!Control::with_profile(profile).trace_recording_gaps());
+    assert!(!Control::preview_for(profile).trace_recording_gaps());
+    let control = Control::preview_with_gap_trace(profile);
+    assert!(control.waiting());
+    assert_eq!(control.profile(), profile);
+    let worker = control.clone();
+    control.start();
+    assert!(!worker.waiting() && worker.trace_recording_gaps());
+    let retry = control.next_attempt();
+    assert!(retry.waiting() && !retry.trace_recording_gaps());
+
+    #[cfg(feature = "linux-codecs")]
+    {
+        let mode = crate::RecordingMode::Hd60;
+        assert!(!Control::linux_recording(mode, None, None).trace_recording_gaps());
+        let traced =
+            Control::linux_recording_with_trace(mode, None, Some(Default::default()), true);
+        assert!(!traced.waiting() && traced.trace_recording_gaps());
+        assert!(traced.microphone_pin().is_some());
+        assert!(traced.dispatch_watch().is_none());
+        traced.watch_encoder_intervals();
+        assert!(traced.clone().dispatch_watch().is_some());
+        assert!(traced.next_attempt().dispatch_watch().is_none());
+        assert!(traced.retry_at_30fps().unwrap().dispatch_watch().is_none());
+        assert!(!traced.next_attempt().trace_recording_gaps());
+        assert!(!traced.retry_at_30fps().unwrap().trace_recording_gaps());
+    }
+}
+
+#[cfg(any(
+    windows,
+    all(target_os = "linux", feature = "linux-pipewire"),
+    all(target_os = "macos", feature = "macos-capture")
+))]
+#[test]
+fn retry_retains_microphone_selection_only_in_the_same_session() {
+    let profile = crate::RecordingProfile::FullHd30;
+    let control = Control::with_fixed_microphone(profile);
+    let retry = control.next_attempt();
+    let other = Control::with_fixed_microphone(profile);
+    assert_eq!(retry.profile(), profile);
+    let pin = control.microphone_pin().unwrap();
+    assert!(Arc::ptr_eq(pin, retry.microphone_pin().unwrap()));
+    assert!(!Arc::ptr_eq(pin, other.microphone_pin().unwrap()));
+    assert!(
+        Control::with_profile(profile)
+            .next_attempt()
+            .microphone_pin()
+            .is_none()
+    );
+}
+
+#[cfg(any(
+    windows,
+    all(target_os = "linux", feature = "linux-pipewire"),
+    all(target_os = "macos", feature = "macos-capture")
+))]
+#[test]
+fn retry_retains_only_the_requested_microphone_between_previews() {
+    let pin = Arc::new(MicrophonePin::default());
+    let first =
+        Control::preview_with_fixed_microphone(crate::RecordingProfile::FullHd30, pin.clone());
+    assert!(first.waiting());
+    first.set_volume([0, 20]);
+    first.start();
+    first.submitted(30);
+    first.stop();
+    let second = Control::preview_with_fixed_microphone(crate::RecordingProfile::Hd30, pin.clone());
+    assert!(Arc::ptr_eq(
+        first.microphone_pin().unwrap(),
+        second.microphone_pin().unwrap()
+    ));
+    assert!(second.waiting() && !second.stop_requested());
+    assert_eq!(second.frames(), 0);
+    assert_eq!(second.profile(), crate::RecordingProfile::Hd30);
+    assert_eq!([second.gain(0), second.gain(1)], [1.0, 1.0]);
+    assert!(!pin.is_bound());
+    assert!(Control::with_preview().microphone_pin().is_none());
+}
+
+#[test]
+fn thumbnail_work_follows_the_selected_frame_budget_at_ten_updates_per_second() {
+    use studio_platform::Yuv420Layout::I420;
+    for (mode, layout) in crate::RecordingMode::ALL
+        .into_iter()
+        .flat_map(|mode| [I420, Nv12].map(|layout| (mode, layout)))
+    {
+        let control = Control(Arc::new(Shared::preview(mode)));
+        let pixels = vec![128; mode.nv12_bytes()];
+        let now = Instant::now();
+        let stride = mode.fps() / 10;
+        for slot in 0..mode.fps() {
+            control.show(slot, (layout, &pixels), now, || Duration::ZERO);
+            assert_eq!(control.take_preview().is_some(), slot % stride == 0);
+        }
+        control.start();
+        control.submitted(1);
+        let ns = 1_000_000_000 / u64::from(mode.fps());
+        control.show(0, (layout, &pixels), now, || Duration::from_nanos(ns));
+        assert!(control.take_preview().is_some());
+        control.show(stride, (layout, &[]), now, || Duration::from_nanos(ns + 1));
+        assert!(control.take_preview().is_none());
+        assert_eq!(control.preview_deadline_skips(), 1);
+        let retry = control.next_attempt();
+        assert!(retry.waiting());
+        assert_eq!(retry.frames(), 0);
+        assert_eq!(retry.mode(), mode);
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "linux-codecs",
+    feature = "linux-pipewire"
+))]
+#[test]
+fn linux_preview_preserves_sixty_fps_across_start_and_reselection() {
+    use studio_platform::linux_codecs::hardware::Backend;
+    for mode in [crate::RecordingMode::Hd60, crate::RecordingMode::FullHd60] {
+        for backend in [None, Some(Backend::ALL[0])] {
+            let control = Control::linux_preview(mode, backend, Some(Default::default()));
+            assert!(control.waiting());
+            control.start();
+            assert_eq!(control.mode(), mode);
+            assert!(control.retry_at_30fps().is_none());
+            let retry = control.next_attempt();
+            assert_eq!(retry.mode(), mode);
+            assert_eq!(retry.required_backend(), backend);
+            assert!(Arc::ptr_eq(
+                control.microphone_pin().unwrap(),
+                retry.microphone_pin().unwrap()
+            ));
+            assert!(retry.waiting());
+        }
+    }
+}

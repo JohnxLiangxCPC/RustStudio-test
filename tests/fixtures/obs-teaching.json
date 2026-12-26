@@ -1,0 +1,29 @@
+{
+  "name": "移轉練習",
+  "resolution": {"x": 1280, "y": 720},
+  "scene_order": [{"name": "教學"}, {"name": "休息"}],
+  "sources": [
+    {"name": "講者", "uuid": "mic", "id": "wasapi_input_capture",
+     "volume": 0.75, "muted": false, "settings": {"device_id": "private-microphone"}},
+    {"name": "鏡頭", "uuid": "camera", "id": "dshow_input",
+     "settings": {"video_device_id": "private-camera"}},
+    {"name": "標誌", "uuid": "logo", "id": "image_source",
+     "settings": {"file": "C:\\private-folder\\logo.png", "linear_alpha": true}},
+    {"name": "標題", "uuid": "title", "id": "text_gdiplus", "versioned_id": "text_gdiplus_v3",
+     "settings": {"font": {"face": "Microsoft JhengHei", "size": 36}, "text": "歡迎參加課程"}},
+    {"name": "網頁", "uuid": "browser", "id": "browser_source",
+     "settings": {"url": "https://example.invalid/private-url", "css": "private-style"}},
+    {"name": "休息", "uuid": "pause", "id": "scene", "settings": {"items": [
+      {"source_uuid": "mic", "visible": true},
+      {"source_uuid": "camera", "visible": true, "pos": {"x": 16, "y": 400}, "align": 5},
+      {"source_uuid": "logo", "visible": true, "pos": {"x": 32, "y": 24}, "align": 5}
+    ]}},
+    {"name": "教學", "uuid": "lesson", "id": "scene", "settings": {"items": [
+      {"source_uuid": "mic", "visible": true},
+      {"source_uuid": "camera", "visible": true, "pos": {"x": 64, "y": 128}, "align": 5},
+      {"source_uuid": "logo", "visible": true, "pos": {"x": 32, "y": 24}, "align": 5, "locked": true},
+      {"source_uuid": "title", "visible": true, "pos": {"x": 96, "y": 24}, "align": 5},
+      {"source_uuid": "browser", "visible": true, "pos": {"x": 640, "y": 360}, "align": 5}
+    ]}}
+  ]
+}

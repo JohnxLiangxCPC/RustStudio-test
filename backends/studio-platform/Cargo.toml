@@ -1,0 +1,84 @@
+[package]
+name = "studio-platform"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+studio-media.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-capture = "2.0.1"
+windows = { version = "0.62.2", features = ["Foundation", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Win32_Media_MediaFoundation", "Win32_Media_Audio", "Win32_Media_Multimedia", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1", features = ["fs"], optional = true }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGWindow"] }
+dispatch2 = { version = "0.3.1", features = ["objc2"], optional = true }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber"], optional = true }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["CoreAudioBaseTypes"], optional = true }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMSampleBuffer", "CMSync", "CMTime", "CMBase", "CMFormatDescription", "objc2-core-audio-types", "objc2-core-video"], optional = true }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer"], optional = true }
+block2 = { version = "0.6.2", optional = true }
+objc2 = { version = "0.6.5", optional = true }
+objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "VTCompressionSession", "VTCompressionProperties", "VTSession", "VTErrors", "objc2-core-media", "objc2-core-video", "objc2", "block2"], optional = true }
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std", "AudioQueue", "block2", "dispatch2", "objc2-core-audio-types"], optional = true }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"], optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSEvent", "NSRunningApplication"], optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSString", "NSDate", "NSError", "NSRunLoop", "NSThread"], optional = true }
+objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "SCContentSharingPicker", "SCShareableContent", "SCStream", "SCScreenshotManager", "dispatch2", "objc2-core-media", "block2", "objc2-core-foundation", "objc2-core-graphics"], optional = true }
+
+[features]
+macos-shortcuts = ["dep:objc2"]
+macos-folder = [
+    "dep:block2", "dep:dispatch2", "dep:objc2", "objc2-foundation/NSURL",
+    "objc2-app-kit/NSWorkspace", "objc2-app-kit/NSOpenPanel", "objc2-app-kit/NSSavePanel", "objc2-app-kit/NSPanel",
+    "objc2-app-kit/NSWindow", "objc2-app-kit/block2",
+]
+macos-codecs = [
+    "dep:rustix",
+    "dep:objc2-core-audio-types", "dep:objc2-audio-toolbox", "objc2-audio-toolbox/AudioConverter",
+    "dep:block2", "dep:objc2-video-toolbox", "dep:objc2-core-foundation",
+    "dep:objc2-core-media", "objc2-core-media/CMBlockBuffer",
+    "dep:objc2-core-video", "objc2-core-video/CVReturn", "objc2-core-video/CVBase",
+]
+macos-capture = [
+    "objc2-core-foundation/CFString",
+    "objc2-core-video/CVBase", "objc2-core-video/CVReturn",
+    "dep:block2", "dep:dispatch2", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-av-foundation",
+    "dep:objc2-audio-toolbox",
+    "dep:objc2-foundation", "dep:objc2-screen-capture-kit",
+    "dep:objc2-core-audio-types", "dep:objc2-core-foundation", "dep:objc2-core-media", "dep:objc2-core-video",
+]
+linux-codecs = ["dep:tempfile", "dep:gstreamer", "dep:gstreamer-app", "dep:rustix", "rustix/fs", "rustix/process"]
+linux-portal = ["dep:ashpd", "dep:futures-lite"]
+linux-folder = ["linux-portal", "ashpd/file_chooser", "ashpd/open_uri", "dep:glib", "dep:rustix", "rustix/fs"]
+linux-shortcuts = ["linux-portal", "ashpd/global_shortcuts", "dep:futures-channel"]
+linux-pipewire = ["linux-portal", "dep:pipewire", "dep:rustix"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+glib = { version = "0.21", optional = true }
+tempfile = { version = "3", optional = true }
+gstreamer = { version = "0.24", features = ["v1_20"], optional = true }
+gstreamer-app = { version = "0.24", features = ["v1_20"], optional = true }
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "screencast"], optional = true }
+rustix = { version = "1", features = ["time"], optional = true }
+pipewire = { version = "0.10.1", features = ["v0_3_64"], optional = true }
+futures-channel = { version = "0.3", optional = true }
+futures-lite = { version = "2", optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+serde_json = "1"
+tempfile = "3"
+
+[[example]]
+name = "test_portal"
+required-features = ["linux-pipewire"]
+
+[[example]]
+name = "test_audio_dispatch"
+required-features = ["linux-pipewire"]
+
+[[example]]
+name = "test_openh264"
+required-features = ["linux-codecs"]

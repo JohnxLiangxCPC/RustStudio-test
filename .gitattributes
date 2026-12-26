@@ -1,0 +1,2 @@
+# Preserve hashes of native OBS saves on every checkout, including Windows.
+tests/fixtures/obs-native/*.json -text

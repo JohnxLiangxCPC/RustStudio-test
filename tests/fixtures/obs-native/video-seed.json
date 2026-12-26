@@ -1,0 +1,155 @@
+{
+  "name": "Prototype",
+  "current_scene": "教學",
+  "current_program_scene": "教學",
+  "scene_order": [
+    {
+      "name": "教學"
+    },
+    {
+      "name": "休息"
+    }
+  ],
+  "current_transition": "Fade",
+  "transition_duration": 300,
+  "sources": [
+    {
+      "id": "v4l2_input",
+      "versioned_id": "v4l2_input",
+      "name": "講者鏡頭",
+      "uuid": "00000000-0000-4000-8000-000000000001",
+      "settings": {
+        "device_id": "/dev/ruststudio-test-camera"
+      },
+      "enabled": true
+    },
+    {
+      "id": "xshm_input",
+      "versioned_id": "xshm_input",
+      "name": "簡報螢幕",
+      "uuid": "00000000-0000-4000-8000-000000000002",
+      "settings": {
+        "screen": 0,
+        "show_cursor": false
+      },
+      "enabled": true
+    },
+    {
+      "id": "xcomposite_input",
+      "versioned_id": "xcomposite_input",
+      "name": "範例視窗",
+      "uuid": "00000000-0000-4000-8000-000000000003",
+      "settings": {
+        "capture_window": "",
+        "show_cursor": true
+      },
+      "enabled": true
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "休息",
+      "uuid": "00000000-0000-4000-8000-000000000004",
+      "settings": {
+        "items": [
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000002",
+            "name": "簡報螢幕",
+            "id": 1,
+            "pos": {
+              "x": 0,
+              "y": 0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": true
+          },
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "講者鏡頭",
+            "id": 2,
+            "pos": {
+              "x": 0,
+              "y": 0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": false
+          }
+        ]
+      },
+      "enabled": true
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "教學",
+      "uuid": "00000000-0000-4000-8000-000000000005",
+      "settings": {
+        "items": [
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000004",
+            "name": "休息",
+            "id": 1,
+            "pos": {
+              "x": 0,
+              "y": 0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true
+          },
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "講者鏡頭",
+            "id": 2,
+            "pos": {
+              "x": 160,
+              "y": 90
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": true
+          },
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000003",
+            "name": "範例視窗",
+            "id": 3,
+            "pos": {
+              "x": 0,
+              "y": 0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true
+          }
+        ]
+      },
+      "enabled": true
+    }
+  ],
+  "groups": [],
+  "transitions": []
+}

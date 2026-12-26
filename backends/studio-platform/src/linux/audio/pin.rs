@@ -1,0 +1,245 @@
+//! Fix the directly connected PipeWire source, never a mutable node name or
+//! a reusable global ID. The serial is meaningful only on its original core.
+use super::AudioFailure;
+use pipewire as pw;
+use pw::{core::CoreRc, main_loop::MainLoopRc, types::ObjectType};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    io,
+    rc::Rc,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    cookie: u32,
+    serial: u64,
+}
+
+/// Share only between attempts that must use the original source. No native
+/// handles or persistent device identifiers leave the audio worker.
+#[derive(Default)]
+pub struct MicrophonePin(OnceLock<Identity>);
+
+impl MicrophonePin {
+    /// A selected source may subsequently have gone away.
+    pub fn is_bound(&self) -> bool {
+        self.0.get().is_some()
+    }
+}
+
+fn unavailable() -> io::Error {
+    io::Error::other(AudioFailure::FixedMicrophone)
+}
+
+#[derive(Default)]
+struct Graph {
+    sources: BTreeMap<u32, u64>,
+    // Link ID -> (input, output). Never count playback monitor links as sources.
+    links: BTreeMap<u32, (u32, Option<u32>)>,
+}
+
+impl Graph {
+    fn target(&self, pin: &MicrophonePin, cookie: u32) -> io::Result<Option<u64>> {
+        let Some(id) = pin.0.get() else {
+            return Ok(None);
+        };
+        if id.cookie != cookie {
+            return Err(io::Error::other(AudioFailure::MicrophoneServerChanged));
+        }
+        if !self.sources.values().any(|serial| *serial == id.serial) {
+            return Err(io::Error::other(AudioFailure::MicrophoneRemoved));
+        }
+        Ok(Some(id.serial))
+    }
+
+    fn verify(&self, pin: &MicrophonePin, cookie: u32, input: u32) -> io::Result<bool> {
+        let mut current = None;
+        for &(destination, output) in self.links.values() {
+            if destination != input {
+                continue;
+            }
+            let serial = *output
+                .and_then(|id| self.sources.get(&id))
+                .ok_or_else(unavailable)?;
+            if current.replace(serial).is_some_and(|old| old != serial) {
+                return Err(io::Error::other(AudioFailure::MicrophoneRouteChanged));
+            }
+        }
+        // No link yet, or disconnected. Discard any pending microphone PCM
+        // and let the normal per-input delivery deadline govern recovery.
+        let Some(serial) = current else {
+            return Ok(false);
+        };
+        let actual = Identity { cookie, serial };
+        let expected = pin.0.get_or_init(|| actual);
+        if expected.cookie != cookie {
+            return Err(io::Error::other(AudioFailure::MicrophoneServerChanged));
+        }
+        if expected.serial != serial {
+            return Err(io::Error::other(AudioFailure::MicrophoneRouteChanged));
+        }
+        Ok(true)
+    }
+}
+
+pub(super) struct Watch {
+    _listener: pw::registry::Listener,
+    _registry: pw::registry::RegistryRc,
+    graph: Rc<RefCell<Graph>>,
+    pin: Arc<MicrophonePin>,
+    cookie: u32,
+    pub target: Option<u64>,
+}
+
+impl Watch {
+    pub fn new(
+        core: &CoreRc,
+        main: &MainLoopRc,
+        failed: &super::failure::CoreFailure,
+        pin: Arc<MicrophonePin>,
+    ) -> io::Result<Self> {
+        let registry = core.get_registry_rc().map_err(io::Error::other)?;
+        let graph = Rc::new(RefCell::new(Graph::default()));
+        let added = graph.clone();
+        let removed = graph.clone();
+        let listener = registry
+            .add_listener_local()
+            .global(move |object| {
+                let Some(props) = object.props else { return };
+                let mut graph = added.borrow_mut();
+                match object.type_ {
+                    ObjectType::Node
+                        if matches!(
+                            props.get("media.class"),
+                            Some("Audio/Source" | "Audio/Source/Virtual")
+                        ) =>
+                    {
+                        if let Some(serial) =
+                            props.get("object.serial").and_then(|s| s.parse().ok())
+                        {
+                            graph.sources.insert(object.id, serial);
+                        }
+                    }
+                    ObjectType::Link => {
+                        let node = |key| props.get(key).and_then(|s| s.parse().ok());
+                        if let Some(input) = node("link.input.node") {
+                            graph
+                                .links
+                                .insert(object.id, (input, node("link.output.node")));
+                        }
+                    }
+                    _ => {}
+                }
+            })
+            .global_remove(move |id| {
+                let mut graph = removed.borrow_mut();
+                graph.sources.remove(&id);
+                graph.links.remove(&id);
+            })
+            .register();
+
+        // Finish the initial registry snapshot before targeting any device.
+        // After a daemon restart even a serial can refer to a different mic.
+        let cookie = Rc::new(Cell::new(None));
+        let info = cookie.clone();
+        let done = Rc::new(Cell::new(false));
+        let synced = done.clone();
+        let seq = core.sync(0).map_err(io::Error::other)?;
+        let _events = core
+            .add_listener_local()
+            .info(move |core| info.set(Some(core.cookie())))
+            .done(move |id, n| {
+                if id == pw::core::PW_ID_CORE && n == seq {
+                    synced.set(true);
+                }
+            })
+            .register();
+        let start = Instant::now();
+        while !done.get() {
+            if start.elapsed() >= Duration::from_secs(2) {
+                return Err(unavailable());
+            }
+            super::iterate(main, failed)?;
+        }
+        let cookie = cookie.get().ok_or_else(unavailable)?;
+        let target = graph.borrow().target(&pin, cookie)?;
+        Ok(Self {
+            _listener: listener,
+            _registry: registry,
+            graph,
+            pin,
+            cookie,
+            target,
+        })
+    }
+
+    pub fn verify(&self, input: u32) -> io::Result<bool> {
+        self.graph.borrow().verify(&self.pin, self.cookie, input)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_requires_one_known_source_across_all_channels() {
+        let mut graph = Graph::default();
+        let pin = MicrophonePin::default();
+        graph.links.insert(1, (10, Some(20)));
+        assert!(!graph.verify(&pin, 1, 11).unwrap());
+        assert!(graph.verify(&pin, 1, 10).is_err());
+        graph.sources.extend([(20, 123), (21, 124)]);
+        graph.links.insert(2, (10, Some(21)));
+        let split = graph.verify(&pin, 1, 10).unwrap_err();
+        assert!(matches!(
+            AudioFailure::from_error(&split),
+            Some(AudioFailure::MicrophoneRouteChanged)
+        ));
+        assert!(!pin.is_bound());
+        graph.links.insert(2, (10, Some(20)));
+        assert!(graph.verify(&pin, 1, 10).unwrap());
+        assert!(pin.is_bound());
+        graph.links.clear();
+        assert!(!graph.verify(&pin, 1, 10).unwrap());
+        graph.links.insert(3, (10, Some(21)));
+        assert!(graph.verify(&pin, 1, 10).is_err());
+        assert_eq!(graph.target(&pin, 1).unwrap(), Some(123));
+    }
+
+    #[test]
+    fn serial_reuse_after_restart_and_global_id_recycling_fail_closed() {
+        let mut graph = Graph::default();
+        let pin = MicrophonePin::default();
+        assert_eq!(graph.target(&pin, 1).unwrap(), None);
+        graph.sources.insert(20, u64::MAX);
+        graph.links.insert(1, (10, Some(20)));
+        assert!(graph.verify(&pin, 1, 10).unwrap());
+        for error in [
+            graph.target(&pin, 2).unwrap_err(),
+            graph.verify(&pin, 2, 10).unwrap_err(),
+        ] {
+            assert!(matches!(
+                AudioFailure::from_error(&error),
+                Some(AudioFailure::MicrophoneServerChanged)
+            ));
+        }
+        graph.sources.remove(&20);
+        let removed = graph.target(&pin, 1).unwrap_err();
+        assert!(matches!(
+            AudioFailure::from_error(&removed),
+            Some(AudioFailure::MicrophoneRemoved)
+        ));
+        graph.sources.insert(20, 125);
+        assert!(graph.target(&pin, 1).is_err());
+        let routed = graph.verify(&pin, 1, 10).unwrap_err();
+        assert!(matches!(
+            AudioFailure::from_error(&routed),
+            Some(AudioFailure::MicrophoneRouteChanged)
+        ));
+        assert!(!routed.to_string().contains("125"));
+    }
+}

@@ -1,0 +1,23 @@
+{
+  "resolution": {"x": 1280, "y": 720},
+  "transitions": [
+    {"id": "custom_wipe", "name": "Private wipe", "settings": {"file": "never-open"}}
+  ],
+  "current_transition": "Private wipe",
+  "transition_duration": 425,
+  "quick_transitions": [
+    {"id": 2, "name": "Private wipe", "duration": 154, "hotkeys": [{"key": "never-open"}]},
+    {"id": 3, "name": "Private fade", "duration": 300, "fade_to_black": true}
+  ],
+  "sources": [
+    {"id": "scene", "name": "Live", "private_settings": {"transition": "Private override", "other": "never-open"}, "settings": {"items": [
+      {"group_item_backup": true, "hide_transition": {"id": "ignored"}},
+      {"visible": true, "name": "Card", "show_transition": {"duration": 0}, "hide_transition": {"duration": 200}},
+      {"name": "Card", "visible": false,
+        "show_transition": {"name": "Private intro", "id": "custom_slide", "duration": 350, "transition": {"path": "never-open"}},
+        "hide_transition": {"name": "Private outro", "id": "custom_outro", "duration": 125}
+      }
+    ]}},
+    {"id": "color_source", "versioned_id": "color_source_v3", "name": "Card"}
+  ]
+}

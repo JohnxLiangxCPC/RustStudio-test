@@ -1,0 +1,191 @@
+//! Drive the real repeat button or local shortcut after a completed private PipeWire session.
+use super::{Desktop, Key, State, draw, egui, retry};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+pub(super) type Snapshot = BTreeMap<std::ffi::OsString, Vec<u8>>;
+
+pub(super) fn snapshot(path: &Path) -> Snapshot {
+    fs::read_dir(path)
+        .unwrap()
+        .map(|item| {
+            let entry = item.unwrap();
+            (entry.file_name(), fs::read(entry.path()).unwrap())
+        })
+        .collect()
+}
+
+pub(super) fn load_private(app: &mut Desktop) {
+    let root = std::env::var_os("RUSTSTUDIO_PRIVATE_CONFIG").unwrap();
+    let path = Path::new(&root).join("RustStudio/lite.json");
+    assert_eq!(super::preferences::location().as_ref(), Some(&path));
+    app.load_preferences(Some(path));
+}
+
+pub(super) fn reopened(ctx: &egui::Context, app: &mut Desktop, expected: &str, scenario: &str) {
+    assert_eq!(app.folder, expected);
+    assert!(!app.cursor);
+    assert_eq!(app.gains(), [85, 95]);
+    assert_eq!((app.minutes, app.segment_seconds), (1, 1));
+    assert!(app.recorder.published_folder().is_none() && !app.recorder.has_saved_take());
+    let (idle, _) = draw(ctx, app, Some(Key::F9), false);
+    super::fonts::check_destination(ctx, &idle, expected);
+    assert!(app.recorder.control().is_none() && app.can_repeat());
+    let mut directories = fs::read_dir(expected).unwrap();
+    let first = directories.next().unwrap().unwrap().path();
+    assert!(directories.next().is_none());
+    println!("Lite reopened with settings and no capture.");
+    if scenario == "lite-key-edit-reopened" {
+        edit_folder(ctx, app, expected);
+    }
+    check(
+        ctx,
+        app,
+        first.to_str().unwrap(),
+        false,
+        scenario.starts_with("lite-key-"),
+    );
+}
+
+fn edit_folder(ctx: &egui::Context, app: &mut Desktop, original: &str) {
+    use egui::{Event, ImeEvent, TextEdit, text::CCursorRange};
+    let target = Path::new(original).with_file_name("課程 錄影");
+    let target = target.to_str().unwrap();
+    assert!(fs::read_dir(target).unwrap().next().is_none());
+    retry::click_text(ctx, app, original);
+    let id = super::folder::editor_id();
+    assert!(ctx.memory(|m| m.has_focus(id)));
+    let mut state = TextEdit::load_state(ctx, id).unwrap();
+    state
+        .cursor
+        .set_char_range(Some(CCursorRange::select_all_str(original)));
+    state.store(ctx, id);
+    // A chord on either the preedit or commit pass belongs to the editor.
+    for event in [
+        ImeEvent::Preedit {
+            text: "ㄎㄜ".into(),
+            active_range_chars: None,
+        },
+        ImeEvent::Commit(target.into()),
+    ] {
+        let mut input = super::local_keys::key_input();
+        input.events.insert(0, Event::Ime(event));
+        ctx.run_ui(input, |ui| app.view(ui)).textures_delta.clear();
+        assert!(app.recorder.control().is_none() && ctx.text_edit_focused());
+    }
+    assert_eq!(app.folder, target);
+    let (idle, _) = draw(ctx, app, Some(Key::Escape), false);
+    assert!(
+        !idle.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Close)
+    );
+    assert!(!ctx.text_edit_focused() && app.recorder.control().is_none());
+    super::fonts::check_destination(ctx, &idle, target);
+    assert!(fs::read_dir(target).unwrap().next().is_none());
+    println!("Lite confirmed the edited folder before repeat.");
+}
+
+pub(super) fn check(
+    ctx: &egui::Context,
+    app: &mut Desktop,
+    first: &str,
+    cancel: bool,
+    keyboard: bool,
+) {
+    let original = snapshot(Path::new(first));
+    assert!(app.can_repeat());
+    println!("Lite repeat requested after {first}");
+    if keyboard {
+        ctx.run_ui(super::local_keys::key_input(), |ui| app.view(ui))
+            .textures_delta
+            .clear();
+        println!("Lite requested another source with Shift+F9.");
+    } else {
+        retry::click_text(ctx, app, "Record again…");
+    }
+    assert!(app.recorder.repeat_pending());
+    assert!(app.texture.is_none() && app.previous_rgb.is_none());
+    assert_eq!(app.recorder.frames, 0);
+    assert_eq!(app.recorder.published_folder(), None);
+    assert!(app.recording_action().is_none());
+    let control = app.recorder.control().unwrap().clone();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut saw_preview = false;
+    let mut stopped = false;
+    while app.recorder.control().is_some() {
+        assert!(Instant::now() < deadline, "repeat stalled");
+        // No F9 or manual Record action until the second take needs stopping.
+        let stop = !stopped && app.recorder.frames >= 33;
+        if stop {
+            assert!(saw_preview && !cancel);
+            stopped = true;
+        }
+        draw(ctx, app, stop.then_some(Key::F9), false);
+        if !saw_preview && app.texture.is_some() {
+            assert!(!control.waiting() && !app.recorder.repeat_pending());
+            saw_preview = true;
+        }
+        if !saw_preview {
+            assert!(control.waiting());
+            assert_eq!(control.frames(), 0);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        app.recorder.state(),
+        State::Idle,
+        "{:?}",
+        app.recorder.result
+    );
+    assert_eq!(snapshot(Path::new(first)), original);
+    assert!(!app.recorder.repeat_pending());
+    assert_eq!(
+        fs::read_dir(&app.folder).unwrap().count(),
+        usize::from(Path::new(first).parent() == Some(Path::new(&app.folder)))
+            + usize::from(!cancel)
+    );
+    if cancel {
+        assert!(!saw_preview && !stopped && !app.can_repeat());
+        assert_eq!(app.recorder.published_folder(), None);
+        assert_eq!(app.recorder.frames, 0);
+        assert_eq!(app.recorder.cancelled_repeat_folder(), Some(first));
+        let (idle, _) = draw(ctx, app, None, false);
+        assert!(idle.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text() == "Copy previous folder" && s.clip_rect.contains_rect(t.visual_bounding_rect())
+        )));
+        assert!(
+            !idle
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(_)))
+        );
+        let clicked = retry::click_text(ctx, app, "Copy previous folder");
+        let copied: Vec<_> = clicked
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copied, [first]);
+        println!("Lite copied the earlier folder after cancelling repeat.");
+        println!("Lite repeat cancelled without output.");
+    } else {
+        assert!(saw_preview && stopped && app.can_repeat());
+        assert!(app.recorder.cancelled_repeat_folder().is_none());
+        let second = app.recorder.published_folder().unwrap();
+        assert_ne!(second, first);
+        assert_eq!(Path::new(second).parent(), Some(Path::new(&app.folder)));
+        assert_eq!(control.frames(), app.recorder.frames);
+        println!("Lite repeat saved in {second}");
+        println!("Lite saved {} frames", app.recorder.frames);
+    }
+}

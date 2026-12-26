@@ -1,0 +1,170 @@
+{
+  "name": "Prototype",
+  "current_scene": "教學",
+  "current_program_scene": "教學",
+  "scene_order": [
+    {
+      "name": "教學"
+    },
+    {
+      "name": "休息"
+    }
+  ],
+  "current_transition": "Fade",
+  "transition_duration": 300,
+  "sources": [
+    {
+      "id": "pulse_input_capture",
+      "versioned_id": "pulse_input_capture",
+      "name": "講者",
+      "uuid": "00000000-0000-4000-8000-000000000001",
+      "settings": {
+        "device_id": "test-mic"
+      },
+      "enabled": true,
+      "volume": 0.25,
+      "muted": true
+    },
+    {
+      "id": "pulse_output_capture",
+      "versioned_id": "pulse_output_capture",
+      "name": "播放器",
+      "uuid": "00000000-0000-4000-8000-000000000002",
+      "settings": {
+        "device_id": "test-monitor"
+      },
+      "enabled": true,
+      "volume": 1.5,
+      "muted": false
+    },
+    {
+      "id": "color_source",
+      "versioned_id": "color_source_v3",
+      "name": "色塊",
+      "uuid": "00000000-0000-4000-8000-000000000004",
+      "settings": {
+        "width": 1280,
+        "height": 720,
+        "color": 4282392592
+      },
+      "enabled": true
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "休息",
+      "uuid": "00000000-0000-4000-8000-000000000005",
+      "settings": {
+        "items": [
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000004",
+            "name": "色塊",
+            "id": 1,
+            "pos": {
+              "x": 0,
+              "y": 0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true
+          },
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "講者",
+            "id": 2,
+            "pos": {
+              "x": 0,
+              "y": 0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": false
+          }
+        ]
+      },
+      "enabled": true
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "教學",
+      "uuid": "00000000-0000-4000-8000-000000000006",
+      "settings": {
+        "items": [
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000005",
+            "name": "休息",
+            "id": 1,
+            "pos": {
+              "x": 0,
+              "y": 0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true
+          },
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "講者",
+            "id": 2,
+            "pos": {
+              "x": 0,
+              "y": 0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": true
+          },
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000002",
+            "name": "播放器",
+            "id": 3,
+            "pos": {
+              "x": 0,
+              "y": 0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true
+          }
+        ]
+      },
+      "enabled": true
+    }
+  ],
+  "groups": [],
+  "transitions": [],
+  "DesktopAudioDevice1": {
+    "id": "pulse_output_capture",
+    "versioned_id": "pulse_output_capture",
+    "name": "全域音源",
+    "uuid": "00000000-0000-4000-8000-000000000003",
+    "settings": {
+      "device_id": "test-global"
+    },
+    "enabled": true,
+    "volume": 0.75,
+    "muted": false
+  }
+}

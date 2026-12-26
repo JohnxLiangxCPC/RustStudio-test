@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "resolution": {"x":1920,"y":1080},
+  "sources": [
+    {"id":"scene","name":"教學","settings":{"items":[
+      {"visible":true,"name":"圖標","pos":{"x":20,"y":30},"scale":{"x":1,"y":1},
+       "pos_rel":{"x":-1,"y":-0.5},"scale_rel":{"x":-0.5,"y":1},
+       "scale_ref":{"x":1280,"y":720},"crop_left":8,"crop_bottom":3,"rot":90,"align":10},
+      {"visible":true,"name":"標題列","pos_rel":{"x":0,"y":0},"scale_rel":{"x":1,"y":1},"scale_ref":{"x":1280,"y":720}}
+    ]}},
+    {"id":"image_source","name":"圖標"}
+  ],
+  "groups": [
+    {"id":"group","name":"標題列","settings":{"items":[
+      {"visible":true,"name":"圖標","pos_rel":{"x":0.001,"y":0},"scale_rel":{"x":1,"y":1},"scale_ref":{"x":1920,"y":1080}}
+    ]}}
+  ]
+}

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.JohnxLiangxCPC.RustStudio.lite</string>
+    <key>CFBundleName</key>
+    <string>RustStudio Lite</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>RustStudio Lite uses the microphone for live levels during preview and mixes your voice into the MP4 when you start recording.</string>
+</dict>
+</plist>

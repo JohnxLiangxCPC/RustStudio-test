@@ -1,0 +1,105 @@
+{
+  "name": "Prototype",
+  "current_scene": "教學",
+  "current_program_scene": "教學",
+  "scene_order": [
+    {
+      "name": "教學"
+    },
+    {
+      "name": "休息"
+    }
+  ],
+  "current_transition": "Fade",
+  "transition_duration": 300,
+  "sources": [
+    {
+      "id": "ffmpeg_source",
+      "versioned_id": "ffmpeg_source",
+      "name": "片段",
+      "uuid": "00000000-0000-4000-8000-000000000001",
+      "settings": {
+        "is_local_file": true,
+        "local_file": "ruststudio-silent.mkv",
+        "looping": true,
+        "restart_on_activate": true
+      },
+      "enabled": true
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "教學",
+      "uuid": "00000000-0000-4000-8000-000000000002",
+      "settings": {
+        "items": [
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "片段",
+            "id": 1,
+            "pos": {
+              "x": 32,
+              "y": 16
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": false
+          },
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "片段",
+            "id": 2,
+            "pos": {
+              "x": 240,
+              "y": 80
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": true
+          }
+        ]
+      },
+      "enabled": true
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "休息",
+      "uuid": "00000000-0000-4000-8000-000000000003",
+      "settings": {
+        "items": [
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "片段",
+            "id": 1,
+            "pos": {
+              "x": 480,
+              "y": 240
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": false,
+            "locked": false
+          }
+        ]
+      },
+      "enabled": true
+    }
+  ],
+  "groups": [],
+  "transitions": []
+}
