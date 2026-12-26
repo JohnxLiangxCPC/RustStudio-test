@@ -33,7 +33,33 @@ jobs:
           python --version
       - run: cargo build --locked -p studio-cli
       - name: Decode synthetic Media Foundation MP4 and FLV
-        run: python -B benches/media_probe.py target/debug/studio-cli.exe --windows
+        shell: bash
+        run: |
+          set -o pipefail
+          python -B benches/media_probe.py target/debug/studio-cli.exe --windows 2>&1 | tee pair.log || {
+            tail -10 pair.log | cut -c1-420 | sed 's/^/::error::/'
+            exit 1
+          }
+          tail -5 pair.log | cut -c1-300 | sed 's/^/::notice::/'
+      - name: Inspect synthetic output on pair check failure
+        if: failure()
+        shell: bash
+        run: |
+          target/debug/studio-cli.exe test-encode-windows pair-trial
+          python -B - <<'PY'
+          from pathlib import Path
+          import struct, subprocess
+          for f in Path("pair-trial").glob("*"):
+              print('::notice::', f.name, f.stat().st_size)
+              streams = subprocess.check_output(["ffprobe","-v","error","-count_frames","-show_entries","stream=codec_name,width,height,start_time,duration,nb_read_frames","-of","compact",f],text=True)
+              for row in streams.splitlines():
+                  print('::notice::',row)
+              data = subprocess.check_output(["ffmpeg","-v","error","-i",f,"-map","0:a","-f","f32le","-"])
+              for chan in [0,1]:
+                  samples = [abs(x[chan]) for x in struct.iter_unpack("<ff", data)]
+                  positions = [i for i,x in enumerate(samples) if x >= 0.1]
+                  print('::notice::',chan,len(samples),positions[:2],positions[-2:],max(samples[:480]),max(samples[1440:47000]),max(samples[48000:48480]),max(samples[49440:95000]))
+          PY
       - name: Verify independent segments and seeking on both profiles
         if: success() || failure()
         run: python -B benches/windows_segment_trial.py run target/debug/studio-cli.exe
