@@ -28,6 +28,19 @@ use windows_capture::{
     },
 };
 
+/// Display a failure when no GUI surface is available to render an error panel.
+pub fn show_window_error(message: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows::core::{HSTRING, w};
+
+    let text = HSTRING::from(message);
+    // SAFETY: both strings are terminated and live through the synchronous call.
+    // There may be no main window, so this message has no owner.
+    unsafe {
+        let _ = MessageBoxW(None, &text, w!("RustStudio Lite"), MB_OK | MB_ICONERROR);
+    }
+}
+
 /// Return the texture to the pool on every path, including a full queue.
 struct Lease(Direct3D11CaptureFrame, Instant);
 

@@ -1080,7 +1080,7 @@ fn main() -> eframe::Result {
     if AVAILABLE {
         desktop.load_preferences(preferences::location());
     }
-    eframe::run_native(
+    let result = eframe::run_native(
         "RustStudio",
         options,
         Box::new(move |cc| {
@@ -1088,7 +1088,45 @@ fn main() -> eframe::Result {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             Ok(Box::new(desktop))
         }),
-    )
+    );
+    #[cfg(windows)]
+    if let Some(message) = graphics_notice(&result, report_startup) {
+        studio_platform::windows::show_window_error(message);
+    }
+    result
+}
+
+// Windows release builds start without a console. Keep automated launches
+// non-interactive and return the original error for redirected diagnostics.
+#[cfg(any(windows, test))]
+fn graphics_notice(result: &eframe::Result, benchmark: bool) -> Option<&'static str> {
+    match result {
+        Err(
+            eframe::Error::Glutin(_)
+            | eframe::Error::NoGlutinConfigs(..)
+            | eframe::Error::OpenGL(_),
+        ) if !benchmark => Some(
+            "RustStudio Lite could not use OpenGL to display its window.\n\nTry updating your graphics driver. If you are using a remote desktop, try opening Lite directly on the computer.",
+        ),
+        _ => None,
+    }
+}
+
+#[test]
+fn window_graphics_failure_has_a_nonblocking_benchmark_path() {
+    let failure = Err(eframe::Error::NoGlutinConfigs(
+        Default::default(),
+        std::io::Error::other("private device diagnostics").into(),
+    ));
+    let notice = graphics_notice(&failure, false).unwrap();
+    assert!(notice.contains("OpenGL") && notice.contains("driver"));
+    assert!(!notice.contains("private"));
+    assert!(graphics_notice(&failure, true).is_none());
+    assert!(graphics_notice(&Ok(()), false).is_none());
+    let other = Err(eframe::Error::AppCreation(
+        std::io::Error::other("other").into(),
+    ));
+    assert!(graphics_notice(&other, false).is_none());
 }
 
 #[cfg(test)]

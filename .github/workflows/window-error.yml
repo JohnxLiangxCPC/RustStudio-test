@@ -1,0 +1,48 @@
+name: Lite startup without an OpenGL driver
+on:
+  push:
+    branches: [probe/window-error]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --release --all-features -p desktop
+      - name: Check benchmark exit and visible error on the virtual display
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path target/release/desktop.exe
+          $log = Join-Path $env:RUNNER_TEMP "benchmark.txt"
+          $benchmark = Start-Process -FilePath $exe -ArgumentList "--benchmark" -PassThru -RedirectStandardError $log
+          try {
+            if (!$benchmark.WaitForExit(15000)) { throw "expected driver failure, benchmark did not exit" }
+            if ($benchmark.ExitCode -eq 0 -or !(Select-String -Path $log -Pattern 'opengl|glutin' -Quiet)) {
+              throw "missing graphics failure"
+            }
+            Write-Output "::notice::Benchmark reported the graphics failure without a modal window"
+          } finally {
+            if (!$benchmark.HasExited) { $benchmark.Kill() }
+          }
+          $lite = Start-Process -FilePath $exe -PassThru
+          try {
+            for ($count = 0; $count -lt 60; $count++) {
+              Start-Sleep -Milliseconds 250
+              $lite.Refresh()
+              if ($lite.HasExited) { throw "no message appeared" }
+              if ($lite.MainWindowTitle -eq "RustStudio Lite") { break }
+            }
+            if ($lite.MainWindowTitle -ne "RustStudio Lite") { throw "no Lite error dialog" }
+            if (!$lite.CloseMainWindow() -or !$lite.WaitForExit(15000) -or $lite.ExitCode -eq 0) {
+              throw "closing the dialog must preserve failure"
+            }
+            Write-Output "::notice::Found and dismissed the native Lite error dialog and verified nonzero exit"
+          } finally {
+            if (!$lite.HasExited) { $lite.Kill() }
+          }
