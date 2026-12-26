@@ -1,0 +1,144 @@
+{
+  "name": "Prototype",
+  "current_scene": "教學",
+  "current_program_scene": "教學",
+  "scene_order": [
+    {
+      "name": "休息"
+    },
+    {
+      "name": "教學"
+    }
+  ],
+  "current_transition": "Fade",
+  "transition_duration": 350,
+  "quick_transitions": [
+    {
+      "id": 1,
+      "name": "Fade",
+      "duration": 500,
+      "fade_to_black": true
+    }
+  ],
+  "sources": [
+    {
+      "id": "color_source",
+      "versioned_id": "color_source_v3",
+      "name": "色塊",
+      "uuid": "00000000-0000-4000-8000-000000000001",
+      "settings": {
+        "width": 320,
+        "height": 64,
+        "color": 4282392592
+      },
+      "enabled": true,
+      "filters": [
+        {
+          "id": "color_filter",
+          "versioned_id": "color_filter_v2",
+          "name": "色彩",
+          "uuid": "00000000-0000-4000-8000-000000000005",
+          "settings": {
+            "opacity": 95
+          },
+          "enabled": false
+        }
+      ]
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "教學",
+      "uuid": "00000000-0000-4000-8000-000000000003",
+      "settings": {
+        "items": [
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000002",
+            "name": "標題列",
+            "id": 1,
+            "pos": {
+              "x": 96,
+              "y": 80
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true
+          }
+        ]
+      },
+      "enabled": true
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "休息",
+      "uuid": "00000000-0000-4000-8000-000000000004",
+      "settings": {
+        "items": [
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "色塊",
+            "id": 1,
+            "pos": {
+              "x": 330,
+              "y": 275
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": false,
+            "show_transition": {
+              "id": "fade_transition",
+              "name": "淡入",
+              "duration": 250,
+              "transition": {}
+            }
+          }
+        ]
+      },
+      "enabled": true,
+      "private_settings": {
+        "transition": "Fade",
+        "transition_duration": 500
+      }
+    }
+  ],
+  "groups": [
+    {
+      "id": "group",
+      "versioned_id": "group",
+      "name": "標題列",
+      "uuid": "00000000-0000-4000-8000-000000000002",
+      "settings": {
+        "items": [
+          {
+            "source_uuid": "00000000-0000-4000-8000-000000000001",
+            "name": "色塊",
+            "id": 1,
+            "pos": {
+              "x": 0,
+              "y": 0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5,
+            "visible": true,
+            "locked": true
+          }
+        ]
+      },
+      "enabled": true
+    }
+  ],
+  "transitions": []
+}

@@ -1,0 +1,28 @@
+name: Native OBS collection round trip
+on:
+  push:
+    branches: [probe/obs-native]
+permissions:
+  contents: read
+jobs:
+  save:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel]
+        version: ["30.2.3", "31.0.3"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 -B benches/hosted_obs.py ${{ matrix.version }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: synthetic-${{ matrix.os }}-${{ matrix.version }}
+          path: synthetic.json
+          if-no-files-found: error
+          retention-days: 7
+      - run: cargo run --locked -p studio-cli -- inspect-obs synthetic.json --canvas 1280x720 --repairs
+      - run: cargo test --locked -p studio-import-obs --test native_collections hosted_collection -- --ignored

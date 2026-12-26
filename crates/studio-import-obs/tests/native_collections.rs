@@ -528,3 +528,16 @@ fn native_group_composes_once_at_its_parent_offset() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a synthetic save on the hosted worker"]
+fn hosted_collection() {
+    let bytes = std::fs::read("../../synthetic.json").unwrap();
+    verify_shared_scene(&bytes);
+    let project = |input: &[u8]| {
+        draft_with_canvas(input, Canvas::new(1280, 720))
+            .unwrap()
+            .project
+    };
+    assert_eq!(project(&bytes), project(LINUX_30));
+}
