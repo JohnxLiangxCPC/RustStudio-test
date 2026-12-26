@@ -1,0 +1,28 @@
+name: Synthetic Windows media checks
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-media.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  media:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - name: Verify software AVC and AAC samples at both resolutions
+        run: python .github/cargo-check.py test --locked -p studio-platform --lib software_encoders_drain_synthetic_media -- --ignored --nocapture
+      - name: Verify picker gating before any capture
+        if: success() || failure()
+        run: python .github/cargo-check.py test --release --locked -p studio-cli --lib windows_preflight_gates_the_picker_without_any_capture -- --ignored --nocapture
