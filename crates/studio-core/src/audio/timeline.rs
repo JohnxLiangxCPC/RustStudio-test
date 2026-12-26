@@ -372,22 +372,41 @@ impl TimelineBuffer {
             latest: self.latest,
             missing: self.present.missing(first, oldest, self.latest),
         };
-        let [head, tail] = regions(first, FRAMES);
-        let (left, right) = output.split_at_mut(head.len());
-        left.copy_from_slice(&self.samples[head]);
-        right.copy_from_slice(&self.samples[tail]);
+        let copy_samples = |output: &mut MixBlock| {
+            let [head, tail] = regions(first, FRAMES);
+            let (left, right) = output.split_at_mut(head.len());
+            left.copy_from_slice(&self.samples[head]);
+            right.copy_from_slice(&self.samples[tail]);
+        };
         if coverage.missing.iter().all(|&word| word == 0) {
+            copy_samples(output);
             self.gaps.current_frames = 0;
             self.consumed = first + FRAMES as u64;
             return coverage;
         }
 
-        // Masks also cover expired and already consumed samples. Silence
-        // every absent position, but charge only the new part of a read.
         let mut cursor = self.consumed.saturating_sub(first);
         let mut origin = first
             .max(self.consumed)
             .saturating_sub(self.gaps.current_frames);
+        if coverage.missing == presence::ALL_MISSING {
+            // Skip stale PCM entirely. One contiguous gap can cross the
+            // retention boundary, and an overlapping read only adds its tail.
+            output.fill([0.0; 2]);
+            if cursor < FRAMES as u64 {
+                self.record_gap(
+                    first.max(self.consumed),
+                    FRAMES as u64 - cursor,
+                    oldest,
+                    origin,
+                );
+                self.consumed = first.saturating_add(FRAMES as u64);
+            }
+            return coverage;
+        }
+        copy_samples(output);
+        // Masks also cover expired and already consumed samples. Silence
+        // every absent position, but charge only the new part of a read.
         for (word, &bits) in coverage.missing.iter().enumerate() {
             for run in missing_runs(word as u64 * 64, bits) {
                 output[run.start as usize..run.end as usize].fill([0.0; 2]);

@@ -1,0 +1,29 @@
+name: Audio timeline on native hosts
+on:
+  push:
+    branches: [probe/audio-ring]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+jobs:
+  audio:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify timeline reads and clock alignment
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --locked -p studio-core --test audio_ring --test audio --test clock | tee tests.log
+          grep -F 'test wholly_missing_blocks_clear_stale_pcm_and_only_charge_the_unread_tail ... ok' tests.log
+          grep -F 'test late_fills_jumps_and_partial_reads_match_absolute_positions ... ok' tests.log

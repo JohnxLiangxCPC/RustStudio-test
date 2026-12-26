@@ -19,6 +19,13 @@ fn prefix(n: usize) -> u64 {
     !u64::MAX.checked_shl(n as u32).unwrap_or(0)
 }
 
+// Padding bits in the final word are never missing sample positions.
+pub(super) const ALL_MISSING: [u64; BLOCK_WORDS] = {
+    let mut mask = [u64::MAX; BLOCK_WORDS];
+    mask[BLOCK_WORDS - 1] = u64::MAX >> (BLOCK_WORDS * 64 - FRAMES);
+    mask
+};
+
 impl Presence {
     /// A single contiguous part of a packet or a skipped interval.
     pub fn mark(&mut self, range: Range<usize>, present: bool) {
@@ -50,6 +57,9 @@ impl Presence {
         let shift = start % 64;
         let from = oldest.saturating_sub(first).min(FRAMES as u64) as usize;
         let to = latest.saturating_sub(first).min(FRAMES as u64) as usize;
+        if from >= to {
+            return ALL_MISSING;
+        }
         std::array::from_fn(|i| {
             let base = i * 64;
             let index = (start / 64 + i) % WORDS;

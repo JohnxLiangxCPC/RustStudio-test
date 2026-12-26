@@ -125,6 +125,40 @@ fn never_replay_a_prior_lap_as_future_or_wrapped_audio() {
 }
 
 #[test]
+fn wholly_missing_blocks_clear_stale_pcm_and_only_charge_the_unread_tail() {
+    let first = (1_u64 << 54) + 127;
+    let mut out = [[0.5; 2]; FRAMES];
+    for future in [false, true] {
+        let mut timeline = TimelineBuffer::default();
+        timeline.push(first - CAP as u64, &vec![[0.75; 2]; CAP]);
+        if future {
+            // Retention starts 32 frames into the first missing block.
+            timeline.push(first + CAP as u64 + 31, &[[1.0; 2]]);
+        }
+        for offset in [0, 37, 37, 0] {
+            out.fill([0.5; 2]);
+            let coverage = timeline.read_coverage(first + offset, &mut out);
+            assert!(coverage.missing_offsets().eq(0..FRAMES));
+            assert_eq!(out, [[0.0; 2]; FRAMES]);
+        }
+        let gaps = timeline.gaps();
+        assert_eq!(gaps.runs, 1);
+        assert_eq!(gaps.longest_start, Some(first));
+        assert_eq!(gaps.longest_frames, 517);
+        assert_eq!(gaps.current_frames, 517);
+        assert_eq!(
+            (gaps.expired, gaps.holes, gaps.underrun),
+            if future { (32, 485, 0) } else { (0, 0, 517) }
+        );
+        timeline.push(first, &[[0.0; 2]; 517]);
+        assert_eq!(timeline.late_frames().total(), if future { 0 } else { 517 });
+        timeline.push(first + 517, &[[0.0; 2]; FRAMES]);
+        assert_eq!(timeline.read(first + 517, &mut out), FRAMES);
+        assert_eq!(timeline.gaps().current_frames, 0);
+    }
+}
+
+#[test]
 fn wrapped_silent_block_ends_a_gap_only_when_present() {
     for split in [1, 63, 64, 127, 256, 479] {
         let first = (CAP - split) as u64;
