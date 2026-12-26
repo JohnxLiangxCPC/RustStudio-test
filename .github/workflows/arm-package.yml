@@ -1,0 +1,24 @@
+name: Apple Silicon local bundle checks
+on:
+  push:
+    branches: [probe/arm-package]
+permissions:
+  contents: read
+env:
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check metadata and archive rejection tests
+        run: |
+          test "$(uname -m)" = arm64
+          python3 -B -m unittest discover -s packaging/macos -v
+          cargo fetch --locked --target aarch64-apple-darwin
+      - name: Validate a signed local archive without publishing it
+        run: python3 -B benches/arm_package.py
