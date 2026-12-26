@@ -1,0 +1,56 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from native_idle_pair import ORDER, read_trials, summarize, validate
+
+
+def trial(i, app):
+    return dict(app=app, metric="physical_footprint", logical_cpus=4, window=[900, 600], processes=1,
+                warmup_s=60, elapsed_ns=300_000_000_000, cpu_ns=12_000_000_000 * i, cpu_host_percent=i,
+                samples_bytes=list(range(1 + i, 301 + i)), memory_p95_bytes=285 + i,
+                memory_peak_bytes=300 + i)
+
+
+class NativeIdlePairs(unittest.TestCase):
+    def setUp(self):
+        self.rows = [trial(i, app) for i, app in enumerate(ORDER)]
+
+    def test_report_files_keep_raw_data_and_medians(self):
+        with TemporaryDirectory() as directory:
+            paths = [Path(directory) / str(i) for i in range(6)]
+            for row, path in zip(self.rows, paths):
+                path.write_text(json.dumps({k: v for k, v in row.items() if k != "app"}))
+            report = read_trials(paths)
+            self.assertEqual(report["trials"], self.rows)
+            result = report["medians"]
+            self.assertEqual(result["lite"], dict(cpu_host_percent=3, memory_p95_bytes=288, memory_peak_bytes=303))
+            self.assertEqual(result["obs"], dict(cpu_host_percent=2, memory_p95_bytes=287, memory_peak_bytes=302))
+            self.assertTrue(result["same_window_size"])
+            paths[0].write_text(json.dumps(self.rows[1]))
+            with self.assertRaisesRegex(ValueError, "order"):
+                read_trials(paths)
+
+    def test_short_or_corrupt_trials_never_enter_the_summary(self):
+        row = self.rows[0]
+        for change in [dict(warmup_s=3), dict(samples_bytes=[1] * 299), dict(memory_peak_bytes=299),
+                       dict(memory_p95_bytes=284), dict(cpu_host_percent=0.03), dict(logical_cpus=0),
+                       dict(elapsed_ns=299_999_999_999), dict(elapsed_ns=301_000_000_000), dict(processes=0),
+                       dict(window=[10, 10]), dict(cpu_ns=True), dict(samples_bytes=[True] + list(range(2, 301)))]:
+            with self.subTest(keys=change.keys()), self.assertRaises(ValueError):
+                validate(dict(row, **change))
+
+    def test_incompatible_runs_are_rejected(self):
+        for change in [dict(metric="private_working_set"), dict(logical_cpus=8), dict(app="obs"),
+                       dict(window=[1280, 720])]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                summarize([dict(self.rows[0], **change)] + self.rows[1:])
+        with self.assertRaisesRegex(ValueError, "pairs"):
+            summarize(self.rows[1:])
+
+    def test_distinct_app_sizes_remain_explicit(self):
+        for row in self.rows:
+            if row["app"] == "obs":
+                row["window"] = [1280, 720]
+        self.assertFalse(summarize(self.rows)["same_window_size"])

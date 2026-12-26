@@ -37,41 +37,70 @@ def statistics(cpu_ns, elapsed_ns, cpus, samples):
                 memory_peak_bytes=max(samples))
 
 
-def measure(pid, warmup=60, seconds=300):
+def snapshot_groups(counters, roots):
+    groups = {}
+    seen = set()
+    for pid in roots:
+        readings = counters.snapshot(pid)
+        if pid not in readings or seen.intersection(readings):
+            raise RuntimeError("missing or overlapping process trees")
+        seen.update(readings)
+        groups[pid] = readings
+    return groups
+
+
+def measure_groups(roots, warmup, seconds, *, visible=None):
+    """Give services and the visible application one sampling clock."""
     counters, metric = platform_counters()
     cpus = os.cpu_count()
-    if pid <= 0 or warmup < 0 or seconds < 1 or not cpus:
+    if (not roots or min(roots) <= 0 or len(set(roots)) != len(roots)
+            or warmup < 0 or seconds < 1 or not cpus
+            or visible is not None and visible not in roots):
         raise ValueError("invalid target, duration or CPU count")
-    size = counters.window(pid)
-    if not size or min(size) < 400:
-        raise RuntimeError("no visible application window")
-    launched = counters.snapshot(pid)[pid][0]
+    if visible is not None:
+        size = counters.window(visible)
+        if not size or min(size) < 400:
+            raise RuntimeError("no visible application window")
+    initial = snapshot_groups(counters, roots)
+    launched = {pid: initial[pid][pid][0] for pid in roots}
     time.sleep(warmup)
-    baseline = counters.snapshot(pid)
-    if baseline[pid][0] != launched or counters.window(pid) != size:
-        raise RuntimeError("target changed during warmup")
+    if visible is not None and counters.window(visible) != size:
+        raise RuntimeError("target window changed during warmup")
+    previous = snapshot_groups(counters, roots)
     start = time.monotonic_ns()
-    memory = []
-    cpu_ns = 0
-    previous = baseline
+    if any(previous[pid][pid][0] != launched[pid] for pid in roots):
+        raise RuntimeError("target changed during warmup")
+    memory = {pid: [] for pid in roots}
+    cpu = dict.fromkeys(roots, 0)
     for tick in range(1, seconds + 1):
         remaining = start + tick * 1_000_000_000 - time.monotonic_ns()
         if remaining <= 0:
             raise RuntimeError("missed idle sampling deadline")
         time.sleep(remaining / 1_000_000_000)
-        current = counters.snapshot(pid)
+        current = snapshot_groups(counters, roots)
         elapsed_ns = time.monotonic_ns() - start
         if elapsed_ns >= (tick + 1) * 1_000_000_000:
             raise RuntimeError("missed idle sampling deadline")
-        if counters.window(pid) != size:
+        if visible is not None and counters.window(visible) != size:
             raise RuntimeError("target window lost or resized")
-        delta, total = totals(previous, current)
-        cpu_ns += delta
-        memory.append(total)
+        for pid in roots:
+            delta, total = totals(previous[pid], current[pid])
+            cpu[pid] += delta
+            memory[pid].append(total)
         previous = current
-    return dict(metric=metric, logical_cpus=cpus, window=list(size), processes=len(baseline),
-                warmup_s=warmup, elapsed_ns=elapsed_ns, cpu_ns=cpu_ns, samples_bytes=memory,
-                **statistics(cpu_ns, elapsed_ns, cpus, memory))
+    results = {}
+    for pid in roots:
+        results[pid] = dict(metric=metric, logical_cpus=cpus, processes=len(previous[pid]),
+                            warmup_s=warmup, elapsed_ns=elapsed_ns, cpu_ns=cpu[pid],
+                            samples_bytes=memory[pid], **statistics(cpu[pid], elapsed_ns, cpus, memory[pid]))
+    if visible is not None:
+        results[visible]["window"] = list(size)
+    return results, launched
+
+
+def measure(pid, warmup=60, seconds=300):
+    results, _ = measure_groups([pid], warmup, seconds, visible=pid)
+    return results[pid]
 
 
 if __name__ == "__main__":
