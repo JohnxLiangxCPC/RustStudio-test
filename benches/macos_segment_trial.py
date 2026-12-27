@@ -30,7 +30,7 @@ def check_trial(directory, profile, report, require_hardware):
     result = verify(directory, 1, check_seeks=True)
     if result["verified_seeks"] != 11:
         raise ValueError("Expected 11 seek comparisons across three files")
-    reconcile(report, result, require_hardware)
+    evidence = reconcile(report, result, require_hardware)
     if result["profile"] != profile or result["frames"] != 63 or result["segments"] != 3:
         raise ValueError("Wrong segment trial profile or duration")
     samples = array.array("f")
@@ -51,6 +51,7 @@ def check_trial(directory, profile, report, require_hardware):
     if sys.byteorder != "little":
         samples.byteswap()
     check_pcm(samples, 0, 0, 63 * 1600)
+    return evidence
 
 
 def main():
@@ -66,7 +67,10 @@ def main():
                 if args.require_hardware:
                     command.append("--require-hardware")
                 report = subprocess.check_output(command, text=True, timeout=120)
-                check_trial(directory, profile, report, args.require_hardware)
+                evidence = check_trial(directory, profile, report, args.require_hardware)
+                if "reported_video_timing" not in evidence:
+                    raise ValueError("Missing VideoToolbox timing for native segment trial")
+                print(profile, evidence["reported_video_timing"])
                 print(f"{profile} verified 63 frames and 100800 stereo samples and 11 seeks across 3 MP4s")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Segment trial failed ({error})\n")

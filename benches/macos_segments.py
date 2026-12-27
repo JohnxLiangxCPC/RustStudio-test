@@ -167,6 +167,33 @@ def verify(directory, seconds, interrupted=False, *, profile=None, expect_second
     return result
 
 
+def video_timing(text, result):
+    """Check completed NV12 transfers and combined frame times against the files."""
+    rows = [line for line in text.splitlines() if line.startswith("VideoToolbox")]
+    if not rows:  # Recordings made before per-picture timing.
+        return {}
+    match = re.fullmatch(
+        r"VideoToolbox frames=([0-9]+) nv12_bytes=([0-9]+) prepare_ns=([0-9]+) "
+        r"encode_ns=([0-9]+) peak_ns=([0-9]+) over_budget=([0-9]+)", rows[0])
+    if len(rows) != 1 or not match:
+        raise ValueError("Expected a single valid VideoToolbox timing report")
+    frames, copied, prepare, encode, peak, over = map(int, match.groups())
+    width, height = PROFILES[result["profile"]]
+    if frames != result["frames"] or not frames or copied != frames * width * height * 3 // 2:
+        raise ValueError("VideoToolbox input copies disagree with decoded pictures")
+    budget = 1_000_000_000 // 30
+    # One picture must attain the peak. Each other late picture contributes
+    # at least one ns over budget. Every on-time picture is capped by both.
+    minimum = peak + max(over - 1, 0) * (budget + 1)
+    maximum = over * peak + (frames - over) * min(peak, budget)
+    if (over > frames or (peak > budget) != bool(over)
+            or not minimum <= prepare + encode <= maximum):
+        raise ValueError("Inconsistent VideoToolbox peak or over-budget count")
+    return dict(reported_video_timing=dict(nv12_copies=frames, nv12_bytes=copied,
+                                           prepare_ns=prepare, encode_ns=encode,
+                                           peak_ns=peak, over_budget=over))
+
+
 def reconcile(text, result, require_hardware=False):
     """Compare the single CLI completion line with independent file results."""
     saved = [line for line in text.splitlines() if line.startswith("Saved ")]
@@ -183,7 +210,8 @@ def reconcile(text, result, require_hardware=False):
                            match.groups()[2:]):
         if result[name] != int(value):
             raise ValueError(f"File count or timing differs from Saved field {name}")
-    return {**stop_timing(text), **source_pictures(text, result, platform="macOS")}
+    return {**stop_timing(text), **source_pictures(text, result, platform="macOS"),
+            **video_timing(text, result)}
 
 
 def mix_evidence(text, result, seconds):

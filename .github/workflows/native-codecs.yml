@@ -1,7 +1,7 @@
 name: Check native macOS audio and video output
 on:
   push:
-    branches: [probe/macos-pool]
+    branches: [probe/macos-minute]
 permissions:
   contents: read
 env:
@@ -22,7 +22,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          fetch-depth: 2
       - name: Prepare pinned Intel ffmpeg and ffprobe in the temporary runner directory
         shell: bash
         run: |
@@ -36,66 +35,39 @@ jobs:
           media-tools/ffmpeg -version
           media-tools/ffprobe -version
           echo "$RUNNER_TEMP/media-tools" >> "$GITHUB_PATH"
-      - name: Check the negotiated source pool under pressure
+      - name: Build and verify both native segmented streams
         shell: bash
         run: |
           set -eo pipefail
-          cargo test --locked -p studio-platform --lib --features macos-codecs source_pool_stops_at_the_limit_and_recovers_on_release -- --ignored 2>&1 | tee pool.log || {
-            grep -A 7 'panicked at' pool.log | tr '\n' ' ' | cut -c1-1000 | sed 's/^/::error::/'
+          cargo build --release --locked -p studio-cli --features macos-capture,macos-codecs
+          python3 -B benches/macos_segment_trial.py target/release/studio-cli 2>&1 | tee trial.log || {
+            tail -6 trial.log | cut -c1-380 | sed 's/^/::error::/'
             exit 1
           }
-          grep -F 'source_pool_stops_at_the_limit_and_recovers_on_release ... ok' pool.log
-      - name: Build the native CLI without opening capture devices
-        if: success() || failure()
-        shell: bash
-        run: cargo build --release --locked -p studio-cli --features macos-capture,macos-codecs
-      - name: Check native output against decoded media
+          sed 's/^/::notice::/' trial.log
+      - name: Check the complete minute and the native interruption
         if: success() || failure()
         shell: bash
         run: |
           python3 -B - <<'PY'
-          import pathlib, re, subprocess, sys
-          failures = 0
-          for label, args in [
-              ("aac", []), ("h264", ["--check-hardware-policy"]), ("clip", []), ("segment_trial", [])
-          ]:
-              cmd = [sys.executable, "-B", f"benches/macos_{label}.py", "target/release/studio-cli", *args]
-              out = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=450)
-              print(out.stdout, flush=True)
-              failures += bool(out.returncode)
-              kind = "error" if out.returncode else "notice"
-              info = re.sub(r"/(?:private/)?var/folders/[^ ]+", "<temp>", out.stdout.strip())
-              print(f"::{kind}::{label} " + " | ".join(info.splitlines())[-1400:].replace("%", "%25"))
-          sys.exit(bool(failures))
-          PY
-      - name: Compare decoded images and peak resident memory on the same runner
-        shell: bash
-        run: |
-          set -eo pipefail
-          base=37ad0ea856ec2200893933519e77a7fee6916eeb
-          mkdir "$RUNNER_TEMP/before"
-          git archive "$base" | tar -x -C "$RUNNER_TEMP/before"
-          cp target/release/studio-cli "$RUNNER_TEMP/pooled"
-          cargo build --manifest-path "$RUNNER_TEMP/before/Cargo.toml" --release --locked --target-dir target -p studio-cli --features macos-capture,macos-codecs
-          cp target/release/studio-cli "$RUNNER_TEMP/direct"
-          python3 -B - <<'PY'
-          import os, pathlib, re, subprocess, tempfile, time
-          for profile in ("720p30","1080p30"):
-              decoded = set()
-              for i in range(4):
-                  for variant in (("direct","pooled") if i % 2 == 0 else ("pooled","direct")):
-                      with tempfile.TemporaryDirectory() as tmp:
-                          cli = pathlib.Path(os.environ["RUNNER_TEMP"]) / variant
-                          path = pathlib.Path(tmp) / "test.h264"
-                          start = time.monotonic_ns()
-                          res = subprocess.run(["/usr/bin/time", "-l", cli, "test-h264-macos", profile, path], capture_output=True, text=True, check=True)
-                          elapsed = (time.monotonic_ns() - start) / 1e6
-                          rss = int(re.search(r"(\d+)\s+maximum resident set size", res.stderr)[1])
-                          digest = subprocess.check_output(["ffmpeg","-v","error","-xerror","-i",path,"-pix_fmt","yuv420p","-f","hash","-hash","sha256","-"],text=True).strip()
-                          decoded.add(digest)
-                          assert "hardware=false frames=30" in res.stdout
-                          if i:
-                              print(f"::notice::{profile} pair={i} {variant} ms={elapsed:.3f} rss_bytes={rss} stream_bytes={path.stat().st_size}")
-              assert len(decoded)==1, decoded
-              print(f"::notice::{profile} decoded {decoded.pop()}")
+          import re, subprocess, sys
+          failed = False
+          for name in ["native_worker_preserves_frames_on_queue_overflow", "native_minute_reports_completed_picture_times"]:
+              cmd = ["cargo", "test", "--release", "--locked", "-p", "studio-cli", "--features", "macos-capture,macos-codecs", "--lib", name, "--", "--ignored", "--nocapture", "--test-threads=1"]
+              run = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              print(run.stdout, flush=True)
+              ok = run.returncode == 0 and "test result: ok. 1 passed; 0 failed;" in run.stdout
+              failed |= not ok
+              for line in run.stdout.splitlines():
+                  if "Minute " in line:
+                      print("::notice::Minute " + line.split("Minute ", 1)[1])
+              if not ok:
+                  lines = run.stdout.splitlines()
+                  start = next((i for i, line in enumerate(lines) if "panicked at" in line), max(0, len(lines)-15))
+                  detail = " | ".join(line.strip() for line in lines[start:start+14] if line.strip())
+                  detail = re.sub(r"/(?:private/)?var/folders/[^ ]+", "<temp>", detail)
+                  print(f"::error::{name} exit={run.returncode} " + detail[:1300].replace("%","%25"), flush=True)
+              else:
+                  print(f"::notice::{name} passed", flush=True)
+          sys.exit(failed)
           PY

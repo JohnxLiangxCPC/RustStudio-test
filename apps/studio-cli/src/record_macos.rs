@@ -196,6 +196,17 @@ fn print_saved(
     frames: u32,
     encoded: studio_recorder::macos_av::Encoded,
 ) {
+    if let Some(timing) = encoded.timing {
+        println!(
+            "VideoToolbox frames={} nv12_bytes={} prepare_ns={} encode_ns={} peak_ns={} over_budget={}",
+            timing.frames,
+            timing.copied_bytes,
+            timing.prepare.as_nanos(),
+            timing.encode.as_nanos(),
+            timing.peak.as_nanos(),
+            timing.over_budget
+        );
+    }
     let saved = if encoded.segments == 1 {
         output.join("00001.mp4")
     } else {

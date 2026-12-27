@@ -8,6 +8,10 @@ use studio_core::recording::RecordingSession;
 use studio_platform::macos::{aac::AacEncoder, available_space, h264::H264Encoder};
 
 impl Video for H264Encoder {
+    fn timing(&self) -> Option<studio_platform::macos::h264::EncodeTiming> {
+        Some(H264Encoder::timing(self))
+    }
+
     fn encode(&mut self, nv12: &[u8], idr: bool) -> io::Result<Vec<u8>> {
         H264Encoder::encode(self, nv12, idr)
     }
@@ -193,6 +197,11 @@ fn native_encoders_rotate_on_the_requested_second_without_capture() {
     }
     let encoded = clip.finish(33).unwrap();
     assert_eq!(encoded.segments, 2);
+    let timing = encoded.timing.unwrap();
+    assert_eq!(timing.frames, 33);
+    assert_eq!(timing.copied_bytes, 33 * profile.nv12_bytes() as u64);
+    assert!(timing.peak <= timing.prepare + timing.encode);
+    assert!(timing.over_budget <= timing.frames);
     assert_eq!(
         encoded.packets * 1024,
         encoded.leading + 33 * 1600 + encoded.padding
@@ -211,5 +220,82 @@ fn native_worker_preserves_frames_on_queue_overflow() {
         super::clip::tests::check_overflow(&path, profile, || {
             open(&path, 60, NonZeroU32::MIN, profile, false)
         });
+    }
+}
+
+/// A minute of presentation time, fed without pacing or capture permissions.
+#[test]
+#[ignore = "requires release macOS codecs, FFmpeg, ffprobe and Python 3"]
+fn native_minute_reports_completed_picture_times() {
+    use super::worker::Writer;
+    use std::{process::Command, time::Instant};
+
+    const FRAMES: u32 = 60 * 30;
+    for profile in [RecordingProfile::Hd30, RecordingProfile::FullHd30] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("minute");
+        let start = Instant::now();
+        let mut clip = open(&path, FRAMES, NonZeroU32::new(30).unwrap(), profile, false).unwrap();
+        let mut submitted = 0;
+        while submitted < FRAMES {
+            crate::segment_trial::generate(profile, |_, image, pcm| {
+                if submitted < FRAMES {
+                    clip.write(submitted, image, pcm)?;
+                    submitted += 1;
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+        let encoded = clip.finish(submitted).unwrap();
+        let elapsed = start.elapsed();
+        let timing = encoded.timing.unwrap();
+        assert_eq!(encoded.segments, 2);
+        assert_eq!(timing.frames, FRAMES);
+        assert_eq!(
+            timing.copied_bytes,
+            u64::from(FRAMES) * profile.nv12_bytes() as u64
+        );
+        assert!(timing.prepare + timing.encode <= elapsed);
+        assert!(timing.peak <= timing.prepare + timing.encode);
+        assert!(timing.over_budget <= FRAMES);
+        let output = Command::new("python3")
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benches"))
+            .args([
+                "-B",
+                "macos_segments.py",
+                "--profile",
+                profile.name(),
+                "--segment-seconds",
+                "30",
+                "--expect-seconds",
+                "60",
+                "--check-seeks",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let verified: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(verified["frames"], timing.frames);
+        assert_eq!(verified["segments"], encoded.segments);
+        assert_eq!(verified["leading"], encoded.leading);
+        assert_eq!(verified["padding"], encoded.padding);
+        assert_eq!(verified["packets"], encoded.packets);
+        println!(
+            "Minute {} hardware={} elapsed_ns={} nv12_bytes={} prepare_ns={} encode_ns={} peak_ns={} over_budget={} decoded={verified}",
+            profile.name(),
+            encoded.hardware,
+            elapsed.as_nanos(),
+            timing.copied_bytes,
+            timing.prepare.as_nanos(),
+            timing.encode.as_nanos(),
+            timing.peak.as_nanos(),
+            timing.over_budget,
+        );
     }
 }

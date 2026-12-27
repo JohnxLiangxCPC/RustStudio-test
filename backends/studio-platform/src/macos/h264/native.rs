@@ -1,6 +1,6 @@
 //! One frame in flight. Complete it before returning the Annex B picture,
 //! so the diagnostic can reject drops, reordering and deferred output.
-use super::{LIMIT, Sample, Stream, invalid};
+use super::{EncodeTiming, LIMIT, Sample, Stream, invalid};
 use block2::RcBlock;
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_media::*;
@@ -10,7 +10,7 @@ use std::{
     io,
     ptr::{self, NonNull},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use studio_media::codec::RecordingProfile;
 
@@ -188,7 +188,7 @@ pub struct H264Encoder {
     profile: RecordingProfile,
     hardware: bool,
     stream: Stream,
-    next: u32,
+    timing: EncodeTiming,
     failed: bool,
 }
 
@@ -216,7 +216,7 @@ impl H264Encoder {
             profile,
             hardware,
             stream: Stream::default(),
-            next: 0,
+            timing: EncodeTiming::default(),
             failed: false,
         })
     }
@@ -225,13 +225,19 @@ impl H264Encoder {
         self.hardware
     }
 
+    pub fn timing(&self) -> EncodeTiming {
+        self.timing
+    }
+
     /// Submit one tightly packed video-range NV12 frame in presentation order.
     pub fn encode(&mut self, nv12: &[u8], force_idr: bool) -> io::Result<Vec<u8>> {
-        if self.failed || self.next == u32::MAX {
+        if self.failed || self.timing.frames == u32::MAX {
             return Err(invalid("H.264 session unavailable."));
         }
+        let start = Instant::now();
         let image = image(self.profile, nv12, &self.inputs)?;
-        let index = self.next;
+        let prepared = Instant::now();
+        let index = self.timing.frames;
         let profile = self.profile;
         let (tx, rx) = mpsc::sync_channel(1);
         let handler = RcBlock::new(
@@ -278,13 +284,17 @@ impl H264Encoder {
             io::Error::new(io::ErrorKind::TimedOut, "Missing VideoToolbox output.")
         })??;
         let frame = self.stream.annex_b(sample, force_idr)?;
-        self.next += 1;
+        self.timing.complete(
+            nv12.len(),
+            prepared.duration_since(start),
+            prepared.elapsed(),
+        );
         self.failed = false;
         Ok(frame)
     }
 
     pub fn finish(self) -> io::Result<u32> {
-        if self.failed || self.next == 0 {
+        if self.failed || self.timing.frames == 0 {
             return Err(invalid("Incomplete H.264 stream."));
         }
         // SAFETY: Invalid CMTime requests completion of every pending frame.
@@ -292,7 +302,7 @@ impl H264Encoder {
             unsafe { self.session.0.complete_frames(kCMTimeInvalid) },
             "drain encoder",
         )?;
-        Ok(self.next)
+        Ok(self.timing.frames)
     }
 }
 

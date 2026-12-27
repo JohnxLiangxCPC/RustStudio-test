@@ -9,7 +9,14 @@ use studio_media::{
     frame::{AudioBlock, Layout, Timestamp},
 };
 
+#[cfg(all(target_os = "macos", feature = "macos-codecs"))]
+use studio_platform::macos::h264::EncodeTiming;
+
 pub(super) trait Video {
+    #[cfg(all(target_os = "macos", feature = "macos-codecs"))]
+    fn timing(&self) -> Option<EncodeTiming> {
+        None
+    }
     fn encode(&mut self, nv12: &[u8], idr: bool) -> io::Result<Vec<u8>>;
     fn finish(self) -> io::Result<u32>;
 }
@@ -29,6 +36,8 @@ pub(super) struct Clip<A, V> {
 
 #[derive(Debug)]
 pub struct Encoded {
+    #[cfg(all(target_os = "macos", feature = "macos-codecs"))]
+    pub timing: Option<EncodeTiming>,
     pub segments: u32,
     pub hardware: bool,
     /// Distinct encoder outputs, excluding repeated decoder preroll.
@@ -97,6 +106,8 @@ impl<A: Audio, V: Video> Writer for Clip<A, V> {
         let samples = i64::from(frames) * STEP as i64;
         self.audio.begin_drain()?;
         self.poll(true, samples)?;
+        #[cfg(all(target_os = "macos", feature = "macos-codecs"))]
+        let timing = self.video.timing();
         let pad = i64::from(self.packets) * 1024 - i64::from(self.leading) - samples;
         if !(0..1024).contains(&pad)
             || self.audio.padding() != Some(pad as u32)
@@ -106,6 +117,8 @@ impl<A: Audio, V: Video> Writer for Clip<A, V> {
         }
         let segments = self.job.finish(frames)?;
         Ok(Encoded {
+            #[cfg(all(target_os = "macos", feature = "macos-codecs"))]
+            timing,
             segments,
             hardware: self.hardware,
             packets: self.packets,
