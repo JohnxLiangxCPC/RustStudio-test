@@ -1,7 +1,7 @@
 name: Verify native interrupted video counts
 on:
   push:
-    branches: [probe/submitted-video]
+    branches: [probe/submitted-video-arm64]
 permissions:
   contents: read
 env:
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15-intel]
+        os: [macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -36,6 +36,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
+          test "$(uname -m)" = arm64
           if ! command -v ffmpeg || ! command -v ffprobe; then brew install ffmpeg; fi
           ffmpeg -version
           ffprobe -version
