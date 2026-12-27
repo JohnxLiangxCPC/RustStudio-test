@@ -13,6 +13,59 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+// A missing property does not establish that the encoder is software.
+// Only a new session explicitly disabling hardware can provide that guarantee.
+#[cfg(any(test, all(target_os = "macos", feature = "macos-codecs")))]
+fn confirm_acceleration<T>(
+    session: T,
+    require_hardware: bool,
+    hardware: Option<bool>,
+    software: impl FnOnce() -> io::Result<T>,
+) -> io::Result<(T, bool)> {
+    match hardware {
+        Some(true) => Ok((session, true)),
+        Some(false) if !require_hardware => Ok((session, false)),
+        Some(false) => Err(invalid("VideoToolbox did not use hardware acceleration.")),
+        None if require_hardware => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "VideoToolbox cannot confirm required hardware acceleration (OSStatus -12900).",
+        )),
+        None => {
+            drop(session);
+            Ok((software()?, false))
+        }
+    }
+}
+
+#[test]
+fn unreported_acceleration_requires_a_fresh_software_session_or_fails_closed() {
+    for required in [false, true] {
+        for reported in [true, false] {
+            let result =
+                confirm_acceleration(1, required, Some(reported), || panic!("unexpected retry"));
+            if required && !reported {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap(), (1, reported));
+            }
+        }
+    }
+    let err = confirm_acceleration(1, true, None, || panic!("hardware required")).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    let original = std::rc::Rc::new(1);
+    let weak = std::rc::Rc::downgrade(&original);
+    let (replacement, hardware) = confirm_acceleration(original, false, None, || {
+        assert!(weak.upgrade().is_none());
+        Ok(std::rc::Rc::new(2))
+    })
+    .unwrap();
+    assert_eq!((*replacement, hardware), (2, false));
+    let failed = confirm_acceleration(1, false, None, || {
+        Err(io::Error::other("software unavailable"))
+    });
+    assert_eq!(failed.unwrap_err().to_string(), "software unavailable");
+}
+
 struct Sample {
     sps: Vec<u8>,
     pps: Vec<u8>,

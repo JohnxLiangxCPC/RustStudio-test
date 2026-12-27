@@ -15,29 +15,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Prepare FFmpeg for decoding generated Media Foundation output
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          ffmpeg -version
-          ffprobe -version
-      - name: Prepare FFmpeg for decoding generated VideoToolbox output
-        if: runner.os == 'macOS'
+      - name: Prepare native Apple Silicon decoder
         shell: bash
         run: |
+          set -eu
           test "$(uname -m)" = arm64
-          if ! command -v ffmpeg || ! command -v ffprobe; then brew install ffmpeg; fi
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install --force-bottle ffmpeg
+          fi
           ffmpeg -version
           ffprobe -version
       - name: Check backend selection and published picture counts
@@ -51,10 +43,16 @@ jobs:
         shell: bash
         run: |
           set -eo pipefail
-          test_name=windows_worker_finishes_counted_deadline_without_source_selection
-          if [[ "$RUNNER_OS" == macOS ]]; then test_name=native_worker_preserves_frames_on_queue_overflow; fi
+          test_name=native_worker_preserves_frames_on_queue_overflow
           cargo test --locked -p studio-cli --all-features --lib -- --ignored "$test_name" --test-threads=1 2>&1 | tee interruption.log || {
-            tail -25 interruption.log | cut -c1-300 | sed 's/^/::error::/'
+            python3 - <<'PY'
+          import pathlib, re
+          lines = pathlib.Path("interruption.log").read_text().splitlines()
+          start = next((i for i, line in enumerate(lines) if "panicked at" in line), 0)
+          detail = " | ".join(line.strip() for line in lines[start:start + 14] if line.strip())
+          detail = re.sub(r"/(?:private/)?var/folders/[^ ]+", "<temp>", detail)
+          print("::error::" + detail[:1500].replace("%", "%25"))
+          PY
             exit 1
           }
           grep -F "$test_name ... ok" interruption.log
