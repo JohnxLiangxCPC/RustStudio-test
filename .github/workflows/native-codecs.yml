@@ -1,7 +1,7 @@
 name: Check native macOS audio and video output
 on:
   push:
-    branches: [probe/macos-codecs-intel]
+    branches: [probe/macos-codecs-arm64]
 permissions:
   contents: read
 env:
@@ -15,27 +15,49 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel]
+        os: [macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Prepare pinned Intel ffmpeg and ffprobe in the temporary runner directory
+      - name: Prepare native Apple Silicon decoder
         shell: bash
         run: |
           set -eu
-          test "$(uname -m)" = x86_64
-          cd "$RUNNER_TEMP"
-          curl --fail --silent --show-error --retry 2 --location -o tools.whl https://files.pythonhosted.org/packages/93/da/acf26c164c837856014a1c7db6d0421cbdc132eae3d5d2ec17ca1200be2d/ffmpeg_binaries-1.1.0-py3-none-macosx_10_15_universal2.whl
-          echo 'a3e5a57dbd29d9739b0f42f8342739966a069b6f0ac48ab72a75d9a0625808a5  tools.whl' | shasum -a 256 -c -
-          unzip -j tools.whl ffmpeg/binaries/ffmpeg ffmpeg/binaries/ffprobe -d media-tools
-          chmod +x media-tools/ffmpeg media-tools/ffprobe
-          media-tools/ffmpeg -version
-          media-tools/ffprobe -version
-          echo "$RUNNER_TEMP/media-tools" >> "$GITHUB_PATH"
+          test "$(uname -m)" = arm64
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install --force-bottle ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
+      - name: Check backend selection and published picture counts
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --locked -p studio-cli --all-features --lib -- selected_backend_determines_lead_in ten_submitted_frames_exclude | tee origin.log
+          grep -F 'selected_backend_determines_lead_in_even_during_cross_platform_replay ... ok' origin.log
+          grep -F 'ten_submitted_frames_exclude_the_lead_in_after_finalization ... ok' origin.log
+      - name: Verify 59 saved frames and eight seeks at 720p30 and 1080p30
+        shell: bash
+        run: |
+          set -eo pipefail
+          test_name=native_worker_preserves_frames_on_queue_overflow
+          cargo test --locked -p studio-cli --all-features --lib -- --ignored "$test_name" --test-threads=1 2>&1 | tee interruption.log || {
+            python3 - <<'PY'
+          import pathlib, re
+          lines = pathlib.Path("interruption.log").read_text().splitlines()
+          start = next((i for i, line in enumerate(lines) if "panicked at" in line), 0)
+          detail = " | ".join(line.strip() for line in lines[start:start + 14] if line.strip())
+          detail = re.sub(r"/(?:private/)?var/folders/[^ ]+", "<temp>", detail)
+          print("::error::" + detail[:1500].replace("%", "%25"))
+          PY
+            exit 1
+          }
+          grep -F "$test_name ... ok" interruption.log
       - name: Build the native CLI without opening capture devices
+        if: success() || failure()
         shell: bash
         run: cargo build --locked -p studio-cli --features macos-capture,macos-codecs
       - name: Check native output against decoded media
