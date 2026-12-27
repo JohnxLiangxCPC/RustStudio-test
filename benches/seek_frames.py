@@ -1,7 +1,10 @@
 """Compare sampled MP4 playback with fresh input seeks, using the native 48 kHz clock."""
 
+import array
+import hashlib
 import re
 import subprocess
+import sys
 
 from video_modes import MODES
 
@@ -61,6 +64,16 @@ def timestamp(frame, fps):
     return f"{frame * 1_000_000 // fps}us"
 
 
+def audio_input(frame, mode, samples, edited, *, fresh):
+    start = max(0, frame - mode.fps // 10) if fresh else 0
+    # An explicit -ss 0 can skip negative-PTS AAC history in a file
+    # with an edit list. Open that stream at its coded beginning.
+    args = ["-ss", timestamp(start, mode.fps)] if fresh and (start or not edited) else []
+    skip = (frame - start) * mode.step
+    keep = min(mode.step, samples - frame * mode.step)
+    return args, f"atrim=start_sample={skip}:end_sample={skip + keep}", keep
+
+
 def decode(path, profile, samples, targets, *, seek=False, edited=False):
     mode = MODES[profile]
     step = mode.step
@@ -68,19 +81,12 @@ def decode(path, profile, samples, targets, *, seek=False, edited=False):
     if seek:
         target, = targets
         audio = audio_frame(target, step, samples)
-        start = max(0, audio - mode.fps // 10)  # 100 ms covers AAC overlap history
+        args, trim, _ = audio_input(audio, mode, samples, edited, fresh=True)
         # Seek the video directly. Use a separate demuxer for audio so AAC
         # overlap can be reconstructed without changing the video seek.
         command += ["-ss", timestamp(target, mode.fps), "-i", path]
-        # An explicit -ss 0 can skip negative-PTS AAC history in a file
-        # with an edit list. Open that stream at its coded beginning.
-        if start or not edited:
-            command += ["-ss", timestamp(start, mode.fps)]
-        command += ["-i", path, "-map", "0:v:0", "-map", "1:a:0"]
-        skip = (audio - start) * step
-        keep = min(step, samples - audio * step)
-        command += ["-af", f"atrim=start_sample={skip}:end_sample={skip + keep},"
-                    f"asetnsamples=n={step}:p=0", "-vf", "trim=end_frame=1"]
+        command += args + ["-i", path, "-map", "0:v:0", "-map", "1:a:0"]
+        command += ["-af", f"{trim},asetnsamples=n={step}:p=0", "-vf", "trim=end_frame=1"]
     else:
         select = "+".join(f"eq(n\\,{n})" for n in targets)
         audio_targets = sorted({audio_frame(n, step, samples) for n in targets})
@@ -95,28 +101,26 @@ def decode(path, profile, samples, targets, *, seek=False, edited=False):
     return parse_hashes(output, profile, targets, samples)
 
 
-def investigate(path,frame):
-    import array
-    def pcm(preroll, decoder):
-        cmd=["ffmpeg","-nostdin","-v","error","-xerror","-copyts","-c:a",decoder]
-        start=max(0,frame-preroll)
-        if start:
-            cmd+=["-ss",timestamp(start,30)]
-        offset=(frame-start)*1600
-        cmd+=["-i",path,"-map","0:a:0","-af",f"atrim=start_sample={offset}:end_sample={offset+1600}", "-f","s16le","-"]
-        out=array.array('h',subprocess.check_output(cmd,timeout=30))
-        assert len(out)==3200
-        return out
-    def diff(ref,out):
-        distance=[abs(x-y) for x,y in zip(ref,out)]
-        error=lambda k: sum((ref[i]-out[i+2*k])**2 for i in range(16,3184))
-        shift=min(range(-8,9),key=error)
-        return f"{max(distance)}/{(sum(x*x for x in distance)/3200)**0.5:.4f}/{sum(bool(x) for x in distance)}/{shift}"
-    data=[]
-    for decoder in ("aac","aac_fixed"):
-        ref=pcm(frame,decoder)
-        data.append(decoder+" "+",".join(f"{pre}="+diff(ref,pcm(pre,decoder)) for pre in (3,15,30,90)))
-    return f"frame {frame} peak/rms/n/offset "+" ".join(data)
+def audio_difference(path, profile, samples, frame, edited, expected, actual):
+    """Report only reproducible differences from the exact hashed PCM blocks."""
+    mode = MODES[profile]
+    blocks = []
+    for fresh, digest in ((False, expected), (True, actual)):
+        args, trim, keep = audio_input(frame, mode, samples, edited, fresh=fresh)
+        command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-copyts"]
+        command += args + ["-i", path, "-map", "0:a:0", "-af", trim, "-f", "s16le", "-"]
+        raw = subprocess.check_output(command, timeout=max(60, 2 * frame // mode.fps))
+        if len(raw) != 4 * keep or hashlib.sha256(raw).hexdigest() != digest:
+            return "PCM diagnostics did not reproduce both hashes"
+        block = array.array("h", raw)
+        if sys.byteorder != "little":
+            block.byteswap()
+        blocks.append(block)
+    differences = [abs(a - b) for a, b in zip(*blocks)]
+    changed = sum(bool(v) for v in differences)
+    rms = (sum(v * v for v in differences) / len(differences)) ** 0.5
+    return (f"{changed}/{len(differences)} S16 samples differ, "
+            f"peak={max(differences)}, rms={rms:.4f}")
 
 
 def check(path, part, *, edited):
@@ -133,7 +137,13 @@ def check(path, part, *, edited):
             key = track, frame * step
             if actual[key] != expected[key]:
                 kind = "video" if track == 0 else "audio"
+                message = f"{kind} seek mismatch at frame {frame}"
                 if kind == "audio":
-                    raise ValueError(investigate(path,frame))
-                raise ValueError(f"{kind} seek mismatch at frame {frame}")
+                    try:
+                        detail = audio_difference(path, part.profile, samples, frame, edited,
+                                                  expected[key], actual[key])
+                    except (OSError, subprocess.SubprocessError):
+                        detail = "PCM diagnostics unavailable"
+                    message += f" ({detail})"
+                raise ValueError(message)
     return targets

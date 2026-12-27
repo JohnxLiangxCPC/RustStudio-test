@@ -650,41 +650,53 @@ fn windows_preflight_gates_the_picker_without_any_capture() {
 
 #[test]
 #[ignore = "requires Windows Media Foundation, FFmpeg, ffprobe and Python 3"]
-fn windows_minute_reports_input_and_drain_times() {
+fn windows_minute_reports_input_and_drain_times_720p30() {
+    windows_minute(crate::RecordingProfile::Hd30);
+}
+
+#[test]
+#[ignore = "requires Windows Media Foundation, FFmpeg, ffprobe and Python 3"]
+fn windows_minute_reports_input_and_drain_times_1080p30() {
+    windows_minute(crate::RecordingProfile::FullHd30);
+}
+
+#[cfg(test)]
+fn windows_minute(profile: crate::RecordingProfile) {
     use crate::{
-        Control, RecordingProfile,
+        Control,
         segment_trial::minute::{self, FRAMES},
     };
     use std::num::NonZeroU32;
-    for profile in [RecordingProfile::Hd30, RecordingProfile::FullHd30] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("minute");
-        let control = Control::with_profile(profile);
-        let start = Instant::now();
-        let segments =
-            crate::record_with_progress(&path, NonZeroU32::new(30).unwrap(), &control, |session| {
-                session.preflight(FRAMES, studio_platform::windows::available_space)?;
-                run(session, FRAMES, None, |tx| {
-                    minute::feed(profile, |_, image, pcm| {
-                        tx.offline(Input {
-                            video: Arc::new(image.to_vec()),
-                            audio: Box::new(*pcm),
-                        })
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("minute");
+    let control = Control::with_profile(profile);
+    let start = Instant::now();
+    let segments =
+        crate::record_with_progress(&path, NonZeroU32::new(30).unwrap(), &control, |session| {
+            session.preflight(FRAMES, studio_platform::windows::available_space)?;
+            run(session, FRAMES, None, |tx| {
+                minute::feed(profile, |_, image, pcm| {
+                    tx.offline(Input {
+                        video: Arc::new(image.to_vec()),
+                        audio: Box::new(*pcm),
                     })
                 })
             })
-            .unwrap();
-        let elapsed = start.elapsed();
-        assert_eq!(segments, 2);
-        let verified = minute::verify(&path, profile);
-        assert_eq!(
-            verified["audio_packets"],
-            (FRAMES * FRAME_TICKS).div_ceil(1024)
-        );
-        println!(
-            "Minute {} hardware=false elapsed_ns={} decoded={verified}",
-            profile.name(),
-            elapsed.as_nanos()
-        );
-    }
+        })
+        .unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(segments, 2);
+    // Report the independent whole-file result even if a later seek fails.
+    let verified = minute::continuous(&path, profile);
+    assert_eq!(
+        verified["audio_packets"],
+        (FRAMES * FRAME_TICKS).div_ceil(1024)
+    );
+    println!(
+        "Minute {} hardware=false elapsed_ns={} decoded={verified}",
+        profile.name(),
+        elapsed.as_nanos()
+    );
+    let seeks = minute::verify(&path, profile);
+    assert_eq!(seeks["audio_packets"], verified["audio_packets"]);
 }

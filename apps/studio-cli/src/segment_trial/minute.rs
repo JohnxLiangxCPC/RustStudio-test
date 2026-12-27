@@ -21,13 +21,25 @@ pub fn feed(
     Ok(())
 }
 
+#[cfg(windows)]
+pub fn continuous(path: &Path, profile: RecordingProfile) -> serde_json::Value {
+    inspect(path, profile, false)
+}
+
 pub fn verify(path: &Path, profile: RecordingProfile) -> serde_json::Value {
+    let verified = inspect(path, profile, true);
+    assert_eq!(verified["verified_seeks"], 14);
+    verified
+}
+
+fn inspect(path: &Path, profile: RecordingProfile, seeks: bool) -> serde_json::Value {
     let (python, script) = if cfg!(windows) {
         ("python", "windows_segments.py")
     } else {
         ("python3", "macos_segments.py")
     };
-    let output = Command::new(python)
+    let mut command = Command::new(python);
+    command
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benches"))
         .args([
             "-B",
@@ -38,11 +50,11 @@ pub fn verify(path: &Path, profile: RecordingProfile) -> serde_json::Value {
             "30",
             "--expect-seconds",
             "60",
-            "--check-seeks",
-        ])
-        .arg(path)
-        .output()
-        .unwrap();
+        ]);
+    if seeks {
+        command.arg("--check-seeks");
+    }
+    let output = command.arg(path).output().unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -51,6 +63,5 @@ pub fn verify(path: &Path, profile: RecordingProfile) -> serde_json::Value {
     let verified: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(verified["frames"], FRAMES);
     assert_eq!(verified["segments"], 2);
-    assert_eq!(verified["verified_seeks"], 14);
     verified
 }

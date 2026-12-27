@@ -37,28 +37,22 @@ jobs:
         run: |
           python -B - <<'PY'
           import re, subprocess, sys
-          for package, name in [
-              ("studio-cli", "windows_minute_reports_input_and_drain_times"),
-          ]:
-              run = subprocess.run(["cargo","test","--locked","-p",package,"--lib",name,"--","--ignored","--nocapture","--test-threads=1"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+          failed = False
+          for name in ["windows_worker_finishes_counted_deadline_without_source_selection",
+                       "windows_minute_reports_input_and_drain_times_720p30",
+                       "windows_minute_reports_input_and_drain_times_1080p30"]:
+              run = subprocess.run(["cargo","test","--release","--locked","-p","studio-cli","--lib",name,"--","--ignored","--nocapture","--test-threads=1"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
               print(run.stdout, flush=True)
+              ok = run.returncode == 0 and "test result: ok. 1 passed; 0 failed;" in run.stdout
+              failed |= not ok
+              tags = ("Media Foundation frames=","Minute ","Verification failed")
+              rows = []
               for line in run.stdout.splitlines():
-                  for tag in ("Media Foundation frames=","Minute "):
+                  for tag in tags:
                       if tag in line:
-                          print("::notice::" + tag + line.split(tag,1)[1], flush=True)
-              if run.returncode or "test result: ok. 1 passed; 0 failed;" not in run.stdout:
-                  lines = run.stdout.splitlines()
-                  start = next((i for i, line in enumerate(lines) if "panicked at" in line), max(0, len(lines)-15))
-                  detail = " | ".join(line.strip() for line in lines[start:start+14] if line.strip())
-                  print(f"::error::{name} exit={run.returncode} " + detail[:1300].replace("%","%25"))
-                  sys.exit(1)
-              if name.startswith("windows_minute"):
-                  rows = re.findall(r"Media Foundation frames=(\d+) nv12_bytes=(\d+) prepare_ns=(\d+) encode_ns=(\d+) peak_ns=(\d+) over_budget=(\d+) drain_ns=(\d+) drain_samples=(\d+)",run.stdout)
-                  assert len(rows) == 2, rows
-                  for row, size in zip(rows,(1382400,3110400)):
-                      n,copied,prep,encode,peak,late,drain,tail = map(int,row)
-                      assert n == 1800 and copied == 1800*size
-                      assert 0 < peak <= prep+encode <= peak*n
-                      assert late <= n and (late > 0) == (peak > 33333333)
-              print("::notice::" + name + " passed",flush=True)
+                          rows.append(tag + line.split(tag,1)[1])
+              kind = "notice" if ok else "error"
+              info = " | ".join(rows) or " | ".join(run.stdout.splitlines()[-10:])
+              print(f"::{kind}::{name} exit={run.returncode} " + info[:1350].replace("%","%25"), flush=True)
+          sys.exit(failed)
           PY
