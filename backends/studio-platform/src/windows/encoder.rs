@@ -18,7 +18,10 @@ use windows::{
     core::Result as WinResult,
 };
 
-use studio_media::codec::RecordingProfile;
+use studio_media::codec::{AacBitrate, RecordingProfile};
+
+// The native minute seek probe is bit-exact at this rate for both profiles.
+pub const AAC_BITRATE: AacBitrate = AacBitrate::Kbps192;
 pub const WIDTH: usize = RecordingProfile::Hd30.width();
 pub const HEIGHT: usize = RecordingProfile::Hd30.height();
 pub const FRAME_TICKS: u32 = SAMPLE_RATE / 30;
@@ -100,12 +103,7 @@ fn audio_transform() -> WinResult<IMFTransform> {
         input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SAMPLE_RATE * 4)?;
         encoder.SetInputType(0, &input, 0)?;
         output.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
-        let audio_bytes = match std::env::var("STUDIO_TEST_AAC").as_deref() {
-            Ok("160") => 20_000,
-            Ok("192") => 24_000,
-            _ => 16_000,
-        };
-        output.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, audio_bytes)?;
+        output.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AAC_BITRATE.bps() / 8)?;
         output.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
         output.SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29)?;
         encoder.SetOutputType(0, &output, 0)?;
@@ -391,6 +389,16 @@ fn software_encoders_drain_synthetic_media() -> io::Result<()> {
 #[cfg(test)]
 fn check_software_profile(profile: RecordingProfile) -> io::Result<()> {
     let mut codecs = SoftwareCodecs::open_for(profile)?;
+    // SAFETY: the stream has a negotiated type and its transform is still live.
+    let bytes_per_second = unsafe {
+        codecs
+            .audio
+            .encoder
+            .GetOutputCurrentType(0)
+            .and_then(|ty| ty.GetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND))
+            .map_err(io::Error::other)?
+    };
+    assert_eq!(bytes_per_second, 24_000);
     let other = match profile {
         RecordingProfile::Hd30 => RecordingProfile::FullHd30,
         RecordingProfile::FullHd30 => RecordingProfile::Hd30,

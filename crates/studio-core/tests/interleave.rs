@@ -1,6 +1,6 @@
 use studio_core::recording::{
-    RecordingMode, RecordingProfile, RecordingProgress, RecordingSession, StorageEstimate,
-    StorageShortfall,
+    AacBitrate, RecordingMode, RecordingProfile, RecordingProgress, RecordingSession,
+    StorageEstimate, StorageShortfall,
 };
 use studio_media::codec::Track::{Audio, Video};
 
@@ -27,6 +27,51 @@ fn delayed_picture_and_priming_do_not_move_the_audio_origin() {
     );
     assert_eq!(reader.tracks()[&1].sample_count(), 2);
     assert_eq!(reader.tracks()[&2].sample_count(), 4);
+}
+
+#[test]
+fn higher_aac_rate_applies_to_both_preflights_and_the_offline_pair() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("clip");
+    let rate = AacBitrate::Kbps192;
+    for (profile, hourly) in [
+        (RecordingProfile::Hd30, 2_075_040_000),
+        (RecordingProfile::FullHd30, 4_423_680_000),
+    ] {
+        let estimate = StorageEstimate::for_mp4_with_audio(profile, 108_000, rate);
+        assert_eq!(estimate.bytes, hourly);
+        assert_eq!(
+            StorageEstimate::for_mp4_with_audio(profile, 1, rate).bytes,
+            hourly.div_ceil(108_000)
+        );
+        let dual = RecordingSession::diagnostic_for(&path, profile)
+            .unwrap()
+            .with_audio_bitrate(rate)
+            .unwrap();
+        assert_eq!(
+            dual.preflight(108_000, |_| Ok(2 * hourly - 1))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::StorageFull
+        );
+        dual.preflight(108_000, |_| Ok(2 * hourly)).unwrap();
+        assert!(dual.with_audio_bitrate(AacBitrate::Kbps128).is_err());
+        let mut free = hourly;
+        let mut live = RecordingSession::with_profile(&path, std::num::NonZeroU32::MIN, profile)
+            .unwrap()
+            .with_audio_bitrate(rate)
+            .unwrap()
+            .prepare_live(108_000, move |_| {
+                free -= 1;
+                Ok(free + 1)
+            })
+            .unwrap();
+        live.header(HEADER).unwrap();
+        live.push(Audio, 0, vec![1, 2]).unwrap();
+        let error = live.push(Video, 0, vec![0, 0, 1, 0x65, 1]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+        assert!(!path.exists());
+    }
 }
 
 #[test]

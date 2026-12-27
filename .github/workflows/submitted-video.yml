@@ -1,7 +1,7 @@
-name: Inspect Media Foundation AAC sections at native seek points
+name: Check native AAC rate, exact seeks and storage estimates on Windows
 on:
   push:
-    branches: [probe/windows-aac-sections]
+    branches: [probe/windows-aac-192]
 permissions:
   contents: read
 env:
@@ -32,25 +32,39 @@ jobs:
           }
           ffmpeg -version
           ffprobe -version
-      - name: Probe identical minute input at three AAC rates
+      - name: Verify both profiles with the shipping rate
         shell: bash
         run: |
           python -B - <<'PY'
-          import os, subprocess, sys
+          import subprocess, sys
           failed = False
-          for rate in (128,160,192):
-              name = "windows_minute_reports_input_and_drain_times_720p30"
-              run = subprocess.run(["cargo","test","--locked","-p","studio-cli","--lib",name,"--","--ignored","--nocapture","--test-threads=1"],env=dict(os.environ,STUDIO_TEST_AAC=str(rate)),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+          def check(label, command, test=False):
+              global failed
+              run = subprocess.run(command.split(),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
               print(run.stdout,flush=True)
-              ok = run.returncode == 0 and "test result: ok. 1 passed; 0 failed;" in run.stdout
+              ok = run.returncode == 0 and (not test or "test result: ok. 1 passed; 0 failed;" in run.stdout)
               failed |= not ok
               rows = []
               for line in run.stdout.splitlines():
-                  for tag in ("Minute ","Verification failed","AAC initialization"):
+                  for tag in ("Minute ","Verification failed","AAC initialization","test result:","error[","panicked at","assertion "):
                       if tag in line:
                           rows.append(tag + line.split(tag,1)[1])
               kind = "notice" if ok else "error"
-              info = " | ".join(rows) or " | ".join(run.stdout.splitlines()[-15:])
-              print(f"::{kind}::{rate}kbps exit={run.returncode} " + info[:1300].replace("%","%25"),flush=True)
+              info = " | ".join(rows) or " | ".join(run.stdout.splitlines()[-6:])
+              print(f"::{kind}::{label} exit={run.returncode} " + info[:1300].replace("%","%25"),flush=True)
+          def case(name,pkg="studio-cli --lib",ignored=True):
+              flags = "--ignored" if ignored else ""
+              check(name,f"cargo test --locked -p {pkg} {name} -- {flags} --nocapture --test-threads=1",True)
+          case("software_encoders_drain_synthetic_media","studio-platform --lib")
+          for name in ("windows_minute_reports_input_and_drain_times_720p30","windows_minute_reports_input_and_drain_times_1080p30","windows_worker_finishes_counted_deadline_without_source_selection","interrupted_windows_worker_preserves_first_segment"):
+              case(name)
+          for name in ("estimates_include_only_the_platform_lead_in_and_reject_overflow","preflight_failure_reports_destination_without_claiming_a_partial_file","sixty_fps_estimates_reserve_the_entire_codec_lead_and_check_duration"):
+              case(name,ignored=False)
+          case("higher_aac_rate_applies_to_both_preflights_and_the_offline_pair","studio-core --test interleave",False)
+          check("CLI","cargo build --locked -p studio-cli")
+          check("MP4 and FLV","python -B benches/media_probe.py target/debug/studio-cli.exe --windows")
+          check("Segment trial","python -B benches/windows_segment_trial.py run target/debug/studio-cli.exe")
+          for name in ("estimate_tracks_quality_and_limit_but_not_split_interval","idle_editor_shows_the_current_requirement_only_when_recording_is_supported"):
+              case(name,"desktop --bin desktop",False)
           sys.exit(failed)
           PY

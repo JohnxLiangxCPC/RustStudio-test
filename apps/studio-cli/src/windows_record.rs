@@ -206,7 +206,7 @@ pub fn synthetic_with_lead(path: &Path) -> io::Result<()> {
 }
 
 fn run_synthetic(path: &Path, with_lead: bool) -> io::Result<()> {
-    let session = RecordingSession::diagnostic(path)?;
+    let session = RecordingSession::diagnostic(path)?.with_audio_bitrate(crate::AAC_BITRATE)?;
     session.preflight(60, studio_platform::windows::available_space)?;
     let count = run(session, 60, None, |tx| {
         for i in 0..60 {

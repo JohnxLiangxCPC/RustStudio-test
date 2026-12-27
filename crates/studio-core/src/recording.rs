@@ -11,7 +11,7 @@ pub use progress::{
     PublishedAudioSpan, RecordingProgress, SegmentTiming, StorageIssue, StorageShortfall,
 };
 pub use session::{RecordingSession, StorageEstimate};
-pub use studio_media::codec::{RecordingMode, RecordingProfile};
+pub use studio_media::codec::{AacBitrate, RecordingMode, RecordingProfile};
 
 use mp4::{AacConfig, AvcConfig, Mp4Config, Mp4Sample, Mp4Writer, TrackConfig};
 use same_file::Handle;

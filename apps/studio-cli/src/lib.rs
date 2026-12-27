@@ -79,7 +79,11 @@ pub use linux_record::{
     synthetic as test_linux, synthetic_for as test_linux_for, synthetic_with as test_linux_with,
 };
 use std::{io, num::NonZeroU32, path::Path};
-pub use studio_core::recording::{RecordingMode, RecordingProfile, StorageEstimate};
+pub use studio_core::recording::{AacBitrate, RecordingMode, RecordingProfile, StorageEstimate};
+#[cfg(windows)]
+pub use studio_platform::windows::encoder::AAC_BITRATE;
+#[cfg(not(windows))]
+pub const AAC_BITRATE: AacBitrate = AacBitrate::Kbps128;
 pub use studio_platform::DeliveryStall;
 #[cfg(windows)]
 pub use windows_record::{
@@ -178,7 +182,11 @@ pub fn storage_estimate(
 ) -> io::Result<StorageEstimate> {
     let mode = profile.into();
     let (_, stored) = frame_counts(mode, seconds)?;
-    Ok(StorageEstimate::for_mp4(mode, stored))
+    Ok(StorageEstimate::for_mp4_with_audio(
+        mode,
+        stored,
+        AAC_BITRATE,
+    ))
 }
 
 #[test]
@@ -194,7 +202,7 @@ fn sixty_fps_estimates_reserve_the_entire_codec_lead_and_check_duration() {
             );
             assert_eq!(
                 storage_estimate(mode, duration).unwrap(),
-                StorageEstimate::for_mp4(mode, captured + lead)
+                StorageEstimate::for_mp4_with_audio(mode, captured + lead, AAC_BITRATE)
             );
         }
         let overflow = NonZeroU32::new(u32::MAX / 60 + 1).unwrap();
@@ -208,15 +216,19 @@ fn sixty_fps_estimates_reserve_the_entire_codec_lead_and_check_duration() {
 #[test]
 fn estimates_include_only_the_platform_lead_in_and_reject_overflow() {
     let extra = u64::from(cfg!(target_os = "linux"));
-    for (profile, bytes) in [
-        (RecordingProfile::Hd30, 18_920),
-        (RecordingProfile::FullHd30, 40_640),
+    for (profile, bytes, windows_per_second) in [
+        (RecordingProfile::Hd30, 18_920, 576_400),
+        (RecordingProfile::FullHd30, 40_640, 1_228_800),
     ] {
         for seconds in [60, 3600, 28_800, u32::MAX / 30] {
             let duration = NonZeroU32::new(seconds).unwrap();
             assert_eq!(
                 storage_estimate(profile, duration).unwrap().bytes,
-                (u64::from(seconds) * 30 + extra) * bytes
+                if cfg!(windows) {
+                    u64::from(seconds) * windows_per_second
+                } else {
+                    (u64::from(seconds) * 30 + extra) * bytes
+                }
             );
         }
         let overflow = NonZeroU32::new(u32::MAX / 30 + 1).unwrap();
@@ -349,6 +361,7 @@ fn record_with_progress<T>(
 ) -> io::Result<T> {
     let session =
         studio_core::recording::RecordingSession::with_profile(path, segment, control.mode())
+            .and_then(|session| session.with_audio_bitrate(AAC_BITRATE))
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
     let progress = session.progress();
     control.track_publication(progress.clone())?;
@@ -369,7 +382,10 @@ fn preflight_failure_reports_destination_without_claiming_a_partial_file() {
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     let reading = studio_core::recording::StorageShortfall::from_error(&error).unwrap();
     assert_eq!(reading.parent, path.parent().unwrap());
-    assert_eq!((reading.required, reading.available), (1_219_200, 0));
+    assert_eq!(
+        (reading.required, reading.available),
+        (if cfg!(windows) { 1_228_800 } else { 1_219_200 }, 0)
+    );
     let message = error.to_string();
     assert!(message.contains("Free space"));
     assert!(message.contains("No MP4 published."));

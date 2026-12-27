@@ -1,7 +1,8 @@
 //! Bridge independently delayed software encoder outputs to the MP4 sink.
 
 use super::{
-    Recording, RecordingConfig, RecordingMode, RecordingProfile, RecordingProgress, invalid,
+    AacBitrate, Recording, RecordingConfig, RecordingMode, RecordingProfile, RecordingProgress,
+    invalid,
 };
 use crate::flv::Flv;
 use same_file::Handle;
@@ -30,6 +31,14 @@ pub struct StorageEstimate {
 
 impl StorageEstimate {
     pub fn for_mp4(profile: impl Into<RecordingMode>, frames: u32) -> Self {
+        Self::for_mp4_with_audio(profile, frames, AacBitrate::default())
+    }
+
+    pub fn for_mp4_with_audio(
+        profile: impl Into<RecordingMode>,
+        frames: u32,
+        audio: AacBitrate,
+    ) -> Self {
         let profile = profile.into();
         // The native Full HD fixture exceeded the nominal combined rate by
         // 17.4% over a minute. See docs/measurements/native-video-linux.md.
@@ -37,7 +46,7 @@ impl StorageEstimate {
             RecordingMode::Hd30 | RecordingMode::Hd60 => 10,
             RecordingMode::FullHd30 | RecordingMode::FullHd60 => 20,
         };
-        let bits_per_second = u64::from(profile.video_bps()) + 128_000;
+        let bits_per_second = u64::from(profile.video_bps()) + u64::from(audio.bps());
         let bytes = (u64::from(frames) * bits_per_second * (100 + u64::from(headroom_percent)))
             .div_ceil(u64::from(profile.fps()) * 8 * 100);
         Self {
@@ -58,6 +67,7 @@ pub struct RecordingSession {
     progress: RecordingProgress,
     segment_seconds: NonZeroU32,
     mode: RecordingMode,
+    audio_bitrate: AacBitrate,
     avc: AvcStream,
     sink: Option<Recording>,
     diagnostic: bool,
@@ -125,6 +135,7 @@ impl RecordingSession {
             progress: RecordingProgress::new(directory),
             segment_seconds,
             mode: profile.into(),
+            audio_bitrate: AacBitrate::default(),
             avc: AvcStream::default(),
             sink: None,
             diagnostic: false,
@@ -135,6 +146,18 @@ impl RecordingSession {
             bytes: 0,
             failed: false,
         })
+    }
+
+    /// Set the encoder target before the first capacity check. The first
+    /// write must recheck the same rate, even after a long preview.
+    pub fn with_audio_bitrate(mut self, bitrate: AacBitrate) -> io::Result<Self> {
+        if self.checked_parent.get().is_some() || self.failed || self.expected != [0; 2] {
+            return Err(invalid(
+                "cannot change audio rate after preflight or submission",
+            ));
+        }
+        self.audio_bitrate = bitrate;
+        Ok(self)
     }
 
     /// One MP4 with an exact audio presentation window. Supply the first raw
@@ -242,7 +265,7 @@ impl RecordingSession {
         let reading = available(parent);
         self.check_parent(expected)?;
         let free = reading?;
-        let mp4 = StorageEstimate::for_mp4(self.mode, frames);
+        let mp4 = StorageEstimate::for_mp4_with_audio(self.mode, frames, self.audio_bitrate);
         // Offline diagnostics write the same packets to a second container.
         let required = if self.diagnostic {
             mp4.bytes * 2

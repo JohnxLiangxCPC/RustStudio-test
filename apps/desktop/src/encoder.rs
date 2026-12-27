@@ -251,8 +251,9 @@ pub(super) fn status(
         .on_hover_ui(|ui| {
             if AVAILABLE {
                 ui.label(format!(
-                    "MP4 targets  ·  H.264 at {} Mbps  ·  AAC at 128 kbps",
-                    recorder.mode().video_bps() / 1_000_000
+                    "MP4 targets  ·  H.264 at {} Mbps  ·  AAC at {} kbps",
+                    recorder.mode().video_bps() / 1_000_000,
+                    studio_recorder::AAC_BITRATE.bps() / 1000
                 ));
             }
             if let Some(control) = recorder.control()

@@ -4,6 +4,23 @@ use crate::frame::{AudioBlock, Timestamp, VideoFrame};
 use bytes::Bytes;
 use std::num::NonZeroU32;
 
+/// Nominal AAC-LC targets used for storage checks before encoding starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AacBitrate {
+    #[default]
+    Kbps128,
+    Kbps192,
+}
+
+impl AacBitrate {
+    pub const fn bps(self) -> u32 {
+        match self {
+            Self::Kbps128 => 128_000,
+            Self::Kbps192 => 192_000,
+        }
+    }
+}
+
 /// Fixed 30 fps software recording modes. Both use 48 kHz stereo AAC.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RecordingProfile {

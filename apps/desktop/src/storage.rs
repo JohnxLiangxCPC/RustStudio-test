@@ -664,17 +664,20 @@ mod tests {
         }
     }
 
+    const HD_HOUR: &str = if cfg!(windows) { "2.08 GB" } else { "2.05 GB" };
+    const FULL_HD_HOUR: &str = if cfg!(windows) { "4.43 GB" } else { "4.39 GB" };
+
     #[test]
     fn estimate_tracks_quality_and_limit_but_not_split_interval() {
         let mut app = Desktop::new(false);
         let hd = app.storage_estimate().unwrap();
-        assert_eq!(required_space(hd.bytes), "2.05 GB");
+        assert_eq!(required_space(hd.bytes), HD_HOUR);
         assert_eq!(hd.headroom_percent, 10);
         app.segment_seconds = 1;
         assert_eq!(app.storage_estimate(), Some(hd));
         app.recorder.set_profile(RecordingProfile::FullHd30);
         let full = app.storage_estimate().unwrap();
-        assert_eq!(required_space(full.bytes), "4.39 GB");
+        assert_eq!(required_space(full.bytes), FULL_HD_HOUR);
         assert_eq!(full.headroom_percent, 20);
         app.minutes = 1;
         assert_eq!(
@@ -684,7 +687,11 @@ mod tests {
         app.minutes = 480;
         assert_eq!(
             required_space(app.storage_estimate().unwrap().bytes),
-            "35.12 GB"
+            if cfg!(windows) {
+                "35.39 GB"
+            } else {
+                "35.12 GB"
+            }
         );
         app.minutes = 0;
         assert_eq!(app.storage_estimate(), None);
@@ -699,8 +706,8 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = Desktop::new(false);
         for (profile, expected) in [
-            (RecordingProfile::Hd30, "2.05 GB"),
-            (RecordingProfile::FullHd30, "4.39 GB"),
+            (RecordingProfile::Hd30, HD_HOUR),
+            (RecordingProfile::FullHd30, FULL_HD_HOUR),
         ] {
             app.recorder.set_profile(profile);
             let input = egui::RawInput {
