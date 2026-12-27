@@ -296,9 +296,13 @@ fn replay_packets(
 pub(crate) fn failure_report(control: &crate::Control, error: &io::Error) -> tempfile::TempPath {
     let report = tempfile::NamedTempFile::new().unwrap().into_temp_path();
     let video = control.published_video_report().expect("published prefix");
+    let counts = control
+        .submitted_video()
+        .map(|v| format!("{v}\n"))
+        .unwrap_or_default();
     fs::write(
         &report,
-        format!("{video}\nRecording interrupted: {error}\n"),
+        format!("{counts}{video}\nRecording interrupted: {error}\n"),
     )
     .unwrap();
     report
@@ -424,6 +428,7 @@ pub(crate) fn verify_deadline(
     assert_eq!(report["reported_published_ms"], 1966);
     assert_eq!(report["interrupted"], true);
     assert_eq!(report["saved_frames"], 59);
+    assert_eq!(report["reported_video_frames"]["saved"], 59);
     assert_eq!(report["frames"], 59);
     assert_eq!(report["audio_packets"], 93);
     assert_eq!(report["audio_excess_frames"], 832);

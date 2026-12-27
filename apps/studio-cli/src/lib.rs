@@ -146,12 +146,18 @@ pub enum Outcome {
 }
 
 /// VisualOn AAC adds 1/30 second before the recorded PCM at either rate.
-fn recording_lead_frames(mode: RecordingMode) -> u32 {
-    if cfg!(target_os = "linux") {
-        mode.fps() / 30
-    } else {
-        0
-    }
+fn recording_lead_frames(mode: RecordingMode, encoder: Option<RecordingEncoder>) -> u32 {
+    // Recorded timelines follow the selected backend, even when replayed
+    // on a different host. Headless estimates precede encoder selection.
+    let visual_on = match encoder {
+        Some(RecordingEncoder::OpenH264 { .. } | RecordingEncoder::LinuxHardware { .. }) => true,
+        Some(
+            RecordingEncoder::MediaFoundationSoftware { .. }
+            | RecordingEncoder::VideoToolbox { .. },
+        ) => false,
+        None => cfg!(target_os = "linux"),
+    };
+    if visual_on { mode.fps() / 30 } else { 0 }
 }
 
 // The headless estimator is available without loading the native codecs.
@@ -159,7 +165,7 @@ fn frame_counts(mode: RecordingMode, seconds: NonZeroU32) -> io::Result<(u32, u3
     let overflow = || io::Error::new(io::ErrorKind::InvalidInput, "recording duration overflow");
     let captured = seconds.get().checked_mul(mode.fps()).ok_or_else(overflow)?;
     let stored = captured
-        .checked_add(recording_lead_frames(mode))
+        .checked_add(recording_lead_frames(mode, None))
         .ok_or_else(overflow)?;
     Ok((captured, stored))
 }

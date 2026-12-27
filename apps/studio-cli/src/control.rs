@@ -13,7 +13,7 @@ mod windows_recovery;
     all(target_os = "macos", feature = "macos-capture")
 ))]
 pub(crate) use pictures::PictureTracker;
-pub use pictures::PictureUse;
+pub use pictures::{PictureUse, SubmittedVideo};
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
@@ -590,23 +590,35 @@ impl Control {
             .map_or(Duration::ZERO, RecordingProgress::published_video_duration)
     }
 
-    /// Number of submitted 48 kHz stereo frames within the confirmed
-    /// video timeline. Read after join. Exclude codec lead-in, open files
-    /// and AAC padding. Mixer preroll never reaches the submission clock.
-    pub fn published_submission_frames(&self) -> Option<u64> {
+    /// Read after joining the recorder. Count only complete submitted picture
+    /// intervals in finalized files. Never infer counts from rounded durations.
+    pub fn submitted_video(&self) -> Option<SubmittedVideo> {
         let progress = self.0.publication.get()?;
         let submitted = self.frames();
-        if submitted == 0 || self.waiting() {
+        if self.waiting() {
             return None;
         }
         let ticks = progress.published_video_ticks();
         if progress.completed_segments() == 0 {
-            return (ticks == 0).then_some(0);
+            return SubmittedVideo::new(submitted, 0).filter(|_| ticks == 0);
         }
         let step = u64::from(self.mode().ticks_per_frame());
-        let lead = u64::from(crate::recording_lead_frames(self.mode())) * step;
+        let lead = u64::from(crate::recording_lead_frames(self.mode(), self.encoder())) * step;
         let frames = ticks.checked_sub(lead)?;
-        (frames.is_multiple_of(step) && frames <= u64::from(submitted) * step).then_some(frames)
+        if !frames.is_multiple_of(step) {
+            return None;
+        }
+        SubmittedVideo::new(submitted, u32::try_from(frames / step).ok()?)
+    }
+
+    /// Number of submitted 48 kHz stereo frames within the confirmed
+    /// video timeline. Read after join. Exclude codec lead-in, open files
+    /// and AAC padding. Mixer preroll never reaches the submission clock.
+    pub fn published_submission_frames(&self) -> Option<u64> {
+        Some(
+            u64::from(self.submitted_video()?.published())
+                * u64::from(self.mode().ticks_per_frame()),
+        )
     }
 
     /// Read after the recorder exits, before replacing this attempt on retry.
@@ -1444,7 +1456,7 @@ fn published_gap_follows_the_aac_cut_and_ignores_unsaved_samples() {
         assert_eq!(control.published_submission_frames(), None);
         control.track_publication(session.progress()).unwrap();
         assert_eq!(control.published_submission_frames(), None);
-        let submitted = mode.fps() + 3 - crate::recording_lead_frames(mode);
+        let submitted = mode.fps() + 3 - crate::recording_lead_frames(mode, None);
         control.submitted(submitted);
         assert_eq!(control.published_submission_frames(), Some(0));
         session
@@ -1493,6 +1505,64 @@ fn published_gap_follows_the_aac_cut_and_ignores_unsaved_samples() {
         control.reset_audio();
         assert_eq!(control.published_input_gap(), None);
     }
+}
+
+#[test]
+fn selected_backend_determines_lead_in_even_during_cross_platform_replay() {
+    use crate::RecordingMode::{Hd30, Hd60};
+    use RecordingEncoder::*;
+    let preflight = Duration::ZERO;
+    for (mode, lead) in [(Hd30, 1), (Hd60, 2)] {
+        for (encoder, expected) in [
+            (MediaFoundationSoftware { preflight }, 0),
+            (VideoToolbox { hardware: true }, 0),
+            (OpenH264 { preflight }, lead),
+            (
+                LinuxHardware {
+                    factory: "vah264enc",
+                    preflight,
+                },
+                lead,
+            ),
+        ] {
+            assert_eq!(crate::recording_lead_frames(mode, Some(encoder)), expected);
+        }
+    }
+}
+
+#[test]
+fn ten_submitted_frames_exclude_the_lead_in_after_finalization() {
+    use studio_core::recording::RecordingSession;
+    use studio_media::codec::Track;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut session = RecordingSession::new(&root.path().join("ten")).unwrap();
+    let control = Control::default();
+    control.track_publication(session.progress()).unwrap();
+    control.submitted(10);
+    session
+        .header(&[0, 0, 1, 0x67, 66, 0, 31, 0, 0, 1, 0x68, 0x80])
+        .unwrap();
+    let packets = if cfg!(target_os = "linux") { 11 } else { 10 };
+    let mut audio = 0;
+    for i in 0..packets {
+        let tick = i64::from(i) * 1600;
+        session
+            .push(Track::Video, tick, vec![0, 0, 1, 0x65, 1])
+            .unwrap();
+        while audio < tick + 1600 {
+            session.push(Track::Audio, audio, vec![1]).unwrap();
+            audio += 1024;
+        }
+    }
+    assert_eq!(control.submitted_video(), SubmittedVideo::new(10, 0));
+    assert_eq!(session.finish(packets).unwrap(), 1);
+    assert_eq!(
+        control.published_video_duration().as_millis(),
+        u128::from(packets) * 1000 / 30
+    );
+    assert_eq!(control.submitted_video(), SubmittedVideo::new(10, 10));
+    assert_eq!(control.published_submission_frames(), Some(16000));
 }
 
 #[test]

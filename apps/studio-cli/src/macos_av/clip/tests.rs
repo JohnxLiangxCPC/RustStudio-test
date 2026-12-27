@@ -1017,6 +1017,7 @@ pub(in crate::macos_av) fn check_overflow<A: Audio, V: Video>(
     );
     assert_eq!(report["reported_published_ms"], 1966);
     assert_eq!(report["saved_frames"], 59);
+    assert_eq!(report["reported_video_frames"]["saved"], 59);
     assert_eq!(report["segments"], 2);
     assert_eq!(report["partial"], false);
     assert_eq!(report["verified_seeks"], 8);

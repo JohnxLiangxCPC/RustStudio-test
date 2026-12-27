@@ -242,6 +242,23 @@ def reconcile_failure(path, result, *, platform=None):
     return match_failure(read_report(path), result, platform=platform)
 
 
+def submitted_video(output, saved, *, submitted=None, partial=False):
+    """Check the original attempt's submitted frames against decoded pictures without lead-in."""
+    rows = [line for line in output.splitlines() if line.startswith("Video frames")]
+    if not rows:
+        return None  # Older failures only reported duration and source reuse.
+    integer = r"(0|[1-9][0-9]{0,9})"
+    pattern = rf"Video frames  ·  {integer} submitted, {integer} saved, {integer} unconfirmed"
+    match = re.fullmatch(pattern, rows[0]) if len(rows) == 1 else None
+    if not match:
+        raise ValueError("Malformed or duplicate submitted video count")
+    total, published, remaining = map(int, match.groups())
+    if (not 0 < total <= 0xffffffff or published != saved or total != published + remaining
+            or (submitted is not None and total != submitted) or (remaining and not partial)):
+        raise ValueError("Submitted video count disagrees with the recording")
+    return dict(submitted=total, saved=published, unconfirmed=remaining)
+
+
 def match_failure(output, result, *, platform=None):
     """Check one attempt against independently decoded, published media."""
     if not result["interrupted"] or result["profile"] not in MODES:
@@ -278,13 +295,19 @@ def match_failure(output, result, *, platform=None):
     evidence = dict(reported_published_ms=duration)
     evidence.update(interrupted_audio(output, result, platform))
     evidence.update(source_pictures(output, result, platform=platform, partial=result["partial"] is not None, retry=retry))
+    pictures = evidence.get("reported_source_pictures")
+    producer = pictures["submitted"] if pictures else retry["slot"] if retry else None
+    coverage = submitted_video(output, result.get("captured_frames", frames), submitted=producer,
+                               partial=result["partial"] is not None)
+    if coverage:
+        evidence["reported_video_frames"] = coverage
     if platform == "Linux":
         published = result["captured_frames"]
-        pictures = evidence.get("reported_source_pictures")
-        if pictures or result["partial"] is None:
+        if coverage or pictures or result["partial"] is None:
             # A counted drain saves all submissions. Older partial reports
             # without a producer count cannot identify the unsaved boundary.
-            submitted = pictures["submitted"] if pictures else published
+            submissions = coverage or pictures
+            submitted = submissions["submitted"] if submissions else published
             check_mixed_tail(evidence, published, submitted, result["profile"])
     if retry:
         evidence["encoder_retry"] = retry

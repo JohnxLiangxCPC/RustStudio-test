@@ -38,7 +38,8 @@ impl Control {
         let progress = self.0.publication.get()?;
         let preroll = self.0.mix_preroll.load(Ordering::Relaxed);
         let mode = self.mode();
-        let lead = u64::from(crate::recording_lead_frames(mode) * mode.ticks_per_frame());
+        let lead =
+            u64::from(crate::recording_lead_frames(mode, self.encoder()) * mode.ticks_per_frame());
         let start = gap.start.saturating_sub(preroll) + lead;
         let end = (gap.end.saturating_sub(preroll) + lead).min(progress.published_video_ticks());
         let published_frames = end.saturating_sub(start);

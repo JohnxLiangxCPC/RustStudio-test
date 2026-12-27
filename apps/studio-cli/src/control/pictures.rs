@@ -2,6 +2,44 @@
 //! allocations or cross-thread synchronization on the recording path.
 use super::Control;
 
+/// Complete picture intervals accepted by the encoder, excluding any
+/// codec lead-in. Unconfirmed frames can still be in a partial file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubmittedVideo {
+    submitted: u32,
+    published: u32,
+}
+
+impl SubmittedVideo {
+    /// Both counts refer to submitted picture intervals, without lead-in.
+    pub fn new(submitted: u32, published: u32) -> Option<Self> {
+        (submitted > 0 && published <= submitted).then_some(Self {
+            submitted,
+            published,
+        })
+    }
+
+    pub fn published(self) -> u32 {
+        self.published
+    }
+
+    pub fn unconfirmed(self) -> u32 {
+        self.submitted - self.published
+    }
+}
+
+impl std::fmt::Display for SubmittedVideo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Video frames  ·  {} submitted, {} saved, {} unconfirmed",
+            self.submitted,
+            self.published,
+            self.unconfirmed()
+        )
+    }
+}
+
 /// Source pictures used by submitted intervals. Reuse says nothing about
 /// why a new image was unavailable or which frames reached the final file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
