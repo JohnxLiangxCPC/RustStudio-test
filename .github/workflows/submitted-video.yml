@@ -1,7 +1,7 @@
-name: Measure AAC marker attenuation at the new Windows target
+name: Compare AAC packet preroll and confirm segment and Lite results
 on:
   push:
-    branches: [probe/windows-aac-start-192]
+    branches: [probe/windows-aac-preroll]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
           }
           ffmpeg -version
           ffprobe -version
-      - name: Measure raw AAC and compare MP4 and FLV with lead
+      - name: Test packet-aligned preroll, segments and Lite storage
         shell: bash
         run: |
           python -B - <<'PY'
@@ -55,8 +55,10 @@ jobs:
           def case(name,pkg="studio-cli --lib",ignored=True):
               flags = "--ignored" if ignored else ""
               check(name,f"cargo test --locked -p {pkg} {name} -- {flags} --nocapture --test-threads=1",True)
-          case("windows_compare_aac_startup_with_and_without_priming","studio-cli --bin studio-cli")
+          case("windows_compare_aac_packet_preroll","studio-cli --bin studio-cli")
           check("CLI","cargo build --locked -p studio-cli")
-          check("MP4 and FLV lead","python -B benches/media_probe.py target/debug/studio-cli.exe --windows --with-lead")
+          check("Segment trial","python -B benches/windows_segment_trial.py run target/debug/studio-cli.exe")
+          for name in ("estimate_tracks_quality_and_limit_but_not_split_interval","idle_editor_shows_the_current_requirement_only_when_recording_is_supported"):
+              case(name,"desktop --bin desktop",False)
           sys.exit(failed)
           PY

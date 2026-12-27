@@ -183,13 +183,25 @@ mod tests {
     #[ignore = "requires Windows Media Foundation and FFmpeg"]
     fn windows_compare_aac_startup_with_and_without_priming() -> io::Result<()> {
         for lead in [0, 1600] {
-            check_windows_markers(lead)?;
+            check_windows_markers(lead, false)?;
         }
         Ok(())
     }
 
     #[cfg(windows)]
-    fn check_windows_markers(lead: usize) -> io::Result<()> {
+    #[test]
+    #[ignore = "requires Windows Media Foundation and FFmpeg"]
+    fn windows_compare_aac_packet_preroll() -> io::Result<()> {
+        use studio_platform::windows::encoder::AAC_FRAMES;
+
+        for lead in [AAC_FRAMES, AAC_FRAMES * 2] {
+            check_windows_markers(lead, true)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn check_windows_markers(lead: usize, trim_packets: bool) -> io::Result<()> {
         use studio_platform::windows::encoder::{AAC_FRAMES, SoftwareCodecs};
 
         // Feed the same two stereo markers as the native container diagnostic.
@@ -219,8 +231,14 @@ mod tests {
         }
         let root = tempfile::tempdir()?;
         let path = root.path().join("startup.aac");
-        for skip in [true, false] {
-            let omitted = if skip { priming } else { 0 };
+        // Compare retaining the silent prefix while decoding (e.g. an MP4
+        // presentation edit) with removing it from the compressed stream.
+        let skip = if trim_packets {
+            priming + lead / AAC_FRAMES
+        } else {
+            priming
+        };
+        for omitted in [0, skip] {
             let mut file = std::fs::File::create(&path)?;
             for packet in &packets[omitted..] {
                 file.write_all(&adts(packet.bytes.len())?)?;
@@ -241,7 +259,8 @@ mod tests {
             assert_eq!(pcm.len(), (packets.len() - omitted) * AAC_FRAMES * 8);
             for channel in 0..2 {
                 let peak = |second: usize| {
-                    let start = lead + second * 48_000 + (priming - omitted) * AAC_FRAMES;
+                    let start =
+                        lead + second * 48_000 + priming * AAC_FRAMES - omitted * AAC_FRAMES;
                     pcm[start * 8..(start + 480) * 8]
                         .as_chunks::<8>()
                         .0
@@ -259,9 +278,9 @@ mod tests {
                     "AAC startup lead={lead} priming={priming} omitted={omitted} channel={channel} first={first:.6} second={second:.6}"
                 );
                 assert!(second >= 0.1);
-                // Zero lead is a control for measuring startup attenuation.
-                // Both markers must survive after a one-frame silent lead.
-                if lead != 0 {
+                // Cold startup and discarded preroll are controls. Only
+                // require the first pulse when decoding the prefix too.
+                if lead != 0 && omitted <= priming {
                     assert!(first >= 0.1);
                 }
             }
