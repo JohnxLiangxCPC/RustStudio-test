@@ -430,7 +430,7 @@ pub(crate) fn verify_deadline(
     assert_eq!(report["saved_frames"], 59);
     assert_eq!(report["reported_video_frames"]["saved"], 59);
     assert_eq!(report["frames"], 59);
-    assert_eq!(report["audio_packets"], 93);
+    assert_eq!(report["audio_packets"], if cfg!(windows) { 94 } else { 93 });
     assert_eq!(report["audio_excess_frames"], 832);
     assert_eq!(report["segments"], 2);
     assert_eq!(report["verified_seeks"], 8);

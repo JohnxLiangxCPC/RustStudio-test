@@ -24,7 +24,7 @@ class Part:
     packets: int
 
 
-def metadata(streams, *, fps=30):
+def metadata(streams, *, fps=30, edited=False):
     video, audio = streams
     profile = next((name for name, mode in MODES.items()
                     if mode == (video["width"], video["height"], fps)), None)
@@ -35,8 +35,13 @@ def metadata(streams, *, fps=30):
         raise ValueError(f"Expected 720p{fps} or 1080p{fps} AVC and 48 kHz stereo AAC-LC")
     for index, (stream, step) in enumerate(zip(streams, (MODES[profile].step, 1024))):
         count = int(stream["nb_frames"])
+        duration = count * step
+        if edited and index == 1:
+            duration = int(video["duration_ts"])
+            if fps != 30 or not 1024 <= count * step - duration < 4096:
+                raise ValueError("Incorrect edited AAC coverage")
         if (stream["index"] != index or count <= 0 or stream["time_base"] != "1/48000"
-                or stream["start_pts"] != 0 or stream["duration_ts"] != count * step):
+                or stream["start_pts"] != 0 or stream["duration_ts"] != duration):
             raise ValueError(f"Incorrect track {index} origin, rate or duration")
     return Part(profile, int(video["nb_frames"]), int(audio["nb_frames"]))
 
@@ -102,17 +107,47 @@ def inspect_packets(path, interval, *, fps=30, final_start=None):
         "ffprobe", "-v", "error", "-show_entries",
         "stream=index,codec_name,width,height,pix_fmt,nal_length_size,profile,channels,"
         "sample_rate,time_base,start_pts,duration_ts,nb_frames", "-of", "json", path], timeout=60)
-    part = metadata(json.loads(streams)["streams"], fps=fps)
-    command = ["ffprobe", "-v", "error", "-show_packets", "-show_entries",
+    tracks = json.loads(streams)["streams"]
+    _, audio = tracks
+    edited = audio["duration_ts"] != int(audio["nb_frames"]) * 1024
+    part = metadata(tracks, fps=fps, edited=edited)
+    # Read the physical stream too. Playback edits must not conceal invalid
+    # payload offsets, missing IDRs or discontinuities in the coded timeline.
+    raw = ["-ignore_editlist", "1"] if edited else []
+    command = ["ffprobe", "-v", "error", *raw, "-show_packets", "-show_entries",
                "packet=stream_index,pts,dts,duration,pos,size,flags:packet_side_data=",
                "-of", "compact=p=0", path]
     with path.open("rb") as file, stream_output(command) as rows:
         coded(rows, file, part, interval, final_start=final_start)
+    if edited:
+        from macos_segments import coded as edited_packets
+        command = ["ffprobe", "-v", "error", "-show_packets", "-show_data_hash", "sha256",
+                   "-show_entries", "packet=stream_index,pts,dts,flags,data_hash:packet_side_data=",
+                   "-of", "compact=p=0", path]
+        with stream_output(command) as rows:
+            return edited_packets(rows, part.profile, part.frames, part.packets)
     return part
 
 
+def check_edit(part, previous):
+    """Return the count of new packets, retaining the first silent packet once."""
+    edited = hasattr(part, "leading")
+    if previous is not None and edited != hasattr(previous, "leading"):
+        raise ValueError("Changed AAC edit policy across files")
+    if not edited:
+        return part.packets
+    if previous is None:
+        if part.leading != 1024:
+            raise ValueError("Expected one AAC packet of Windows preroll")
+        return part.packets
+    if (len(part.prefix) != 3 or part.prefix != previous.suffix
+            or part.leading != 3072 - previous.padding):
+        raise ValueError("Changed AAC history or cut position")
+    return part.packets - 3
+
+
 def decoded(rows, part):
-    """Count every decoded frame, including the complete final AAC block."""
+    """Check coded duration or the edited presentation and optional tail padding."""
     clocks = {}
     ends = [0, 0]
     for row in rows:
@@ -127,7 +162,13 @@ def decoded(rows, part):
         if (track == 0 and (duration != 1 or size <= 0)) or (track == 1 and size != 8 * duration):
             raise ValueError("Incorrect decoded picture or stereo sample size")
         ends[track] += duration
-    if clocks != {0: f"1/{MODES[part.profile].fps}", 1: "1/48000"} or ends != [part.frames, part.packets * 1024]:
+    mode = MODES[part.profile]
+    if hasattr(part, "leading"):
+        audible = part.frames * mode.step
+        complete = audible <= ends[1] <= audible + part.padding
+    else:
+        complete = ends[1] == part.packets * 1024
+    if clocks != {0: f"1/{mode.fps}", 1: "1/48000"} or ends[0] != part.frames or not complete:
         raise ValueError("Decoded track rate or duration differs from the MP4 index")
 
 
@@ -145,7 +186,7 @@ def inspect(path, interval, *, fps=30, final_start=None):
 def verify(directory, seconds=300, interrupted=False, *, profile=None, expect_seconds=None,
            check_seeks=False, lead_frames=0, include_audio_counts=False, saved_frames=None,
            include_video_counts=False):
-    """Validate unedited AAC layouts, including a single Linux lead-in if requested."""
+    """Accept one consistent Windows AAC layout or the unedited Linux layout."""
     fps = MODES[profile].fps if profile else 30
     if lead_frames not in (0, fps // 30):
         raise ValueError("Unsupported lead-in")
@@ -159,6 +200,7 @@ def verify(directory, seconds=300, interrupted=False, *, profile=None, expect_se
     files, partial = inventory(directory, interrupted)
     frames = packets = delayed = max_delay = 0
     seeks = 0
+    previous = None
     audio_counts = []
     video_counts = []
     for index, path in enumerate(files, 1):
@@ -176,19 +218,23 @@ def verify(directory, seconds=300, interrupted=False, *, profile=None, expect_se
                     raise ValueError("Published segment ended before the cut target")
                 delayed += int(delay > 0)
                 max_delay = max(max_delay, delay)
+            edited = hasattr(part, "leading")
+            if lead_frames and edited:
+                raise ValueError("Linux lead-in cannot use Windows edits")
+            packets += check_edit(part, previous)
+            previous = part
             frames += part.frames
-            packets += part.packets
             if include_audio_counts:
                 audio_counts.append(part.packets)
-            if include_video_counts:
+            if include_video_counts or (edited and include_audio_counts):
                 video_counts.append(part.frames)
             # Audio packets belong to the segment containing their start.
             # Rounding per file would accumulate drift at successive cuts.
-            excess = packets * 1024 - frames * MODES[profile].step
+            excess = packets * 1024 - frames * MODES[profile].step - (1024 if edited else 0)
             if not 0 <= excess < 1024:
                 raise ValueError("Incorrect cumulative AAC coverage")
             if check_seeks:
-                seeks += len(seek_frames.check(path, part, edited=False))
+                seeks += len(seek_frames.check(path, part, edited=edited))
         except (KeyError, ValueError, subprocess.SubprocessError, OSError) as error:
             raise ValueError(f"{path.name} failed verification ({error})") from error
     captured = frames - lead_frames
@@ -210,9 +256,11 @@ def verify(directory, seconds=300, interrupted=False, *, profile=None, expect_se
                   interrupted=interrupted, partial=partial.name if partial else None)
     if saved_frames is not None:
         result.update(interrupted=True, saved_frames=captured)
+    if edited:
+        result["aac_leading_frames"] = 1024
     if include_audio_counts:
         result["audio_packets_by_file"] = audio_counts
-    if include_video_counts:
+    if include_video_counts or (edited and include_audio_counts):
         result["video_frames_by_file"] = video_counts
     if check_seeks:
         result["verified_seeks"] = seeks
@@ -248,9 +296,9 @@ def match_completion(output, result):
     gap = shared_gap(output, both, total)
     if combined := incomplete_gap(output, total, evidence["reported_missing_frames"], gap):
         if "audio_packets_by_file" in result:
-            # Coded AAC timeline. No Linux lead-in or guessed device delay.
-            combined["files"] = file_ranges((n * 1024 for n in result["audio_packets_by_file"]),
-                                            combined["start"], combined["frames"])
+            lengths = ([n * 1600 for n in result["video_frames_by_file"]] if "aac_leading_frames" in result
+                       else [n * 1024 for n in result["audio_packets_by_file"]])
+            combined["files"] = file_ranges(lengths, combined["start"], combined["frames"])
         evidence["reported_longest_incomplete_gap"] = combined
     if pairs := shared_loss_totals(output, both, gap):
         evidence["reported_shared_loss_totals"] = pairs

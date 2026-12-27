@@ -187,6 +187,12 @@ impl RecordingSession {
         Ok(session)
     }
 
+    /// Audio frames excluded from presentation at the beginning of this
+    /// recording. Unedited output (including shared MP4/FLV) returns None.
+    pub fn aac_leading_frames(&self) -> Option<u32> {
+        self.priming
+    }
+
     /// Keep a handle on the capture thread to report the last published
     /// segment even if the encode worker exits before finish.
     pub fn progress(&self) -> RecordingProgress {

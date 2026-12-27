@@ -15,7 +15,7 @@ use std::{
 };
 use studio_core::recording::RecordingSession;
 use studio_media::{Stereo, codec::Track};
-use studio_platform::windows::encoder::{FRAME_TICKS, Sample, SoftwareCodecs};
+use studio_platform::windows::encoder::{AAC_FRAMES, FRAME_TICKS, Sample, SoftwareCodecs};
 
 #[cfg(test)]
 mod preroll;
@@ -44,8 +44,15 @@ fn write_packets(
     track: Track,
     packets: Vec<Sample>,
 ) -> io::Result<()> {
+    let offset = match track {
+        Track::Audio => i64::from(output.aac_leading_frames().unwrap_or(0)),
+        Track::Video => 0,
+    };
     for packet in packets {
-        output.push(track, packet.ticks, packet.bytes)?;
+        let ticks = packet.ticks.checked_sub(offset).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "encoder timestamp overflow")
+        })?;
+        output.push(track, ticks, packet.bytes)?;
     }
     Ok(())
 }
@@ -70,6 +77,22 @@ fn encode(
     };
     let mut codecs = SoftwareCodecs::open_for(output.profile_30()?)?;
     output.header(&codecs.sequence_header()?)?;
+    // Warm up the AAC transform exactly once. MP4 retains the coded silence
+    // before time zero and carries decoder history over subsequent cuts.
+    // The shared MP4/FLV diagnostic has no edit list or extra input.
+    if let Some(leading) = output.aac_leading_frames() {
+        if leading as usize != AAC_FRAMES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unexpected AAC preroll",
+            ));
+        }
+        write_packets(
+            &mut output,
+            Track::Audio,
+            codecs.audio(&[[0.0; 2]; AAC_FRAMES])?,
+        )?;
+    }
     let checked_live = checked.is_some();
     let progress = if let Some((control, preflight)) = checked {
         if control.stop_requested() {
@@ -691,9 +714,10 @@ fn windows_minute(profile: crate::RecordingProfile) {
     assert_eq!(segments, 2);
     // Report the independent whole-file result even if a later seek fails.
     let verified = minute::continuous(&path, profile);
+    assert_eq!(verified["aac_leading_frames"], AAC_FRAMES);
     assert_eq!(
         verified["audio_packets"],
-        (FRAMES * FRAME_TICKS).div_ceil(1024)
+        1 + (FRAMES * FRAME_TICKS).div_ceil(1024)
     );
     println!(
         "Minute {} hardware=false elapsed_ns={} decoded={verified}",

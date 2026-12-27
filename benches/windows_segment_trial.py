@@ -10,6 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 import seek_frames
+import windows_segments
 from windows_segments import Part
 from macos_aac import check_pcm
 from macos_h264 import PROFILES
@@ -67,7 +68,19 @@ def verify(directory, profile, interrupted=False):
         info = json.loads(subprocess.check_output(
             ["ffprobe", "-v", "error", "-show_streams", "-show_packets", "-of", "json", path],
             timeout=60))
-        segments.append(check_part(info, profile, frames, packets))
+        if not start:
+            audio = info["streams"][1]
+            edited = audio["duration_ts"] != int(audio["nb_frames"]) * 1024
+            if edited:
+                result = windows_segments.verify(directory, 1, interrupted, profile=profile,
+                                                 check_seeks=True, include_video_counts=True)
+                if (result.get("aac_leading_frames") != 1024
+                        or result["video_frames_by_file"] != [30, 30, 3][:count]
+                        or result["audio_packets"] != 1 + sum([47, 47, 5][:count])
+                        or result["verified_seeks"] != (4, 8, 11)[count - 1]):
+                    raise ValueError("Unexpected edited trial coverage")
+        if not edited:
+            segments.append(check_part(info, profile, frames, packets))
         command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path]
         with stream_output(command + ["-map", "0:v:0", "-fps_mode", "passthrough",
                                       "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"],
@@ -78,9 +91,18 @@ def verify(directory, profile, interrupted=False):
             command + ["-map", "0:a:0", "-f", "f32le", "-"], timeout=60))
         if sys.byteorder != "little":
             samples.byteswap()
-        check_audio(samples, packets, padding)
-        seek_frames.check(path, Part(profile, frames, packets), edited=False)
-    check_boundaries(segments)
+        if edited:
+            audible = frames * 1600
+            if (len(samples) % 2 or not audible <= len(samples) // 2 < audible + 1024
+                    or not all(map(math.isfinite, samples))):
+                raise ValueError("Bad edited stereo length or samples")
+            check_pcm(samples[:2 * audible], 0, 0, audible)
+        else:
+            check_audio(samples, packets, padding)
+            seek_frames.check(path, Part(profile, frames, packets), edited=False)
+    if not edited:
+        check_boundaries(segments)
+    return edited
 
 
 def main():
@@ -106,8 +128,9 @@ def main():
                     text=True, timeout=120)
                 if report.strip() != f"Media Foundation {profile} frames=63 segments=3":
                     raise ValueError("Unexpected segment trial summary")
-                verify(directory, profile)
-                print(f"{profile} verified 63 pictures and 99 AAC packets and 11 seeks across three MP4s")
+                if not verify(directory, profile):
+                    raise ValueError("Expected Windows MP4 presentation edits")
+                print(f"{profile} verified 63 pictures and 100 unique AAC packets and 11 seeks across three MP4s")
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Windows segment trial failed ({error})\n")
 

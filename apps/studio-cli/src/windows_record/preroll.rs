@@ -2,41 +2,23 @@
 use super::*;
 use crate::RecordingProfile;
 use std::{num::NonZeroU32, process::Command};
-use studio_platform::windows::encoder::AAC_FRAMES;
-
-fn submit_audio(output: &mut RecordingSession, packets: Vec<Sample>) -> io::Result<()> {
-    for packet in packets {
-        // Feed one complete silent unit before picture zero, retaining it
-        // for decoding. Reject unexpected native timestamps in this trial.
-        output.push(Track::Audio, packet.ticks - AAC_FRAMES as i64, packet.bytes)?;
-    }
-    Ok(())
-}
 
 fn write_pair(directory: &Path, profile: RecordingProfile) -> io::Result<()> {
-    let mut output =
-        RecordingSession::with_aac_edits(directory, profile, AAC_FRAMES as u32, NonZeroU32::MIN)?
-            .with_audio_bitrate(crate::AAC_BITRATE)?;
-    output.preflight(60, studio_platform::windows::available_space)?;
-    let mut codecs = SoftwareCodecs::open_for(profile)?;
-    output.header(&codecs.sequence_header()?)?;
-    submit_audio(&mut output, codecs.audio(&[[0.0; 2]; AAC_FRAMES])?)?;
-    let mut pcm = AacInput::default();
-    for index in 0..60 {
-        if index == 30 {
-            codecs.request_keyframe()?;
-        }
-        let (image, audio) = crate::test_signal::frame(index, profile);
-        write_packets(&mut output, Track::Video, codecs.video(&image)?)?;
-        pcm.push(&audio[..], |block| {
-            submit_audio(&mut output, codecs.audio(block)?)
-        })?;
-    }
-    pcm.finish(|block| submit_audio(&mut output, codecs.audio(block)?))?;
-    let (video, audio) = codecs.finish()?;
-    write_packets(&mut output, Track::Video, video)?;
-    submit_audio(&mut output, audio)?;
-    assert_eq!(output.finish(60)?, 2);
+    let control = crate::Control::with_profile(profile);
+    let count = crate::record_with_progress(directory, NonZeroU32::MIN, &control, |session| {
+        session.preflight(60, studio_platform::windows::available_space)?;
+        run(session, 60, None, |tx| {
+            for index in 0..60 {
+                let (image, audio) = crate::test_signal::frame(index, profile);
+                tx.offline(Input {
+                    video: Arc::new(image),
+                    audio,
+                })?;
+            }
+            Ok(())
+        })
+    })?;
+    assert_eq!(count, 2);
     Ok(())
 }
 
@@ -83,7 +65,7 @@ fn check_pair(profile: RecordingProfile) -> io::Result<()> {
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benches"))
         .args([
             "-B",
-            "macos_segments.py",
+            "windows_segments.py",
             "--profile",
             profile.name(),
             "--segment-seconds",
@@ -103,9 +85,9 @@ fn check_pair(profile: RecordingProfile) -> io::Result<()> {
     println!("Edited {} verified={verified}", profile.name());
     assert_eq!(verified["segments"], 2);
     assert_eq!(verified["frames"], 60);
-    assert_eq!(verified["leading"], AAC_FRAMES);
-    assert_eq!(verified["packets"], 95);
-    assert_eq!(verified["padding"], 256);
+    assert_eq!(verified["aac_leading_frames"], AAC_FRAMES);
+    assert_eq!(verified["audio_packets"], 95);
+    assert_eq!(verified["audio_excess_frames"], 256);
     assert_eq!(verified["verified_seeks"], 8);
     Ok(())
 }

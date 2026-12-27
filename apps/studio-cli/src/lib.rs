@@ -359,10 +359,26 @@ fn record_with_progress<T>(
     control: &Control,
     capture: impl FnOnce(studio_core::recording::RecordingSession) -> io::Result<T>,
 ) -> io::Result<T> {
-    let session =
-        studio_core::recording::RecordingSession::with_profile(path, segment, control.mode())
-            .and_then(|session| session.with_audio_bitrate(AAC_BITRATE))
-            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+    use studio_core::recording::RecordingSession;
+    #[cfg(windows)]
+    let session = if control.mode().fps() == 30 {
+        RecordingSession::with_aac_edits(
+            path,
+            control.profile(),
+            studio_platform::windows::encoder::AAC_FRAMES as u32,
+            segment,
+        )
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a 30 fps session",
+        ))
+    };
+    #[cfg(not(windows))]
+    let session = RecordingSession::with_profile(path, segment, control.mode());
+    let session = session
+        .and_then(|session| session.with_audio_bitrate(AAC_BITRATE))
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
     let progress = session.progress();
     control.track_publication(progress.clone())?;
     // Both backends join the encoder before returning, so the final count

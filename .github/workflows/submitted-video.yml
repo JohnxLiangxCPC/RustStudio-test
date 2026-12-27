@@ -1,7 +1,7 @@
-name: Check first Windows samples after MP4 AAC presentation edits
+name: Check edited MP4 on Windows recording worker
 on:
   push:
-    branches: [probe/windows-aac-mp4-edit]
+    branches: [probe/windows-worker-edit]
 permissions:
   contents: read
 env:
@@ -46,16 +46,25 @@ jobs:
               failed |= not ok
               rows = []
               for line in run.stdout.splitlines():
-                  for tag in ("Edited ","Error: ","Windows synthetic ","Verification passed","Pulse ","Verification failed","AAC initialization","test result:","error[","panicked at","assertion "):
+                  for tag in ("Minute ","verified 63 ","Edited ","Error: ","Windows synthetic ","Verification passed","Pulse ","Verification failed","AAC initialization","test result:","error[","panicked at","assertion "):
                       if tag in line:
                           rows.append(tag + line.split(tag,1)[1])
               kind = "notice" if ok else "error"
               info = " | ".join(rows) or " | ".join(run.stdout.splitlines()[-6:])
+              if not ok:
+                  info = " | ".join(run.stdout.splitlines()[-18:])
               print(f"::{kind}::{label} exit={run.returncode} " + info[:1300].replace("%","%25"),flush=True)
           def case(name,pkg="studio-cli --lib",ignored=True):
               flags = "--ignored" if ignored else ""
               check(name,f"cargo test --locked -p {pkg} {name} -- {flags} --nocapture --test-threads=1",True)
           case("windows_edited_preroll_720p30")
           case("windows_edited_preroll_1080p30")
+          case("windows_worker_finishes_counted_deadline_without_source_selection")
+          case("interrupted_windows_worker_preserves_first_segment")
+          check("CLI","cargo build --locked -p studio-cli")
+          check("Segments","python -B benches/windows_segment_trial.py run target/debug/studio-cli.exe")
+          check("Dual","python -B benches/media_probe.py target/debug/studio-cli.exe --windows --with-lead")
+          case("windows_minute_reports_input_and_drain_times_720p30")
+          case("windows_minute_reports_input_and_drain_times_1080p30")
           sys.exit(failed)
           PY
