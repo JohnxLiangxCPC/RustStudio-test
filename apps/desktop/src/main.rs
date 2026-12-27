@@ -23,6 +23,7 @@ mod session;
     all(target_os = "linux", feature = "linux-recording")
 ))]
 mod shortcut;
+mod startup;
 mod storage;
 mod window_close;
 
@@ -63,6 +64,7 @@ struct Desktop {
     recorder: Recorder,
     preferences: preferences::Preferences,
     report_startup: bool,
+    startup: startup::Probe,
     cursor: bool,
     space_check: storage::SpaceCheck,
     picker: folder::Picker,
@@ -99,6 +101,7 @@ impl Desktop {
             recorder: Recorder::default(),
             preferences: Default::default(),
             report_startup,
+            startup: Default::default(),
             cursor: true,
             space_check: Default::default(),
             picker: Default::default(),
@@ -565,7 +568,11 @@ impl Desktop {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(name).color(INK));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.checkbox(&mut self.muted[i], "Mute");
+                                let response = ui.checkbox(&mut self.muted[i], "Mute");
+                                if i == 0 && self.startup != startup::Probe::Off {
+                                    self.startup.observe(&response, self.muted[i],
+                                        self.recorder.control().is_none() && !self.picker.busy() && !self.confirm);
+                                }
                             });
                         });
                         let active = self.gains()[i] != 0;
@@ -1052,6 +1059,10 @@ fn action(ui: &mut Ui, label: &str, color: Color32, enabled: bool) -> bool {
 }
 
 impl eframe::App for Desktop {
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        self.startup.input(input);
+    }
+
     #[cfg(any(
         windows,
         all(target_os = "macos", feature = "macos-recording"),
@@ -1067,7 +1078,14 @@ impl eframe::App for Desktop {
 }
 
 fn main() -> eframe::Result {
-    let report_startup = std::env::args_os().any(|arg| arg == "--benchmark");
+    let probe = std::env::args_os()
+        .skip(1)
+        .find_map(|arg| match arg.to_str()? {
+            "--benchmark-interaction" => Some(true),
+            "--benchmark-pointer" => Some(false),
+            _ => None,
+        });
+    let report_startup = probe.is_some() || std::env::args_os().any(|arg| arg == "--benchmark");
     let options = eframe::NativeOptions {
         // Install the same native provider lazily after egui exhausts its own fonts.
         system_font_fallback: false,
@@ -1077,6 +1095,9 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let mut desktop = Desktop::new(report_startup);
+    if let Some(simulate) = probe {
+        desktop.startup = startup::Probe::Waiting { simulate };
+    }
     if AVAILABLE {
         desktop.load_preferences(preferences::location());
     }
