@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 
+from aac_sections import describe_noise
 from segment_tools import packet_rows, stream_output
 from video_modes import MODES
 
@@ -102,7 +103,7 @@ def decode(path, profile, samples, targets, *, seek=False, edited=False):
     return parse_hashes(output, profile, targets, samples)
 
 
-def covering_packets(rows, first, end):
+def covering_packets(rows, first, end, locations=None):
     """Keep only AAC packets overlapping the requested half-open PCM interval."""
     packets = []
     cursor = first
@@ -117,6 +118,8 @@ def covering_packets(rows, first, end):
                 or not re.fullmatch(r"SHA256:[0-9a-f]{64}", digest)):
             raise ValueError("Invalid AAC packet at seek point")
         packets.append((pts, duration, digest))
+        if locations is not None:
+            locations.append(fields)
         cursor = pts + duration
     if cursor < end:
         raise ValueError("Incomplete AAC packet range at seek point")
@@ -129,6 +132,7 @@ def packet_difference(path, profile, samples, frame, edited):
     first = frame * mode.step
     end = min(first + mode.step, samples)
     windows = []
+    locations = []
     for fresh in (False, True):
         args, _, _ = audio_input(frame, mode, samples, edited, fresh=fresh)
         start = args[1] if args else ""
@@ -136,13 +140,13 @@ def packet_difference(path, profile, samples, frame, edited):
         command = ["ffprobe", "-v", "error", "-select_streams", "a:0",
                    "-read_intervals", f"{start}%{until}us", "-show_packets",
                    "-show_data_hash", "sha256", "-show_entries",
-                   "packet=stream_index,pts,dts,duration,data_hash:packet_side_data=",
+                   "packet=stream_index,pts,dts,duration,pos,size,data_hash:packet_side_data=",
                    "-of", "compact=p=0", path]
         with stream_output(command) as rows:
-            windows.append(covering_packets(rows, first, end))
+            windows.append(covering_packets(rows, first, end, locations if fresh else None))
     if windows[0] != windows[1]:
         return "covering AAC packets differ"
-    return f"{len(windows[0])} covering AAC packets match"
+    return f"{len(windows[0])} covering AAC packets match, {describe_noise(path, locations)}"
 
 
 def audio_difference(path, profile, samples, frame, edited, expected, actual):

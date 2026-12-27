@@ -100,7 +100,12 @@ fn audio_transform() -> WinResult<IMFTransform> {
         input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SAMPLE_RATE * 4)?;
         encoder.SetInputType(0, &input, 0)?;
         output.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
-        output.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16_000)?;
+        let audio_bytes = match std::env::var("STUDIO_TEST_AAC").as_deref() {
+            Ok("160") => 20_000,
+            Ok("192") => 24_000,
+            _ => 16_000,
+        };
+        output.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, audio_bytes)?;
         output.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
         output.SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29)?;
         encoder.SetOutputType(0, &output, 0)?;
