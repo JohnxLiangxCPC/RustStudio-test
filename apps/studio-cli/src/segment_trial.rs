@@ -31,3 +31,16 @@ pub fn generate(
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(all(
+    test,
+    any(
+        windows,
+        all(
+            target_os = "macos",
+            feature = "macos-capture",
+            feature = "macos-codecs"
+        )
+    )
+))]
+pub(crate) mod minute;

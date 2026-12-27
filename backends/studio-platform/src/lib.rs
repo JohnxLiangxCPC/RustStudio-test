@@ -1,5 +1,8 @@
 //! Applications select their capture source here.
 
+mod encode_timing;
+pub use encode_timing::EncodeTiming;
+
 #[cfg(any(
     windows,
     all(target_os = "macos", feature = "macos-folder"),

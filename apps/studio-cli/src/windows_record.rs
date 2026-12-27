@@ -132,10 +132,25 @@ fn encode(
         );
     }
     pcm.finish(|block| write_packets(&mut output, Track::Audio, codecs.audio(block)?))?;
-    let (video, audio) = codecs.finish()?;
-    write_packets(&mut output, Track::Video, video)?;
-    write_packets(&mut output, Track::Audio, audio)?;
-    output.finish(received).map(Some)
+    let drained = codecs.finish_timed()?;
+    let tail = drained.video.len();
+    write_packets(&mut output, Track::Video, drained.video)?;
+    write_packets(&mut output, Track::Audio, drained.audio)?;
+    let segments = output.finish(received)?;
+    if checked_live || cfg!(test) {
+        let timing = drained.timing;
+        eprintln!(
+            "Media Foundation frames={} nv12_bytes={} prepare_ns={} encode_ns={} peak_ns={} over_budget={} drain_ns={} drain_samples={tail}",
+            timing.frames,
+            timing.copied_bytes,
+            timing.prepare.as_nanos(),
+            timing.encode.as_nanos(),
+            timing.peak.as_nanos(),
+            timing.over_budget,
+            drained.video_time.as_nanos()
+        );
+    }
+    Ok(Some(segments))
 }
 
 fn run(
@@ -630,5 +645,46 @@ fn windows_preflight_gates_the_picker_without_any_capture() {
         assert_eq!(control.frames(), 0);
         assert_eq!(control.completed_segments(), 0);
         assert!(!path.exists());
+    }
+}
+
+#[test]
+#[ignore = "requires Windows Media Foundation, FFmpeg, ffprobe and Python 3"]
+fn windows_minute_reports_input_and_drain_times() {
+    use crate::{
+        Control, RecordingProfile,
+        segment_trial::minute::{self, FRAMES},
+    };
+    use std::num::NonZeroU32;
+    for profile in [RecordingProfile::Hd30, RecordingProfile::FullHd30] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("minute");
+        let control = Control::with_profile(profile);
+        let start = Instant::now();
+        let segments =
+            crate::record_with_progress(&path, NonZeroU32::new(30).unwrap(), &control, |session| {
+                session.preflight(FRAMES, studio_platform::windows::available_space)?;
+                run(session, FRAMES, None, |tx| {
+                    minute::feed(profile, |_, image, pcm| {
+                        tx.offline(Input {
+                            video: Arc::new(image.to_vec()),
+                            audio: Box::new(*pcm),
+                        })
+                    })
+                })
+            })
+            .unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(segments, 2);
+        let verified = minute::verify(&path, profile);
+        assert_eq!(
+            verified["audio_packets"],
+            (FRAMES * FRAME_TICKS).div_ceil(1024)
+        );
+        println!(
+            "Minute {} hardware=false elapsed_ns={} decoded={verified}",
+            profile.name(),
+            elapsed.as_nanos()
+        );
     }
 }

@@ -2,7 +2,13 @@
 //! No sink writer, implicit codec fallback, device selection or networking.
 
 use super::apartment::Apartment;
-use std::{io, mem::ManuallyDrop, ptr};
+use crate::EncodeTiming;
+use std::{
+    io,
+    mem::ManuallyDrop,
+    ptr,
+    time::{Duration, Instant},
+};
 use studio_media::{SAMPLE_RATE, Stereo};
 use windows::{
     Win32::{
@@ -161,8 +167,7 @@ impl Transform {
         }
     }
 
-    fn submit(&mut self, data: &[u8], duration: u32) -> WinResult<Vec<Sample>> {
-        let input = sample(data.len() as u32, 16, Some(data))?;
+    fn submit(&mut self, input: IMFSample, duration: u32) -> WinResult<Vec<Sample>> {
         let hns = |ticks: i64| ticks * 10_000_000 / i64::from(SAMPLE_RATE);
         let end = self.next + i64::from(duration);
         // SAFETY: sizes and timestamps follow the configured stream and the
@@ -236,7 +241,16 @@ impl Transform {
     }
 }
 
+/// The final transform drain may deliver pictures for earlier inputs.
+pub struct Drained {
+    pub video: Vec<Sample>,
+    pub audio: Vec<Sample>,
+    pub video_time: Duration,
+    pub timing: EncodeTiming,
+}
+
 pub struct SoftwareCodecs {
+    timing: EncodeTiming,
     profile: RecordingProfile,
     video: Transform,
     audio: Transform,
@@ -260,6 +274,7 @@ impl SoftwareCodecs {
             video,
             audio,
             profile,
+            timing: EncodeTiming::default(),
             _runtime: runtime,
         })
     }
@@ -308,9 +323,19 @@ impl SoftwareCodecs {
                 "NV12 frame does not match the selected encoder profile",
             ));
         }
-        self.video
-            .submit(nv12, FRAME_TICKS)
-            .map_err(io::Error::other)
+        let start = Instant::now();
+        let input = sample(nv12.len() as u32, 16, Some(nv12)).map_err(io::Error::other)?;
+        let prepared = Instant::now();
+        let output = self
+            .video
+            .submit(input, FRAME_TICKS)
+            .map_err(io::Error::other)?;
+        self.timing.complete(
+            nv12.len(),
+            prepared.duration_since(start),
+            prepared.elapsed(),
+        );
+        Ok(output)
     }
 
     pub fn audio(&mut self, frames: &[Stereo; AAC_FRAMES]) -> io::Result<Vec<Sample>> {
@@ -324,15 +349,28 @@ impl SoftwareCodecs {
             let value = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
             bytes.copy_from_slice(&value.to_le_bytes());
         }
+        let input = sample(pcm.len() as u32, 16, Some(&pcm)).map_err(io::Error::other)?;
         self.audio
-            .submit(&pcm, AAC_FRAMES as u32)
+            .submit(input, AAC_FRAMES as u32)
             .map_err(io::Error::other)
     }
 
     pub fn finish(self) -> io::Result<(Vec<Sample>, Vec<Sample>)> {
+        let drained = self.finish_timed()?;
+        Ok((drained.video, drained.audio))
+    }
+
+    pub fn finish_timed(self) -> io::Result<Drained> {
+        let start = Instant::now();
         let video = self.video.finish().map_err(io::Error::other)?;
+        let video_time = start.elapsed();
         let audio = self.audio.finish().map_err(io::Error::other)?;
-        Ok((video, audio))
+        Ok(Drained {
+            video,
+            audio,
+            video_time,
+            timing: self.timing,
+        })
     }
 }
 
@@ -374,9 +412,16 @@ fn check_software_profile(profile: RecordingProfile) -> io::Result<()> {
     for _ in 0..50 {
         audio.extend(codecs.audio(&[[0.0; 2]; AAC_FRAMES])?);
     }
-    let (last_video, last_audio) = codecs.finish()?;
-    video.extend(last_video);
-    audio.extend(last_audio);
+    let drained = codecs.finish_timed()?;
+    assert_eq!(drained.timing.frames, 32);
+    assert_eq!(
+        drained.timing.copied_bytes,
+        32 * profile.nv12_bytes() as u64
+    );
+    assert!(drained.timing.peak <= drained.timing.prepare + drained.timing.encode);
+    assert!(drained.timing.over_budget <= 32);
+    video.extend(drained.video);
+    audio.extend(drained.audio);
     let mut pictures = 0;
     for sample in video {
         if let Some(frame) = avc.convert(&sample.bytes)? {
