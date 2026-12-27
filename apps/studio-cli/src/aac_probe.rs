@@ -1,4 +1,5 @@
 //! Offline stereo encoder check. ADTS is added only for the diagnostic file.
+use crate::adts::header as adts;
 use std::{
     io::{self, Write},
     num::NonZeroU32,
@@ -15,24 +16,6 @@ const FRAMES: u32 = 1024;
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-fn adts(bytes: usize) -> io::Result<[u8; 7]> {
-    if !(1..=8184).contains(&bytes) {
-        return Err(invalid("AAC payload does not fit one ADTS frame."));
-    }
-    let len = bytes + 7;
-    // MPEG-4, no CRC, LC, frequency index 3, channel configuration 2,
-    // 13-bit frame length, variable bit rate, one access unit.
-    Ok([
-        0xff,
-        0xf1,
-        0x4c,
-        0x80 | (len >> 11) as u8,
-        (len >> 3) as u8,
-        (len << 5) as u8 | 0x1f,
-        0xfc,
-    ])
 }
 
 fn validate(next: &mut i64, input: i64, packet: &EncodedPacket) -> io::Result<()> {

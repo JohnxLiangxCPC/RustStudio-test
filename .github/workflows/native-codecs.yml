@@ -1,0 +1,58 @@
+name: Check native macOS audio and video output
+on:
+  push:
+    branches: [probe/macos-codecs-intel]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+  PYTHONUTF8: "1"
+jobs:
+  codecs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare pinned Intel ffmpeg and ffprobe in the temporary runner directory
+        shell: bash
+        run: |
+          set -eu
+          test "$(uname -m)" = x86_64
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --retry 2 --location -o tools.whl https://files.pythonhosted.org/packages/93/da/acf26c164c837856014a1c7db6d0421cbdc132eae3d5d2ec17ca1200be2d/ffmpeg_binaries-1.1.0-py3-none-macosx_10_15_universal2.whl
+          echo 'a3e5a57dbd29d9739b0f42f8342739966a069b6f0ac48ab72a75d9a0625808a5  tools.whl' | shasum -a 256 -c -
+          unzip -j tools.whl ffmpeg/binaries/ffmpeg ffmpeg/binaries/ffprobe -d media-tools
+          chmod +x media-tools/ffmpeg media-tools/ffprobe
+          media-tools/ffmpeg -version
+          media-tools/ffprobe -version
+          echo "$RUNNER_TEMP/media-tools" >> "$GITHUB_PATH"
+      - name: Build the native CLI without opening capture devices
+        shell: bash
+        run: cargo build --locked -p studio-cli --features macos-capture,macos-codecs
+      - name: Check native output against decoded media
+        shell: bash
+        run: |
+          python3 -B - <<'PY'
+          import pathlib, re, subprocess, sys
+          failures = 0
+          for label, args in [
+              ("aac", []), ("h264", ["--check-hardware-policy"]), ("clip", []), ("segment_trial", [])
+          ]:
+              cmd = [sys.executable, "-B", f"benches/macos_{label}.py", "target/debug/studio-cli", *args]
+              out = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=450)
+              print(out.stdout, flush=True)
+              failures += bool(out.returncode)
+              kind = "error" if out.returncode else "notice"
+              info = re.sub(r"/(?:private/)?var/folders/[^ ]+", "<temp>", out.stdout.strip())
+              print(f"::{kind}::{label} " + " | ".join(info.splitlines())[-1400:].replace("%", "%25"))
+          sys.exit(bool(failures))
+          PY

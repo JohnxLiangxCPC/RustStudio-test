@@ -74,26 +74,59 @@ def decode(path, dimensions):
         del result
 
 
+# Refusal is evidence of enforcement only in a paired policy check.
+# An explicit --require-hardware trial must always produce a hardware stream.
+REFUSALS = {
+    "VideoToolbox create H.264 session failed (OSStatus -12908).": "encoder not found",
+    "VideoToolbox create H.264 session failed (OSStatus -12915).": "encoder unavailable",
+    "VideoToolbox cannot confirm required hardware acceleration (OSStatus -12900).": "status unsupported",
+    "VideoToolbox did not use hardware acceleration.": "software rejected",
+}
+
+
+def trial(cli, profile, *, require_hardware=False, allow_refusal=False):
+    if allow_refusal and not require_hardware:
+        raise ValueError("Only a hardware request can be refused")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        path = root / f"{profile}.h264"
+        command = [cli, "test-h264-macos", profile, path]
+        if require_hardware:
+            command.append("--require-hardware")
+        output = subprocess.run(command, text=True, capture_output=True, timeout=90)
+        if output.returncode:
+            message = output.stderr.strip()
+            if (allow_refusal and output.returncode == 1 and not output.stdout
+                    and message.startswith("test-h264-macos: ") and not any(root.iterdir())):
+                reason = REFUSALS.get(message.removeprefix("test-h264-macos: "))
+                if reason:
+                    return f"{profile} hardware request refused ({reason}), no files created"
+            raise ValueError(f"{profile} H.264 trial failed ({message})")
+        if list(root.iterdir()) != [path] or not path.is_file() or path.is_symlink():
+            raise ValueError("Expected one regular H.264 stream")
+        check_summary(output.stdout, profile, path.stat().st_size, require_hardware)
+        decode(path, PROFILES[profile])
+        original = path.read_bytes()
+        retry = subprocess.run(command, capture_output=True, timeout=30)
+        if (retry.returncode != 1 or retry.stdout or list(root.iterdir()) != [path]
+                or path.is_symlink() or path.read_bytes() != original):
+            raise ValueError("H.264 file was not protected against replacement")
+        return output.stdout.strip() + " full stream and independent second half decoded"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
-    parser.add_argument("--require-hardware", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--require-hardware", action="store_true")
+    mode.add_argument("--check-hardware-policy", action="store_true",
+                      help="test default encoding and require hardware or a clean, explicit refusal")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as directory:
-        for profile, dimensions in PROFILES.items():
-            path = Path(directory) / f"{profile}.h264"
-            command = [args.cli.resolve(), "test-h264-macos", profile, path]
-            if args.require_hardware:
-                command.append("--require-hardware")
-            output = subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE,
-                                    timeout=90)
-            check_summary(output.stdout, profile, path.stat().st_size, args.require_hardware)
-            decode(path, dimensions)
-            original = path.read_bytes()
-            retry = subprocess.run(command, capture_output=True, timeout=30)
-            if retry.returncode != 1 or path.read_bytes() != original:
-                raise ValueError("H.264 file was not protected against replacement")
-            print(output.stdout.strip(), "full stream and independent second half decoded")
+    cli = args.cli.resolve()
+    for profile in PROFILES:
+        print(trial(cli, profile, require_hardware=args.require_hardware), flush=True)
+        if args.check_hardware_policy:
+            print(trial(cli, profile, require_hardware=True, allow_refusal=True), flush=True)
 
 
 if __name__ == "__main__":

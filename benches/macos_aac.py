@@ -1,5 +1,6 @@
 """Check the offline macOS AudioToolbox probe with an independent decoder."""
 
+from io import BytesIO
 import array
 import math
 from pathlib import Path
@@ -7,6 +8,8 @@ import re
 import subprocess
 import sys
 import tempfile
+
+from aac_adts import check_packets
 
 RATE = 48_000
 FRAMES = 2 * RATE
@@ -23,18 +26,7 @@ def check_stream(data, summary):
     if (leading > 8192 or padding >= 1024
             or packets * 1024 != leading + FRAMES + padding):
         raise ValueError("AAC frame count does not match priming and padding")
-    offset = 0
-    for _ in range(packets):
-        header = data[offset:offset + 7]
-        if (len(header) != 7 or header[:3] != b"\xff\xf1\x4c"
-                or header[3] & 0xfc != 0x80 or header[6] & 3):
-            raise ValueError("Expected single-unit 48 kHz stereo AAC-LC ADTS")
-        size = ((header[3] & 3) << 11) | (header[4] << 3) | (header[5] >> 5)
-        if size <= 7 or offset + size > len(data):
-            raise ValueError("Truncated or empty access unit")
-        offset += size
-    if offset != len(data):
-        raise ValueError("Unexpected trailing data after AAC drain")
+    check_packets(BytesIO(data), packets)
     return leading, padding
 
 

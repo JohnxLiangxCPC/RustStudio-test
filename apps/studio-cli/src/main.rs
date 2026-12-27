@@ -1,6 +1,8 @@
 #[cfg(any(test, all(target_os = "macos", feature = "macos-codecs")))]
 mod aac_probe;
 #[cfg(any(test, all(target_os = "macos", feature = "macos-codecs")))]
+mod adts;
+#[cfg(any(test, all(target_os = "macos", feature = "macos-codecs")))]
 mod clip_probe;
 #[cfg(all(target_os = "linux", feature = "linux-codecs"))]
 mod encoders;
