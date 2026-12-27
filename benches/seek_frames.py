@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 
+from segment_tools import packet_rows, stream_output
 from video_modes import MODES
 
 
@@ -101,6 +102,49 @@ def decode(path, profile, samples, targets, *, seek=False, edited=False):
     return parse_hashes(output, profile, targets, samples)
 
 
+def covering_packets(rows, first, end):
+    """Keep only AAC packets overlapping the requested half-open PCM interval."""
+    packets = []
+    cursor = first
+    for fields in packet_rows(rows):
+        pts = int(fields["pts"])
+        duration = int(fields["duration"])
+        if pts >= end or pts + duration <= first:
+            continue
+        digest = fields["data_hash"]
+        if (int(fields["dts"]) != pts or not 0 < duration <= 1024
+                or max(first, pts) != cursor
+                or not re.fullmatch(r"SHA256:[0-9a-f]{64}", digest)):
+            raise ValueError("Invalid AAC packet at seek point")
+        packets.append((pts, duration, digest))
+        cursor = pts + duration
+    if cursor < end:
+        raise ValueError("Incomplete AAC packet range at seek point")
+    return packets
+
+
+def packet_difference(path, profile, samples, frame, edited):
+    """Independently seek the demuxer. Equal packets cannot excuse a PCM mismatch."""
+    mode = MODES[profile]
+    first = frame * mode.step
+    end = min(first + mode.step, samples)
+    windows = []
+    for fresh in (False, True):
+        args, _, _ = audio_input(frame, mode, samples, edited, fresh=fresh)
+        start = args[1] if args else ""
+        until = (end * 1_000_000 + 47_999) // 48_000
+        command = ["ffprobe", "-v", "error", "-select_streams", "a:0",
+                   "-read_intervals", f"{start}%{until}us", "-show_packets",
+                   "-show_data_hash", "sha256", "-show_entries",
+                   "packet=stream_index,pts,dts,duration,data_hash:packet_side_data=",
+                   "-of", "compact=p=0", path]
+        with stream_output(command) as rows:
+            windows.append(covering_packets(rows, first, end))
+    if windows[0] != windows[1]:
+        return "covering AAC packets differ"
+    return f"{len(windows[0])} covering AAC packets match"
+
+
 def audio_difference(path, profile, samples, frame, edited, expected, actual):
     """Report only reproducible differences from the exact hashed PCM blocks."""
     mode = MODES[profile]
@@ -144,6 +188,10 @@ def check(path, part, *, edited):
                                                   expected[key], actual[key])
                     except (OSError, subprocess.SubprocessError):
                         detail = "PCM diagnostics unavailable"
-                    message += f" ({detail})"
+                    try:
+                        packets = packet_difference(path, part.profile, samples, frame, edited)
+                    except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+                        packets = "AAC packet diagnostics unavailable"
+                    message += f" ({detail}, {packets})"
                 raise ValueError(message)
     return targets

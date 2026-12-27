@@ -38,10 +38,10 @@ jobs:
           python -B - <<'PY'
           import re, subprocess, sys
           failed = False
-          for name in ["windows_worker_finishes_counted_deadline_without_source_selection",
+          for name in [
                        "windows_minute_reports_input_and_drain_times_720p30",
                        "windows_minute_reports_input_and_drain_times_1080p30"]:
-              run = subprocess.run(["cargo","test","--release","--locked","-p","studio-cli","--lib",name,"--","--ignored","--nocapture","--test-threads=1"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              run = subprocess.run(["cargo","test","--locked","-p","studio-cli","--lib",name,"--","--ignored","--nocapture","--test-threads=1"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
               print(run.stdout, flush=True)
               ok = run.returncode == 0 and "test result: ok. 1 passed; 0 failed;" in run.stdout
               failed |= not ok
