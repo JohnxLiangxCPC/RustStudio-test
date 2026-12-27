@@ -1,4 +1,4 @@
-use studio_core::audio::{DeviceClock, RateStats};
+use studio_core::audio::{ClockResets, DeviceClock, RateStats};
 
 #[test]
 fn one_hour_of_opposing_device_rates_remains_stable_with_packet_jitter() {
@@ -215,6 +215,10 @@ fn retain_complete_windows_across_resets_and_ignore_rejected_packets() {
     assert_eq!(
         clock.rate_stats(),
         RateStats {
+            resets: ClockResets {
+                marked: 1,
+                ..Default::default()
+            },
             interrupted_frames: 480,
             ..stats
         }
@@ -245,6 +249,10 @@ fn count_only_completed_windows_when_packet_sizes_vary() {
     assert_eq!(
         clock.rate_stats(),
         RateStats {
+            resets: ClockResets {
+                forward: 1,
+                ..Default::default()
+            },
             interrupted_frames: 10_000,
             pending_frames: 5_000,
             ..stats
@@ -267,6 +275,13 @@ fn reset_at_output_phase_boundary_does_not_publish_a_spurious_window() {
     assert!(stream.push(first, &packet, false).unwrap().reset);
     assert_eq!(stream.rate_stats().windows, 0);
     assert_eq!(stream.rate_stats().interrupted_frames, 48_000);
+    assert_eq!(
+        stream.rate_stats().resets,
+        ClockResets {
+            phase: 1,
+            ..Default::default()
+        }
+    );
     assert_eq!(stream.rate_stats().pending_frames, 480);
     for n in 1..=100 {
         stream.push(first + n * 480, &packet, false).unwrap();
@@ -328,4 +343,32 @@ fn account_for_each_accepted_frame_across_overshoot_and_repeated_resets() {
     assert_eq!(stats.pending_frames, 100);
     assert_eq!(stats.accepted_frames(), 57_935);
     assert_eq!(stats.mean_ppm(), None);
+}
+
+#[test]
+fn count_each_established_clock_restart_once_at_packet_boundaries() {
+    let mut input = ClockedInput::default();
+    let packet = [[0.1; 2]; FRAMES];
+    assert!(input.push(0, &packet, true).unwrap().reset);
+    assert!(!input.push(576, &packet, false).unwrap().reset); // +96
+    assert!(!input.push(960, &packet, false).unwrap().reset); // -96
+    assert!(input.push(1537, &packet, false).unwrap().reset); // +97, also out of phase
+    assert!(input.push(1920, &packet, false).unwrap().reset); // -97
+    assert!(input.push(0, &packet, true).unwrap().reset);
+    let before = input.rate_stats();
+    assert_eq!(
+        before.resets,
+        ClockResets {
+            marked: 1,
+            forward: 1,
+            overlap: 1,
+            phase: 0
+        }
+    );
+    assert_eq!(before.resets.total(), 3);
+    assert_eq!(before.interrupted_frames, 5 * 480);
+    assert!(input.push(0, &packet, false).is_none());
+    assert!(input.push(480, &[], true).is_none());
+    assert!(input.push(u64::MAX, &packet, true).is_none());
+    assert_eq!(input.rate_stats(), before);
 }

@@ -3,7 +3,9 @@
 
 use studio_media::SAMPLE_RATE;
 
-pub(super) const MAX_PPM: f64 = 1000.0;
+/// Absolute bound on the correction applied to an input, in parts per million.
+/// Raw rate windows may exceed it.
+pub const MAX_PPM: f64 = 1000.0;
 /// Differences up to two milliseconds can be handled by drift correction.
 pub const TIMESTAMP_TOLERANCE: u64 = SAMPLE_RATE as u64 / 500;
 
@@ -16,10 +18,31 @@ pub struct ClockReading {
     pub reset: bool,
 }
 
+/// Mutually exclusive reasons for restarting an established input clock.
+/// Counts describe the trigger, not how many samples the mix lost.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockResets {
+    /// The source explicitly requested a new sequence, regardless of position.
+    pub marked: u64,
+    /// Unmarked start more than the tolerance past the prior packet end.
+    pub forward: u64,
+    /// Unmarked, advancing start too far inside the prior packet.
+    pub overlap: u64,
+    /// Packet spacing passed, but accumulated error exceeded the output tolerance.
+    pub phase: u64,
+}
+
+impl ClockResets {
+    pub fn total(self) -> u64 {
+        self.marked + self.forward + self.overlap + self.phase
+    }
+}
+
 /// Unsmoothed rates from completed, non-overlapping input clock windows.
 /// Timestamp jitter and upstream resampling can affect these measurements.
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
 pub struct RateStats {
+    pub resets: ClockResets,
     pub windows: u64,
     /// Accepted frames in completed rate windows.
     pub input_frames: u64,
@@ -95,17 +118,32 @@ impl DeviceClock {
             return None;
         }
         let end = first.checked_add(frames as u64)?;
-        let reset = if discontinuity {
-            true
-        } else if let Some((previous, expected)) = self.previous {
-            if first <= previous {
+        let reset = if let Some((previous, expected)) = self.previous {
+            // Classify only the first triggering condition. A marked restart
+            // may also move backward, and a packet jump can violate both
+            // spacing and output phase. Stale unmarked packets stay rejected.
+            let resets = &mut self.stats.resets;
+            if discontinuity {
+                resets.marked += 1;
+                true
+            } else if first <= previous {
                 return None;
+            } else if first.abs_diff(expected) > TIMESTAMP_TOLERANCE {
+                if first > expected {
+                    resets.forward += 1;
+                } else {
+                    resets.overlap += 1;
+                }
+                true
+            } else if expected_output.is_some_and(|next| first.abs_diff(next) > TIMESTAMP_TOLERANCE)
+            {
+                resets.phase += 1;
+                true
+            } else {
+                false
             }
-            // Check phase before completing a rate window. Preserve the
-            // rejection of stale packets even when the phase is far away.
-            first.abs_diff(expected) > TIMESTAMP_TOLERANCE
-                || expected_output.is_some_and(|next| first.abs_diff(next) > TIMESTAMP_TOLERANCE)
         } else {
+            // Initializing an endpoint has no prior clock to interrupt.
             true
         };
         if reset {

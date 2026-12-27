@@ -230,4 +230,7 @@ pub use timeline::{
 };
 
 mod clock;
-pub use clock::{ClockReading, ClockedInput, DeviceClock, RateStats, TIMESTAMP_TOLERANCE};
+pub use clock::{
+    ClockReading, ClockResets, ClockedInput, DeviceClock, MAX_PPM as MAX_CLOCK_CORRECTION_PPM,
+    RateStats, TIMESTAMP_TOLERANCE,
+};

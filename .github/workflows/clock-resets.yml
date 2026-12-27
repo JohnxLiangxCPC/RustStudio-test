@@ -1,0 +1,26 @@
+name: Verify independent clock resets and one-hour drift
+on:
+  push:
+    branches: [probe/clock-resets-20261227]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+jobs:
+  clocks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Identify native compiler and architecture
+        run: rustc -vV
+      - name: Exercise 48 kHz timing, reset boundaries and drift without devices
+        run: cargo test --locked -p studio-core --test clock
