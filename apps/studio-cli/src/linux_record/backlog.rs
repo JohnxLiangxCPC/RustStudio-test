@@ -41,23 +41,30 @@ fn saturated_queue_yields_only_the_preview() -> io::Result<()> {
             }
             Ok(())
         };
-        control.present(slot, (layout, &picture), Instant::now(), due, false, || {
-            let mut retry = retry::Retry::default();
-            pressure.submit(
-                &tx,
-                (slot, picture.clone(), audio),
-                due + crate::playout::MAX_LATENESS,
-                || due,
-                || {
-                    retry.service(
-                        due + crate::playout::MAX_LATENESS,
-                        || consume().map(|()| true),
-                        |_| panic!("fresh vacancy should admit this interval"),
-                        None,
-                    )
-                },
-            )
-        })?;
+        control.present(
+            slot,
+            (layout, &picture),
+            Instant::now(),
+            || due,
+            false,
+            || {
+                let mut retry = retry::Retry::default();
+                pressure.submit(
+                    &tx,
+                    (slot, picture.clone(), audio),
+                    due + crate::playout::MAX_LATENESS,
+                    || due,
+                    || {
+                        retry.service(
+                            due + crate::playout::MAX_LATENESS,
+                            || consume().map(|()| true),
+                            |_| panic!("fresh vacancy should admit this interval"),
+                            None,
+                        )
+                    },
+                )
+            },
+        )?;
         assert_eq!(control.frames(), slot + 1);
         if control.take_preview().is_some() {
             pictures.push(slot);
@@ -136,7 +143,7 @@ fn expired_before_send(control: &crate::Control, hardware: Option<&'static str>)
             before,
             (studio_platform::Yuv420Layout::I420, &[]),
             deadline,
-            deadline,
+            || deadline,
             false,
             || {
                 pressure.submit(

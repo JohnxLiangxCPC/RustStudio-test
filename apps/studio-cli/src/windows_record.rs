@@ -485,7 +485,7 @@ pub fn capture(
                 next,
                 (studio_platform::Yuv420Layout::Nv12, &video),
                 receipt,
-                *clock + target(u64::from(next) + 1),
+                || *clock + target(u64::from(next) + 1),
                 waiting,
                 || {
                     let clipping = studio_core::audio::limit_interval(&mut samples[..]);

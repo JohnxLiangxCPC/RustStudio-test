@@ -454,7 +454,7 @@ mod tests {
                 slot,
                 (studio_platform::Yuv420Layout::Nv12, &[]),
                 clock.get(),
-                due,
+                || due,
                 false,
                 || {
                     pressure.submit(

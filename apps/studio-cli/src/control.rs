@@ -789,7 +789,7 @@ impl Control {
         slot: u32,
         frame: (studio_platform::Yuv420Layout, &[u8]),
         received: Instant,
-        next_due: Instant,
+        next_due: impl FnOnce() -> Instant,
         waiting: bool,
         submit: impl FnOnce() -> std::io::Result<()>,
     ) -> std::io::Result<Option<crate::preview::Conversion>> {
@@ -797,7 +797,10 @@ impl Control {
             submit()?;
             self.submitted(slot + 1);
         }
-        Ok(self.show_until(slot, frame, received, || Instant::now() >= next_due))
+        // Only resolve the next media target if a thumbnail can be shown.
+        // Check every strip against that same absolute target.
+        let next_due = std::cell::LazyCell::new(next_due);
+        Ok(self.show_until(slot, frame, received, || *next_due <= Instant::now()))
     }
 
     #[cfg(any(
@@ -1636,6 +1639,47 @@ fn pending_preview_retains_the_worker_phase_across_start() {
 }
 
 #[test]
+fn preview_target_is_resolved_once_only_after_admission_and_only_when_needed() {
+    let session = Control::with_preview();
+    session.start();
+    let skipped = || panic!("unused preview deadline");
+    let now = Instant::now();
+    let empty = (Nv12, &[][..]);
+    for (control, slot) in [(&Control::default(), 0), (&session, 1)] {
+        control
+            .present(slot, empty, now, skipped, false, || Ok(()))
+            .unwrap();
+        assert_eq!(control.frames(), slot + 1);
+    }
+    assert!(
+        session
+            .present(3, empty, now, skipped, false, || Err(
+                std::io::ErrorKind::TimedOut.into()
+            ))
+            .is_err()
+    );
+    assert_eq!(session.frames(), 2);
+    let nv12 = vec![128; session.profile().nv12_bytes()];
+    let mut reads = 0;
+    let result = session
+        .present(
+            3,
+            (Nv12, &nv12),
+            now,
+            || {
+                assert_eq!(session.frames(), 4);
+                reads += 1;
+                now + Duration::from_secs(2)
+            },
+            false,
+            || Ok(()),
+        )
+        .unwrap();
+    assert!(result.is_some());
+    assert_eq!(reads, 1);
+}
+
+#[test]
 fn present_respects_the_slot_phase_and_prioritizes_submission() {
     use std::io::{Error, ErrorKind};
     let session = Control::with_preview();
@@ -1644,25 +1688,42 @@ fn present_respects_the_slot_phase_and_prioritizes_submission() {
     // The UI already requested recording, but this picture belongs to preview.
     session.start();
     session
-        .present(0, (Nv12, &nv12), Instant::now(), due, true, || {
-            panic!("preview submitted")
-        })
+        .present(
+            0,
+            (Nv12, &nv12),
+            Instant::now(),
+            || due,
+            true,
+            || panic!("preview submitted"),
+        )
         .unwrap();
     assert_eq!(session.frames(), 0);
     assert!(session.take_preview().is_some());
     let error = session
-        .present(0, (Nv12, &[]), Instant::now(), due, false, || {
-            Err(Error::from(ErrorKind::BrokenPipe))
-        })
+        .present(
+            0,
+            (Nv12, &[]),
+            Instant::now(),
+            || due,
+            false,
+            || Err(Error::from(ErrorKind::BrokenPipe)),
+        )
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::BrokenPipe);
     assert_eq!(session.frames(), 0);
     session
-        .present(0, (Nv12, &nv12), Instant::now(), due, false, || {
-            assert!(session.take_preview().is_none());
-            assert_eq!(session.frames(), 0);
-            Ok(())
-        })
+        .present(
+            0,
+            (Nv12, &nv12),
+            Instant::now(),
+            || due,
+            false,
+            || {
+                assert!(session.take_preview().is_none());
+                assert_eq!(session.frames(), 0);
+                Ok(())
+            },
+        )
         .unwrap();
     assert_eq!(session.frames(), 1);
     assert!(session.take_preview().is_some());
@@ -1671,7 +1732,7 @@ fn present_respects_the_slot_phase_and_prioritizes_submission() {
             3,
             (Nv12, &[]),
             Instant::now(),
-            Instant::now() - Duration::from_millis(34),
+            || Instant::now() - Duration::from_millis(34),
             false,
             || Ok(()),
         )
@@ -1849,14 +1910,9 @@ fn hiding_the_window_suspends_only_thumbnails_and_restores_fresh_pixels() {
     assert!(session.take_preview().is_none());
     session.start();
     session
-        .present(
-            0,
-            (Nv12, &[]),
-            Instant::now(),
-            Instant::now(),
-            false,
-            || Ok(()),
-        )
+        .present(0, (Nv12, &[]), Instant::now(), Instant::now, false, || {
+            Ok(())
+        })
         .unwrap();
     assert_eq!(session.frames(), 1);
     assert_eq!(session.preview_skips(), 0);

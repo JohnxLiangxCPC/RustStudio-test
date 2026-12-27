@@ -164,7 +164,7 @@ fn hardware_preview_checks_identity_before_start_and_rearms_on_retry() {
                 0,
                 (studio_platform::Yuv420Layout::Nv12, &picture),
                 now,
-                now + Duration::from_secs(1),
+                || now + Duration::from_secs(1),
                 preview.waiting(),
                 || panic!("submitted a preview"),
             )
@@ -178,7 +178,7 @@ fn hardware_preview_checks_identity_before_start_and_rearms_on_retry() {
                 0,
                 (studio_platform::Yuv420Layout::Nv12, &picture),
                 now,
-                now + Duration::from_secs(1),
+                || now + Duration::from_secs(1),
                 preview.waiting(),
                 || Ok(()),
             )

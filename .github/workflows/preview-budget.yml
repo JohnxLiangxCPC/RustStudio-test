@@ -1,7 +1,7 @@
-name: Preview timing and recording handoff
+name: Lazy preview targets and recording handoff
 on:
   push:
-    branches: [probe/preview-budget]
+    branches: [probe/preview-target]
 permissions:
   contents: read
 env:
@@ -26,6 +26,7 @@ jobs:
         run: |
           set -eo pipefail
           cargo test --locked -p studio-cli --all-features --lib -- preview thumbnail present_respects only_a_successful_retry | tee preview.log
+          grep -F "preview_target_is_resolved_once_only_after_admission_and_only_when_needed ... ok" preview.log
           grep -F 'preview_yields_only_after_a_fresh_read_and_keeps_recording_counters_clean ... ok' preview.log
           if [[ "$RUNNER_OS" == macOS ]]; then
             grep -F 'overdue_preview_yields_without_losing_recording_slots_at_start ... ok' preview.log
