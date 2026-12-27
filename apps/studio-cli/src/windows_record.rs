@@ -17,6 +17,9 @@ use studio_core::recording::RecordingSession;
 use studio_media::{Stereo, codec::Track};
 use studio_platform::windows::encoder::{FRAME_TICKS, Sample, SoftwareCodecs};
 
+#[cfg(test)]
+mod preroll;
+
 struct Input {
     video: Arc<Vec<u8>>,
     audio: Box<[Stereo; FRAME_TICKS as usize]>,
