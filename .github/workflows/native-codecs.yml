@@ -1,7 +1,7 @@
 name: Check native macOS audio and video output
 on:
   push:
-    branches: [probe/macos-codecs-intel]
+    branches: [probe/macos-pool]
 permissions:
   contents: read
 env:
@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Prepare pinned Intel ffmpeg and ffprobe in the temporary runner directory
         shell: bash
         run: |
@@ -35,10 +36,21 @@ jobs:
           media-tools/ffmpeg -version
           media-tools/ffprobe -version
           echo "$RUNNER_TEMP/media-tools" >> "$GITHUB_PATH"
-      - name: Build the native CLI without opening capture devices
+      - name: Check the negotiated source pool under pressure
         shell: bash
-        run: cargo build --locked -p studio-cli --features macos-capture,macos-codecs
+        run: |
+          set -eo pipefail
+          cargo test --locked -p studio-platform --lib --features macos-codecs source_pool_stops_at_the_limit_and_recovers_on_release -- --ignored 2>&1 | tee pool.log || {
+            grep -A 7 'panicked at' pool.log | tr '\n' ' ' | cut -c1-1000 | sed 's/^/::error::/'
+            exit 1
+          }
+          grep -F 'source_pool_stops_at_the_limit_and_recovers_on_release ... ok' pool.log
+      - name: Build the native CLI without opening capture devices
+        if: success() || failure()
+        shell: bash
+        run: cargo build --release --locked -p studio-cli --features macos-capture,macos-codecs
       - name: Check native output against decoded media
+        if: success() || failure()
         shell: bash
         run: |
           python3 -B - <<'PY'
@@ -47,7 +59,7 @@ jobs:
           for label, args in [
               ("aac", []), ("h264", ["--check-hardware-policy"]), ("clip", []), ("segment_trial", [])
           ]:
-              cmd = [sys.executable, "-B", f"benches/macos_{label}.py", "target/debug/studio-cli", *args]
+              cmd = [sys.executable, "-B", f"benches/macos_{label}.py", "target/release/studio-cli", *args]
               out = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=450)
               print(out.stdout, flush=True)
               failures += bool(out.returncode)
@@ -55,4 +67,35 @@ jobs:
               info = re.sub(r"/(?:private/)?var/folders/[^ ]+", "<temp>", out.stdout.strip())
               print(f"::{kind}::{label} " + " | ".join(info.splitlines())[-1400:].replace("%", "%25"))
           sys.exit(bool(failures))
+          PY
+      - name: Compare decoded images and peak resident memory on the same runner
+        shell: bash
+        run: |
+          set -eo pipefail
+          base=37ad0ea856ec2200893933519e77a7fee6916eeb
+          mkdir "$RUNNER_TEMP/before"
+          git archive "$base" | tar -x -C "$RUNNER_TEMP/before"
+          cp target/release/studio-cli "$RUNNER_TEMP/pooled"
+          cargo build --manifest-path "$RUNNER_TEMP/before/Cargo.toml" --release --locked --target-dir target -p studio-cli --features macos-capture,macos-codecs
+          cp target/release/studio-cli "$RUNNER_TEMP/direct"
+          python3 -B - <<'PY'
+          import os, pathlib, re, subprocess, tempfile, time
+          for profile in ("720p30","1080p30"):
+              decoded = set()
+              for i in range(4):
+                  for variant in (("direct","pooled") if i % 2 == 0 else ("pooled","direct")):
+                      with tempfile.TemporaryDirectory() as tmp:
+                          cli = pathlib.Path(os.environ["RUNNER_TEMP"]) / variant
+                          path = pathlib.Path(tmp) / "test.h264"
+                          start = time.monotonic_ns()
+                          res = subprocess.run(["/usr/bin/time", "-l", cli, "test-h264-macos", profile, path], capture_output=True, text=True, check=True)
+                          elapsed = (time.monotonic_ns() - start) / 1e6
+                          rss = int(re.search(r"(\d+)\s+maximum resident set size", res.stderr)[1])
+                          digest = subprocess.check_output(["ffmpeg","-v","error","-xerror","-i",path,"-pix_fmt","yuv420p","-f","hash","-hash","sha256","-"],text=True).strip()
+                          decoded.add(digest)
+                          assert "hardware=false frames=30" in res.stdout
+                          if i:
+                              print(f"::notice::{profile} pair={i} {variant} ms={elapsed:.3f} rss_bytes={rss} stream_bytes={path.stat().st_size}")
+              assert len(decoded)==1, decoded
+              print(f"::notice::{profile} decoded {decoded.pop()}")
           PY

@@ -54,6 +54,18 @@ impl Session {
         // SAFETY: Output is a create-rule CF object. Encode calls supply their
         // own output blocks, so the session callback and context are null.
         let session = unsafe {
+            let attrs = CFDictionary::<CFString, CFNumber>::from_slices(
+                &[
+                    kCVPixelBufferWidthKey,
+                    kCVPixelBufferHeightKey,
+                    kCVPixelBufferPixelFormatTypeKey,
+                ],
+                &[
+                    &CFNumber::new_i32(profile.width() as i32),
+                    &CFNumber::new_i32(profile.height() as i32),
+                    &CFNumber::new_i32(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange as i32),
+                ],
+            );
             check(
                 VTCompressionSession::create(
                     None,
@@ -61,7 +73,7 @@ impl Session {
                     profile.height() as i32,
                     kCMVideoCodecType_H264,
                     Some(spec.as_opaque()),
-                    None,
+                    Some(attrs.as_opaque()),
                     None,
                     None,
                     ptr::null_mut(),
@@ -122,8 +134,57 @@ impl Session {
     }
 }
 
+// Use the encoder's negotiated pool. CoreVideo only recycles a buffer
+// after every owner (including an asynchronous encoder) has released it.
+struct Inputs {
+    pool: CFRetained<CVPixelBufferPool>,
+    limits: CFRetained<CFDictionary<CFString, CFNumber>>,
+}
+
+impl Inputs {
+    const MAX_BUFFERS: i32 = 3;
+
+    fn new(session: &Session) -> io::Result<Self> {
+        // SAFETY: The session is prepared and the binding retains its pool.
+        let pool = unsafe { session.0.pixel_buffer_pool() }
+            .ok_or_else(|| invalid("VideoToolbox did not provide an NV12 source pool."))?;
+        // SAFETY: CoreVideo defines this key as a CFNumber of buffers.
+        let key = unsafe { kCVPixelBufferPoolAllocationThresholdKey };
+        let limits = CFDictionary::<CFString, CFNumber>::from_slices(
+            &[key],
+            &[&CFNumber::new_i32(Self::MAX_BUFFERS)],
+        );
+        Ok(Self { pool, limits })
+    }
+
+    fn acquire(&self) -> io::Result<CFRetained<CVPixelBuffer>> {
+        let mut raw = ptr::null_mut();
+        // SAFETY: The dictionary holds a numeric threshold and raw is a valid
+        // out slot. Adopt the create-rule retain only after success.
+        unsafe {
+            let status = CVPixelBufferPool::create_pixel_buffer_with_aux_attributes(
+                None,
+                &self.pool,
+                Some(self.limits.as_opaque()),
+                NonNull::from(&mut raw),
+            );
+            if status == kCVReturnWouldExceedAllocationThreshold {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "VideoToolbox NV12 source pool is full.",
+                ));
+            }
+            check(status, "acquire pooled NV12")?;
+            Ok(CFRetained::from_raw(
+                NonNull::new(raw).ok_or_else(|| invalid("Missing pooled pixel buffer."))?,
+            ))
+        }
+    }
+}
+
 pub struct H264Encoder {
     session: Session,
+    inputs: Inputs,
     profile: RecordingProfile,
     hardware: bool,
     stream: Stream,
@@ -148,8 +209,10 @@ impl H264Encoder {
                 let disabled = CFDictionary::from_slices(&[enable], &[CFBoolean::new(false)]);
                 Session::prepare(profile, &disabled)
             })?;
+        let inputs = Inputs::new(&session)?;
         Ok(Self {
             session,
+            inputs,
             profile,
             hardware,
             stream: Stream::default(),
@@ -167,7 +230,7 @@ impl H264Encoder {
         if self.failed || self.next == u32::MAX {
             return Err(invalid("H.264 session unavailable."));
         }
-        let image = image(self.profile, nv12)?;
+        let image = image(self.profile, nv12, &self.inputs)?;
         let index = self.next;
         let profile = self.profile;
         let (tx, rx) = mpsc::sync_channel(1);
@@ -233,48 +296,47 @@ impl H264Encoder {
     }
 }
 
-fn image(profile: RecordingProfile, data: &[u8]) -> io::Result<CFRetained<CVPixelBuffer>> {
+fn planes(profile: RecordingProfile, data: &[u8]) -> io::Result<(&[u8], &[u8])> {
     if data.len() != profile.nv12_bytes() {
         return Err(invalid("Incorrect NV12 frame size."));
     }
-    let mut raw = ptr::null_mut();
+    Ok(data.split_at(profile.width() * profile.height()))
+}
+
+fn image(
+    profile: RecordingProfile,
+    data: &[u8],
+    inputs: &Inputs,
+) -> io::Result<CFRetained<CVPixelBuffer>> {
+    let (luma, chroma) = planes(profile, data)?;
+    let image = inputs.acquire()?;
     let (width, height) = (profile.width(), profile.height());
+    if CVPixelBufferGetPixelFormatType(&image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        || CVPixelBufferGetWidth(&image) != width
+        || CVPixelBufferGetHeight(&image) != height
+        || CVPixelBufferGetPlaneCount(&image) != 2
+    {
+        return Err(invalid("Unexpected pooled NV12 format or dimensions."));
+    }
     let flags = CVPixelBufferLockFlags::empty();
-    // SAFETY: Allocate a new writable 420v buffer and adopt its create-rule retain.
-    let image = unsafe {
-        check(
-            CVPixelBufferCreate(
-                None,
-                width,
-                height,
-                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                None,
-                NonNull::from(&mut raw),
-            ),
-            "allocate NV12",
-        )?;
-        let image = CFRetained::from_raw(
-            NonNull::new(raw).ok_or_else(|| invalid("Missing pixel buffer."))?,
-        );
-        check(CVPixelBufferLockBaseAddress(&image, flags), "lock NV12")?;
-        image
-    };
+    // SAFETY: The pool handed out this writable buffer exclusively.
+    check(
+        unsafe { CVPixelBufferLockBaseAddress(&image, flags) },
+        "lock NV12",
+    )?;
     let result = (|| {
-        if CVPixelBufferGetPlaneCount(&image) != 2 {
-            return Err(invalid("Expected two NV12 planes."));
-        }
-        let (luma, chroma) = data.split_at(width * height);
         for (plane, src) in [luma, chroma].into_iter().enumerate() {
             let base = CVPixelBufferGetBaseAddressOfPlane(&image, plane).cast::<u8>();
             let stride = CVPixelBufferGetBytesPerRowOfPlane(&image, plane);
             if base.is_null()
                 || stride < width
+                || CVPixelBufferGetWidthOfPlane(&image, plane) != width >> plane
                 || CVPixelBufferGetHeightOfPlane(&image, plane) != src.len() / width
             {
                 return Err(invalid("Invalid NV12 plane layout."));
             }
             for (i, row) in src.chunks_exact(width).enumerate() {
-                // SAFETY: New locked plane, checked stride and row count.
+                // SAFETY: Exclusively locked plane, checked stride and row count.
                 // The separate input slice never aliases the pixel buffer.
                 unsafe { ptr::copy_nonoverlapping(row.as_ptr(), base.add(i * stride), width) }
             }
@@ -398,7 +460,24 @@ mod tests {
     #[test]
     fn rejects_mismatched_input_before_allocation() {
         let frame = vec![128; RecordingProfile::Hd30.nv12_bytes()];
-        assert!(image(RecordingProfile::FullHd30, &frame).is_err());
-        assert!(image(RecordingProfile::Hd30, &frame[1..]).is_err());
+        assert!(planes(RecordingProfile::FullHd30, &frame).is_err());
+        assert!(planes(RecordingProfile::Hd30, &frame[1..]).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires native macOS VideoToolbox"]
+    fn source_pool_stops_at_the_limit_and_recovers_on_release() {
+        for profile in [RecordingProfile::Hd30, RecordingProfile::FullHd30] {
+            let encoder = H264Encoder::new(profile, false).unwrap();
+            let data = vec![128; profile.nv12_bytes()];
+            let mut held: Vec<_> = (0..Inputs::MAX_BUFFERS)
+                .map(|_| image(profile, &data, &encoder.inputs).unwrap())
+                .collect();
+            let error = encoder.inputs.acquire().expect_err("unbounded source pool");
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+            held.pop();
+            let again = image(profile, &data, &encoder.inputs).unwrap();
+            assert!(held.iter().all(|other| !ptr::eq(&**other, &*again)));
+        }
     }
 }
