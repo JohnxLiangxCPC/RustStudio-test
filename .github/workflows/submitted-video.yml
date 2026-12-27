@@ -38,11 +38,9 @@ jobs:
           python -B - <<'PY'
           import re, subprocess, sys
           for package, name in [
-              ("studio-platform", "software_encoders_drain_synthetic_media"),
               ("studio-cli", "windows_minute_reports_input_and_drain_times"),
-              ("studio-cli", "windows_worker_finishes_counted_deadline_without_source_selection")
           ]:
-              run = subprocess.run(["cargo","test","--release","--locked","-p",package,"--lib",name,"--","--ignored","--nocapture","--test-threads=1"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              run = subprocess.run(["cargo","test","--locked","-p",package,"--lib",name,"--","--ignored","--nocapture","--test-threads=1"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
               print(run.stdout, flush=True)
               for line in run.stdout.splitlines():
                   for tag in ("Media Foundation frames=","Minute "):

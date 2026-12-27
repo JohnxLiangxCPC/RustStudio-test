@@ -95,6 +95,30 @@ def decode(path, profile, samples, targets, *, seek=False, edited=False):
     return parse_hashes(output, profile, targets, samples)
 
 
+def investigate(path,frame):
+    import array
+    def pcm(preroll, decoder):
+        cmd=["ffmpeg","-nostdin","-v","error","-xerror","-copyts","-c:a",decoder]
+        start=max(0,frame-preroll)
+        if start:
+            cmd+=["-ss",timestamp(start,30)]
+        offset=(frame-start)*1600
+        cmd+=["-i",path,"-map","0:a:0","-af",f"atrim=start_sample={offset}:end_sample={offset+1600}", "-f","s16le","-"]
+        out=array.array('h',subprocess.check_output(cmd,timeout=30))
+        assert len(out)==3200
+        return out
+    def diff(ref,out):
+        distance=[abs(x-y) for x,y in zip(ref,out)]
+        error=lambda k: sum((ref[i]-out[i+2*k])**2 for i in range(16,3184))
+        shift=min(range(-8,9),key=error)
+        return f"{max(distance)}/{(sum(x*x for x in distance)/3200)**0.5:.4f}/{sum(bool(x) for x in distance)}/{shift}"
+    data=[]
+    for decoder in ("aac","aac_fixed"):
+        ref=pcm(frame,decoder)
+        data.append(decoder+" "+",".join(f"{pre}="+diff(ref,pcm(pre,decoder)) for pre in (3,15,30,90)))
+    return f"frame {frame} peak/rms/n/offset "+" ".join(data)
+
+
 def check(path, part, *, edited):
     mode = MODES[part.profile]
     step = mode.step
@@ -109,5 +133,7 @@ def check(path, part, *, edited):
             key = track, frame * step
             if actual[key] != expected[key]:
                 kind = "video" if track == 0 else "audio"
+                if kind == "audio":
+                    raise ValueError(investigate(path,frame))
                 raise ValueError(f"{kind} seek mismatch at frame {frame}")
     return targets
