@@ -1,7 +1,7 @@
-name: Lite startup interaction
+name: Lite configured startup stages
 on:
   push:
-    branches: [probe/startup-interaction]
+    branches: [probe/startup-stages]
 permissions:
   contents: read
 env:
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15-intel]
+        os: [windows-latest, macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

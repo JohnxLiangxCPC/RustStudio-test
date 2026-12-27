@@ -1,6 +1,68 @@
 //! Opt-in startup probe. Observe the actual mixer checkbox and its next frame.
 //! Do not mutate the mixer directly or persist settings.
 use eframe::egui::{Event, PointerButton, Pos2, RawInput, Response};
+use std::{cell::OnceCell, rc::Rc, time::Instant};
+
+/// Cumulative times are local to this process. Emit them together after the
+/// first-frame marker so pipe writes cannot stall any of the measured stages.
+#[derive(Clone)]
+pub(super) struct Timeline {
+    origin: Instant,
+    times: Rc<[OnceCell<u128>; 8]>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Stage {
+    Native,
+    EventLoop,
+    Window,
+    Creator,
+    Style,
+    Ui,
+    Layout,
+    Frame,
+}
+
+impl Timeline {
+    pub(super) fn start() -> Self {
+        Self {
+            origin: Instant::now(),
+            times: Default::default(),
+        }
+    }
+
+    pub(super) fn mark(&self, stage: Stage) {
+        self.times[stage as usize].get_or_init(|| self.origin.elapsed().as_nanos());
+    }
+
+    pub(super) fn install(&self, options: &mut eframe::NativeOptions) {
+        let clock = self.clone();
+        options.event_loop_builder = Some(Box::new(move |_| clock.mark(Stage::EventLoop)));
+        let clock = self.clone();
+        options.window_builder = Some(Box::new(move |builder| {
+            clock.mark(Stage::Window);
+            builder
+        }));
+    }
+
+    fn samples(&self) -> Option<[u128; 8]> {
+        let mut samples = [0; 8];
+        for (result, time) in samples.iter_mut().zip(self.times.iter()) {
+            *result = *time.get()?;
+        }
+        samples.is_sorted().then_some(samples)
+    }
+
+    pub(super) fn report(self) {
+        if let Some([native, event, window, creator, style, ui, layout, frame]) = self.samples() {
+            println!(
+                "RUSTSTUDIO_STAGES {native} {event} {window} {creator} {style} {ui} {layout} {frame}"
+            );
+        } else {
+            println!("RUSTSTUDIO_STAGES_INCOMPLETE");
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Probe {
@@ -129,6 +191,25 @@ impl Probe {
 mod tests {
     use super::*;
     use crate::{Desktop, egui};
+
+    #[test]
+    fn stages_are_ordered_and_recorded_once_across_callbacks() {
+        use Stage::*;
+        let clock = Timeline::start();
+        let hook = clock.clone();
+        assert!(clock.samples().is_none());
+        for stage in [Native, EventLoop, Window, Creator, Style, Ui, Layout, Frame] {
+            hook.mark(stage);
+        }
+        let first = clock.samples().unwrap();
+        clock.mark(Ui);
+        assert_eq!(clock.samples(), Some(first));
+        let invalid = Timeline::start();
+        for (index, cell) in invalid.times.iter().enumerate() {
+            cell.set((8 - index) as u128).unwrap();
+        }
+        assert!(invalid.samples().is_none());
+    }
 
     fn frame(app: &mut Desktop, ctx: &egui::Context, mut input: RawInput) {
         input.screen_rect = Some(egui::Rect::from_min_size(

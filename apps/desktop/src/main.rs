@@ -65,6 +65,7 @@ struct Desktop {
     preferences: preferences::Preferences,
     report_startup: bool,
     startup: startup::Probe,
+    timeline: Option<startup::Timeline>,
     cursor: bool,
     space_check: storage::SpaceCheck,
     picker: folder::Picker,
@@ -102,6 +103,7 @@ impl Desktop {
             preferences: Default::default(),
             report_startup,
             startup: Default::default(),
+            timeline: None,
             cursor: true,
             space_check: Default::default(),
             picker: Default::default(),
@@ -775,7 +777,14 @@ impl Desktop {
             if ctx.cumulative_frame_nr() == 0 {
                 ctx.request_repaint();
             } else {
+                let timeline = self.timeline.take();
+                if let Some(clock) = &timeline {
+                    clock.mark(startup::Stage::Frame);
+                }
                 println!("RUSTSTUDIO_FIRST_FRAME");
+                if let Some(clock) = timeline {
+                    clock.report();
+                }
                 self.report_startup = false;
             }
         }
@@ -1073,7 +1082,13 @@ impl eframe::App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        if let Some(clock) = &self.timeline {
+            clock.mark(startup::Stage::Ui);
+        }
         self.view(ui);
+        if let Some(clock) = &self.timeline {
+            clock.mark(startup::Stage::Layout);
+        }
     }
 }
 
@@ -1086,7 +1101,9 @@ fn main() -> eframe::Result {
             _ => None,
         });
     let report_startup = probe.is_some() || std::env::args_os().any(|arg| arg == "--benchmark");
-    let options = eframe::NativeOptions {
+    let timeline = (probe.is_some() && std::env::args_os().any(|arg| arg == "--benchmark-stages"))
+        .then(startup::Timeline::start);
+    let mut options = eframe::NativeOptions {
         // Install the same native provider lazily after egui exhausts its own fonts.
         system_font_fallback: false,
         viewport: egui::ViewportBuilder::default()
@@ -1101,12 +1118,30 @@ fn main() -> eframe::Result {
     if AVAILABLE {
         desktop.load_preferences(preferences::location());
     }
+    if probe.is_some() && std::env::args_os().any(|arg| arg == "--require-preset") {
+        if !desktop.preferences.remembered() {
+            println!("RUSTSTUDIO_MISSING_PRESET");
+            return Ok(());
+        }
+        println!("RUSTSTUDIO_PRESET_LOADED");
+    }
+    if let Some(clock) = timeline {
+        clock.install(&mut options);
+        clock.mark(startup::Stage::Native);
+        desktop.timeline = Some(clock);
+    }
     let result = eframe::run_native(
         "RustStudio",
         options,
         Box::new(move |cc| {
+            if let Some(clock) = &desktop.timeline {
+                clock.mark(startup::Stage::Creator);
+            }
             fonts::install(&cc.egui_ctx);
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            if let Some(clock) = &desktop.timeline {
+                clock.mark(startup::Stage::Style);
+            }
             Ok(Box::new(desktop))
         }),
     );
