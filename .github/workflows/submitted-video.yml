@@ -1,7 +1,7 @@
 name: Verify native interrupted video counts
 on:
   push:
-    branches: [probe/submitted-video]
+    branches: [probe/submitted-video-intel]
 permissions:
   contents: read
 env:
@@ -15,30 +15,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15-intel]
+        os: [macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Prepare FFmpeg for decoding generated Media Foundation output
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          ffmpeg -version
-          ffprobe -version
-      - name: Prepare FFmpeg for decoding generated VideoToolbox output
-        if: runner.os == 'macOS'
+      - name: Prepare pinned Intel ffmpeg and ffprobe in the temporary runner directory
         shell: bash
         run: |
-          if ! command -v ffmpeg || ! command -v ffprobe; then brew install ffmpeg; fi
-          ffmpeg -version
-          ffprobe -version
+          set -eu
+          test "$(uname -m)" = x86_64
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --retry 2 --location -o tools.whl https://files.pythonhosted.org/packages/93/da/acf26c164c837856014a1c7db6d0421cbdc132eae3d5d2ec17ca1200be2d/ffmpeg_binaries-1.1.0-py3-none-macosx_10_15_universal2.whl
+          echo 'a3e5a57dbd29d9739b0f42f8342739966a069b6f0ac48ab72a75d9a0625808a5  tools.whl' | shasum -a 256 -c -
+          unzip -j tools.whl ffmpeg/binaries/ffmpeg ffmpeg/binaries/ffprobe -d media-tools
+          chmod +x media-tools/ffmpeg media-tools/ffprobe
+          media-tools/ffmpeg -version
+          media-tools/ffprobe -version
+          echo "$RUNNER_TEMP/media-tools" >> "$GITHUB_PATH"
       - name: Check backend selection and published picture counts
         shell: bash
         run: |
@@ -50,8 +46,7 @@ jobs:
         shell: bash
         run: |
           set -eo pipefail
-          test_name=windows_worker_finishes_counted_deadline_without_source_selection
-          if [[ "$RUNNER_OS" == macOS ]]; then test_name=native_worker_preserves_frames_on_queue_overflow; fi
+          test_name=native_worker_preserves_frames_on_queue_overflow
           cargo test --locked -p studio-cli --all-features --lib -- --ignored "$test_name" --test-threads=1 2>&1 | tee interruption.log || {
             tail -25 interruption.log | cut -c1-300 | sed 's/^/::error::/'
             exit 1
