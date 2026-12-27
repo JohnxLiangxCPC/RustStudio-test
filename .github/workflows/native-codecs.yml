@@ -39,28 +39,36 @@ jobs:
           cargo test --locked -p studio-cli --all-features --lib -- selected_backend_determines_lead_in ten_submitted_frames_exclude | tee origin.log
           grep -F 'selected_backend_determines_lead_in_even_during_cross_platform_replay ... ok' origin.log
           grep -F 'ten_submitted_frames_exclude_the_lead_in_after_finalization ... ok' origin.log
-      - name: Verify 59 saved frames and eight seeks at 720p30 and 1080p30
+      - name: Check the NV12 pool and independently verify both overflow profiles
+        if: success() || failure()
         shell: bash
         run: |
-          set -eo pipefail
-          test_name=native_worker_preserves_frames_on_queue_overflow
-          cargo test --locked -p studio-cli --all-features --lib -- --ignored "$test_name" --test-threads=1 2>&1 | tee interruption.log || {
-            python3 - <<'PY'
-          import pathlib, re
-          lines = pathlib.Path("interruption.log").read_text().splitlines()
-          start = next((i for i, line in enumerate(lines) if "panicked at" in line), 0)
-          detail = " | ".join(line.strip() for line in lines[start:start + 14] if line.strip())
-          detail = re.sub(r"/(?:private/)?var/folders/[^ ]+", "<temp>", detail)
-          print("::error::" + detail[:1500].replace("%", "%25"))
+          python3 -B - <<'PY'
+          import re, subprocess, sys
+          failed = False
+          for package, case in [
+              ("studio-platform","macos::h264::native::tests::source_pool_stops_at_the_limit_and_recovers_on_release"),
+              ("studio-cli","macos_av::recording::native_worker_preserves_frames_on_queue_overflow")
+          ]:
+              cmd = ["cargo", "test", "--locked", "-p", package, "--all-features", "--lib", "--", "--ignored", "--exact", case, "--test-threads=1"]
+              run = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              print(run.stdout, flush=True)
+              ok = run.returncode == 0 and "test result: ok. 1 passed; 0 failed;" in run.stdout
+              failed |= not ok
+              kind = "notice" if ok else "error"
+              lines = run.stdout.splitlines()
+              start = next((i for i, line in enumerate(lines) if "panicked at" in line), max(0, len(lines)-12))
+              detail = " | ".join(line.strip() for line in lines[start:start+14] if line.strip())
+              detail = re.sub(r"/(?:private/)?var/folders/[^ ]+", "<temp>", detail)
+              print(f"::{kind}::{case} exit={run.returncode} " + detail[:1300].replace("%","%25"), flush=True)
+          sys.exit(failed)
           PY
-            exit 1
-          }
-          grep -F "$test_name ... ok" interruption.log
       - name: Build the native CLI without opening capture devices
         if: success() || failure()
         shell: bash
         run: cargo build --locked -p studio-cli --features macos-capture,macos-codecs
       - name: Check native output against decoded media
+        if: success() || failure()
         shell: bash
         run: |
           python3 -B - <<'PY'
