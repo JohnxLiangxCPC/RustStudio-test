@@ -8,8 +8,40 @@ use studio_media::avc::AvcStream;
 pub(crate) struct Output {
     stream: AvcStream,
     video_ticks: i64,
-    audio_ticks: i64,
+    audio: AacClock,
+}
+
+/// Track native transform output across buffered submissions and drain.
+/// A negative priming packet can precede the first input block. Only the
+/// block at native time zero contains the explicit Windows MP4 preroll.
+#[derive(Default)]
+pub(crate) struct AacClock {
+    next: i64,
     primed: bool,
+}
+
+impl AacClock {
+    pub(crate) fn presentation(
+        &mut self,
+        ticks: i64,
+        data: &[u8],
+        leading: u32,
+    ) -> io::Result<Option<i64>> {
+        if data.is_empty() {
+            return Err(invalid("Empty AAC packet."));
+        }
+        if ticks == -(SIZE as i64) && self.next == 0 && !self.primed {
+            self.primed = true;
+            return Ok(None);
+        }
+        if ticks != self.next {
+            return Err(invalid("Discontinuous AAC timestamps."));
+        }
+        self.next = ticks
+            .checked_add(SIZE as i64)
+            .ok_or_else(|| invalid("AAC timestamp overflow."))?;
+        Ok(Some(ticks - i64::from(leading)))
+    }
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -41,24 +73,12 @@ impl Output {
     }
 
     pub(crate) fn audio(&mut self, ticks: i64, data: &[u8]) -> io::Result<()> {
-        if data.is_empty() {
-            return Err(invalid("Empty AAC preflight packet."));
-        }
-        // The live recording session skips one optional negative priming block.
-        if ticks == -(SIZE as i64) && self.audio_ticks == 0 && !self.primed {
-            self.primed = true;
-            return Ok(());
-        }
-        if ticks != self.audio_ticks {
-            return Err(invalid("Discontinuous AAC preflight timestamps."));
-        }
-        self.audio_ticks += SIZE as i64;
-        Ok(())
+        self.audio.presentation(ticks, data, 0).map(|_| ())
     }
 
     pub(crate) fn complete(&self) -> io::Result<()> {
         let end = i64::from(FRAMES) * 1600;
-        if self.video_ticks != end || self.audio_ticks != end {
+        if self.video_ticks != end || self.audio.next != end {
             return Err(invalid(
                 "Media Foundation preflight did not drain the expected duration.",
             ));
@@ -117,6 +137,29 @@ mod tests {
     const CONFIG: &[u8] = &[0, 0, 1, 0x67, 0x42, 0, 31, 0, 0, 1, 0x68, 0x80];
     const IDR: &[u8] = &[0, 0, 1, 0x65, 0x80];
     const DELTA: &[u8] = &[0, 0, 1, 0x41, 0x80];
+
+    #[test]
+    fn windows_aac_keeps_the_input_at_zero_with_or_without_native_priming() {
+        for leading in [0, 1024] {
+            for native in [false, true] {
+                let mut clock = AacClock::default();
+                if native {
+                    assert_eq!(clock.presentation(-1024, &[1], leading).unwrap(), None);
+                    assert!(clock.presentation(-1024, &[1], leading).is_err());
+                }
+                for ticks in [0, 1024, 2048] {
+                    assert_eq!(
+                        clock.presentation(ticks, &[2], leading).unwrap(),
+                        Some(ticks - i64::from(leading))
+                    );
+                }
+                for invalid in [-1024, i64::MIN, 2048, 4096] {
+                    assert!(clock.presentation(invalid, &[3], leading).is_err());
+                }
+                assert!(clock.presentation(3072, &[], leading).is_err());
+            }
+        }
+    }
 
     #[test]
     fn drain_requires_both_complete_tracks_with_optional_negative_priming() {

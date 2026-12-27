@@ -442,7 +442,8 @@ fn verify_delayed(path: &Path, profile: RecordingProfile, failure: Option<&Path>
     let interrupted = failure.is_some();
     let report = inspect_segments("windows_segments.py", path, profile.name(), failure);
     assert_eq!(report["frames"], if interrupted { 62 } else { 63 });
-    assert_eq!(report["audio_packets"], if interrupted { 97 } else { 99 });
+    let packets = if interrupted { 97 } else { 99 };
+    assert_eq!(report["audio_packets"], packets + i32::from(cfg!(windows)));
     assert_eq!(
         report["audio_excess_frames"],
         if interrupted { 128 } else { 576 }
