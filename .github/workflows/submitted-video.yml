@@ -48,7 +48,14 @@ jobs:
           set -eo pipefail
           test_name=native_worker_preserves_frames_on_queue_overflow
           cargo test --locked -p studio-cli --all-features --lib -- --ignored "$test_name" --test-threads=1 2>&1 | tee interruption.log || {
-            tail -25 interruption.log | cut -c1-300 | sed 's/^/::error::/'
+            python3 - <<'PY'
+            import pathlib, re
+            lines = pathlib.Path("interruption.log").read_text().splitlines()
+            start = next((i for i, line in enumerate(lines) if "panicked at" in line), 0)
+            detail = " | ".join(line.strip() for line in lines[start:start + 14] if line.strip())
+            detail = re.sub(r"/(?:private/)?var/folders/[^ ]+", "<temp>", detail)
+            print("::error::" + detail[:1500].replace("%", "%25"))
+            PY
             exit 1
           }
           grep -F "$test_name ... ok" interruption.log
