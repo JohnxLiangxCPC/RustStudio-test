@@ -272,6 +272,32 @@ fn publication_counts(total: u64, bounds: RangeInclusive<u64>) -> String {
     }
 }
 
+#[cfg(test)]
+// Chronological mixing leaves no simultaneous loss after the last observed
+// run. Clip both ends of the published range to that earlier cutoff, where
+// the last run becomes the tail even if one source subsequently recovered.
+fn shared_bounds(
+    mixed: u64,
+    saved: Range<u64>,
+    total: u64,
+    longest: Option<Range<u64>>,
+    tail: u64,
+    latest: Option<Range<u64>>,
+) -> Option<RangeInclusive<u64>> {
+    let Some(last) = latest else {
+        return publication_bounds(mixed, saved, total, longest, tail);
+    };
+    if last.is_empty() || last.end > mixed || saved.start > saved.end || saved.end > mixed {
+        return None;
+    }
+    let length = last.end - last.start;
+    if tail != (if last.end == mixed { length } else { 0 }) {
+        return None;
+    }
+    let clipped = saved.start.min(last.end)..saved.end.min(last.end);
+    publication_bounds(last.end, clipped, total, longest, length)
+}
+
 // After join the longest and trailing runs are either identical or disjoint.
 // Other gaps have no retained position. Bound their contribution using the
 // remaining room inside and outside saved video, without a per-block trace.
@@ -395,11 +421,15 @@ mod tests {
             let mut tail = 0;
             let mut longest = None;
             let mut peak = 0;
+            let mut latest = None;
             let mut prefix = vec![0_u64];
             for frame in 0..8 {
                 let missing = mask & (1 << frame) != 0;
                 prefix.push(prefix.last().unwrap() + u64::from(missing));
                 tail = if missing { tail + 1 } else { 0 };
+                if missing {
+                    latest = Some(frame + 1 - tail..frame + 1);
+                }
                 if tail > peak {
                     peak = tail;
                     longest = Some(frame + 1 - tail..frame + 1);
@@ -410,10 +440,39 @@ mod tests {
                     let bounds =
                         publication_bounds(8, start..end, prefix[8], longest.clone(), tail)
                             .unwrap();
-                    assert!(bounds.contains(&(prefix[end as usize] - prefix[start as usize])));
+                    let exact = prefix[end as usize] - prefix[start as usize];
+                    assert!(bounds.contains(&exact));
+                    let refined = shared_bounds(
+                        8,
+                        start..end,
+                        prefix[8],
+                        longest.clone(),
+                        tail,
+                        latest.clone(),
+                    )
+                    .unwrap();
+                    assert!(refined.contains(&exact));
+                    assert!(bounds.contains(refined.start()) && bounds.contains(refined.end()));
+                    if start == 0 && latest.as_ref().is_some_and(|gap| gap.end <= end) {
+                        assert_eq!(refined, exact..=exact);
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn recently_recovered_overlap_can_close_or_split_at_the_cut() {
+        let bounds = |saved, latest| shared_bounds(100, saved, 25, Some(20..40), 0, latest);
+        assert_eq!(bounds(0..60, None), Some(20..=25));
+        assert_eq!(bounds(0..60, Some(50..55)), Some(25..=25));
+        assert_eq!(bounds(0..60, Some(58..63)), Some(22..=22));
+        assert_eq!(bounds(0..60, Some(70..75)), Some(20..=20));
+        assert_eq!(bounds(60..90, Some(50..55)), Some(0..=0));
+        assert_eq!(bounds(0..60, Some(95..100)), None);
+        assert_eq!(bounds(0..60, Some(98..103)), None);
+        assert_eq!(bounds(0..60, Some(30..35)), None);
+        assert_eq!(bounds(0..101, Some(50..55)), None);
     }
 
     #[test]
@@ -432,8 +491,9 @@ mod tests {
 
     #[test]
     fn refined_loss_contains_every_pair_of_six_frame_patterns_and_cut() {
-        fn bounds(mask: u8, saved: Range<u64>) -> RangeInclusive<u64> {
+        fn bounds(mask: u8, saved: Range<u64>) -> (RangeInclusive<u64>, RangeInclusive<u64>) {
             let mut tail = 0;
+            let mut latest = None;
             let mut longest = None;
             let mut peak = 0;
             for frame in 0..6 {
@@ -442,23 +502,31 @@ mod tests {
                 } else {
                     tail + 1
                 };
+                if tail > 0 {
+                    latest = Some(frame + 1 - tail..frame + 1);
+                }
                 if tail > peak {
                     peak = tail;
                     longest = Some(frame + 1 - tail..frame + 1);
                 }
             }
-            publication_bounds(6, saved, u64::from(mask.count_ones()), longest, tail).unwrap()
+            let total = u64::from(mask.count_ones());
+            (
+                publication_bounds(6, saved.clone(), total, longest.clone(), tail).unwrap(),
+                shared_bounds(6, saved, total, longest, tail, latest).unwrap(),
+            )
         }
         for start in 0..=6 {
             for end in start..=6 {
                 let saved = ((1u8 << end) - 1) ^ ((1u8 << start) - 1);
-                let ranges: Vec<_> = (0..64).map(|m| bounds(m, start..end)).collect();
+                let (ranges, overlaps): (Vec<_>, Vec<_>) =
+                    (0..64).map(|m| bounds(m, start..end)).unzip();
                 for a in 0..64 {
                     for b in 0..64 {
                         let pair = refine_inputs(
                             [&ranges[a], &ranges[b]],
                             ranges[a | b].clone(),
-                            ranges[a & b].clone(),
+                            overlaps[a & b].clone(),
                         )
                         .unwrap();
                         for (mask, range) in [a, b].into_iter().zip(pair) {
