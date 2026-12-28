@@ -207,6 +207,31 @@ impl Trace {
     }
 }
 
+/// The pairs can be valid even when input was lost between or outside them.
+/// Shared missing positions count once on the mixed timeline.
+pub(super) fn continuity_warning([system, microphone]: [u64; 2], shared: u64) -> Option<String> {
+    let missing = system + microphone - shared;
+    (missing != 0).then(|| {
+        format!(
+            "Warning: pulses paired, but audio was incomplete. At least one input was missing for {missing} stereo frames at 48000 Hz ({shared} missing on both)."
+        )
+    })
+}
+
+#[test]
+fn calibration_warning_counts_overlapping_losses_once() {
+    assert!(continuity_warning([0, 0], 0).is_none());
+    for (lost, shared, total) in [
+        ([480, 240], 0, 720),
+        ([480, 240], 120, 600),
+        ([480, 480], 480, 480),
+    ] {
+        let warning = continuity_warning(lost, shared).unwrap();
+        assert!(warning.contains(&format!("for {total} stereo frames")));
+        assert!(warning.contains(&format!("({shared} missing on both)")));
+    }
+}
+
 fn offset([system, mic]: [u64; 2]) -> i64 {
     mic as i64 - system as i64
 }

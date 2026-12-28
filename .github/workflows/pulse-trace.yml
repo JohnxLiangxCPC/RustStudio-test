@@ -1,7 +1,7 @@
-name: Native interrupted waveform checks
+name: Native pulse continuity checks
 on:
   push:
-    branches: [probe/pulse-waveform-arm-20261228]
+    branches: [probe/paired-loss-20261228]
 permissions:
   contents: read
 env:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15]
+        os: [windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -33,11 +33,13 @@ jobs:
             *) test "$(uname -m)" = x86_64 ;;
           esac
           log="$RUNNER_TEMP/detector.txt"
-          cargo test --locked -p studio-cli --all-features --lib audio_probe::pulses::tests -- --test-threads=1 | tee "$log"
+          cargo test --locked -p studio-cli --all-features --lib audio_probe::pulses:: -- --test-threads=1 | tee "$log"
           grep -F 'rejected_activity_keeps_later_guards_and_malformed_bursts_separate ... ok' "$log"
           grep -F 'first_short_guard_survives_later_silence_and_missing_frames ... ok' "$log"
           grep -F 'first_candidate_reset_is_per_input_and_can_interrupt_the_quiet_guard ... ok' "$log"
           grep -F 'waveform_match_alone_never_rescues_a_candidate_at_a_gap ... ok' "$log"
           grep -F 'shared_gap_rejects_only_the_marker_still_waiting_for_quiet ... ok' "$log"
           grep -F 'eight_hour_trace_preserves_interior_excursions_without_growing ... ok' "$log"
-          grep -F 'test result: ok. 18 passed; 0 failed' "$log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F 'calibration_warning_counts_overlapping_losses_once ... ok' "$log"
+          grep -F 'short_trace_counts_missing_frames_separately_from_marker_timing ... ok' "$log"
+          grep -F 'test result: ok. 19 passed; 0 failed' "$log" >> "$GITHUB_STEP_SUMMARY"
