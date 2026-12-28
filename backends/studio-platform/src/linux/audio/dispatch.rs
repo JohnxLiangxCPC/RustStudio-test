@@ -65,6 +65,8 @@ pub struct DispatchSample {
     poll_start: Instant,
     iteration_end: Instant,
     sample_start: Instant,
+    #[cfg(feature = "linux-pipewire-verify")]
+    sample_cpu_limit: Option<Duration>,
     first_process: Option<Instant>,
     first_process_cpu: Option<Duration>,
     phases: Option<NativePollPhases>,
@@ -414,6 +416,8 @@ impl DispatchSample {
             poll_start: at,
             iteration_end: at,
             sample_start: at,
+            #[cfg(feature = "linux-pipewire-verify")]
+            sample_cpu_limit: None,
             first_process: None,
             first_process_cpu: None,
             phases: None,
@@ -550,6 +554,19 @@ impl DispatchSample {
         Some((work, gap, clock))
     }
 
+    /// Elapsed time around the scheduler read and, on verification builds,
+    /// CPU consumed by this worker over an enclosing interval. The latter
+    /// includes clock overhead and may exceed elapsed time. Missing CPU
+    /// readings never imply that the worker was off CPU for the entire read.
+    pub fn scheduler_read(&self) -> Option<(Duration, Option<Duration>)> {
+        let elapsed = self.at.checked_duration_since(self.sample_start)?;
+        #[cfg(feature = "linux-pipewire-verify")]
+        let limit = self.sample_cpu_limit;
+        #[cfg(not(feature = "linux-pipewire-verify"))]
+        let limit = None;
+        Some((elapsed, limit))
+    }
+
     /// Offset of the post-poll scheduler reading within this packet's
     /// return-to-dispatch interval. No extrapolation across clock inversions.
     pub fn sampled_after_return(&self, returned: Instant, dispatch: Instant) -> Option<Duration> {
@@ -587,6 +604,25 @@ impl DispatchSample {
             timeslices: slices.checked_sub(old_slices)?,
         })
     }
+}
+
+#[test]
+fn scheduler_read_keeps_enclosing_cpu_separate_from_wall_time() {
+    let t = Instant::now();
+    let mut sample = DispatchSample::mock(t + Duration::from_nanos(30), [0; 3]);
+    sample.sample_start = t;
+    let elapsed = Duration::from_nanos(30);
+    assert_eq!(sample.scheduler_read(), Some((elapsed, None)));
+    #[cfg(feature = "linux-pipewire-verify")]
+    for ns in [0, 8, 30, 42] {
+        sample.sample_cpu_limit = Some(Duration::from_nanos(ns));
+        assert_eq!(
+            sample.scheduler_read(),
+            Some((elapsed, sample.sample_cpu_limit))
+        );
+    }
+    sample.sample_start = sample.at + Duration::from_nanos(1);
+    assert_eq!(sample.scheduler_read(), None);
 }
 
 #[test]
@@ -1557,13 +1593,22 @@ impl Pending {
             {
                 // An iteration may return PCM on only one input. Exclude both
                 // packet-bearing endpoints of each input's interval.
-                let cpu =
-                    cpu_start.and_then(|start| crate::schedstat::thread_cpu()?.checked_sub(start));
+                let poll_end_cpu = cpu_start.and_then(|_| crate::schedstat::thread_cpu());
+                let cpu = cpu_start.and_then(|start| poll_end_cpu?.checked_sub(start));
                 // Count empty iterations and failed schedstat reads as well.
                 poll_number = poll_number.saturating_add(1);
                 let sample_start = Instant::now();
                 let counters = scheduler.as_ref().and_then(Reader::sample);
                 let at = Instant::now();
+                // Reuse the existing pre-read CPU clock. Keep the added clock
+                // outside the elapsed interval and out of ordinary builds.
+                #[cfg(feature = "linux-pipewire-verify")]
+                let sample_cpu_limit = if has_data && counters.is_some() {
+                    poll_end_cpu
+                        .and_then(|start| crate::schedstat::thread_cpu()?.checked_sub(start))
+                } else {
+                    None
+                };
                 let prior_poll_ns = poll_ns;
                 let wall_ns = u64::try_from((at - poll_start).as_nanos()).unwrap_or(u64::MAX);
                 poll_ns = poll_ns.saturating_add(wall_ns);
@@ -1606,6 +1651,8 @@ impl Pending {
                     poll_start,
                     iteration_end,
                     sample_start,
+                    #[cfg(feature = "linux-pipewire-verify")]
+                    sample_cpu_limit,
                     input_process: None,
                     #[cfg(feature = "linux-pipewire-verify")]
                     input_process_cpu: None,
