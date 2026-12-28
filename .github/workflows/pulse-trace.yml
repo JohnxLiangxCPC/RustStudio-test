@@ -1,7 +1,7 @@
 name: Native pulse trace checks
 on:
   push:
-    branches: [probe/leading-guard-20261228]
+    branches: [probe/leading-guard-arm64-20261228]
 permissions:
   contents: read
 env:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15, macos-15-intel]
+        os: [macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -28,6 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           rustc -vV
+          test "$(uname -m)" = arm64
           log="$RUNNER_TEMP/guard.txt"
           cargo test --locked -p studio-cli --all-features --lib pulse -- --test-threads=1 | tee "$log"
           grep -F 'first_candidate_reset_is_per_input_and_can_interrupt_the_quiet_guard ... ok' "$log"
