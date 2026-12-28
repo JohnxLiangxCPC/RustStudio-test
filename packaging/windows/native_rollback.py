@@ -65,11 +65,15 @@ def interrupt(msi):
 def verify_failure(status, log):
     removed = re.findall(r"^Action ended .*?: RemoveExistingProducts\. Return value 1\.", log, re.M)
     errors = re.findall(r"^Action start .*?: LiteTrialError\.", log, re.M)
-    if (status != 1603 or len(removed) != 1 or len(errors) != 1 or log.index(removed[0]) > log.index(errors[0])
-            or code(OLD) not in log or "WIX_UPGRADE_DETECTED" not in log
-            or ": InstallFinalize. Return value 1." in log):
+    # The nested uninstall can finish InstallFinalize before RemoveExistingProducts
+    # returns to the outer transaction. Only the outer install must not finalize.
+    complete = ": InstallFinalize. Return value 1."
+    after_removal = log.partition(removed[0])[2] if removed else ""
+    if (status != 1603 or len(removed) != 1 or len(errors) != 1 or errors[0] not in after_removal
+            or code(OLD) not in log or "WIX_UPGRADE_DETECTED" not in log or complete in after_removal):
         raise ValueError(f"Unexpected interruption log. Status {status}, removals {len(removed)}, "
-                         f"errors {len(errors)}, prior product {code(OLD) in log}, "
+                         f"errors {len(errors)}, finalized after removal {complete in after_removal}, "
+                         f"prior product {code(OLD) in log}, "
                          f"upgrade property {'WIX_UPGRADE_DETECTED' in log}")
 
 
