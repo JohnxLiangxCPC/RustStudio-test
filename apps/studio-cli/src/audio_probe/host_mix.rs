@@ -754,7 +754,7 @@ mod pulse_tests {
         let rejected = trial(PulseMode::Trace, true);
         assert!(rejected.pulses.unwrap().is_err());
         let counts = rejected.rejected_pulses.unwrap();
-        assert_eq!(counts.lines().count(), 6);
+        assert_eq!(counts.lines().count(), 8);
         assert!(counts.contains("Rejected pulse check: repeated system marker before pairing"));
         assert!(
             counts.contains(

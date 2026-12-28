@@ -12,6 +12,10 @@ const THRESHOLD: f32 = 0.1;
 struct Detector {
     quiet: u64,
     burst: Option<Burst>,
+    // Only armed by a traced gap. The first threshold crossing after a
+    // gap can arrive before enough valid quiet has been observed.
+    last_missing: Option<u64>,
+    short_guard: Option<(u64, u64)>,
 }
 
 struct Burst {
@@ -26,6 +30,12 @@ struct Burst {
 }
 
 impl Detector {
+    fn missing(&mut self, traced_at: Option<u64>) {
+        self.quiet = 0;
+        self.burst = None;
+        self.last_missing = traced_at;
+    }
+
     fn sample(&mut self, at: u64, frame: [f32; 2]) -> Option<u64> {
         let channel = self.burst.as_ref().map_or_else(
             || usize::from(frame[1].abs() > frame[0].abs()),
@@ -37,6 +47,7 @@ impl Detector {
             if self.quiet != GUARD {
                 return None;
             }
+            self.last_missing = None;
             let b = self.burst.take()?;
             // Ten cycles of a 1 kHz bipolar signal. Allow small rounding
             // differences when a crossing straddles resampled packets.
@@ -67,6 +78,8 @@ impl Detector {
                 active: 1,
                 irregular: false,
             });
+        } else if let Some(missing) = self.last_missing.take() {
+            self.short_guard.get_or_insert((missing, at));
         }
         self.quiet = 0;
         None
@@ -237,7 +250,7 @@ impl Comparison {
                         missing: start + i as u64,
                     });
                 }
-                self.detectors[index] = Detector::default();
+                self.detectors[index].missing(self.trace.is_some().then_some(start + i as u64));
             } else if let Some(onset) = self.detectors[index].sample(start + i as u64, sample) {
                 if let Some(trace) = &mut self.trace {
                     // A marker crossing a second belongs to its onset, not the end of its guard.
@@ -336,7 +349,7 @@ impl Comparison {
     pub(super) fn rejection_counts(&self, frames: u64) -> Option<String> {
         let trace = self.trace.as_ref()?;
         let reason = self.rejection(frames)?;
-        let mut lines = Vec::with_capacity(trace.missing.len() + 3);
+        let mut lines = Vec::with_capacity(trace.missing.len() + 5);
         for (i, ([left, right], [system, mic])) in
             trace.missing.iter().zip(&trace.markers).enumerate()
         {
@@ -349,6 +362,15 @@ impl Comparison {
                     "{prefix} candidate {}, last active {}, first missing {}",
                     r.start, r.last, r.missing
                 ),
+                None => format!("{prefix} none"),
+            });
+        }
+        for (name, detector) in ["system", "microphone"].into_iter().zip(&self.detectors) {
+            let prefix = format!("Rejected pulse guard {name}:");
+            lines.push(match detector.short_guard {
+                Some((missing, active)) => {
+                    format!("{prefix} last missing {missing}, first active {active}")
+                }
                 None => format!("{prefix} none"),
             });
         }
@@ -387,7 +409,7 @@ impl Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studio_core::audio::ClockedInput;
+    use studio_core::audio::{ClockedInput, TimelineBuffer};
 
     // Offset both streams from zero and straddle mix blocks. Send opposite
     // polarities on the two channels so a mono sum would erase each marker.
@@ -479,7 +501,7 @@ mod tests {
         }
         assert!(cmp.report(3 * SECOND).is_err());
         let counts = cmp.rejection_counts(3 * SECOND).unwrap();
-        assert_eq!(counts.lines().count(), 6);
+        assert_eq!(counts.lines().count(), 8);
         assert!(counts.contains("Rejected pulse reset system: none"));
         assert!(counts.contains("Rejected pulse reset microphone: none"));
         assert!(counts.ends_with("Rejected pulse check: unpaired system marker at end"));
@@ -530,35 +552,92 @@ mod tests {
         assert_eq!(cmp.pairs, 0);
     }
 
+    fn shared_gap_trial(onsets: [u64; 2], gap: std::ops::Range<u64>) -> Comparison {
+        let mut cmp = Comparison::traced(3).unwrap();
+        let mut inputs = [TimelineBuffer::default(), TimelineBuffer::default()];
+        for block in 0..300 {
+            let start = block * FRAMES as u64;
+            for (index, input) in inputs.iter_mut().enumerate() {
+                let onset = onsets[index];
+                let mut samples = [[0.0; 2]; FRAMES];
+                for (i, frame) in samples.iter_mut().enumerate() {
+                    let at = (start + i as u64) % SECOND;
+                    if (onset..onset + 477).contains(&at) {
+                        *frame = [if (at - onset) % 48 < 24 { 0.5 } else { -0.5 }; 2];
+                    }
+                }
+                let before = gap.start.saturating_sub(start).min(FRAMES as u64) as usize;
+                let after = gap.end.saturating_sub(start).min(FRAMES as u64) as usize;
+                input.push(start, &samples[..before]);
+                input.push(start + after as u64, &samples[after..]);
+                let coverage = input.read_coverage(start, &mut samples);
+                cmp.observe(index, start, &samples, &coverage);
+            }
+        }
+        cmp
+    }
+
+    #[test]
+    fn leading_quiet_after_shared_gap_is_counted_independently() {
+        // The system crosses threshold first. The microphone follows
+        // 120 frames later, with enough quiet even in the 120-frame case.
+        for quiet in [0_u64, 119, 120, 239, 240, 241] {
+            let end = 73_538 - quiet;
+            let cmp = shared_gap_trial([25_538, 25_658], end - 512..end);
+            let trace = cmp.trace.as_ref().unwrap();
+            assert_eq!(trace.missing[1], [512, 512]);
+            assert!(trace.resets.iter().all(Option::is_none));
+            assert_eq!(
+                trace.markers[1],
+                [u16::from(quiet >= 240), u16::from(quiet >= 120)]
+            );
+            for (detector, onset) in cmp.detectors.iter().zip([73_538, 73_658]) {
+                assert_eq!(
+                    detector.short_guard,
+                    (onset - end < GUARD).then_some((end - 1, onset))
+                );
+            }
+            if quiet >= 240 {
+                assert!(cmp.report(3 * SECOND).is_ok());
+                assert!(cmp.rejection_counts(3 * SECOND).is_none());
+            } else {
+                let text = cmp.rejection_counts(3 * SECOND).unwrap();
+                assert!(text.contains(&format!(
+                    "Rejected pulse guard system: last missing {}, first active 73538",
+                    end - 1
+                )));
+                assert!(!text.contains("Pulse pair"));
+                if quiet >= 120 {
+                    assert!(text.contains("Rejected pulse guard microphone: none"));
+                    assert_eq!(cmp.rejection(3 * SECOND), Some(Rejection::Separation));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn first_short_guard_survives_later_silence_and_missing_frames() {
+        let mut detector = Detector::default();
+        detector.sample(0, [0.5; 2]);
+        assert!(detector.short_guard.is_none());
+        for last in [SECOND - 1, 2 * SECOND - 1] {
+            detector.missing(Some(last));
+            for i in 1..=239 {
+                detector.sample(last + i, [0.0; 2]);
+            }
+            detector.sample(last + 240, [0.0, THRESHOLD]);
+            detector.sample(last + 241, [0.5; 2]);
+            assert_eq!(detector.short_guard, Some((SECOND - 1, SECOND + 239)));
+        }
+    }
+
     #[test]
     fn shared_gap_rejects_only_the_marker_still_waiting_for_quiet() {
-        use studio_core::audio::TimelineBuffer;
-
         // Recreate the private -120 frame control with generated samples.
         // The last active system sample is 74526. Move the gap through
         // the last 15 frames of its guard without changing the pulses.
         for gap in [74_752_u64, 74_766, 74_767] {
-            let mut cmp = Comparison::traced(3).unwrap();
-            let mut inputs = [TimelineBuffer::default(), TimelineBuffer::default()];
-            for block in 0..300 {
-                let start = block * FRAMES as u64;
-                for (index, input) in inputs.iter_mut().enumerate() {
-                    let onset = [26_050, 25_930][index];
-                    let mut samples = [[0.0; 2]; FRAMES];
-                    for (i, frame) in samples.iter_mut().enumerate() {
-                        let at = (start + i as u64) % SECOND;
-                        if (onset..onset + 477).contains(&at) {
-                            *frame = [if (at - onset) % 48 < 24 { 0.5 } else { -0.5 }; 2];
-                        }
-                    }
-                    let before = gap.saturating_sub(start).min(FRAMES as u64) as usize;
-                    let after = (gap + 1024).saturating_sub(start).min(FRAMES as u64) as usize;
-                    input.push(start, &samples[..before]);
-                    input.push(start + after as u64, &samples[after..]);
-                    let coverage = input.read_coverage(start, &mut samples);
-                    cmp.observe(index, start, &samples, &coverage);
-                }
-            }
+            let cmp = shared_gap_trial([26_050, 25_930], gap..gap + 1024);
             let trace = cmp.trace.as_ref().unwrap();
             assert_eq!(trace.missing[1], [1024, 1024]);
             assert!(trace.resets[1].is_none());
