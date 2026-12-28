@@ -1,7 +1,7 @@
 name: Native pulse continuity checks
 on:
   push:
-    branches: [probe/paired-loss-20261228]
+    branches: [probe/paired-loss-intel-20261228]
 permissions:
   contents: read
 env:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15]
+        os: [macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -28,10 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           rustc -vV
-          case "${{ matrix.os }}" in
-            macos-15) test "$(uname -m)" = arm64 ;;
-            *) test "$(uname -m)" = x86_64 ;;
-          esac
+          test "$(uname -m)" = x86_64
           log="$RUNNER_TEMP/detector.txt"
           cargo test --locked -p studio-cli --all-features --lib audio_probe::pulses:: -- --test-threads=1 | tee "$log"
           grep -F 'rejected_activity_keeps_later_guards_and_malformed_bursts_separate ... ok' "$log"
