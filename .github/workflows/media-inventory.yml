@@ -1,0 +1,35 @@
+name: macOS media components
+on:
+  push:
+    branches: [probe/macos-compare-20261228]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -eu
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=14.0 \
+            -framework Foundation -framework VideoToolbox -framework AudioToolbox \
+            media_inventory.m -o media-inventory 2>compile.log || {
+            head -c 1400 compile.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          echo "::notice title=SDK::$(xcrun --sdk macosx --show-sdk-version) $(xcrun --sdk macosx --show-sdk-build-version)"
+          result=0
+          ./media-inventory >report.json 2>failure.log || result=$?
+          echo "::notice title=Media components::$(cat report.json)"
+          if [ "$result" -ne 0 ]; then
+            echo "::error::$(tail -n 1 failure.log)"
+            exit "$result"
+          fi
