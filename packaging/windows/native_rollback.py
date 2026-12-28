@@ -68,7 +68,9 @@ def verify_failure(status, log):
     if (status != 1603 or len(removed) != 1 or len(errors) != 1 or log.index(removed[0]) > log.index(errors[0])
             or code(OLD) not in log or "WIX_UPGRADE_DETECTED" not in log
             or ": InstallFinalize. Return value 1." in log):
-        raise ValueError(f"Missing expected interruption after removal ({status})")
+        raise ValueError(f"Unexpected interruption log. Status {status}, removals {len(removed)}, "
+                         f"errors {len(errors)}, prior product {code(OLD) in log}, "
+                         f"upgrade property {'WIX_UPGRADE_DETECTED' in log}")
 
 
 def trial(directory):
@@ -91,7 +93,9 @@ def trial(directory):
             pass
         expected = dict(Version=version, Shortcut=1, FontNotices=1, CargoNotices=1) if version else {}
         if values != expected or shortcut.is_file() != bool(version):
-            raise ValueError(f"Unexpected registry or shortcut state for {version}")
+            mismatch = [k for k in set(values) | set(expected) if values.get(k) != expected.get(k)]
+            raise ValueError(f"Expected version {version}, differing registry fields {sorted(mismatch)}, "
+                             f"shortcut present {shortcut.is_file()}")
         for filename in FILES:
             path = folder / filename
             if path.exists() != bool(version) or (version and path.read_bytes() != payload(filename, version)):
@@ -106,7 +110,8 @@ def trial(directory):
             verify_failure(result.returncode, data.decode("utf-16" if data.startswith(b"\xff\xfe") else "cp1252",
                                                           errors="replace"))
         else:
-            result.check_returncode()
+            if result.returncode:
+                raise ValueError(f"MSI {name} removal={remove} returned {result.returncode}")
 
     if folder.exists() or shortcut.exists():
         raise FileExistsError("Pre-existing trial installation")
@@ -129,4 +134,12 @@ if __name__ == "__main__":
     parser.add_argument("mode", choices=("build", "trial"))
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
-    (build if args.mode == "build" else trial)(args.directory.resolve())
+    try:
+        (build if args.mode == "build" else trial)(args.directory.resolve())
+    except Exception as error:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            import traceback
+            location = traceback.extract_tb(error.__traceback__)[-1]
+            detail = str(error) if isinstance(error, ValueError) else type(error).__name__
+            print(f"::error::{location.name} line {location.lineno} - {detail}")
+        raise
