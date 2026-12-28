@@ -1,7 +1,7 @@
-name: Apple Silicon local bundle checks
+name: Check arm64 notices on an Intel Mac
 on:
   push:
-    branches: [probe/arm-notices-20261228]
+    branches: [probe/macos-cross-notices-20261228]
 permissions:
   contents: read
 env:
@@ -9,7 +9,7 @@ env:
   CARGO_INCREMENTAL: '0'
 jobs:
   package:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -17,12 +17,25 @@ jobs:
           persist-credentials: false
       - name: Check metadata and archive rejection tests
         run: |
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = x86_64
           python3 -B -m unittest discover -s packaging/macos -v
           cargo fetch --locked --target aarch64-apple-darwin
-      - name: Validate a signed local archive without publishing it
+      - name: Check the macOS host dependency graph and exact notice hash
         run: |
-          python3 -B packaging/macos/build.py Lite.zip
+          python3 -B packaging/cargo_notices.py --notices macOS --check docs/measurements/lite-cargo-evidence.json > expected.txt
+          test "$(shasum -a 256 expected.txt | cut -d' ' -f1)" = "bf632c174f2875047c8e59c494fdca044e1bd9f727525cfef44737cc85b94d1d"
+      - name: Cross-compile an arm64 application without launching it
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo build --locked --release -p desktop --target aarch64-apple-darwin --features macos-recording
+      - name: Validate signature, archive, restoration and notice bytes
+        run: |
+          PYTHONPATH=packaging/macos python3 -B - <<'PYTHON'
+          from pathlib import Path
+          import build
+          binary, version = build.build()
+          print(build.package(binary, version, Path("Lite.zip").resolve()))
+          PYTHON
           unzip -p Lite.zip 'RustStudio Lite.app/Contents/Resources/CARGO-NOTICES.txt' > notices.txt
           shasum -a 256 notices.txt
           wc -c notices.txt
