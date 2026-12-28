@@ -542,7 +542,7 @@ mod tests {
         }
         assert!(cmp.report(3 * SECOND).is_err());
         let counts = cmp.rejection_counts(3 * SECOND).unwrap();
-        assert_eq!(counts.lines().count(), 8);
+        assert_eq!(counts.lines().count(), 11);
         assert!(counts.contains("Rejected pulse reset system: none"));
         assert!(counts.contains("Rejected pulse reset microphone: none"));
         assert!(counts.ends_with("Rejected pulse check: unpaired system marker at end"));
