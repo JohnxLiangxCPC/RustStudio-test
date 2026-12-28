@@ -17,4 +17,6 @@ jobs:
         with:
           persist-credentials: false
       - shell: pwsh
-        run: ./media_inventory.ps1
+        run: |
+          $result = ./media_inventory.ps1
+          Write-Output "::notice title=Media components::$result"
