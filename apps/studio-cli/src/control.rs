@@ -621,6 +621,15 @@ impl Control {
         )
     }
 
+    /// Portion of the input activity timeline that falls within confirmed
+    /// video after worker join. Unlike submission positions, mixer positions
+    /// include any audio accumulated before the first captured screen image.
+    pub fn published_mix_range(&self) -> Option<std::ops::Range<u64>> {
+        let frames = self.published_submission_frames()?;
+        let start = self.0.mix_preroll.load(Ordering::Relaxed);
+        Some(start..start.checked_add(frames)?)
+    }
+
     /// Read after the recorder exits, before replacing this attempt on retry.
     /// Pending files and submitted frames do not establish a saved duration.
     pub fn published_video_report(&self) -> Option<String> {

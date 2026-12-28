@@ -1,7 +1,10 @@
 //! A failure can leave the last part of the mix outside any published MP4.
 //! Keep measured mix loss separate from its overlap with confirmed files.
 use super::{Control, Ordering};
-use std::{fmt::Write, ops::Range};
+use std::{
+    fmt::Write,
+    ops::{Range, RangeInclusive},
+};
 use studio_core::recording::PublishedAudioSpan;
 
 /// Portion of the longest missing-input interval in confirmed MP4s.
@@ -11,6 +14,15 @@ pub struct InputGapPublication {
     pub published_frames: u64,
     pub outside_frames: u64,
     pub span: Option<PublishedAudioSpan>,
+}
+
+/// Number of mixed stereo frames missing one or both inputs. Shared frames
+/// contribute only once and must belong to both endpoint counts.
+pub fn incomplete_frames([system, mic]: [u64; 2], both: u64) -> Option<u64> {
+    if both > mic {
+        return None;
+    }
+    system.checked_sub(both)?.checked_add(mic)
 }
 
 impl Control {
@@ -48,6 +60,82 @@ impl Control {
             outside_frames: gap.end - gap.start - published_frames,
             span: progress.published_audio_span(start..end),
         })
+    }
+
+    /// Bounds on stereo frames missing at least one input within the published
+    /// video. Read after join. Only equal endpoints establish an exact count.
+    pub fn published_incomplete_frames(&self) -> Option<RangeInclusive<u64>> {
+        let total = incomplete_frames(self.missing_audio_frames(), self.both_missing_frames())?;
+        publication_bounds(
+            self.0.mixed_frames.load(Ordering::Relaxed),
+            self.published_mix_range()?,
+            total,
+            self.longest_incomplete_gap(),
+            self.current_incomplete_frames(),
+        )
+    }
+
+    /// After join, report each affected input on the mix clock. Both
+    /// totals include shared loss. Counts are independent of gain and mute.
+    pub fn published_input_loss_report(&self) -> Option<String> {
+        let totals = self.missing_audio_frames();
+        let mixed = self.0.mixed_frames.load(Ordering::Relaxed);
+        if totals == [0, 0] || incomplete_frames(totals, self.both_missing_frames())? > mixed {
+            return None;
+        }
+        let saved = self.published_mix_range()?;
+        let longest = self.longest_audio_gaps();
+        let tails = self.current_audio_gaps();
+        let mut report = String::new();
+        for (i, name) in ["System", "Microphone"].into_iter().enumerate() {
+            if totals[i] == 0 {
+                continue;
+            }
+            let Some(bounds) = publication_bounds(
+                mixed,
+                saved.clone(),
+                totals[i],
+                longest[i].clone(),
+                tails[i],
+            ) else {
+                // A compact longest-gap position may be unavailable on one input.
+                continue;
+            };
+            if !report.is_empty() {
+                report.push('\n');
+            }
+            write!(
+                report,
+                "{name} input loss (stereo frames): {}",
+                publication_counts(totals[i], bounds)
+            )
+            .unwrap();
+        }
+        (!report.is_empty()).then_some(report)
+    }
+
+    /// Simultaneous pre-gain loss only, after the worker joins. The last
+    /// shared run is the intersection of the two runs ending at mix end.
+    pub fn published_shared_loss_report(&self) -> Option<String> {
+        let total = self.both_missing_frames();
+        let inputs = self.missing_audio_frames();
+        let mixed = self.0.mixed_frames.load(Ordering::Relaxed);
+        let tails = self.current_audio_gaps();
+        if total == 0
+            || incomplete_frames(inputs, total)? > mixed
+            || tails.into_iter().zip(inputs).any(|(n, limit)| n > limit)
+        {
+            return None;
+        }
+        let bounds = publication_bounds(
+            mixed,
+            self.published_mix_range()?,
+            total,
+            self.longest_shared_gap(),
+            tails[0].min(tails[1]),
+        )?;
+        let counts = publication_counts(total, bounds);
+        Some(format!("Simultaneous input loss (stereo frames): {counts}"))
     }
 
     /// Read after a failed recording worker has joined. Exclude preview,
@@ -94,8 +182,7 @@ impl Control {
         let preroll = self.0.mix_preroll.load(Ordering::Relaxed);
         let both = self.both_missing_frames();
         if let Some(gap) = self.longest_incomplete_gap()
-            && both <= system.min(mic)
-            && let Some(affected) = (system - both).checked_add(mic)
+            && let Some(affected) = incomplete_frames([system, mic], both)
             && affected <= mixed
             && preroll < mixed
             && gap.end <= mixed
@@ -128,8 +215,69 @@ impl Control {
                 }
             }
         }
+        if let Some(shared) = self.published_shared_loss_report() {
+            write!(message, "\n{shared}").unwrap();
+        }
+        if let Some(inputs) = self.published_input_loss_report() {
+            write!(message, "\n{inputs}").unwrap();
+        }
         Some(message)
     }
+}
+
+fn publication_counts(total: u64, bounds: RangeInclusive<u64>) -> String {
+    let (low, high) = bounds.into_inner();
+    if low == high {
+        format!("{low} in published MP4s, {} outside", total - low)
+    } else {
+        format!(
+            "{low} to {high} in published MP4s, {} to {} outside (bounds)",
+            total - high,
+            total - low
+        )
+    }
+}
+
+// After join the longest and trailing runs are either identical or disjoint.
+// Other gaps have no retained position. Bound their contribution using the
+// remaining room inside and outside saved video, without a per-block trace.
+fn publication_bounds(
+    mixed: u64,
+    saved: Range<u64>,
+    total: u64,
+    longest: Option<Range<u64>>,
+    tail: u64,
+) -> Option<RangeInclusive<u64>> {
+    let length = saved.end.checked_sub(saved.start)?;
+    if saved.end > mixed || total > mixed {
+        return None;
+    }
+    let Some(gap) = longest else {
+        return (total == 0 && tail == 0).then_some(0..=0);
+    };
+    let size = gap.end.checked_sub(gap.start)?;
+    if size == 0 || gap.end > mixed || tail > size {
+        return None;
+    }
+    let last = mixed - tail..mixed;
+    let overlap = |span: &Range<u64>| {
+        span.end
+            .min(saved.end)
+            .saturating_sub(span.start.max(saved.start))
+    };
+    let mut known = size;
+    let mut inside = overlap(&gap);
+    if gap != last {
+        if gap.end >= last.start {
+            return None;
+        }
+        known += tail;
+        inside += overlap(&last);
+    }
+    let outside = known - inside;
+    let min = inside.max(total.saturating_sub(mixed - length));
+    let max = length.min(total.checked_sub(outside)?);
+    (min <= max).then_some(min..=max)
 }
 
 fn append_publication(
@@ -208,6 +356,73 @@ mod tests {
     use studio_core::audio::{FRAMES, GapStats};
 
     #[test]
+    fn published_bounds_include_every_short_loss_pattern_and_video_cut() {
+        for mask in 0..=u8::MAX {
+            let mut tail = 0;
+            let mut longest = None;
+            let mut peak = 0;
+            let mut prefix = vec![0_u64];
+            for frame in 0..8 {
+                let missing = mask & (1 << frame) != 0;
+                prefix.push(prefix.last().unwrap() + u64::from(missing));
+                tail = if missing { tail + 1 } else { 0 };
+                if tail > peak {
+                    peak = tail;
+                    longest = Some(frame + 1 - tail..frame + 1);
+                }
+            }
+            for start in 0..=8 {
+                for end in start..=8 {
+                    let bounds =
+                        publication_bounds(8, start..end, prefix[8], longest.clone(), tail)
+                            .unwrap();
+                    assert!(bounds.contains(&(prefix[end as usize] - prefix[start as usize])));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn saved_loss_excludes_unpublished_tail_and_counts_distinct_runs_once() {
+        assert_eq!(
+            publication_bounds(78720, 0..46400, 48867, Some(33949..78720), 44771),
+            Some(16547..=16547)
+        );
+        assert_eq!(
+            publication_bounds(100, 20..90, 40, Some(10..40), 10),
+            Some(20..=20)
+        );
+        assert_eq!(
+            publication_bounds(100, 20..90, 47, Some(10..40), 10),
+            Some(20..=27)
+        );
+        assert_eq!(publication_bounds(100, 0..101, 47, Some(10..40), 10), None);
+        assert_eq!(publication_bounds(100, 0..90, 38, Some(10..40), 10), None);
+        assert_eq!(publication_bounds(100, 0..90, 47, Some(70..95), 10), None);
+        assert_eq!(publication_bounds(100, 0..90, 1, None, 0), None);
+    }
+
+    #[test]
+    fn published_shared_loss_counts_only_the_intersection_at_the_cut() {
+        // Private 720p30 take: the last 7,456 frames were absent from both
+        // sources, but only 5,696 of them survived publication.
+        assert_eq!(
+            publication_bounds(65_760, 0..64_000, 13_600, Some(58_304..65_760), 7_456),
+            Some(11_840..=11_840)
+        );
+        let control = Control::default();
+        assert_eq!(control.published_shared_loss_report(), None);
+        control.submitted(1);
+        control.add_both_missing(30, 0, 20..50);
+        assert_eq!(control.published_shared_loss_report(), None);
+        loss(&control, 0, 20, 50);
+        loss(&control, 1, 20, 40);
+        control.0.mixed_frames.store(480, Ordering::Relaxed);
+        // A submitted picture alone cannot establish publication.
+        assert_eq!(control.published_shared_loss_report(), None);
+    }
+
+    #[test]
     fn trailing_loss_counts_only_the_final_run_on_each_input() {
         let mut text = String::new();
         append_ending_loss(&mut text, [0, 0], [56, 44_518]);
@@ -238,6 +453,42 @@ mod tests {
     }
 
     #[test]
+    fn input_loss_keeps_independent_evidence_and_stays_with_the_original_attempt() {
+        let root = tempfile::tempdir().unwrap();
+        let session = studio_core::recording::RecordingSession::segmented(
+            &root.path().join("take"),
+            std::num::NonZeroU32::MIN,
+        )
+        .unwrap();
+        let control = Control::default();
+        control.track_publication(session.progress()).unwrap();
+        control.submitted(1);
+        control.0.mixed_frames.store(480, Ordering::Relaxed);
+        assert!(control.published_input_loss_report().is_none());
+        loss(&control, 0, 10, 7);
+        loss(&control, 1, 50, 12);
+        control.set_volume([0; 2]);
+        control.0.longest_gap[0].store(0, Ordering::Relaxed);
+        let expected = "Microphone input loss (stereo frames): 0 in published MP4s, 12 outside";
+        assert_eq!(
+            control.published_input_loss_report().as_deref(),
+            Some(expected)
+        );
+        assert!(
+            control
+                .next_attempt()
+                .published_input_loss_report()
+                .is_none()
+        );
+        assert_eq!(
+            control.published_input_loss_report().as_deref(),
+            Some(expected)
+        );
+        control.add_both_missing(8, 0, 50..58);
+        assert!(control.published_input_loss_report().is_none());
+    }
+
+    #[test]
     fn interrupted_report_tracks_the_actual_published_part_of_the_gap() {
         use std::num::NonZeroU32;
         use studio_core::recording::RecordingSession;
@@ -255,7 +506,10 @@ mod tests {
         Control::publish_gap(&control.0.longest_incomplete, Some(start), 0, 480);
         let report = || control.interrupted_mix().unwrap();
         assert!(!report().contains("Longest input gap"));
+        assert_eq!(control.published_incomplete_frames(), None);
+        assert_eq!(control.published_input_loss_report(), None);
         control.track_publication(session.progress()).unwrap();
+        assert_eq!(control.published_incomplete_frames(), Some(0..=0));
         assert!(report().ends_with("0 in published MP4s, 480 outside"));
 
         session
@@ -276,8 +530,10 @@ mod tests {
         // overhang nor the partial successor counts towards saved time.
         assert!(report().ends_with(
             "100 in published MP4s, 380 outside\n\
-            Published gap range: 00001.mp4 frame 47900 to 00001.mp4 frame 48000 (end excluded)"
+            Published gap range: 00001.mp4 frame 47900 to 00001.mp4 frame 48000 (end excluded)\n\
+            Microphone input loss (stereo frames): 100 in published MP4s, 380 outside"
         ));
+        assert_eq!(control.published_incomplete_frames(), Some(100..=100));
         // The microphone stops first, then playback stops 40 frames
         // before the end. Only the microphone loss reaches the first file.
         let ending = Control::default();
@@ -291,12 +547,45 @@ mod tests {
         ending.0.current_gap[1].store(480, Ordering::Relaxed);
         ending.0.current_gap[0].store(40, Ordering::Relaxed);
         let tails = || ending.interrupted_mix().unwrap();
+        let bounds = Control::default();
+        bounds.submitted(33);
+        bounds.track_publication(session.progress()).unwrap();
+        // The lead picture contains no measured input.
+        bounds
+            .0
+            .mixed_frames
+            .store(52_800 - lead, Ordering::Relaxed);
+        for i in 0..2 {
+            loss(&bounds, i, 0, 7);
+            loss(&bounds, i, start + 80, 40);
+        }
+        bounds.add_both_missing(47, 0, start + 80..start + 120);
+        assert_eq!(
+            bounds.published_shared_loss_report().as_deref(),
+            Some(
+                "Simultaneous input loss (stereo frames): 20 to 27 in published MP4s, 20 to 27 outside (bounds)"
+            )
+        );
         assert!(tails().ends_with(
             "System ending gap (stereo frames): 0 in published MP4s, 40 outside\n\
              Microphone ending gap (stereo frames): 100 in published MP4s, 380 outside\n\
-             Microphone ending range: 00001.mp4 frame 47900 to 00001.mp4 frame 48000 (end excluded)"
+             Microphone ending range: 00001.mp4 frame 47900 to 00001.mp4 frame 48000 (end excluded)\n\
+             Simultaneous input loss (stereo frames): 0 in published MP4s, 40 outside\n\
+             System input loss (stereo frames): 0 in published MP4s, 40 outside\n\
+             Microphone input loss (stereo frames): 100 in published MP4s, 380 outside"
         ));
+        assert_eq!(
+            bounds.published_input_loss_report().as_deref(),
+            Some(
+                "System input loss (stereo frames): 20 to 27 in published MP4s, 20 to 27 outside (bounds)\n\
+             Microphone input loss (stereo frames): 20 to 27 in published MP4s, 20 to 27 outside (bounds)"
+            )
+        );
         assert_eq!(session.finish(33).unwrap(), 2);
+        assert_eq!(
+            bounds.published_shared_loss_report().as_deref(),
+            Some("Simultaneous input loss (stereo frames): 47 in published MP4s, 0 outside")
+        );
         assert!(tails().ends_with(
             "System ending gap (stereo frames): 40 in published MP4s, 0 outside\n\
              System ending range: 00002.mp4 frame 212 to 00002.mp4 frame 252 (end excluded)\n\
@@ -311,7 +600,8 @@ mod tests {
         )));
         assert!(report().ends_with(
             "480 in published MP4s, 0 outside\n\
-            Published gap range: 00001.mp4 frame 47900 to 00002.mp4 frame 252 (end excluded)"
+            Published gap range: 00001.mp4 frame 47900 to 00002.mp4 frame 252 (end excluded)\n\
+            Microphone input loss (stereo frames): 480 in published MP4s, 0 outside"
         ));
         control.set_mix_preroll(start + 120);
         assert!(report().ends_with(&format!(
