@@ -2997,6 +2997,7 @@ dependencies = [
  "pipewire",
  "rustix 1.1.7",
  "serde_json",
+ "studio-core",
  "studio-media",
  "tempfile",
  "windows",

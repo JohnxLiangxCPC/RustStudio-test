@@ -15,7 +15,7 @@ impl Default for Presence {
 }
 
 // The low n bits, including empty and complete words.
-fn prefix(n: usize) -> u64 {
+pub(super) fn prefix(n: usize) -> u64 {
     !u64::MAX.checked_shl(n as u32).unwrap_or(0)
 }
 
@@ -27,6 +27,11 @@ pub(super) const ALL_MISSING: [u64; BLOCK_WORDS] = {
 };
 
 impl Presence {
+    /// The caller must first check the absolute retention window.
+    pub fn contains(&self, slot: usize) -> bool {
+        self.0[slot / 64] & (1 << (slot % 64)) != 0
+    }
+
     /// A single contiguous part of a packet or a skipped interval.
     pub fn mark(&mut self, range: Range<usize>, present: bool) {
         if range.is_empty() {

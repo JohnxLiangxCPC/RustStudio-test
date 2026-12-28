@@ -60,6 +60,12 @@ pub fn measure_thread<T>(work: impl FnOnce() -> T) -> (T, ThreadCost) {
     ThreadMeter::current().measure(work)
 }
 
+#[cfg(feature = "linux-pipewire")]
+pub(crate) fn thread_cpu() -> Option<std::time::Duration> {
+    use rustix::time::{ClockId, clock_gettime};
+    std::time::Duration::try_from(clock_gettime(ClockId::ThreadCPUTime)).ok()
+}
+
 /// Reuse a procfs descriptor across calls on the thread that opened it.
 /// The descriptor refers to that task even if read from another thread.
 #[cfg(feature = "linux-pipewire")]
@@ -78,10 +84,8 @@ impl ThreadMeter {
     }
 
     pub fn measure<T>(&self, work: impl FnOnce() -> T) -> (T, ThreadCost) {
-        use rustix::time::{ClockId, clock_gettime};
         use std::time::Duration;
-        let cpu = || Duration::try_from(clock_gettime(ClockId::ThreadCPUTime)).ok();
-        let start = cpu();
+        let start = thread_cpu();
         let wait = || {
             self.reader
                 .as_ref()?
@@ -93,7 +97,7 @@ impl ThreadMeter {
         let runnable_wait = wait()
             .zip(before)
             .and_then(|(end, start)| end.checked_sub(start));
-        let cpu = cpu()
+        let cpu = thread_cpu()
             .zip(start)
             .and_then(|(end, start)| end.checked_sub(start));
         (value, ThreadCost { cpu, runnable_wait })

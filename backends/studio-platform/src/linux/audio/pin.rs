@@ -39,9 +39,40 @@ struct Graph {
     sources: BTreeMap<u32, u64>,
     // Link ID -> (input, output). Never count playback monitor links as sources.
     links: BTreeMap<u32, (u32, Option<u32>)>,
+    // Local to this capture stream. The shared pin never retains a node ID.
+    selected: Option<(u32, u64)>,
+    conflict: Option<AudioFailure>,
 }
 
 impl Graph {
+    fn add_link(&mut self, id: u32, input: u32, output: Option<u32>) {
+        self.links.insert(id, (input, output));
+        // A link can appear and disappear in a single loop iteration. Retain
+        // the first conflict until the worker rejects this poll, even if the
+        // original stereo links are the only ones left by then.
+        if let Some((destination, expected)) = self.selected
+            && input == destination
+            && self.conflict.is_none()
+        {
+            self.conflict = match output.and_then(|node| self.sources.get(&node)) {
+                Some(&serial) if serial == expected => None,
+                Some(_) => Some(AudioFailure::MicrophoneRouteChanged),
+                None => Some(AudioFailure::FixedMicrophone),
+            };
+        }
+    }
+
+    fn check_poll(&mut self, pin: &MicrophonePin, input: u32) -> io::Result<()> {
+        if let Some(failure) = self.conflict.take() {
+            return Err(io::Error::other(failure));
+        }
+        // On a retry the pin can already be bound before the first packet.
+        if self.selected.is_none() && input != pw::constants::ID_ANY {
+            self.selected = pin.0.get().map(|id| (input, id.serial));
+        }
+        Ok(())
+    }
+
     fn target(&self, pin: &MicrophonePin, cookie: u32) -> io::Result<Option<u64>> {
         let Some(id) = pin.0.get() else {
             return Ok(None);
@@ -126,9 +157,7 @@ impl Watch {
                     ObjectType::Link => {
                         let node = |key| props.get(key).and_then(|s| s.parse().ok());
                         if let Some(input) = node("link.input.node") {
-                            graph
-                                .links
-                                .insert(object.id, (input, node("link.output.node")));
+                            graph.add_link(object.id, input, node("link.output.node"));
                         }
                     }
                     _ => {}
@@ -162,7 +191,7 @@ impl Watch {
             if start.elapsed() >= Duration::from_secs(2) {
                 return Err(unavailable());
             }
-            super::iterate(main, failed)?;
+            super::iterate(main, failed, super::POLL_TIMEOUT)?;
         }
         let cookie = cookie.get().ok_or_else(unavailable)?;
         let target = graph.borrow().target(&pin, cookie)?;
@@ -176,8 +205,11 @@ impl Watch {
         })
     }
 
-    pub fn verify(&self, input: u32) -> io::Result<bool> {
-        self.graph.borrow().verify(&self.pin, self.cookie, input)
+    pub fn verify(&self, input: u32, has_audio: bool) -> io::Result<bool> {
+        let mut graph = self.graph.borrow_mut();
+        let verified = has_audio && graph.verify(&self.pin, self.cookie, input)?;
+        graph.check_poll(&self.pin, input)?;
+        Ok(verified)
     }
 }
 
@@ -208,6 +240,46 @@ mod tests {
         graph.links.insert(3, (10, Some(21)));
         assert!(graph.verify(&pin, 1, 10).is_err());
         assert_eq!(graph.target(&pin, 1).unwrap(), Some(123));
+    }
+
+    #[test]
+    fn transient_link_conflicts_survive_removal_until_the_next_poll() {
+        let mut graph = Graph::default();
+        let pin = MicrophonePin::default();
+        graph.sources.extend([(20, 123), (21, 124)]);
+        graph.add_link(1, 10, Some(20));
+        assert!(graph.verify(&pin, 1, 10).unwrap());
+        graph.check_poll(&pin, 10).unwrap();
+        graph.add_link(2, 10, Some(21));
+        graph.links.remove(&2);
+        graph.add_link(2, 10, Some(20));
+        let error = graph.check_poll(&pin, 10).unwrap_err();
+        assert!(matches!(
+            AudioFailure::from_error(&error),
+            Some(AudioFailure::MicrophoneRouteChanged)
+        ));
+        assert_eq!(graph.target(&pin, 1).unwrap(), Some(123));
+
+        // A new stream can resume on the original source. Neither its peer
+        // nor a second channel from that source invalidates the pin.
+        let mut retry = Graph {
+            sources: graph.sources,
+            ..Graph::default()
+        };
+        retry.check_poll(&pin, pw::constants::ID_ANY).unwrap();
+        retry.check_poll(&pin, 12).unwrap();
+        retry.add_link(3, 10, Some(21));
+        retry.add_link(4, 12, Some(20));
+        retry.add_link(5, 12, Some(20));
+        retry.check_poll(&pin, 12).unwrap();
+        assert!(retry.verify(&pin, 1, 12).unwrap());
+        retry.add_link(6, 12, None);
+        retry.links.remove(&6);
+        let error = retry.check_poll(&pin, 12).unwrap_err();
+        assert!(matches!(
+            AudioFailure::from_error(&error),
+            Some(AudioFailure::FixedMicrophone)
+        ));
     }
 
     #[test]

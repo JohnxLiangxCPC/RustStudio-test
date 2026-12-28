@@ -3,6 +3,83 @@
 use super::{ChunkFlags, MetaHeaderFlags};
 use std::fmt;
 
+/// Outcomes for one input in a complete intervening poll with at least
+/// one audio callback on either stream. These bits never mark the next PCM.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallbackSkips(u16);
+
+impl CallbackSkips {
+    pub(super) const INACTIVE: Self = Self(1);
+    pub(super) const NO_BUFFER: Self = Self(2);
+    pub(super) const HEADER: Self = Self(4);
+    const MULTIPLE: Self = Self(8);
+    // Share the four chunk flags and their classification with the
+    // packet-level gap report. Other bits are local to this poll.
+    const CORRUPT: Self = Self(GapReasons::CHUNK_CORRUPT.0);
+    const ZERO: Self = Self(GapReasons::ZERO_SIZE.0);
+    const EMPTY_ZERO: Self = Self(GapReasons::EMPTY_ZERO.0);
+    const EMPTY_SIZED: Self = Self(GapReasons::EMPTY_SIZED.0);
+    pub(super) const NO_CLOCK: Self = Self(64);
+    pub(super) const BEFORE_RESET: Self = Self(128);
+    const PEER_PCM: Self = Self(256);
+
+    pub(super) fn with_peer_pcm(self, has_data: bool) -> Self {
+        if has_data {
+            Self(self.0 | Self::PEER_PCM.0)
+        } else {
+            self
+        }
+    }
+
+    pub(super) fn chunk(size: u32, flags: ChunkFlags) -> Self {
+        let mut reason = GapReasons::default();
+        reason.skip_chunk(size, flags);
+        Self(reason.0)
+    }
+
+    #[cfg(feature = "linux-pipewire-verify")]
+    pub(super) fn planes(self, right: Self) -> Self {
+        Self(self.0 | right.0)
+    }
+
+    pub(super) fn another(self, next: Self) -> Self {
+        if self.0 == 0 {
+            next
+        } else {
+            Self(self.0 | next.0 | Self::MULTIPLE.0)
+        }
+    }
+}
+
+impl fmt::Display for CallbackSkips {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 == 0 {
+            return f.write_str("peer_empty");
+        }
+        let mut separator = "";
+        for (flag, name) in [
+            (Self::INACTIVE, "inactive"),
+            (Self::NO_BUFFER, "no_buffer"),
+            (Self::HEADER, "header_skip"),
+            (Self::ZERO, "zero_size"),
+            (Self::EMPTY_ZERO, "empty_zero"),
+            (Self::EMPTY_SIZED, "empty_sized"),
+            (Self::CORRUPT, "chunk_corrupt"),
+            (Self::NO_CLOCK, "no_clock"),
+            (Self::BEFORE_RESET, "before_reset"),
+            (Self::MULTIPLE, "multiple"),
+            (Self::PEER_PCM, "peer_pcm"),
+        ] {
+            if self.0 & flag.0 != 0 {
+                f.write_str(separator)?;
+                f.write_str(name)?;
+                separator = "+";
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GapReasons(u16);
 
@@ -16,13 +93,20 @@ impl GapReasons {
     const CHUNK_CORRUPT: Self = Self(1 << 4);
     const ZERO_SIZE: Self = Self(1 << 5);
     const EMPTY_ZERO: Self = Self(1 << 9);
-    const EMPTY_SIZED: Self = Self(1 << 10);
+    /// At least one skipped chunk was flagged EMPTY with a nonzero declared size.
+    pub const EMPTY_SIZED: Self = Self(1 << 10);
     const NO_CLOCK: Self = Self(1 << 6);
     pub(super) const PAUSE: Self = Self(1 << 7);
     pub(super) const ROUTE: Self = Self(1 << 8);
 
     pub fn marked(self) -> bool {
         self.0 != 0
+    }
+
+    /// One or more planes had SPA_CHUNK_FLAG_EMPTY since the previous packet.
+    /// A zero-sized chunk without this flag is a separate observation.
+    pub fn has_empty_chunk(self) -> bool {
+        self.0 & (Self::EMPTY_SIZED.0 | Self::EMPTY_ZERO.0) != 0
     }
 
     pub(super) fn insert(&mut self, reason: Self) {
@@ -130,6 +214,7 @@ mod tests {
             assert!(gap.skip_chunk(size, ChunkFlags::from_bits_retain(flags)));
         }
         assert!(!gap.skip_chunk(4096, ChunkFlags::empty()));
+        assert!(gap.has_empty_chunk());
         assert_eq!(
             gap.to_string(),
             "chunk_corrupt+zero_size+empty_zero+empty_sized"
@@ -148,6 +233,7 @@ mod tests {
             assert!(gap.skip_chunk(size, flags));
             gap.skipped(false);
             assert_eq!(gap.to_string(), name);
+            assert_eq!(gap.has_empty_chunk(), name.starts_with("empty_"));
         }
         let mut gap = GapReasons::default();
         gap.untimed(true);

@@ -59,6 +59,25 @@ fn stereo_frame(layout: Layout, data: &[f32], index: usize) -> Stereo {
     }
 }
 
+// Accumulate independent sums of squares so the common stereo path can
+// process several samples together. Keep gain and output addition in f32,
+// and convert each post-gain value to f64 before squaring.
+fn add_stereo(mix: &mut MixBlock, samples: &[f32], gain: f32) -> f64 {
+    const LANES: usize = 8;
+    const { assert!((FRAMES * 2).is_multiple_of(LANES)) };
+    let mut sums = [0.0; LANES];
+    let (outputs, _) = mix.as_flattened_mut().as_chunks_mut::<LANES>();
+    let (inputs, _) = samples.as_chunks::<LANES>();
+    for (output, input) in outputs.iter_mut().zip(inputs) {
+        for i in 0..LANES {
+            let value = input[i] * gain;
+            output[i] += value;
+            sums[i] += f64::from(value).powi(2);
+        }
+    }
+    sums.iter().sum()
+}
+
 impl Source {
     /// Add a single aligned source to an initially silent or partially mixed block.
     /// Missing blocks contribute silence and invalidate interpolation history.
@@ -138,9 +157,7 @@ impl Source {
             squares += f64::from(value).powi(2);
         };
         if rate == SAMPLE_RATE && layout == Layout::Stereo {
-            for (output, &sample) in mix.as_flattened_mut().iter_mut().zip(input.samples()) {
-                add(output, sample);
-            }
+            squares = add_stereo(mix, input.samples(), gain);
         } else if rate == SAMPLE_RATE && layout == Layout::Mono {
             for (output, &sample) in mix.iter_mut().zip(input.samples()) {
                 add(&mut output[0], sample);
@@ -225,9 +242,12 @@ pub fn limit_interval(mix: &mut [Stereo]) -> Option<Clipping> {
 
 mod timeline;
 pub use timeline::{
-    BlockCoverage, GapBreakdown, GapStats, LateFrames, LossWindow, RecentLoss, SharedGaps,
-    SharedLoss, TimelineBuffer,
+    BlockCoverage, GapBreakdown, GapStats, LateFrames, LossWindow, RecentLoss, RejectionStats,
+    SharedGaps, SharedLoss, SharedRecovery, TimelineBuffer,
 };
 
 mod clock;
-pub use clock::{ClockReading, ClockedInput, DeviceClock, RateStats, TIMESTAMP_TOLERANCE};
+pub use clock::{
+    ClockReading, ClockResets, ClockedInput, DeviceClock, MAX_PPM as MAX_CLOCK_CORRECTION_PPM,
+    RateStats, ResampleStats, TIMESTAMP_TOLERANCE,
+};

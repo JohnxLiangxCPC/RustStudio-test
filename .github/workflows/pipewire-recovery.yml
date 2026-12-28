@@ -1,0 +1,46 @@
+name: PipeWire audio recovery
+on:
+  push:
+    branches: [probe/pipewire-staggered-20261228]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  audio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install PipeWire headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
+          pkg-config --modversion libpipewire-0.3
+          rustc --version
+      - name: Test audio clocks and timeline recovery
+        shell: bash
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-core --lib audio:: | tee "$RUNNER_TEMP/clocks.log"
+          grep -F '::recovery_matches_per_sample_oracle_with_ties_and_truncated_trace ... ok' "$RUNNER_TEMP/clocks.log"
+      - name: Test Linux capture and staggered queue delivery
+        shell: bash
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib linux::audio | tee "$RUNNER_TEMP/dispatch.log"
+          for case in \
+            staggered_inputs_preserve_both_real_gaps_and_remove_only_late_silence \
+            staggered_poll_never_advances_an_unverified_batch \
+            deferred_queue_retains_dispatch_age_and_order_across_append_and_overflow \
+            every_forward_empty_tail_survives_dispatch_and_clock_correction_exactly_once \
+            every_unmarked_forward_tail_retains_its_original_clock_reset \
+            return_phases_partition_one_poll_and_reject_inverted_clocks
+          do
+            grep -F "::dispatch::$case ... ok" "$RUNNER_TEMP/dispatch.log"
+          done

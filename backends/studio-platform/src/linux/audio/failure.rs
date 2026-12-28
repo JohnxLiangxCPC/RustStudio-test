@@ -93,7 +93,9 @@ impl AudioFailure {
                 "Check that PipeWire is running and the app has access."
             }
             Self::Stream(_) => "Check the device and PipeWire service before retrying.",
-            Self::FixedMicrophone => "Check the original microphone source and routing.",
+            Self::FixedMicrophone => {
+                "Check the original microphone source, its routing and the app's audio permissions."
+            }
             Self::MicrophoneServerChanged => {
                 "The PipeWire service changed. Select the microphone again."
             }
@@ -187,6 +189,16 @@ fn explicit_denial_survives_disconnect_without_identifying_a_device() {
             assert!(crate::DeliveryStall::from_error(&error).is_none());
         }
     }
+}
+
+#[test]
+fn unverified_pin_suggests_checking_access_without_claiming_denial() {
+    let failure = AudioFailure::FixedMicrophone;
+    assert!(failure.is_microphone_pin_failure());
+    assert!(failure.hint().contains("routing"));
+    assert!(failure.hint().contains("audio permissions"));
+    assert!(!failure.to_string().contains("access denied"));
+    assert!(crate::DeliveryStall::from_error(&io::Error::other(failure)).is_none());
 }
 
 #[test]

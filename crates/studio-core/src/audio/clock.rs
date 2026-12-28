@@ -3,7 +3,9 @@
 
 use studio_media::SAMPLE_RATE;
 
-pub(super) const MAX_PPM: f64 = 1000.0;
+/// Absolute bound on the correction applied to an input, in parts per million.
+/// Raw rate windows may exceed it.
+pub const MAX_PPM: f64 = 1000.0;
 /// Differences up to two milliseconds can be handled by drift correction.
 pub const TIMESTAMP_TOLERANCE: u64 = SAMPLE_RATE as u64 / 500;
 
@@ -16,10 +18,31 @@ pub struct ClockReading {
     pub reset: bool,
 }
 
+/// Mutually exclusive reasons for restarting an established input clock.
+/// Counts describe the trigger, not how many samples the mix lost.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockResets {
+    /// The source explicitly requested a new sequence, regardless of position.
+    pub marked: u64,
+    /// Unmarked start more than the tolerance past the prior packet end.
+    pub forward: u64,
+    /// Unmarked, advancing start too far inside the prior packet.
+    pub overlap: u64,
+    /// Packet spacing passed, but accumulated error exceeded the output tolerance.
+    pub phase: u64,
+}
+
+impl ClockResets {
+    pub fn total(self) -> u64 {
+        self.marked + self.forward + self.overlap + self.phase
+    }
+}
+
 /// Unsmoothed rates from completed, non-overlapping input clock windows.
 /// Timestamp jitter and upstream resampling can affect these measurements.
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
 pub struct RateStats {
+    pub resets: ClockResets,
     pub windows: u64,
     /// Accepted frames in completed rate windows.
     pub input_frames: u64,
@@ -95,17 +118,32 @@ impl DeviceClock {
             return None;
         }
         let end = first.checked_add(frames as u64)?;
-        let reset = if discontinuity {
-            true
-        } else if let Some((previous, expected)) = self.previous {
-            if first <= previous {
+        let reset = if let Some((previous, expected)) = self.previous {
+            // Classify only the first triggering condition. A marked restart
+            // may also move backward, and a packet jump can violate both
+            // spacing and output phase. Stale unmarked packets stay rejected.
+            let resets = &mut self.stats.resets;
+            if discontinuity {
+                resets.marked += 1;
+                true
+            } else if first <= previous {
                 return None;
+            } else if first.abs_diff(expected) > TIMESTAMP_TOLERANCE {
+                if first > expected {
+                    resets.forward += 1;
+                } else {
+                    resets.overlap += 1;
+                }
+                true
+            } else if expected_output.is_some_and(|next| first.abs_diff(next) > TIMESTAMP_TOLERANCE)
+            {
+                resets.phase += 1;
+                true
+            } else {
+                false
             }
-            // Check phase before completing a rate window. Preserve the
-            // rejection of stale packets even when the phase is far away.
-            first.abs_diff(expected) > TIMESTAMP_TOLERANCE
-                || expected_output.is_some_and(|next| first.abs_diff(next) > TIMESTAMP_TOLERANCE)
         } else {
+            // Initializing an endpoint has no prior clock to interrupt.
             true
         };
         if reset {
@@ -145,9 +183,22 @@ struct Phase {
     next: u64,
 }
 
+/// Sample counts at the interpolator, before retention or mixer deadlines.
+/// Added and removed frames are packet length changes, not capture gaps.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResampleStats {
+    pub output_frames: u64,
+    pub added_frames: u64,
+    pub removed_frames: u64,
+    /// Accepted input frames whose combined phase and rate correction
+    /// had to be clipped. Raw rate windows have their own limit counter.
+    pub limited_input_frames: u64,
+}
+
 #[derive(Default)]
 pub struct ClockedInput {
     clock: DeviceClock,
+    resampling: ResampleStats,
     phase: Option<Phase>,
     first_skip: Option<std::ops::Range<u64>>,
     timeline: TimelineBuffer,
@@ -156,6 +207,10 @@ pub struct ClockedInput {
 impl ClockedInput {
     pub fn rate_stats(&self) -> RateStats {
         self.clock.rate_stats()
+    }
+
+    pub fn resample_stats(&self) -> ResampleStats {
+        self.resampling
     }
 
     /// First forward jump between the end of corrected PCM and a new
@@ -167,6 +222,11 @@ impl ClockedInput {
     /// Missing runs after clock correction, measured on the output timeline.
     pub fn gaps(&self) -> super::GapStats {
         self.timeline.gaps()
+    }
+
+    /// Confirmed 50 ms recovery delay after this input's own longest mix gap.
+    pub fn recovery_delay(&self) -> Option<u64> {
+        self.timeline.recovery_delay()
     }
 
     /// Corrected positions delivered after their mix deadline, up to 200 ms behind.
@@ -211,13 +271,19 @@ impl ClockedInput {
         let error = (i128::from(first) - i128::from(phase.next)) as f64 + phase.until - 1.0;
         let correction =
             error * 1_000_000.0 / f64::from(SAMPLE_RATE) - reading.rate_ppm.unwrap_or(0.0);
+        let input = samples.len() as u64;
+        let start = phase.next;
+        if correction.abs() > MAX_PPM {
+            self.resampling.limited_input_frames += input;
+        }
         let step = 1.0 + correction.clamp(-MAX_PPM, MAX_PPM) / 1_000_000.0;
         // At exact unity and integer phase, every output is the current
         // sample. Advance the clock through the entire packet, even if the
         // mixer already consumed a prefix. Keep the tail for later drift.
         if step == 1.0 && phase.until == 1.0 {
             self.timeline.push(phase.next, samples);
-            phase.next += samples.len() as u64;
+            phase.next += input;
+            self.resampling.output_frames += input;
             phase.previous = samples[samples.len() - 1];
             return Some(reading);
         }
@@ -244,7 +310,35 @@ impl ClockedInput {
             self.timeline.push(phase.next, &block[..used]);
             phase.next += used as u64;
         }
+        // The start belongs to the current sequence. A reset can skip
+        // forward or rewind without adding or removing interpolated PCM.
+        let output = phase.next - start;
+        self.resampling.output_frames += output;
+        self.resampling.added_frames += output.saturating_sub(input);
+        self.resampling.removed_frames += input.saturating_sub(output);
         Some(reading)
+    }
+
+    /// Probe a failed push without consuming or changing the corrected timeline.
+    /// Equal amplitudes alone cannot establish that two packets have the same origin.
+    pub fn compare_rejected(
+        &self,
+        first: u64,
+        samples: &[Stereo],
+        counts: &mut super::RejectionStats,
+    ) {
+        self.timeline.compare_rejected(first, samples, counts);
+    }
+
+    /// Exclusive end of the current corrected output sequence. An earlier
+    /// position can still be missing or expired. This is not a coverage count.
+    pub fn corrected_end(&self) -> Option<u64> {
+        self.phase.as_ref().map(|phase| phase.next)
+    }
+
+    /// Snapshot corrected positions without changing the resampler or mixer.
+    pub fn peek_coverage(&self, first: u64) -> super::BlockCoverage {
+        self.timeline.peek_coverage(first)
     }
 
     pub fn read_coverage(&mut self, first: u64, output: &mut MixBlock) -> super::BlockCoverage {
@@ -254,4 +348,51 @@ impl ClockedInput {
     pub fn read(&mut self, first: u64, output: &mut MixBlock) -> usize {
         self.timeline.read(first, output)
     }
+}
+
+#[test]
+fn rejection_comparison_respects_ring_wrap_holes_and_playout() {
+    use super::RejectionStats;
+    let mut input = ClockedInput::default();
+    let mut counts = RejectionStats::default();
+    let first = 9598;
+    let pcm = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+    input.push(first, &pcm, false).unwrap();
+    let block = [[0.0; 2]; 7];
+    assert!(input.push(first - 1, &block, false).is_none());
+    input.compare_rejected(first - 1, &block, &mut counts);
+    assert_eq!(
+        counts,
+        RejectionStats {
+            holes: 1,
+            beyond: 2,
+            equal: 1,
+            left_differs: 1,
+            right_differs: 1,
+            both_differ: 1,
+            ..Default::default()
+        }
+    );
+    let mut output = [[0.0; 2]; FRAMES];
+    assert_eq!(input.read(first, &mut output), 4);
+    assert_eq!(output[..4], pcm);
+    input.compare_rejected(first, &pcm, &mut counts);
+    assert_eq!(counts.consumed, 4);
+    assert_eq!(input.gaps().underrun, FRAMES as u64 - 4);
+    assert_eq!(input.rate_stats().accepted_frames(), 4);
+}
+
+#[test]
+fn rejection_comparison_never_reads_slots_from_a_different_lap_or_reset() {
+    let mut input = ClockedInput::default();
+    let mut counts = super::RejectionStats::default();
+    let pcm = [[0.5; 2]; 4];
+    input.push(0, &pcm, false).unwrap();
+    input.push(9600, &pcm, false).unwrap();
+    input.compare_rejected(0, &pcm, &mut counts);
+    assert_eq!(counts.expired, 4);
+    input.push(0, &pcm[..2], true).unwrap();
+    input.compare_rejected(0, &pcm, &mut counts);
+    input.compare_rejected(u64::MAX, &pcm, &mut counts);
+    assert_eq!((counts.equal, counts.beyond), (2, 6));
 }

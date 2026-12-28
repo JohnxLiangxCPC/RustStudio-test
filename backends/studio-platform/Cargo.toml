@@ -68,6 +68,7 @@ futures-channel = { version = "0.3", optional = true }
 futures-lite = { version = "2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+studio-core.workspace = true
 serde_json = "1"
 tempfile = "3"
 
@@ -82,3 +83,7 @@ required-features = ["linux-pipewire"]
 [[example]]
 name = "test_openh264"
 required-features = ["linux-codecs"]
+
+# Only the shipping PipeWire backend is included in this test snapshot.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("linux-pipewire-verify"))'] }

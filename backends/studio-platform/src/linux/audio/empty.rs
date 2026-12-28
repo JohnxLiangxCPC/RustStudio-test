@@ -22,6 +22,26 @@ pub enum EmptySpan {
 }
 
 impl EmptySpan {
+    /// Render only a signed offset from a packet boundary in the same stream.
+    pub fn relative_to(self, anchor: u64) -> impl std::fmt::Display {
+        std::fmt::from_fn(move |out| match self {
+            Self::None => out.write_str("none"),
+            Self::Untraced => out.write_str("untraced"),
+            Self::Corrupt => out.write_str("corrupt"),
+            Self::Layout => out.write_str("layout"),
+            Self::Clock => out.write_str("clock"),
+            Self::Disjoint => out.write_str("disjoint"),
+            Self::Positioned {
+                first,
+                frames,
+                chunks,
+            } => {
+                let offset = i128::from(first) - i128::from(anchor);
+                write!(out, "{chunks} chunks {frames} frames at {offset}")
+            }
+        })
+    }
+
     pub(super) fn observe(
         &mut self,
         plane: &Data,
@@ -103,6 +123,25 @@ impl EmptySpan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declaration_uses_signed_packet_relative_offsets() {
+        let span = EmptySpan::Positioned {
+            first: 1536,
+            frames: 512,
+            chunks: 1,
+        };
+        assert_eq!(
+            span.relative_to(1024).to_string(),
+            "1 chunks 512 frames at 512"
+        );
+        assert_eq!(
+            span.relative_to(2048).to_string(),
+            "1 chunks 512 frames at -512"
+        );
+        assert_eq!(EmptySpan::Clock.relative_to(99).to_string(), "clock");
+        assert_eq!(EmptySpan::None.relative_to(u64::MAX).to_string(), "none");
+    }
 
     #[test]
     fn require_stereo_layout_and_in_bounds_declarations_before_clock() {
