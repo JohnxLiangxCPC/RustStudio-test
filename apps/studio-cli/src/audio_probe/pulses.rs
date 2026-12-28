@@ -50,6 +50,17 @@ struct Burst {
     irregular: bool,
 }
 
+impl Burst {
+    // Ten cycles of a 1 kHz bipolar signal, allowing for resampled crossings.
+    // A match alone says nothing about the missing audio or the quiet guard.
+    fn matches_waveform(&self) -> bool {
+        !self.irregular
+            && (432..=528).contains(&(self.last - self.start + 1))
+            && (18..=20).contains(&self.changes)
+            && self.active >= 240
+    }
+}
+
 impl Detector {
     fn missing(&mut self, traced_at: Option<u64>) {
         self.quiet = 0;
@@ -70,12 +81,7 @@ impl Detector {
             }
             self.last_missing = None;
             let b = self.burst.take()?;
-            // Ten cycles of a 1 kHz bipolar signal. Allow small rounding
-            // differences when a crossing straddles resampled packets.
-            let valid = !b.irregular
-                && (432..=528).contains(&(b.last - b.start + 1))
-                && (18..=20).contains(&b.changes)
-                && b.active >= 240;
+            let valid = b.matches_waveform();
             activity.invalid += u16::from(!valid);
             return valid.then_some(b.start);
         }
@@ -165,6 +171,7 @@ struct CandidateReset {
     start: u64,
     last: u64,
     missing: u64,
+    matches_waveform: bool,
 }
 
 // Only explicit dual-input traces opt in. Each second can contain at
@@ -279,6 +286,7 @@ impl Comparison {
                         start: burst.start,
                         last: burst.last,
                         missing: start + i as u64,
+                        matches_waveform: burst.matches_waveform(),
                     });
                 }
                 self.detectors[index].missing(self.trace.is_some().then_some(start + i as u64));
@@ -400,8 +408,10 @@ impl Comparison {
             let prefix = format!("Rejected pulse reset {name}:");
             lines.push(match reset {
                 Some(r) => format!(
-                    "{prefix} candidate {}, last active {}, first missing {}",
-                    r.start, r.last, r.missing
+                    "{prefix} candidate {}, last active {}, first missing {}, waveform {}, quiet {} of {GUARD}",
+                    r.start, r.last, r.missing,
+                    if r.matches_waveform { "matched" } else { "unmatched" },
+                    r.missing - r.last - 1
                 ),
                 None => format!("{prefix} none"),
             });
@@ -585,13 +595,13 @@ mod tests {
         }
         let text = cmp.rejection_counts(3 * SECOND).unwrap();
         assert!(text.contains(
-            "Rejected pulse reset system: candidate 47679, last active 47999, first missing 48000"
+            "Rejected pulse reset system: candidate 47679, last active 47999, first missing 48000, waveform unmatched, quiet 0 of 240"
         ));
         let activity = &cmp.trace.as_ref().unwrap().activity;
         assert_eq!(activity[0][0].resets, 0);
         assert_eq!(activity[1][0].resets, 1);
         assert_eq!(activity[1][1].resets, 1);
-        assert!(text.contains("Rejected pulse reset microphone: candidate 47400, last active 47879, first missing 48000"));
+        assert!(text.contains("Rejected pulse reset microphone: candidate 47400, last active 47879, first missing 48000, waveform matched, quiet 120 of 240"));
         assert!(text.ends_with("Rejected pulse check: fewer than two pairs"));
         assert!(!text.contains("Pulse pair"));
         assert_eq!(cmp.pairs, 0);
@@ -716,6 +726,22 @@ mod tests {
     }
 
     #[test]
+    fn waveform_match_alone_never_rescues_a_candidate_at_a_gap() {
+        // The 18th polarity change is enough to match before the end of
+        // this generated 477-frame signal. Neither gap has a quiet prefix.
+        for (width, expected) in [(432, "unmatched"), (433, "matched"), (477, "matched")] {
+            let gap = SECOND + 24_000 + width;
+            let cmp = shared_gap_trial([24_000, 22_000], gap..gap + 1024);
+            let trace = cmp.trace.as_ref().unwrap();
+            assert_eq!(trace.markers[1], [0, 1]);
+            assert!(cmp.rejection_counts(3 * SECOND).unwrap().contains(&format!(
+                "first missing {gap}, waveform {expected}, quiet 0 of 240"
+            )));
+            assert!(cmp.report(3 * SECOND).is_err());
+        }
+    }
+
+    #[test]
     fn shared_gap_rejects_only_the_marker_still_waiting_for_quiet() {
         // Recreate the private -120 frame control with generated samples.
         // The last active system sample is 74526. Move the gap through
@@ -732,6 +758,11 @@ mod tests {
             } else {
                 assert_eq!(trace.markers[1], [0, 1]);
                 assert_eq!(trace.resets[0].as_ref().unwrap().missing, gap);
+                assert!(
+                    cmp.rejection_counts(3 * SECOND)
+                        .unwrap()
+                        .contains(&format!("waveform matched, quiet {} of 240", gap - 74_527))
+                );
                 assert_eq!(cmp.rejection(3 * SECOND), Some(Rejection::Separation));
             }
         }
