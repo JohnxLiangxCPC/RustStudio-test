@@ -16,29 +16,50 @@ def check_header(header):
 
 
 def check_dependencies(report):
-    paths = []
+    versions = {}
     for line in report.splitlines()[1:]:
-        path, suffix, _ = line.strip().partition(" (compatibility version ")
-        if (not suffix or not path.startswith(("/System/Library/Frameworks/", "/usr/lib/"))
-                or ".." in path.split("/")):
-            raise ValueError(f"Unexpected runtime dependency: {line.strip()}")
-        paths.append(path)
+        match = re.fullmatch(
+            r"(.+) \(compatibility version (\d+\.\d+\.\d+), current version (\d+\.\d+\.\d+)"
+            r"(?:, (?:weak|reexport|upward|lazy))?\)", line.strip())
+        if not match:
+            raise ValueError(f"Invalid linked library versions: {line.strip()}")
+        path, compatibility, current = match.groups()
+        if (not path.startswith(("/System/Library/Frameworks/", "/usr/lib/"))
+                or ".." in path.split("/") or path in versions):
+            raise ValueError(f"Unexpected runtime dependency: {path}")
+        versions[path] = dict(compatibility=compatibility, current=current)
     for name in ("AppKit", "ScreenCaptureKit", "VideoToolbox", "AudioToolbox"):
-        if not any(f"/{name}.framework/" in path for path in paths):
+        if not any(f"/{name}.framework/" in path for path in versions):
             raise ValueError(f"Missing expected recording framework: {name}")
-    return sorted(paths)
+    return dict(sorted(versions.items()))
 
 
 def check_target(report, minimum):
-    if (not re.search(r"^\s*platform\s+MACOS\s*$", report, re.M)
-            or not re.search(rf"^\s*minos\s+{re.escape(minimum)}(?:\.0)?\s*$", report, re.M)):
+    # A thin macOS executable should have one build record. Do not combine
+    # a platform from one load command with a minimum or SDK from another.
+    records = re.split(r"(?m)^[ \t]*Load command \d+[ \t]*$", report)[1:]
+    if len(records) != 1 or not re.search(r"(?m)^\s*cmd\s+LC_BUILD_VERSION\s*$", records[0]):
+        raise ValueError("Expected one Mach-O build version")
+    fields = {}
+    for line in records[0].splitlines():
+        parts = line.split()
+        if parts and parts[0] in ("platform", "minos", "sdk"):
+            if len(parts) != 2 or parts[0] in fields:
+                raise ValueError("Ambiguous Mach-O build version")
+            fields[parts[0]] = parts[1]
+    if fields.get("platform") != "MACOS" or fields.get("minos") not in (minimum, minimum + ".0"):
         raise ValueError(f"Expected macOS {minimum} deployment target")
+    sdk = fields.get("sdk", "")
+    if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", sdk):
+        raise ValueError("Missing or invalid macOS SDK version")
+    return sdk
 
 
 def verify(binary, minimum):
     with binary.open("rb") as handle:
         check_header(handle.read(32))
-    check_target(subprocess.check_output(
+    sdk = check_target(subprocess.check_output(
         ["/usr/bin/xcrun", "vtool", "-show-build", binary], text=True), minimum)
-    return check_dependencies(subprocess.check_output(
+    libraries = check_dependencies(subprocess.check_output(
         ["/usr/bin/xcrun", "otool", "-L", binary], text=True))
+    return dict(sdk=sdk, deployment=minimum, linked_versions=libraries)

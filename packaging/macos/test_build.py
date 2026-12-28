@@ -32,12 +32,15 @@ class MacBundleTests(unittest.TestCase):
             source.chmod(0o600)
             app = root / build.APP
             info = build.metadata("1.0.0")
-            binary = build.stage(app, source, info)
+            binary = build.stage(app, source, info, b"cargo")
             self.assertEqual(binary, app / "Contents/MacOS" / info["CFBundleExecutable"])
             self.assertEqual(plistlib.loads((app / "Contents/Info.plist").read_bytes()), info)
             notice = app / "Contents/Resources/FONT-NOTICES.txt"
             self.assertEqual(notice.read_bytes(), build.NOTICES.read_bytes())
             self.assertEqual(notice.stat().st_mode & 0o777, 0o644)
+            cargo = notice.with_name(build.CARGO)
+            self.assertEqual(cargo.read_bytes(), b"cargo")
+            self.assertEqual(cargo.stat().st_mode & 0o777, 0o644)
             self.assertTrue(os.access(binary, os.X_OK))
             self.assertEqual(binary.read_bytes(), b"original")
             binary.write_bytes(b"changed")
@@ -59,8 +62,9 @@ class MacBundleTests(unittest.TestCase):
             self.assertEqual(existing.read_bytes(), b"keep")
             self.assertTrue(link.is_symlink())
 
-    @mock.patch.object(inspect_binary, "verify", return_value=[])
-    def test_signing_failure_leaves_no_package(self, verify):
+    @mock.patch.object(build, "cargo_notices", return_value=b"cargo")
+    @mock.patch.object(inspect_binary, "verify")
+    def test_signing_failure_leaves_no_package(self, verify, notices):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "desktop"
@@ -89,9 +93,12 @@ class BinaryTests(unittest.TestCase):
 
     def test_target_checks_platform_and_exact_deployment_minimum(self):
         report = "Load command 8\n    cmd LC_BUILD_VERSION\n   platform MACOS\n   minos 14.0\n   sdk 15.5"
-        inspect_binary.check_target(report, "14.0")
+        self.assertEqual(inspect_binary.check_target(report, "14.0"), "15.5")
         inspect_binary.check_target(report.replace("14.0", "14.0.0"), "14.0")
-        for bad in ("", report.replace("MACOS", "IOS"), report.replace("14.0", "14.1")):
+        for bad in ("", report.replace("MACOS", "IOS"), report.replace("14.0", "14.1"),
+                    report.replace("sdk", "tool"), report.replace("15.5", "unknown"),
+                    report + "\n   sdk 15.4", report.replace("minos", "Load command 9\n   minos"),
+                    report.replace("LC_BUILD_VERSION", "LC_VERSION_MIN_MACOSX")):
             with self.assertRaises(ValueError):
                 inspect_binary.check_target(bad, "14.0")
 
@@ -105,7 +112,15 @@ class BinaryTests(unittest.TestCase):
                 f"\t{path} (compatibility version 1.0.0, current version 2.0.0)\n"
                 for path in libraries)
 
-        self.assertEqual(inspect_binary.check_dependencies(report(paths)), sorted(paths))
+        versions = inspect_binary.check_dependencies(report(paths))
+        self.assertEqual(list(versions), sorted(paths))
+        self.assertEqual(versions[paths[0]], dict(compatibility="1.0.0", current="2.0.0"))
+        weak = report(paths).replace("2.0.0)", "12.3.4, weak)")
+        self.assertEqual(inspect_binary.check_dependencies(weak)[paths[1]]["current"], "12.3.4")
+        for bad in (report(paths + [paths[1]]), report(paths).replace("current version 2.0.0", "unknown"),
+                    report(paths).replace("1.0.0", "1..0")):
+            with self.assertRaises(ValueError):
+                inspect_binary.check_dependencies(bad)
         for bad in ("@rpath/helper", "/opt/homebrew/lib/a", "/usr/lib/../local/lib/a", "unknown"):
             with self.assertRaises(ValueError):
                 inspect_binary.check_dependencies(report(paths + [bad]))
@@ -124,19 +139,23 @@ class ArchiveTests(unittest.TestCase):
             source = root / "desktop"
             source.write_bytes(b"binary")
             app = root / build.APP
-            binary = build.stage(app, source, build.metadata("0.1.0"))
+            binary = build.stage(app, source, build.metadata("0.1.0"), b"cargo")
             signature = app / "Contents/_CodeSignature/CodeResources"
             signature.parent.mkdir()
             signature.write_bytes(b"test signature")
             archive = root / "Lite.zip"
             notice = app / "Contents/Resources/FONT-NOTICES.txt"
-            for case in ("valid", "extra", "missing", "link", "mode", "changed", "omit_notice", "edit_notice"):
+            cargo = notice.with_name(build.CARGO)
+            for case in ("valid", "extra", "missing", "link", "mode", "changed", "omit_cargo",
+                         "edit_cargo", "omit_notice", "edit_notice"):
+                cargo.write_bytes(b"!argo" if case == "edit_cargo" else b"cargo")
                 if case == "edit_notice":
                     # Corruption before signing must not become the expected ZIP payload.
                     notice.write_bytes(b"!" + notice.read_bytes()[1:])
                 with zipfile.ZipFile(archive, "w") as bundle:
                     for item in [app, *app.rglob("*")]:
-                        if (item == signature and case == "missing") or (item == notice and case == "omit_notice"):
+                        if ((item == signature and case == "missing") or (item == notice and case == "omit_notice")
+                                or (item == cargo and case == "omit_cargo")):
                             continue
                         name = item.relative_to(root).as_posix()
                         if item == binary and case in ("link", "mode", "changed"):
@@ -152,13 +171,22 @@ class ArchiveTests(unittest.TestCase):
                     if case == "extra":
                         bundle.writestr("../outside", b"extra")
                 if case == "valid":
-                    build.verify_archive(archive, app)
+                    build.verify_archive(archive, app, b"cargo")
                 else:
                     with self.assertRaises(ValueError, msg=case):
-                        build.verify_archive(archive, app)
+                        build.verify_archive(archive, app, b"cargo")
 
-    @mock.patch.object(inspect_binary, "verify", return_value=[])
-    def test_late_destination_survives_verified_extraction(self, verify):
+    @mock.patch.object(build, "cargo_notices", side_effect=ValueError("stale evidence"))
+    def test_reject_unverified_notices(self, notices):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "stale evidence"):
+                build.package(root / "desktop", "1.0.0", root / "out.zip")
+            self.assertEqual(list(root.iterdir()), [])
+
+    @mock.patch.object(build, "cargo_notices", return_value=b"cargo")
+    @mock.patch.object(inspect_binary, "verify")
+    def test_publication_requires_unchanged_linkage_and_unused_path(self, verify, notices):
         import shutil
         import zipfile
 
@@ -167,6 +195,10 @@ class ArchiveTests(unittest.TestCase):
             source = root / "desktop"
             source.write_bytes(b"program")
             output = root / "test.zip"
+            competing_writer = True
+            versions = {"/usr/lib/libSystem.B.dylib": dict(current="1336.0.0", compatibility="1.0.0")}
+            linkage = dict(deployment="14.0", sdk="15.5", linked_versions=versions)
+            verify.return_value = linkage
 
             def tools(command, *, check):
                 self.assertTrue(check)
@@ -182,7 +214,7 @@ class ArchiveTests(unittest.TestCase):
                 elif "-x" in command and command[0].endswith("ditto"):
                     archive, dest = command[-2:]
                     shutil.copytree(archive.parent / build.APP, dest / build.APP)
-                elif "--verify" in command:
+                elif "--verify" in command and competing_writer:
                     output.write_bytes(b"keep this file")
 
             with mock.patch.object(subprocess, "run", side_effect=tools):
@@ -191,3 +223,17 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(verify.call_count, 2)
             self.assertEqual(output.read_bytes(), b"keep this file")
             self.assertEqual(set(root.iterdir()), {source, output})
+
+            competing_writer = False
+            output = root / "new.zip"
+            with mock.patch.object(subprocess, "run", side_effect=tools):
+                for change in (dict(sdk="14.2"), dict(linked_versions={})):
+                    verify.side_effect = [linkage, dict(linkage, **change)]
+                    with self.assertRaisesRegex(ValueError, "Mach-O"):
+                        build.package(source, "1.0.0", output)
+                    self.assertFalse(output.exists())
+                verify.side_effect = None
+                result = build.package(source, "1.0.0", output)
+                self.assertEqual(result["sdk"], "15.5")
+                self.assertEqual(result["linked_versions"], versions)
+                self.assertEqual(result["dependencies"], list(versions))

@@ -19,6 +19,7 @@ import inspect_binary
 
 ROOT = Path(__file__).resolve().parents[2]
 NOTICES = ROOT / "packaging/FONT-NOTICES.txt"
+CARGO = "CARGO-NOTICES.txt"
 TARGET = "aarch64-apple-darwin"
 MINIMUM = "14.0"
 APP = "RustStudio Lite.app"
@@ -59,7 +60,14 @@ def build():
     return binary, desktop["version"]
 
 
-def stage(app, binary, info):
+def cargo_notices():
+    return subprocess.check_output([
+        sys.executable, "-B", ROOT / "packaging/cargo_notices.py", "--notices", "macOS",
+        "--check", ROOT / "docs/measurements/lite-cargo-evidence.json"
+    ], cwd=ROOT)
+
+
+def stage(app, binary, info, cargo):
     contents = app / "Contents"
     executable = contents / "MacOS" / EXECUTABLE
     executable.parent.mkdir(parents=True)
@@ -70,6 +78,9 @@ def stage(app, binary, info):
     notice.parent.mkdir()
     shutil.copyfile(NOTICES, notice)
     notice.chmod(0o644)
+    rust_notice = notice.with_name(CARGO)
+    rust_notice.write_bytes(cargo)
+    rust_notice.chmod(0o644)
     return executable
 
 
@@ -80,12 +91,13 @@ def check_destination(path):
         raise FileExistsError(path)
 
 
-def verify_archive(archive, app):
-    """Check the signed program, metadata, font notices and signature in the ZIP."""
+def verify_archive(archive, app, cargo):
+    """Check the signed program, metadata, notices and signature in the ZIP."""
     prefix = f"{APP}/Contents"
     program = f"{prefix}/MacOS/{EXECUTABLE}"
     notice = f"{prefix}/Resources/{NOTICES.name}"
-    files = {program, notice, f"{prefix}/Info.plist", f"{prefix}/_CodeSignature/CodeResources"}
+    rust_notice = f"{prefix}/Resources/{CARGO}"
+    files = {program, notice, rust_notice, f"{prefix}/Info.plist", f"{prefix}/_CodeSignature/CodeResources"}
     folders = {f"{APP}/", f"{prefix}/", f"{prefix}/MacOS/", f"{prefix}/Resources/", f"{prefix}/_CodeSignature/"}
     with zipfile.ZipFile(archive) as bundle:
         seen = set()
@@ -101,6 +113,10 @@ def verify_archive(archive, app):
                 continue
             if not stat.S_ISREG(mode) or bool(mode & 0o111) != (name == program):
                 raise ValueError(f"Incorrect file type or executable permissions: {name}")
+            if name == rust_notice:
+                if entry.file_size != len(cargo) or bundle.read(entry) != cargo:
+                    raise ValueError(f"Modified ZIP entry: {name}")
+                continue
             original = NOTICES if name == notice else app.parent / name
             if (entry.file_size != original.stat().st_size
                     or bundle.read(entry) != original.read_bytes()):
@@ -114,15 +130,16 @@ def package(binary, version, output):
     info = metadata(version)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         app = Path(tmp) / APP
-        executable = stage(app, binary, info)
-        dependencies = inspect_binary.verify(executable, MINIMUM)
+        cargo = cargo_notices()
+        executable = stage(app, binary, info, cargo)
+        linkage = inspect_binary.verify(executable, MINIMUM)
         subprocess.run(["/usr/bin/strip", "-x", executable], check=True)
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app],
                        check=True)
         archive = Path(tmp) / "Lite.zip"
         subprocess.run(["/usr/bin/ditto", "-c", "-k", "--norsrc", "--keepParent", app, archive],
                        check=True)
-        verify_archive(archive, app)
+        verify_archive(archive, app, cargo)
         unpacked = Path(tmp) / "unpacked"
         subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, unpacked], check=True)
         restored = unpacked / APP
@@ -130,12 +147,14 @@ def package(binary, version, output):
         restored_exe = restored / "Contents/MacOS" / EXECUTABLE
         if (not os.access(restored_exe, os.X_OK)
                 or (restored / "Contents/Resources" / NOTICES.name).read_bytes() != NOTICES.read_bytes()
+                or (restored / "Contents/Resources" / CARGO).read_bytes() != cargo
                 or restored_exe.read_bytes() != executable.read_bytes()
                 or plistlib.loads((restored / "Contents/Info.plist").read_bytes()) != info):
             raise ValueError("Unexpected app contents after ZIP extraction")
-        if inspect_binary.verify(restored_exe, MINIMUM) != dependencies:
+        if inspect_binary.verify(restored_exe, MINIMUM) != linkage:
             raise ValueError("Mach-O dependencies changed during packaging")
-        result = dict(version=version, dependencies=dependencies, architecture="arm64", signature="ad-hoc",
+        result = dict(version=version, dependencies=list(linkage["linked_versions"]), **linkage,
+                      architecture="arm64", signature="ad-hoc",
                       app_file_bytes=sum(p.stat().st_size for p in restored.rglob("*") if p.is_file()),
                       zip_bytes=archive.stat().st_size,
                       sha256=hashlib.sha256(archive.read_bytes()).hexdigest())

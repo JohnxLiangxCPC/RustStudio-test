@@ -1,7 +1,7 @@
 name: Apple Silicon local bundle checks
 on:
   push:
-    branches: [probe/arm-package]
+    branches: [probe/arm-notices-20261228]
 permissions:
   contents: read
 env:
@@ -21,4 +21,10 @@ jobs:
           python3 -B -m unittest discover -s packaging/macos -v
           cargo fetch --locked --target aarch64-apple-darwin
       - name: Validate a signed local archive without publishing it
-        run: python3 -B benches/arm_package.py
+        run: |
+          python3 -B packaging/macos/build.py Lite.zip
+          unzip -p Lite.zip 'RustStudio Lite.app/Contents/Resources/CARGO-NOTICES.txt' > notices.txt
+          shasum -a 256 notices.txt
+          wc -c notices.txt
+          test "$(shasum -a 256 notices.txt | cut -d' ' -f1)" = "bf632c174f2875047c8e59c494fdca044e1bd9f727525cfef44737cc85b94d1d"
+          test "$(grep -c '^  Review required' notices.txt)" = 17
