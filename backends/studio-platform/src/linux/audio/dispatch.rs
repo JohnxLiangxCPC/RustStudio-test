@@ -1013,6 +1013,55 @@ impl DispatchHistory {
         Some(result)
     }
 
+    /// Find the complete native iteration strictly enclosing a mixer read.
+    /// The label describes the outcome of the iteration, not the worker's
+    /// state at the instant of the read. Exclude post-iteration bookkeeping.
+    pub fn intervening_iteration(
+        &self,
+        keys: [DispatchKey; 2],
+        dispatch: Instant,
+        endpoint: Endpoint,
+        read: Instant,
+        dequeue: Instant,
+    ) -> Option<(&'static str, [Instant; 2])> {
+        let first = self.offset(keys[0])?;
+        let last = self.offset(keys[1])?;
+        let final_poll = self.recent[last].poll_start;
+        if !(dispatch < read && read < final_poll && final_poll <= dequeue && dequeue <= keys[1].at)
+        {
+            return None;
+        }
+        // Check *both* endpoints and every publication, including those
+        // after the read. A missing local transfer would change the pair.
+        self.between_polls(keys, dispatch, endpoint)?;
+        for i in first + 1..last {
+            let row = &self.recent[i];
+            if row.poll_start < read && read < row.iteration_end {
+                if row.iteration_end > row.at
+                    || row
+                        .first_process
+                        .is_some_and(|t| t < row.poll_start || t > row.iteration_end)
+                {
+                    return None;
+                }
+                let kind = if self.recent[i + 1].previous_publication.is_some() {
+                    row.first_process?;
+                    "peer_pcm"
+                } else if row.first_process.is_some() {
+                    "empty_callback"
+                } else if row.dispatched == 0 {
+                    "timeout"
+                } else if row.dispatched < 0 {
+                    "interrupted"
+                } else {
+                    "other"
+                };
+                return Some((kind, [row.poll_start, row.iteration_end]));
+            }
+        }
+        None
+    }
+
     /// Resolve a packet's publication from the immediately following poll
     /// after shutdown. That poll need not have delivered PCM on either input.
     pub fn publication_after(
@@ -4611,6 +4660,62 @@ fn publication_history_requires_the_original_sample_and_its_immediate_successor(
     assert!(history.publication_after(input, at(3)).is_none());
     history.recent.pop_front();
     assert!(history.publication_after(input, at(3)).is_none());
+}
+
+#[test]
+fn intervening_iteration_requires_an_intact_route_and_strict_native_bounds() {
+    let origin = Instant::now();
+    let at = |us| origin + Duration::from_micros(us);
+    let publication = |route: usize, us| {
+        let mut transfers = [BatchTransfer::default(); 2];
+        transfers[route].incoming_packets = 1;
+        Some(Publication {
+            transfers,
+            unlocked: at(us),
+            notified: None,
+            #[cfg(feature = "linux-pipewire-verify")]
+            notify_probe: None,
+        })
+    };
+    let mut history = DispatchHistory::with_limit(4);
+    for i in 0..4 {
+        history.record(Some(DispatchSample {
+            poll_number: i,
+            poll_start: at(10 * i),
+            iteration_end: at(10 * i + 6),
+            first_process: (i == 2).then(|| at(21)),
+            previous_publication: match i {
+                1 => publication(0, 9),
+                3 => publication(1, 29),
+                _ => None,
+            },
+            ..DispatchSample::mock(at(10 * i + 7), [i; 3])
+        }));
+    }
+    let keys = [0, 3].map(|i| history.recent[i].history_key());
+    let locate = |h: &DispatchHistory, us| {
+        h.intervening_iteration(keys, at(8), Endpoint::System, at(us), at(33))
+    };
+    assert_eq!(locate(&history, 12), Some(("timeout", [at(10), at(16)])));
+    assert_eq!(locate(&history, 22), Some(("peer_pcm", [at(20), at(26)])));
+    for us in [8, 9, 10, 16, 17, 19, 20, 26, 30, 32] {
+        assert_eq!(locate(&history, us), None);
+    }
+    history.recent[1].first_process = Some(at(13));
+    assert_eq!(locate(&history, 12).unwrap().0, "empty_callback");
+    history.recent[1].first_process = None;
+    history.recent[1].dispatched = -1;
+    assert_eq!(locate(&history, 12).unwrap().0, "interrupted");
+    history.recent[1].dispatched = 1;
+    assert_eq!(locate(&history, 12).unwrap().0, "other");
+    history.recent[3].previous_publication = publication(0, 29);
+    assert_eq!(locate(&history, 12), None);
+    history.recent[3].previous_publication = publication(1, 29);
+    history.recent[2].poll_number = 77;
+    assert_eq!(locate(&history, 12), None);
+    history.recent[2].poll_number = 2;
+    history.recent.pop_front();
+    assert_eq!(locate(&history, 22), None);
 }
 
 #[test]
