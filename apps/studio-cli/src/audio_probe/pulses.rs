@@ -8,6 +8,27 @@ const SECOND: u64 = SAMPLE_RATE as u64;
 const GUARD: u64 = SECOND / 200; // 5 ms of valid quiet on each side.
 const THRESHOLD: f32 = 0.1;
 
+// Count only received frames that cross the detector threshold. A reset
+// belongs to the first missing frame, a short guard to the first active one,
+// and an invalid burst to the quiet frame that completed its inspection.
+#[derive(Clone, Copy, Default)]
+struct Activity {
+    active: u16,
+    short_guards: u16,
+    resets: u16,
+    invalid: u16,
+}
+
+impl std::fmt::Display for Activity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "active {}, short guards {}, resets {}, invalid {}",
+            self.active, self.short_guards, self.resets, self.invalid
+        )
+    }
+}
+
 #[derive(Default)]
 struct Detector {
     quiet: u64,
@@ -36,7 +57,7 @@ impl Detector {
         self.last_missing = traced_at;
     }
 
-    fn sample(&mut self, at: u64, frame: [f32; 2]) -> Option<u64> {
+    fn sample(&mut self, at: u64, frame: [f32; 2], activity: &mut Activity) -> Option<u64> {
         let channel = self.burst.as_ref().map_or_else(
             || usize::from(frame[1].abs() > frame[0].abs()),
             |b| b.channel,
@@ -51,12 +72,14 @@ impl Detector {
             let b = self.burst.take()?;
             // Ten cycles of a 1 kHz bipolar signal. Allow small rounding
             // differences when a crossing straddles resampled packets.
-            return (!b.irregular
+            let valid = !b.irregular
                 && (432..=528).contains(&(b.last - b.start + 1))
                 && (18..=20).contains(&b.changes)
-                && b.active >= 240)
-                .then_some(b.start);
+                && b.active >= 240;
+            activity.invalid += u16::from(!valid);
+            return valid.then_some(b.start);
         }
+        activity.active += 1;
         let positive = value > 0.0;
         if let Some(b) = &mut self.burst {
             b.last = at;
@@ -79,6 +102,7 @@ impl Detector {
                 irregular: false,
             });
         } else if let Some(missing) = self.last_missing.take() {
+            activity.short_guards += 1;
             self.short_guard.get_or_insert((missing, at));
         }
         self.quiet = 0;
@@ -153,6 +177,7 @@ struct Trace {
     pairs: Vec<[u64; 2]>,
     missing: Vec<[u16; 2]>,
     markers: Vec<[u16; 2]>,
+    activity: Vec<[Activity; 2]>,
 }
 
 impl Trace {
@@ -198,6 +223,7 @@ impl Comparison {
                 pairs: Vec::with_capacity(seconds as usize + 1),
                 missing: vec![[0; 2]; seconds as usize],
                 markers: vec![[0; 2]; seconds as usize],
+                activity: vec![[Activity::default(); 2]; seconds as usize],
             }),
             ..Self::default()
         }
@@ -222,6 +248,7 @@ impl Comparison {
             let seconds = frames.div_ceil(SECOND) as usize;
             trace.missing.truncate(seconds);
             trace.markers.truncate(seconds);
+            trace.activity.truncate(seconds);
         }
     }
 
@@ -232,10 +259,13 @@ impl Comparison {
         block: &MixBlock,
         coverage: &BlockCoverage,
     ) {
+        let second = (start / SECOND) as usize;
+        let mut activity = Activity::default();
         if let Some(trace) = &mut self.trace {
             // All observations are aligned 10 ms blocks starting at mix offset zero.
-            trace.missing[(start / SECOND) as usize][index] +=
-                (FRAMES - coverage.received()) as u16;
+            activity = trace.activity[second][index];
+            let bucket = &mut trace.missing[second];
+            bucket[index] += (FRAMES - coverage.received()) as u16;
         }
         let mut gaps = coverage.missing_offsets().peekable();
         for (i, &sample) in block.iter().enumerate() {
@@ -244,6 +274,7 @@ impl Comparison {
                 if let Some(burst) = &self.detectors[index].burst
                     && let Some(trace) = &mut self.trace
                 {
+                    activity.resets += 1;
                     trace.resets[index].get_or_insert(CandidateReset {
                         start: burst.start,
                         last: burst.last,
@@ -251,13 +282,18 @@ impl Comparison {
                     });
                 }
                 self.detectors[index].missing(self.trace.is_some().then_some(start + i as u64));
-            } else if let Some(onset) = self.detectors[index].sample(start + i as u64, sample) {
+            } else if let Some(onset) =
+                self.detectors[index].sample(start + i as u64, sample, &mut activity)
+            {
                 if let Some(trace) = &mut self.trace {
                     // A marker crossing a second belongs to its onset, not the end of its guard.
                     trace.markers[(onset / SECOND) as usize][index] += 1;
                 }
                 self.accept(index, onset);
             }
+        }
+        if let Some(trace) = &mut self.trace {
+            trace.activity[second][index] = activity;
         }
     }
 
@@ -349,11 +385,16 @@ impl Comparison {
     pub(super) fn rejection_counts(&self, frames: u64) -> Option<String> {
         let trace = self.trace.as_ref()?;
         let reason = self.rejection(frames)?;
-        let mut lines = Vec::with_capacity(trace.missing.len() + 5);
+        let mut lines = Vec::with_capacity(2 * trace.missing.len() + 5);
         for (i, ([left, right], [system, mic])) in
             trace.missing.iter().zip(&trace.markers).enumerate()
         {
             lines.push(format!("Rejected pulse second {i}: system missing {left}, markers {system}, microphone missing {right}, markers {mic}"));
+        }
+        for (i, [system, mic]) in trace.activity.iter().enumerate() {
+            lines.push(format!(
+                "Rejected pulse activity {i}: system {system}, microphone {mic}"
+            ));
         }
         for (name, reset) in ["system", "microphone"].into_iter().zip(&trace.resets) {
             let prefix = format!("Rejected pulse reset {name}:");
@@ -546,6 +587,10 @@ mod tests {
         assert!(text.contains(
             "Rejected pulse reset system: candidate 47679, last active 47999, first missing 48000"
         ));
+        let activity = &cmp.trace.as_ref().unwrap().activity;
+        assert_eq!(activity[0][0].resets, 0);
+        assert_eq!(activity[1][0].resets, 1);
+        assert_eq!(activity[1][1].resets, 1);
         assert!(text.contains("Rejected pulse reset microphone: candidate 47400, last active 47879, first missing 48000"));
         assert!(text.ends_with("Rejected pulse check: fewer than two pairs"));
         assert!(!text.contains("Pulse pair"));
@@ -616,19 +661,58 @@ mod tests {
     }
 
     #[test]
+    fn rejected_activity_keeps_later_guards_and_malformed_bursts_separate() {
+        let mut cmp = Comparison::traced(4).unwrap();
+        let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+        let mut levels = super::super::Levels::default();
+        for block in 0..400 {
+            let at = block * FRAMES as u64;
+            // Each of the first two seconds has a gap followed immediately
+            // by a threshold crossing. Only the first is in the guard detail.
+            if !matches!(block, 10 | 110) {
+                let value = if matches!(block, 11 | 111 | 299) {
+                    THRESHOLD
+                } else {
+                    0.0
+                };
+                inputs[0].push(at, &[[value; 2]; FRAMES], false).unwrap();
+            }
+            inputs[1].push(at, &[[0.0; 2]; FRAMES], false).unwrap();
+            levels
+                .sum_observed(&mut inputs, at, |i, pcm, coverage| {
+                    cmp.observe(i, at, pcm, coverage);
+                })
+                .unwrap();
+        }
+        let text = cmp.rejection_counts(4 * SECOND).unwrap();
+        for second in 0..2 {
+            assert!(text.contains(&format!("Rejected pulse activity {second}: system active 480, short guards 1, resets 0, invalid 0")));
+        }
+        // Constant polarity fails when the trailing quiet guard completes.
+        assert!(
+            text.contains("activity 2: system active 480, short guards 0, resets 0, invalid 0")
+        );
+        assert!(text.contains("activity 3: system active 0, short guards 0, resets 0, invalid 1"));
+        assert!(!text.contains("Pulse pair"));
+    }
+
+    #[test]
     fn first_short_guard_survives_later_silence_and_missing_frames() {
         let mut detector = Detector::default();
-        detector.sample(0, [0.5; 2]);
+        let mut activity = Activity::default();
+        detector.sample(0, [0.5; 2], &mut activity);
         assert!(detector.short_guard.is_none());
         for last in [SECOND - 1, 2 * SECOND - 1] {
             detector.missing(Some(last));
             for i in 1..=239 {
-                detector.sample(last + i, [0.0; 2]);
+                detector.sample(last + i, [0.0; 2], &mut activity);
             }
-            detector.sample(last + 240, [0.0, THRESHOLD]);
-            detector.sample(last + 241, [0.5; 2]);
+            detector.sample(last + 240, [0.0, THRESHOLD], &mut activity);
+            detector.sample(last + 241, [0.5; 2], &mut activity);
             assert_eq!(detector.short_guard, Some((SECOND - 1, SECOND + 239)));
         }
+        assert_eq!(activity.short_guards, 2);
+        assert_eq!(activity.active, 5);
     }
 
     #[test]
