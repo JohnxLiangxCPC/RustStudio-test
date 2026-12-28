@@ -1,7 +1,7 @@
 name: Native input publication checks
 on:
   push:
-    branches: [probe/input-publication-20261228]
+    branches: [probe/input-overlap-20261228]
 permissions:
   contents: read
 env:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-26, macos-15-intel]
+        os: [windows-2025, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -32,4 +32,6 @@ jobs:
           cargo test --locked -p studio-cli --all-features --lib control::interrupted_mix -- --test-threads=1 | tee "$log"
           grep -F 'interrupted_report_tracks_the_actual_published_part_of_the_gap ... ok' "$log"
           grep -F 'input_loss_keeps_independent_evidence_and_stays_with_the_original_attempt ... ok' "$log"
-          grep -F 'test result: ok. 9 passed; 0 failed' "$log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "refined_loss_contains_every_pair_of_six_frame_patterns_and_cut ... ok" "$log"
+          grep -F "published_overlap_resolves_a_system_gap_hidden_by_the_microphone_tail ... ok" "$log"
+          grep -F 'test result: ok. 11 passed; 0 failed' "$log" >> "$GITHUB_STEP_SUMMARY"

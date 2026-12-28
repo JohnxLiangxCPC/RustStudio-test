@@ -86,19 +86,26 @@ impl Control {
         let saved = self.published_mix_range()?;
         let longest = self.longest_audio_gaps();
         let tails = self.current_audio_gaps();
-        let mut report = String::new();
-        for (i, name) in ["System", "Microphone"].into_iter().enumerate() {
-            if totals[i] == 0 {
-                continue;
-            }
-            let Some(bounds) = publication_bounds(
+        let mut inputs = std::array::from_fn(|i| {
+            publication_bounds(
                 mixed,
                 saved.clone(),
                 totals[i],
                 longest[i].clone(),
                 tails[i],
-            ) else {
-                // A compact longest-gap position may be unavailable on one input.
+            )
+        });
+        if let [Some(system), Some(mic)] = &inputs
+            && let Some(union) = self.published_incomplete_frames()
+            && let Some(shared) = self.published_shared_frames()
+        {
+            inputs = refine_inputs([system, mic], union, shared)?.map(Some);
+        }
+        let mut report = String::new();
+        for ((name, total), bounds) in ["System", "Microphone"].into_iter().zip(totals).zip(inputs)
+        {
+            // A compact longest-gap position may be unavailable on one input.
+            let Some(bounds) = bounds.filter(|_| total > 0) else {
                 continue;
             };
             if !report.is_empty() {
@@ -107,34 +114,40 @@ impl Control {
             write!(
                 report,
                 "{name} input loss (stereo frames): {}",
-                publication_counts(totals[i], bounds)
+                publication_counts(total, bounds)
             )
             .unwrap();
         }
         (!report.is_empty()).then_some(report)
     }
 
-    /// Simultaneous pre-gain loss only, after the worker joins. The last
-    /// shared run is the intersection of the two runs ending at mix end.
-    pub fn published_shared_loss_report(&self) -> Option<String> {
+    // The last shared run is the intersection of the two ending runs.
+    fn published_shared_frames(&self) -> Option<RangeInclusive<u64>> {
         let total = self.both_missing_frames();
         let inputs = self.missing_audio_frames();
         let mixed = self.0.mixed_frames.load(Ordering::Relaxed);
         let tails = self.current_audio_gaps();
-        if total == 0
-            || incomplete_frames(inputs, total)? > mixed
+        if incomplete_frames(inputs, total)? > mixed
             || tails.into_iter().zip(inputs).any(|(n, limit)| n > limit)
         {
             return None;
         }
-        let bounds = publication_bounds(
+        publication_bounds(
             mixed,
             self.published_mix_range()?,
             total,
             self.longest_shared_gap(),
             tails[0].min(tails[1]),
-        )?;
-        let counts = publication_counts(total, bounds);
+        )
+    }
+
+    /// Simultaneous pre-gain loss only, after the worker joins.
+    pub fn published_shared_loss_report(&self) -> Option<String> {
+        let total = self.both_missing_frames();
+        if total == 0 {
+            return None;
+        }
+        let counts = publication_counts(total, self.published_shared_frames()?);
         Some(format!("Simultaneous input loss (stereo frames): {counts}"))
     }
 
@@ -223,6 +236,27 @@ impl Control {
         }
         Some(message)
     }
+}
+
+// On the same published interval, system + microphone = union + shared.
+// Use both original input ranges so the result is independent of their order.
+fn refine_inputs(
+    [system, mic]: [&RangeInclusive<u64>; 2],
+    union: RangeInclusive<u64>,
+    shared: RangeInclusive<u64>,
+) -> Option<[RangeInclusive<u64>; 2]> {
+    let low = union.start().checked_add(*shared.start())?;
+    let high = union.end().checked_add(*shared.end())?;
+    let refine = |input: &RangeInclusive<u64>, other: &RangeInclusive<u64>| {
+        let min = (*input.start())
+            .max(low.saturating_sub(*other.end()))
+            .max(*shared.start());
+        let max = (*input.end())
+            .min(high.checked_sub(*other.start())?)
+            .min(*union.end());
+        (min <= max).then_some(min..=max)
+    };
+    Some([refine(system, mic)?, refine(mic, system)?])
 }
 
 fn publication_counts(total: u64, bounds: RangeInclusive<u64>) -> String {
@@ -377,6 +411,65 @@ mod tests {
                         publication_bounds(8, start..end, prefix[8], longest.clone(), tail)
                             .unwrap();
                     assert!(bounds.contains(&(prefix[end as usize] - prefix[start as usize])));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn published_overlap_resolves_a_system_gap_hidden_by_the_microphone_tail() {
+        // retry-overlap, 75,360 frames mixed and 46,400 presented.
+        let union =
+            publication_bounds(75_360, 0..46_400, 44_841, Some(31_031..75_360), 44_329).unwrap();
+        let system = 6656..=7168;
+        let mic = 15369..=15369;
+        assert_eq!(
+            refine_inputs([&system, &mic], union, 6656..=6656),
+            Some([7168..=7168, mic.clone()])
+        );
+        assert_eq!(refine_inputs([&system, &mic], 15881..=15881, 0..=0), None);
+    }
+
+    #[test]
+    fn refined_loss_contains_every_pair_of_six_frame_patterns_and_cut() {
+        fn bounds(mask: u8, saved: Range<u64>) -> RangeInclusive<u64> {
+            let mut tail = 0;
+            let mut longest = None;
+            let mut peak = 0;
+            for frame in 0..6 {
+                tail = if mask & (1 << frame) == 0 {
+                    0
+                } else {
+                    tail + 1
+                };
+                if tail > peak {
+                    peak = tail;
+                    longest = Some(frame + 1 - tail..frame + 1);
+                }
+            }
+            publication_bounds(6, saved, u64::from(mask.count_ones()), longest, tail).unwrap()
+        }
+        for start in 0..=6 {
+            for end in start..=6 {
+                let saved = ((1u8 << end) - 1) ^ ((1u8 << start) - 1);
+                let ranges: Vec<_> = (0..64).map(|m| bounds(m, start..end)).collect();
+                for a in 0..64 {
+                    for b in 0..64 {
+                        let pair = refine_inputs(
+                            [&ranges[a], &ranges[b]],
+                            ranges[a | b].clone(),
+                            ranges[a & b].clone(),
+                        )
+                        .unwrap();
+                        for (mask, range) in [a, b].into_iter().zip(pair) {
+                            let actual = (mask as u8 & saved).count_ones();
+                            assert!(range.contains(&u64::from(actual)));
+                            assert!(
+                                ranges[mask].contains(range.start())
+                                    && ranges[mask].contains(range.end())
+                            );
+                        }
+                    }
                 }
             }
         }
