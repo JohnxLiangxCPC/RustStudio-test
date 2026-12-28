@@ -275,7 +275,7 @@ impl HostMix {
             comparison.trim_host_trace(self.mixed);
             let report = comparison.report(self.mixed);
             if report.is_err() {
-                rejected_pulses = comparison.rejection_counts();
+                rejected_pulses = comparison.rejection_counts(self.mixed);
             }
             report
         });
@@ -754,7 +754,8 @@ mod pulse_tests {
         let rejected = trial(PulseMode::Trace, true);
         assert!(rejected.pulses.unwrap().is_err());
         let counts = rejected.rejected_pulses.unwrap();
-        assert_eq!(counts.lines().count(), 3);
+        assert_eq!(counts.lines().count(), 6);
+        assert!(counts.contains("Rejected pulse check: repeated system marker before pairing"));
         assert!(
             counts.contains(
                 "second 1: system missing 0, markers 1, microphone missing 480, markers 0"

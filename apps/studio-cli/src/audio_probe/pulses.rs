@@ -73,11 +73,49 @@ impl Detector {
     }
 }
 
+// Keep the first failed comparison. Later replacement markers must not
+// turn the original failure into an apparent drift estimate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Rejection {
+    Repeated(usize),
+    Separation,
+    Interval { input: usize, frames: u64 },
+    Capacity,
+    Unpaired(usize),
+    TooFew,
+    Count,
+    Start,
+    End,
+}
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let inputs = ["system", "microphone"];
+        match *self {
+            Self::Repeated(i) => write!(f, "repeated {} marker before pairing", inputs[i]),
+            Self::Separation => f.write_str("markers more than 250 ms apart"),
+            Self::Interval { input, frames } => write!(
+                f,
+                "{} interval {frames} frames outside {}..={}",
+                inputs[input],
+                SECOND - SECOND / 10,
+                SECOND + SECOND / 10
+            ),
+            Self::Capacity => f.write_str("trace capacity exceeded"),
+            Self::Unpaired(i) => write!(f, "unpaired {} marker at end", inputs[i]),
+            Self::TooFew => f.write_str("fewer than two pairs"),
+            Self::Count => f.write_str("pair count inconsistent with duration"),
+            Self::Start => f.write_str("first marker too late"),
+            Self::End => f.write_str("last marker too early"),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Comparison {
     detectors: [Detector; 2],
     pending: [Option<u64>; 2],
-    invalid: bool,
+    invalid: Option<Rejection>,
     pairs: u64,
     first: [u64; 2],
     last: [u64; 2],
@@ -86,10 +124,19 @@ pub(super) struct Comparison {
     trace: Option<Trace>,
 }
 
+struct CandidateReset {
+    start: u64,
+    last: u64,
+    missing: u64,
+}
+
 // Only explicit dual-input traces opt in. Each second can contain at
 // most 48,000 missing frames per input, and fewer marker onsets.
 // Reserve all three arrays before polling, including one extra edge pair.
 struct Trace {
+    // Record only the first gap that discards an in-progress candidate on
+    // each input. An incomplete candidate is never counted as a marker.
+    resets: [Option<CandidateReset>; 2],
     pairs: Vec<[u64; 2]>,
     missing: Vec<[u16; 2]>,
     markers: Vec<[u16; 2]>,
@@ -134,6 +181,7 @@ impl Comparison {
     pub(super) fn with_trace_capacity(seconds: u32) -> Self {
         Self {
             trace: Some(Trace {
+                resets: [None, None],
                 pairs: Vec::with_capacity(seconds as usize + 1),
                 missing: vec![[0; 2]; seconds as usize],
                 markers: vec![[0; 2]; seconds as usize],
@@ -180,6 +228,15 @@ impl Comparison {
         for (i, &sample) in block.iter().enumerate() {
             if gaps.next_if_eq(&i).is_some() {
                 // Missing PCM cannot serve as the quiet guard or split a burst.
+                if let Some(burst) = &self.detectors[index].burst
+                    && let Some(trace) = &mut self.trace
+                {
+                    trace.resets[index].get_or_insert(CandidateReset {
+                        start: burst.start,
+                        last: burst.last,
+                        missing: start + i as u64,
+                    });
+                }
                 self.detectors[index] = Detector::default();
             } else if let Some(onset) = self.detectors[index].sample(start + i as u64, sample) {
                 if let Some(trace) = &mut self.trace {
@@ -192,21 +249,29 @@ impl Comparison {
     }
 
     fn accept(&mut self, index: usize, onset: u64) {
-        self.invalid |= self.pending[index].replace(onset).is_some();
+        if self.pending[index].replace(onset).is_some() {
+            self.invalid.get_or_insert(Rejection::Repeated(index));
+        }
         let [Some(system), Some(mic)] = self.pending else {
             return;
         };
         self.pending = [None; 2];
         let pair = [system, mic];
-        self.invalid |= system.abs_diff(mic) > SECOND / 4;
+        if system.abs_diff(mic) > SECOND / 4 {
+            self.invalid.get_or_insert(Rejection::Separation);
+        }
         let delta = offset(pair);
         if self.pairs == 0 {
             self.first = pair;
             self.minimum = delta;
             self.maximum = delta;
         } else {
-            for (now, prev) in pair.into_iter().zip(self.last) {
-                self.invalid |= now.saturating_sub(prev).abs_diff(SECOND) > SECOND / 10;
+            for (input, (now, prev)) in pair.into_iter().zip(self.last).enumerate() {
+                let frames = now.saturating_sub(prev);
+                if frames.abs_diff(SECOND) > SECOND / 10 {
+                    self.invalid
+                        .get_or_insert(Rejection::Interval { input, frames });
+                }
             }
             self.minimum = self.minimum.min(delta);
             self.maximum = self.maximum.max(delta);
@@ -215,38 +280,90 @@ impl Comparison {
             if trace.pairs.len() <= trace.missing.len() {
                 trace.pairs.push(pair);
             } else {
-                self.invalid = true;
+                self.invalid.get_or_insert(Rejection::Capacity);
             }
         }
         self.last = pair;
         self.pairs += 1;
     }
 
-    /// After a rejected train, report only independent detector counts and losses.
-    pub(super) fn rejection_counts(&self) -> Option<String> {
+    fn rejection(&self, frames: u64) -> Option<Rejection> {
+        let edge = SECOND + 2 * FRAMES as u64;
+        if self.invalid.is_some() {
+            self.invalid
+        } else if let Some(input) = self.pending.iter().position(Option::is_some) {
+            Some(Rejection::Unpaired(input))
+        } else if self.pairs < 2 {
+            Some(Rejection::TooFew)
+        } else if self.pairs.abs_diff(frames / SECOND) > 1 {
+            Some(Rejection::Count)
+        } else if self.first.iter().any(|&t| t > edge) {
+            Some(Rejection::Start)
+        } else if self.last.iter().any(|&t| frames.saturating_sub(t) > edge) {
+            Some(Rejection::End)
+        } else {
+            None
+        }
+    }
+
+    /// On input loss, include the measured part of the last second without
+    /// counting unobserved time as silence or validating a shortened train.
+    #[cfg(any(test, all(target_os = "linux", feature = "linux-pipewire")))]
+    pub(super) fn write_interrupted(&self, frames: u64, mut out: impl io::Write) -> io::Result<()> {
+        let Some(trace) = &self.trace else {
+            return Ok(());
+        };
+        let requested = trace.missing.len() as u64 * SECOND;
+        if frames == 0 || frames >= requested || !frames.is_multiple_of(FRAMES as u64) {
+            return Ok(());
+        }
+        writeln!(
+            out,
+            "Interrupted pulse probe: {frames} of {requested} frames at {SECOND} Hz"
+        )?;
+        for i in 0..frames.div_ceil(SECOND) as usize {
+            let [left, right] = trace.missing[i];
+            let [system, mic] = trace.markers[i];
+            writeln!(
+                out,
+                "Interrupted pulse second {i}: system missing {left}, markers {system}, microphone missing {right}, markers {mic}"
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Preserve detector counts and the failed check without publishing pairs.
+    pub(super) fn rejection_counts(&self, frames: u64) -> Option<String> {
         let trace = self.trace.as_ref()?;
-        let mut lines = Vec::with_capacity(trace.missing.len());
+        let reason = self.rejection(frames)?;
+        let mut lines = Vec::with_capacity(trace.missing.len() + 3);
         for (i, ([left, right], [system, mic])) in
             trace.missing.iter().zip(&trace.markers).enumerate()
         {
             lines.push(format!("Rejected pulse second {i}: system missing {left}, markers {system}, microphone missing {right}, markers {mic}"));
         }
+        for (name, reset) in ["system", "microphone"].into_iter().zip(&trace.resets) {
+            let prefix = format!("Rejected pulse reset {name}:");
+            lines.push(match reset {
+                Some(r) => format!(
+                    "{prefix} candidate {}, last active {}, first missing {}",
+                    r.start, r.last, r.missing
+                ),
+                None => format!("{prefix} none"),
+            });
+        }
+        lines.push(format!("Rejected pulse check: {reason}"));
         Some(lines.join("\n"))
     }
 
     pub(super) fn report(&self, frames: u64) -> io::Result<String> {
         // Do not estimate drift across absent, extra or cycle-shifted markers.
-        let edge = SECOND + 2 * FRAMES as u64;
-        if self.invalid
-            || self.pairs < 2
-            || self.pairs.abs_diff(frames / SECOND) > 1
-            || self.pending != [None; 2]
-            || self.first.iter().any(|&t| t > edge)
-            || self.last.iter().any(|&t| frames.saturating_sub(t) > edge)
-        {
+        if let Some(reason) = self.rejection(frames) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Incomplete or ambiguous pulse train. Supply one shared 10 ms, 1 kHz pulse per second on both inputs.",
+                format!(
+                    "Incomplete or ambiguous pulse train ({reason}). Supply one shared 10 ms, 1 kHz pulse per second on both inputs."
+                ),
             ));
         }
         let first = offset(self.first);
@@ -361,12 +478,100 @@ mod tests {
                 .unwrap();
         }
         assert!(cmp.report(3 * SECOND).is_err());
-        let counts = cmp.rejection_counts().unwrap();
-        assert_eq!(counts.lines().count(), 3);
+        let counts = cmp.rejection_counts(3 * SECOND).unwrap();
+        assert_eq!(counts.lines().count(), 6);
+        assert!(counts.contains("Rejected pulse reset system: none"));
+        assert!(counts.contains("Rejected pulse reset microphone: none"));
+        assert!(counts.ends_with("Rejected pulse check: unpaired system marker at end"));
         assert!(counts.starts_with("Rejected pulse second 0: system missing 0, markers 1, microphone missing 48000, markers 0"));
         assert!(counts.contains("second 1: system missing 0, markers 0"));
         assert!(!counts.contains("Pulse pair"));
-        assert!(Comparison::default().rejection_counts().is_none());
+        assert!(Comparison::default().rejection_counts(3 * SECOND).is_none());
+    }
+
+    #[test]
+    fn first_candidate_reset_is_per_input_and_can_interrupt_the_quiet_guard() {
+        let mut cmp = Comparison::traced(3).unwrap();
+        let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+        let mut levels = super::super::Levels::default();
+        for block in 0..300 {
+            let start = block * FRAMES as u64;
+            for (index, input) in inputs.iter_mut().enumerate() {
+                // The first missing block starts on a second boundary.
+                // The second interruption must not overwrite the first.
+                if block == 100 || block == 200 {
+                    continue;
+                }
+                let mut samples = [[0.0; 2]; FRAMES];
+                let onset = SECOND - [321, 600][index];
+                for (i, frame) in samples.iter_mut().enumerate() {
+                    let at = start + i as u64;
+                    if (onset..onset + 480).contains(&at)
+                        || (onset + SECOND..onset + SECOND + 480).contains(&at)
+                    {
+                        *frame = [if at % 48 < 24 { 0.5 } else { -0.5 }; 2];
+                    }
+                }
+                input.push(start, &samples, false).unwrap();
+            }
+            levels
+                .sum_observed(&mut inputs, start, |i, pcm, coverage| {
+                    cmp.observe(i, start, pcm, coverage);
+                })
+                .unwrap();
+        }
+        let text = cmp.rejection_counts(3 * SECOND).unwrap();
+        assert!(text.contains(
+            "Rejected pulse reset system: candidate 47679, last active 47999, first missing 48000"
+        ));
+        assert!(text.contains("Rejected pulse reset microphone: candidate 47400, last active 47879, first missing 48000"));
+        assert!(text.ends_with("Rejected pulse check: fewer than two pairs"));
+        assert!(!text.contains("Pulse pair"));
+        assert_eq!(cmp.pairs, 0);
+    }
+
+    #[test]
+    fn shared_gap_rejects_only_the_marker_still_waiting_for_quiet() {
+        use studio_core::audio::TimelineBuffer;
+
+        // Recreate the private -120 frame control with generated samples.
+        // The last active system sample is 74526. Move the gap through
+        // the last 15 frames of its guard without changing the pulses.
+        for gap in [74_752_u64, 74_766, 74_767] {
+            let mut cmp = Comparison::traced(3).unwrap();
+            let mut inputs = [TimelineBuffer::default(), TimelineBuffer::default()];
+            for block in 0..300 {
+                let start = block * FRAMES as u64;
+                for (index, input) in inputs.iter_mut().enumerate() {
+                    let onset = [26_050, 25_930][index];
+                    let mut samples = [[0.0; 2]; FRAMES];
+                    for (i, frame) in samples.iter_mut().enumerate() {
+                        let at = (start + i as u64) % SECOND;
+                        if (onset..onset + 477).contains(&at) {
+                            *frame = [if (at - onset) % 48 < 24 { 0.5 } else { -0.5 }; 2];
+                        }
+                    }
+                    let before = gap.saturating_sub(start).min(FRAMES as u64) as usize;
+                    let after = (gap + 1024).saturating_sub(start).min(FRAMES as u64) as usize;
+                    input.push(start, &samples[..before]);
+                    input.push(start + after as u64, &samples[after..]);
+                    let coverage = input.read_coverage(start, &mut samples);
+                    cmp.observe(index, start, &samples, &coverage);
+                }
+            }
+            let trace = cmp.trace.as_ref().unwrap();
+            assert_eq!(trace.missing[1], [1024, 1024]);
+            assert!(trace.resets[1].is_none());
+            if gap == 74_767 {
+                assert_eq!(trace.markers[1], [1, 1]);
+                assert!(trace.resets[0].is_none());
+                assert!(cmp.report(3 * SECOND).is_ok());
+            } else {
+                assert_eq!(trace.markers[1], [0, 1]);
+                assert_eq!(trace.resets[0].as_ref().unwrap().missing, gap);
+                assert_eq!(cmp.rejection(3 * SECOND), Some(Rejection::Separation));
+            }
+        }
     }
 
     #[test]
@@ -389,6 +594,93 @@ mod tests {
         assert!(report.contains("min 0, max 480, change 0 frames"));
         assert!(report.contains("Pulse pair 14400: system 691224000, microphone 691224480"));
         assert!(report.ends_with("Pulse second 28799: system missing 0, microphone missing 0"));
+    }
+
+    #[test]
+    fn interrupted_probe_keeps_only_measured_buckets_even_across_a_partial_second() {
+        let mut cmp = Comparison::traced(3).unwrap();
+        let trace = cmp.trace.as_mut().unwrap();
+        trace.missing[0] = [0, 512];
+        trace.missing[1] = [480, 23];
+        trace.markers[0] = [1, 1];
+        cmp.accept(0, 12000);
+        cmp.accept(1, 12000);
+        let mut out = Vec::new();
+        for invalid in [0, SECOND + 1, 3 * SECOND, 4 * SECOND] {
+            cmp.write_interrupted(invalid, &mut out).unwrap();
+        }
+        Comparison::default()
+            .write_interrupted(SECOND, &mut out)
+            .unwrap();
+        assert!(out.is_empty());
+        cmp.write_interrupted(SECOND, &mut out).unwrap();
+        let complete = std::str::from_utf8(&out).unwrap();
+        assert_eq!(complete.lines().count(), 2);
+        assert!(complete.ends_with("microphone missing 512, markers 1\n"));
+        out.clear();
+        cmp.write_interrupted(SECOND + 480, &mut out).unwrap();
+        let text = std::str::from_utf8(&out).unwrap();
+        assert_eq!(text.lines().count(), 3);
+        assert!(text.starts_with("Interrupted pulse probe: 48480 of 144000 frames at 48000 Hz\n"));
+        assert!(text.ends_with(
+            "second 1: system missing 480, markers 0, microphone missing 23, markers 0\n"
+        ));
+        assert!(!text.contains("Pulse pair") && !text.contains("Rejected pulse"));
+        assert!(cmp.write_interrupted(SECOND, &mut [0; 1][..]).is_err());
+    }
+
+    #[test]
+    fn one_marker_each_second_can_still_fail_the_interval_check() {
+        for (delta, expected) in [(4800, true), (-4800, true), (4801, false), (-4801, false)] {
+            let report = compare_with(Comparison::traced(4).unwrap(), [0, delta, 0, 0], None, 48);
+            if expected {
+                assert!(report.is_ok());
+            } else {
+                let error = report.unwrap_err().to_string();
+                let interval = 48_000 + delta;
+                assert!(error.contains(&format!(
+                    "microphone interval {interval} frames outside 43200..=52800"
+                )));
+                assert!(!error.contains("mic minus system"));
+            }
+        }
+    }
+
+    #[test]
+    fn first_rejection_survives_replacement_and_later_failures() {
+        let mut cmp = Comparison::traced(3).unwrap();
+        cmp.accept(1, 0);
+        cmp.accept(1, 48000);
+        cmp.accept(0, 0);
+        cmp.accept(0, 99000);
+        assert_eq!(cmp.rejection(3 * SECOND), Some(Rejection::Repeated(1)));
+        let trace = cmp.rejection_counts(3 * SECOND).unwrap();
+        assert!(trace.ends_with("Rejected pulse check: repeated microphone marker before pairing"));
+        assert!(!trace.contains("Pulse pair"));
+        let mut cmp = Comparison::default();
+        cmp.accept(0, 0);
+        cmp.accept(1, 12001);
+        assert_eq!(cmp.rejection(SECOND), Some(Rejection::Separation));
+    }
+
+    #[test]
+    fn final_checks_explain_edge_and_count_failures_without_changing_thresholds() {
+        let train = |start: u64, pairs: u64| {
+            let mut cmp = Comparison::traced(4).unwrap();
+            for i in 0..pairs {
+                for input in 0..2 {
+                    cmp.accept(input, start + i * SECOND);
+                }
+            }
+            cmp.rejection(4 * SECOND)
+        };
+        assert_eq!(train(0, 1), Some(Rejection::TooFew));
+        assert_eq!(train(0, 2), Some(Rejection::Count));
+        assert_eq!(train(0, 3), Some(Rejection::End));
+        assert_eq!(train(SECOND + 961, 3), Some(Rejection::Start));
+        for start in [SECOND - 960, SECOND + 960] {
+            assert_eq!(train(start, 3), None);
+        }
     }
 
     #[test]

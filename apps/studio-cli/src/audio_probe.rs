@@ -100,7 +100,7 @@ fn run_with(
     if let Some(pulses) = pulses {
         let report = pulses.report(frames);
         if report.is_err()
-            && let Some(counts) = pulses.rejection_counts()
+            && let Some(counts) = pulses.rejection_counts(frames)
         {
             println!("{counts}");
         }

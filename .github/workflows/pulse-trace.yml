@@ -1,7 +1,7 @@
 name: Native pulse trace checks
 on:
   push:
-    branches: [probe/pulse-trace-intel]
+    branches: [probe/pulse-resets-20261228]
 permissions:
   contents: read
 env:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel]
+        os: [windows-2025, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -24,21 +24,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Check CLI arguments without opening a device
+      - name: Check independent candidate resets and quiet guards without devices
         run: |
           set -euo pipefail
-          cargo test --locked -p studio-cli --all-features --test probe_video joint_macos_capture
-          cargo test --locked -p studio-cli --all-features --test probe_video pulse_comparison_requires_both_inputs
-      - name: Check bounded traces and pulse comparisons
-        run: cargo test --locked -p studio-cli --all-features --lib pulse
-      - name: Replay two independent clocks for one simulated hour
-        env:
-          RUSTSTUDIO_TEST_AUDIO_HOUR: "1"
-        run: |
-          set -euo pipefail
-          log="$RUNNER_TEMP/pulses.txt"
-          cargo test --locked -p studio-cli --all-features --lib audio_probe::host_mix::drift -- --nocapture --test-threads=1 >"$log" 2>&1 || { tail -n 24 "$log"; exit 1; }
-          grep -F "test result: ok. 2 passed" "$log"
-          grep -F "Pulse second 3599: system missing 0, microphone missing 0" "$log"
-          summary=$(grep -F 'Input pulses: 3600 pairs at 48000 Hz' "$log")
-          echo "::notice title=One hour of simulated input::$summary"
+          rustc -vV
+          log="$RUNNER_TEMP/guard.txt"
+          cargo test --locked -p studio-cli --all-features --lib pulse -- --test-threads=1 | tee "$log"
+          grep -F 'first_candidate_reset_is_per_input_and_can_interrupt_the_quiet_guard ... ok' "$log"
+          grep -F 'shared_gap_rejects_only_the_marker_still_waiting_for_quiet ... ok' "$log"
