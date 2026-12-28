@@ -1,0 +1,40 @@
+name: Mach-O version checks
+on:
+  push:
+    branches: [probe/macos-linkage-20261228]
+permissions:
+  contents: read
+jobs:
+  linkage:
+    runs-on: macos-15-intel
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -eu
+          xcrun --sdk macosx clang -arch arm64 -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=14.0 \
+            -framework Foundation -framework VideoToolbox -framework AudioToolbox \
+            -Wl,-needed_framework,AppKit -Wl,-needed_framework,ScreenCaptureKit \
+            media_inventory.m -o media-inventory
+          python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          import inspect_binary
+          binary = Path('media-inventory')
+          try:
+              before = inspect_binary.verify(binary, "14.0")
+              subprocess.run(["/usr/bin/strip","-x",binary], check=True)
+              subprocess.run(["/usr/bin/codesign","--force","--sign","-","--timestamp=none",binary], check=True)
+              after = inspect_binary.verify(binary, "14.0")
+              assert before == after
+              print("::notice title=Linkage::" + json.dumps(after))
+          except Exception as e:
+              print("::error::" + str(e))
+              for args in (["vtool","-show-build"], ["otool","-L"]):
+                  lines = subprocess.check_output(["xcrun", *args, binary], text=True).splitlines()
+                  print("::notice title=" + args[0] + "::" + json.dumps(lines))
+              raise
+          PY
