@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="$(var.ProductCode)" Name="RustStudio Lite" Language="1033"
+           Version="$(var.Version)" Manufacturer="RustStudio"
+           UpgradeCode="$(var.UpgradeCode)">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of RustStudio Lite is already installed."/>
+    <InstallExecuteSequence>
+      <RemoveExistingProducts After="InstallInitialize"/>
+    </InstallExecuteSequence>
+    <Media Id="1" Cabinet="lite.cab" EmbedCab="yes"/>
+    <Condition Message="RustStudio Lite requires 64-bit Windows.">Installed OR VersionNT64</Condition>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="UserPrograms" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="RustStudio Lite">
+            <Component Id="LiteDesktop" Guid="4D81A772-31C5-4F89-BDBF-9960072C99F2" Win64="yes">
+              <File Id="LiteExe" Name="RustStudio.exe" Source="RustStudio.exe"/>
+              <RegistryValue Root="HKCU" Key="Software\RustStudio\Lite" Name="Version"
+                             Type="string" Value="[ProductVersion]" KeyPath="yes"/>
+              <RemoveFolder Id="RemoveLiteFolder" On="uninstall"/>
+            </Component>
+            <Component Id="LiteFonts" Guid="5316EFD5-A6C2-4854-9957-C4A81F73980C" Win64="yes">
+              <File Id="FontNotices" Name="FONT-NOTICES.txt" Source="FONT-NOTICES.txt"/>
+              <RegistryValue Root="HKCU" Key="Software\RustStudio\Lite" Name="FontNotices"
+                             Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+            <Component Id="LiteCargo" Guid="C409F51C-9937-4BA5-AF89-4DCB14CEC6A3" Win64="yes">
+              <File Id="CargoNotices" Name="CARGO-NOTICES.txt" Source="CARGO-NOTICES.txt"/>
+              <RegistryValue Root="HKCU" Key="Software\RustStudio\Lite" Name="CargoNotices"
+                             Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="LiteMenu" Guid="C0A9C102-89DB-4D48-8E6F-192BB9B7B807" Win64="yes">
+          <Shortcut Id="LiteShortcut" Name="RustStudio Lite" Target="[#LiteExe]"
+                    WorkingDirectory="INSTALLFOLDER"/>
+          <RegistryValue Root="HKCU" Key="Software\RustStudio\Lite" Name="Shortcut"
+                         Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+    <Feature Id="Lite" Title="RustStudio Lite" Level="1">
+      <ComponentRef Id="LiteDesktop"/>
+      <ComponentRef Id="LiteMenu"/>
+      <ComponentRef Id="LiteFonts"/>
+      <ComponentRef Id="LiteCargo"/>
+    </Feature>
+  </Product>
+</Wix>
