@@ -26,14 +26,15 @@ fn wait_budget(now: Instant, deadline: Option<Instant>) -> Duration {
 
 type Pair = [Batch; 2];
 
-struct Immediate {
+struct Immediate<'a> {
     windows: [Range<u64>; 2],
     needed: [bool; 2],
     restart: [Range<u64>; 2],
     staggered: bool,
+    empty_check: Option<&'a mut Option<[Instant; 3]>>,
 }
 
-impl Immediate {
+impl Immediate<'_> {
     /// Fail closed unless both endpoints have a validated forward reset.
     /// The peer is still in the future and must stay in its original queue.
     fn deferred_peer(&self, pair: &Pair) -> Option<usize> {
@@ -2204,6 +2205,7 @@ impl DualInput {
                 needed,
                 restart,
                 staggered: false,
+                empty_check: None,
             }),
             consume,
         )
@@ -2219,22 +2221,41 @@ impl DualInput {
         restart: [Range<u64>; 2],
         consume: impl FnMut(Packet<'_>),
     ) -> io::Result<RefreshResult> {
-        self.poll_inner(
+        self.try_poll_staggered_observed(windows, needed, restart, false, consume)
+            .map(|(result, _)| result)
+    }
+
+    /// Optionally bracket the single no-needed-packets decision. The three
+    /// instants are poll start, the empty observation under the original
+    /// guard, and the first reading after dropping it. They describe only
+    /// the requested inputs. The worker may publish before the last reading.
+    pub fn try_poll_staggered_observed(
+        &mut self,
+        windows: [Range<u64>; 2],
+        needed: [bool; 2],
+        restart: [Range<u64>; 2],
+        trace_empty: bool,
+        consume: impl FnMut(Packet<'_>),
+    ) -> io::Result<(RefreshResult, Option<[Instant; 3]>)> {
+        let mut empty = None;
+        let result = self.poll_inner(
             None,
             Some(Immediate {
                 windows,
                 needed,
                 restart,
                 staggered: true,
+                empty_check: trace_empty.then_some(&mut empty),
             }),
             consume,
-        )
+        )?;
+        Ok((result, empty))
     }
 
     fn poll_inner(
         &mut self,
         deadline: Option<Instant>,
-        immediate: Option<Immediate>,
+        immediate: Option<Immediate<'_>>,
         mut consume: impl FnMut(Packet<'_>),
     ) -> io::Result<RefreshResult> {
         use RefreshResult::{Exchanged, Skipped};
@@ -2256,6 +2277,11 @@ impl DualInput {
                 .zip(needed)
                 .any(|(batch, need)| need && !batch.is_empty())
             {
+                if let Some(check) = plan.empty_check {
+                    let observed = Instant::now();
+                    drop(guard);
+                    *check = Some([start, observed, Instant::now()]);
+                }
                 return Ok(Skipped(RefreshSkip::NoNeededPackets));
             }
             for (i, window) in plan.windows.iter().enumerate() {
@@ -3071,6 +3097,69 @@ fn verify_forward_tails(marked: bool) {
         assert_eq!(played, source);
         assert_eq!(system.late_frames().total(), 0);
     }
+    input.shutdown().unwrap();
+}
+
+#[test]
+fn empty_observation_is_scoped_to_one_checked_queue_and_lock_attempt() {
+    let mut input = idle_dual_input();
+    let pending = Arc::clone(&input.pending);
+    let attempt = |input: &mut DualInput, trace| {
+        input
+            .try_poll_staggered_observed(
+                [0..4800, 0..4800],
+                [true, false],
+                [97..480, 0..0],
+                trace,
+                |_| panic!(),
+            )
+            .unwrap()
+    };
+    // A queued microphone says nothing about the missing system input.
+    let mut queue = pending.queue.lock().unwrap();
+    queue.pair[1].append(0, &[0; 8]).unwrap();
+    assert!(matches!(
+        attempt(&mut input, true),
+        (RefreshResult::Skipped(RefreshSkip::Busy), None)
+    ));
+    drop(queue);
+    assert!(matches!(
+        attempt(&mut input, false),
+        (RefreshResult::Skipped(RefreshSkip::NoNeededPackets), None)
+    ));
+    let before = Instant::now();
+    let (result, check) = attempt(&mut input, true);
+    let after = Instant::now();
+    assert!(matches!(
+        result,
+        RefreshResult::Skipped(RefreshSkip::NoNeededPackets)
+    ));
+    let [start, observed, released] = check.unwrap();
+    assert!(before <= start && start <= observed && observed <= released && released <= after);
+    let mut queue = pending.queue.try_lock().unwrap();
+    assert!(queue.consumer.iter().all(|c| c.poll.is_none()));
+    assert_eq!(queue.pair[1].packet_count(), 1);
+    queue.pair[0].append(50, &[0; 8]).unwrap();
+    drop(queue);
+    assert!(matches!(
+        attempt(&mut input, true),
+        (
+            RefreshResult::Skipped(RefreshSkip::Timestamp(Endpoint::System)),
+            None
+        )
+    ));
+    let mut count = 0;
+    let (result, check) = input
+        .try_poll_staggered_observed(
+            [50..4800, 0..4800],
+            [true, false],
+            [147..480, 0..0],
+            true,
+            |_| count += 1,
+        )
+        .unwrap();
+    assert!(matches!(result, RefreshResult::Exchanged(_)));
+    assert_eq!((count, check), (2, None));
     input.shutdown().unwrap();
 }
 
