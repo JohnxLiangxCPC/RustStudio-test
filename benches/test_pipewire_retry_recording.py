@@ -5,8 +5,8 @@ import tempfile
 import unittest
 
 from recording_content import LEAD_IN, recovery_edges
-from pipewire_retry_recording import (align, check_staggered_return, combined_gap, dropout, follower_edges, input_gap, inventory,
-                                      native_span,
+from pipewire_retry_recording import (align, check_staggered_return, combined_gap, connect_channels,
+                                      dropout, follower_edges, input_gap, inventory, native_span, return_timing,
                                       packet_pair, restore_links, retry_report, return_payload, schedule)
 
 
@@ -272,6 +272,48 @@ class StaggeredReturn(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "continuous"):
                 check_staggered_return(self.text, self.row)
             edge["left"][key] = old
+
+
+class ClientTiming(unittest.TestCase):
+    def test_anchor_and_overlap_are_independent_of_follower(self):
+        cycles = [dict(stamp=10_000_000, inputs={}), dict(stamp=20_000_000, inputs={"ruststudio-mic": 0})]
+        clients = dict(FL=(9_000_000, 12_000_000), FR=(8_000_000, 11_000_000))
+        edge = return_timing(clients, cycles, 480, "microphone")
+        self.assertEqual(edge["offsets_ns"]["FR"], [-2_000_000, 1_000_000])
+        self.assertEqual(edge["overlap_ns"], 2_000_000)
+        self.assertEqual(edge["start_skew_ns"], -1_000_000)
+        self.assertFalse(edge["follower"])
+        clients["FR"] = (12_000_000, 15_000_000)
+        self.assertEqual(return_timing(clients, cycles, 960, "microphone")["overlap_ns"], 0)
+        with self.assertRaises(ValueError):
+            return_timing(clients, cycles, 481, "microphone")
+        with self.assertRaises(ValueError):
+            return_timing(clients, cycles + cycles, 480, "microphone")
+
+    def test_wait_for_both_on_failure(self):
+        from threading import Barrier
+        gate = Barrier(2, timeout=3)
+        finished = []
+        def connect(side):
+            gate.wait()
+            if side == "FR":
+                raise RuntimeError("link failure")
+            finished.append(side)
+
+        with self.assertRaisesRegex(RuntimeError, "link failure"):
+            connect_channels(("FL", "FR"), connect, True, 0)
+        self.assertEqual(finished, ["FL"])
+
+    def test_parallel_and_ordered_requests(self):
+        from threading import Barrier
+        gate = Barrier(2, timeout=3)
+        spans = connect_channels(("FL", "FR"), lambda _: gate.wait(), True, 0)
+        self.assertLess(max(x for x, _ in spans.values()), min(y for _, y in spans.values()))
+        calls = []
+        connect_channels(("FR", "FL"), calls.append, False, 0)
+        self.assertEqual(calls, ["FR", "FL"])
+        with self.assertRaises(ValueError):
+            connect_channels(("FL", "FR"), calls.append, True, 32)
 
 
 class ReturnOrder(unittest.TestCase):

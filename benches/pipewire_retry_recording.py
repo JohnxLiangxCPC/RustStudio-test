@@ -63,7 +63,7 @@ def capture_task(objects, graph):
     return task / "schedstat"
 
 
-def schedule(records, graph, points, relink, *, traced=None, cut="microphone"):
+def schedule(records, graph, points, relink, *, traced=None, cut="microphone", clients=None):
     """Use observed counter edges bracketing the commands, including absent cycles."""
     if len(points) != 4:
         raise ValueError("need four worker samples")
@@ -101,9 +101,11 @@ def schedule(records, graph, points, relink, *, traced=None, cut="microphone"):
     if traced is not None:
         text, raw = traced
         if cut == "both":
-            result["pairs"] = {k: packet_pair(text, raw[k], cycles[k], records, k) for k in ROUTES}
+            result["pairs"] = {k: packet_pair(text, raw[k], cycles[k], records, k,
+                                               clients=clients[k] if clients else None) for k in ROUTES}
         else:
-            result["pair"] = packet_pair(text, raw, cycles[cut], records, cut)
+            result["pair"] = packet_pair(text, raw, cycles[cut], records, cut,
+                                         clients=clients[cut] if clients else None)
     return result
 
 
@@ -212,7 +214,21 @@ def follower_edges(records, ticks, before, after, source="microphone"):
     return result
 
 
-def packet_pair(text, raw, ticks, records, source="microphone"):
+def return_timing(clients, cycles, after, source):
+    """Locate command intervals relative to the exact post-gap driver cycle."""
+    from pipewire_cycles import ticks
+
+    if set(clients) != {"FL", "FR"} or any(start >= end for start, end in clients.values()):
+        raise ValueError("invalid link command intervals")
+    anchor, = [c for c in cycles if ticks(c["stamp"]) == after]
+    intervals = {k: [a-anchor["stamp"], b-anchor["stamp"]] for k, (a, b) in clients.items()}
+    left, right = intervals["FL"], intervals["FR"]
+    overlap = max(0, min(left[1], right[1]) - max(left[0], right[0]))
+    return dict(offsets_ns=intervals, overlap_ns=overlap, start_skew_ns=right[0]-left[0],
+                follower=FOLLOWER[source] in anchor["inputs"])
+
+
+def packet_pair(text, raw, ticks, records, source="microphone", *, clients=None):
     total, = re.findall(rf"^{source} gap trace: (\d+) intervals, 0 omitted$", text, re.M)
     positions = re.findall(rf"^{source} gap position: (\d+) starts (-?\d+) for (\d+) frames$", text, re.M)
     clocks = re.findall(rf"^{source} gap cycles: (\d+) to (\d+), missing (\d+) input frames$", text, re.M)
@@ -226,6 +242,8 @@ def packet_pair(text, raw, ticks, records, source="microphone"):
             or prior != raw["prior"] or lost != raw["frames"] or after-before != raw["cycle"]):
         raise ValueError("widest gap disagrees with packet pair")
     result = match_cycles(ticks, before, after, source)
+    if clients is not None:
+        result["ports"] = return_timing(clients, ticks, after, source)
     result.update(dequeue_ns=dequeue, delivery_ns=delivery,
                   payload=return_payload(text, source, index, before, after, raw),
                   native=native_span(text, index, raw, source),
@@ -445,13 +463,45 @@ def check_staggered_return(text, row):
                 rejected_frames=int(rejected), extra_frames=delays)
 
 
+def connect_channels(ports, connect, parallel, delay):
+    """Release both clients together and retain both intervals, never a guessed activation time."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    gate = Barrier(2, timeout=3) if parallel else None
+
+    def timed(side):
+        if gate is not None:
+            gate.wait()
+        start = time.monotonic_ns()
+        connect(side)
+        return start, time.monotonic_ns()
+
+    a, b = ports
+    if parallel:
+        if delay:
+            raise ValueError("parallel return cannot delay one channel")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tasks = {side: pool.submit(timed, side) for side in ports}
+            spans = {side: future.result() for side, future in tasks.items()}
+        if max(x for x, _ in spans.values()) >= min(y for _, y in spans.values()):
+            raise ValueError("link commands did not overlap")
+        return spans
+    first = timed(a)
+    if delay:
+        time.sleep(delay / 1000)
+    return {a: first, b: timed(b)}
+
+
 def restore_links(routes, row, connect):
     """Only reorder the return, leaving startup and removal unchanged."""
     ports = ("FR", "FL") if row.get("right_first") else ("FL", "FR")
     order = routes[::-1] if row.get("mic_first") else routes
+    clients = {}
     for name in order:
         delay = row.get("channel_delay_ms", 0) if name == order[-1] else 0
-        connect(*ROUTES[name], ports=ports, delay=delay)
+        clients[name] = connect(*ROUTES[name], ports=ports, delay=delay)
+    return clients
 
 
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
@@ -492,13 +542,18 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         pattern = nodes(video)["studio-mock"][0]
         mic = nodes(audio)["tone-mic"]
 
-        def link(source, target, *opts, ports=("FL", "FR"), delay=0):
-            for index, side in enumerate(ports):
-                if index and delay:
-                    start = time.monotonic_ns()
-                    time.sleep(delay / 1000)
-                    row["channel_delay_ns"] = time.monotonic_ns() - start
+        def link(source, target, *opts):
+            for side in ("FL", "FR"):
                 run(audio, "pw-link", *opts, source+"_"+side, target+"_"+side)
+
+        def reconnect(source, target, *, ports, delay):
+            def connect_side(side):
+                run(audio, "pw-link", source+"_"+side, target+"_"+side)
+
+            spans = connect_channels(ports, connect_side, row.get("parallel_channels", False), delay)
+            if delay:
+                row["channel_delay_ns"] = spans[ports[1]][0] - spans[ports[0]][1]
+            return spans
 
         # Some SPA versions keep both audiotestsrc nodes at 440 Hz.
         # Feed independently generated 660 Hz stereo through the monitor.
@@ -591,7 +646,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 start = time.monotonic_ns()
                 time.sleep(hold_ms / 1000)
                 row["hold_ns"] = time.monotonic_ns() - start
-                restore_links(routes, row, link)
+                clients = restore_links(routes, row, reconnect)
             elif profile:
                 time.sleep(.12)
             if profile:
@@ -645,7 +700,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     raise RuntimeError("profiler exit")
                 raw.seek(0)
                 trace = (text, row["input"]) if standalone else None
-                row["schedule"] = schedule(json.load(raw), graph, points, relink, traced=trace, cut=cut)
+                row["schedule"] = schedule(json.load(raw), graph, points, relink, traced=trace, cut=cut,
+                                           clients=clients if standalone else None)
             if standalone and row.get("channel_delay_ms"):
                 row["stage"] = "channel-return"
                 row["staggered"] = check_staggered_return(text, row)
@@ -674,7 +730,11 @@ if __name__ == "__main__":
     parser.add_argument("--right-first", action="store_true", help="restore FR before FL on each input")
     parser.add_argument("--channel-delay-ms", type=int, choices=(0, 32), default=0,
                         help="pause between the two return links on the last input")
+    parser.add_argument("--parallel-channels", action="store_true",
+                        help="start both channel link commands together for each input on a traced take")
     args = parser.parse_args()
+    if args.parallel_channels and (not args.trace_take or args.right_first or args.channel_delay_ms):
+        parser.error("--parallel-channels requires --trace-take without a channel order or delay")
     if (args.right_first or args.channel_delay_ms) and not (args.relink or args.trace_take):
         parser.error("channel return options require --relink or --trace-take")
     if args.mic_first and args.cut != "both":
@@ -695,6 +755,7 @@ if __name__ == "__main__":
                 row["mic_first"] = args.mic_first
         if args.trace_take:
             row["hold_ms"] = args.hold_ms or 120
+            row["parallel_channels"] = args.parallel_channels
         try:
             trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row,
                   relink=row["relink"], profile=args.profile or args.trace_take, standalone=args.trace_take,

@@ -1,7 +1,7 @@
 name: Check recovered Linux MP4 with synthetic PipeWire inputs
 on:
   push:
-    branches: [probe/pipewire-accepted-channel-return-20261229]
+    branches: [probe/linux-overlapping-channel-links-20261229]
 permissions:
   contents: read
 env:
@@ -45,9 +45,9 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for delay in 32; do
-                for order in "" "--mic-first" "--right-first" "--mic-first --right-first"; do
-                  python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut both --channel-delay-ms "$delay" $order || result=1
+              for mode in "" "--right-first" "--parallel-channels"; do
+                for order in "" "--mic-first"; do
+                  python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut both $mode $order || result=1
                 done
               done
               exit "$result"
@@ -61,17 +61,22 @@ jobs:
           prefix = "::notice::RECORD "
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
-          assert len(rows) == 8 and all(r["stage"] == "complete" for r in rows)
+          assert len(rows) == 12 and all(r["stage"] == "complete" for r in rows)
           for r in rows:
               p = r["schedule"]["pairs"]
               d = r["standalone"]["edges"]
-              r["decoded"] = d["independent"]
-              r["same"] = d["independent"] == d["continuous"]
-              if not r["same"]:
-                  r["continuous"] = d["continuous"]
-              r["returns"] = {n:[v["payload"],v["xruns"],r["input"][n]["overlap"],r["gaps"][n]["length"]] for n,v in p.items()}
-              for k in ("schedule","standalone","input","gaps","gap"):
-                  del r[k]
+              summary = {k:r[k] for k in ("fps", "mic_first", "right_first", "parallel_channels")}
+              summary["same"] = d["independent"] == d["continuous"]
+              for n,v in p.items():
+                  key = d["independent"][n]
+                  summary[n] = dict(timing=v["ports"], xruns=v["xruns"], zero=v["payload"]["zero_channels"],
+                                    gap=r["gaps"][n]["length"], missing=v["absent_frames"],
+                                    aligned=[key[s]["aligned_delay"] for s in ("left","right")],
+                                    center=[key[s]["center_delta"] for s in ("left","right")])
+                  if not summary["same"]:
+                      summary[n]["continuous"] = d["continuous"][n]
+              r.clear()
+              r.update(summary)
           for i in range(0, len(rows), 2):
               print("::notice::PORTS " + json.dumps(rows[i:i+2], separators=(",", ":")))
           PY
