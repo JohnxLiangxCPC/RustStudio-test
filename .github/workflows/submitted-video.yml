@@ -1,7 +1,7 @@
-name: Verify Windows AAC clock with native and replayed priming
+name: Verify two interrupted Windows mixes on Media Foundation
 on:
   push:
-    branches: [probe/windows-aac-clock]
+    branches: [probe/windows-double-interruption-20261229]
 permissions:
   contents: read
 env:
@@ -32,38 +32,13 @@ jobs:
           }
           ffmpeg -version
           ffprobe -version
-      - name: Check first pulses, coded overlap, decoded duration and strict seeks
+      - name: Decode and check independent interrupted mixes
         shell: bash
         run: |
-          python -B - <<'PY'
-          import subprocess, sys
-          failed = False
-          def check(label, command, test=False):
-              global failed
-              run = subprocess.run(command.split(),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
-              print(run.stdout,flush=True)
-              ok = run.returncode == 0 and (not test or "test result: ok. 1 passed; 0 failed;" in run.stdout)
-              failed |= not ok
-              rows = []
-              for line in run.stdout.splitlines():
-                  for tag in ("Minute ","verified 63 ","Edited ","Error: ","Windows synthetic ","Verification passed","Pulse ","Verification failed","AAC initialization","test result:","error[","panicked at","assertion "):
-                      if tag in line:
-                          rows.append(tag + line.split(tag,1)[1])
-              kind = "notice" if ok else "error"
-              info = " | ".join(rows) or " | ".join(run.stdout.splitlines()[-6:])
-              if not ok:
-                  info = " | ".join(run.stdout.splitlines()[-18:])
-              print(f"::{kind}::{label} exit={run.returncode} " + info[:1300].replace("%","%25"),flush=True)
-          def case(name,pkg="studio-cli --lib",ignored=True):
-              flags = "--ignored" if ignored else ""
-              check(name,f"cargo test --locked -p {pkg} {name} -- {flags} --nocapture --test-threads=1",True)
-          case("windows_edited_preroll_720p30")
-          case("windows_edited_preroll_1080p30")
-          case("windows_worker_finishes_counted_deadline_without_source_selection")
-          case("interrupted_windows_worker_preserves_first_segment")
-          case("windows_aac_keeps_the_input_at_zero_with_or_without_native_priming",ignored=False)
-          case("replay_segment_trial_and_preserve_the_interrupted_prefix")
-          case("windows_minute_reports_input_and_drain_times_720p30")
-          case("windows_minute_reports_input_and_drain_times_1080p30")
-          sys.exit(failed)
-          PY
+          set -o pipefail
+          cargo test --locked -p studio-cli --lib windows_interrupted_retry_preserves_both_mix_ranges -- --ignored --nocapture --test-threads=1 2>&1 | tee trial.log || {
+            grep -E 'error\[|panicked at|assertion|left:|right:|Error:|Retry mix|test result' trial.log |tail -9 |cut -c1-300 |sed 's/^/::error::/'
+            exit 1
+          }
+          grep -F 'test result: ok. 1 passed; 0 failed' trial.log
+          grep -E 'Retry mix|test result' trial.log |sed 's/^/::notice::/'

@@ -1945,3 +1945,33 @@ fn only_accepted_audio_replaces_clock_delivery_even_on_a_backward_reset() {
     assert_eq!(stats.latest, Some(240));
     assert_eq!(stats.rejected, 1);
 }
+
+/// Feed the native Windows playout clock without opening WASAPI devices.
+#[cfg(all(test, windows))]
+pub(crate) fn retry_mix_source(
+    control: &crate::Control,
+    missing: usize,
+    blocks: std::ops::Range<u64>,
+) -> impl FnMut(u64) -> std::io::Result<studio_core::audio::MixBlock> {
+    use studio_core::audio::{ClockedInput, FRAMES};
+    let mut levels = Levels {
+        control: control.clone(),
+        ..Default::default()
+    };
+    let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+    move |first| {
+        for (side, input) in inputs.iter_mut().enumerate() {
+            if side == missing && blocks.contains(&(first / FRAMES as u64)) {
+                continue;
+            }
+            let tone: studio_core::audio::MixBlock = std::array::from_fn(|i| {
+                let mut pair = [0.0; 2];
+                let phase = std::f32::consts::TAU * ((first + i as u64) % 64) as f32 / 64.0;
+                pair[side] = 0.25 * (phase * (side + 1) as f32).sin();
+                pair
+            });
+            input.push(first, &tone, true).unwrap();
+        }
+        levels.add(&mut inputs, first)
+    }
+}

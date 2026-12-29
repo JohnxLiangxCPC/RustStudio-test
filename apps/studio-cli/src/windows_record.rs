@@ -19,6 +19,8 @@ use studio_platform::windows::encoder::{AAC_FRAMES, FRAME_TICKS, Sample, Softwar
 
 #[cfg(test)]
 mod preroll;
+#[cfg(test)]
+mod retry_mix;
 
 struct Input {
     video: Arc<Vec<u8>>,
