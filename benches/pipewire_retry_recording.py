@@ -418,6 +418,30 @@ def retry_budget(row, fps):
     return dict(unpublished=unpublished, rounding=rounding, playable=published+recovered)
 
 
+def retry_tail(audio, segments):
+    """Keep each weak 10 ms window in the final 100 ms, relative to the end of presentation."""
+    from recording_content import LEAD_IN, SHORT, decoder_start_windows
+
+    count = audio["windows"]
+    end = count * SHORT
+    sizes = [s["audio_packets"] for s in segments]
+    if (count < 10 or not sizes or min(sizes) <= 0
+            or sum(sizes) != (end+LEAD_IN+1023)//1024):
+        raise ValueError("invalid retry tail duration")
+    cuts = decoder_start_windows(segments)
+    windows = []
+    for i in range(count-10, count):
+        def weak(mode):
+            return [f"{src}_{side}" for src in ROUTES for side in ("left", "right")
+                    if i in audio[mode][src][side]]
+        separate, joined = weak("independent"), weak("continuous")
+        if separate or joined:
+            windows.append(dict(before_end_ms=10*(count-i), restart=i in cuts,
+                                independent=separate, continuous=joined))
+    return dict(last_packets=sizes[-1], last_frames=end+LEAD_IN-sum(sizes[:-1])*1024,
+                padding=sum(sizes)*1024-end-LEAD_IN, weak=windows)
+
+
 def stereo_bookends(audio, gaps):
     """Find 50 ms of both tones on both sides before the cut and near the end."""
     before = min(g["start"] for g in gaps.values()) // 480
@@ -487,6 +511,7 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         result["edges"] = audio["edges"]
         if retry and cut == "both":
             result["stereo"] = stereo_bookends(audio, gaps)
+            result["tail"] = retry_tail(audio, segments)
     return result
 
 

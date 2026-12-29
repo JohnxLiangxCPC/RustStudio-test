@@ -1,7 +1,7 @@
 name: Check recovered Linux MP4 with synthetic PipeWire inputs
 on:
   push:
-    branches: [probe/linux-retry-scheduling-stages-20261229]
+    branches: [probe/linux-retry-aac-tail-20261229]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Observe capture worker and xrun changes during removal, hold and return
+      - name: Compare last ten stereo windows with the final AAC packet boundary
         shell: bash
         run: |
           docker run --rm \
@@ -45,9 +45,9 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for mode in "--parallel-channels"; do
+              for mode in "--parallel-channels" "--parallel-channels --right-first"; do
                 for order in "" "--mic-first"; do
-                  python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --profile --relink --cut both $mode $order || result=1
+                  python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --relink --cut both $mode $order || result=1
                 done
               done
               exit "$result"
@@ -61,23 +61,11 @@ jobs:
           prefix = "::notice::RECORD "
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
-          assert len(rows) == 4 and all(r["stage"] == "complete" for r in rows)
-          assert len({(r["fps"],r["mic_first"],r["right_first"]) for r in rows}) == 4
+          assert len(rows) == 8 and all(r["stage"] == "complete" for r in rows)
+          assert len({(r["fps"],r["mic_first"],r["right_first"]) for r in rows}) == 8
           for r in rows:
-              assert not r["traced"] and "phases" in r["schedule"] and r["parallel_channels"]
-              d = r["retry"]["edges"]
-              summary = {k:r[k] for k in ("fps", "mic_first", "right_first", "submitted", "remaining",
-                                          "saved", "budget", "commands", "gaps", "input", "hold_ns", "peak_ms", "over")}
-              summary["same"] = d["independent"] == d["continuous"]
-              summary["pictures"] = [[r[t][k] for k in ("segments","pictures")] for t in ("initial","retry")]
-              summary["stereo"] = r["retry"]["stereo"]
-              summary["schedule"] = r["schedule"]
-              summary["aligned"] = {n:[e[m]["aligned_delay"] for m in ("left","right")]
-                                    for n,e in d["independent"].items()}
-              parts = r["schedule"]["phases"]
-              mid = r["schedule"]["worker"][1]
-              for i,k in enumerate(mid):
-                  assert sum(a[i] for a in parts["worker"].values()) + (0 if i else sum(parts["read_ns"])) == k
-              assert parts["worker"]["hold"][0] >= r["hold_ns"]
-              print("::notice::RETRY " + json.dumps(summary, separators=(",", ":")))
+              assert not r["traced"] and "schedule" not in r
+              summary = {k:r[k] for k in ("fps", "mic_first", "right_first", "submitted", "remaining")}
+              summary.update({k:r["retry"][k] for k in ("segments", "pictures", "stereo", "tail")})
+              print("::notice::TAIL " + json.dumps(summary, separators=(",", ":")))
           PY

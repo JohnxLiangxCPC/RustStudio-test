@@ -8,7 +8,7 @@ from recording_content import LEAD_IN, recovery_edges
 from pipewire_retry_recording import (align, check_staggered_return, combined_gap, connect_channels,
                                       dropout, follower_edges, input_gap, inventory, native_span, return_timing,
                                       packet_pair, restore_links, retry_report, return_payload, schedule,
-                                      retry_budget, retry_commands, stereo_bookends)
+                                      retry_budget, retry_commands, retry_tail, stereo_bookends)
 
 
 def output(fps):
@@ -353,6 +353,23 @@ class RetryCoverage(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     stereo_bookends(audio, gaps)
                 audio[mode][name][side] = orig
+
+    def test_weak_tail_windows_relative_to_aac_restart(self):
+        segments = [dict(audio_packets=n) for n in (47, 47, 2)]
+        audio = dict(windows=200)
+        for mode in ("independent", "continuous"):
+            audio[mode] = {n: dict(left=[], right=[]) for n in ("system", "microphone")}
+        self.assertEqual(retry_tail(audio, segments),
+                         dict(last_packets=2, last_frames=1344, padding=704, weak=[]))
+        audio["independent"]["microphone"]["left"] = [189, 196, 197, 198, 199]
+        audio["continuous"]["system"]["right"] = [198]
+        weak = retry_tail(audio, segments)["weak"]
+        self.assertEqual([w["before_end_ms"] for w in weak], [40, 30, 20, 10])
+        self.assertEqual([w["restart"] for w in weak], [False, True, True, True])
+        self.assertEqual(weak[2]["independent"], ["microphone_left"])
+        self.assertEqual(weak[2]["continuous"], ["system_right"])
+        with self.assertRaises(ValueError):
+            retry_tail(audio, segments[:-1])
 
     def test_command_offsets_follow_actual_order(self):
         routes = ("system", "microphone")
