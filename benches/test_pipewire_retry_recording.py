@@ -94,6 +94,26 @@ microphone gap handoff: 0 prior producer 5 ns consumer 10 ns, next held 40 ns pr
             with self.subTest(field=a), self.assertRaises(ValueError):
                 read(trace.replace(a, b))
 
+    def test_post_gap_clock_is_taken_from_next_packet(self):
+        raw = input_gap(self.text, self.gap)
+        def read(text):
+            return return_payload(text, "microphone", 0, 480, 2400, raw)
+
+        prefix = self.text + "\nmicrophone gap late: 0 packet 3 "
+        self.assertEqual(read(prefix+"unavailable"), dict(zero_channels=0))
+        pair = "prior rejected [0, 0, 0], next accepted [16, 12, 1], dispatch interval 22000 ns"
+        self.assertEqual(read(prefix+pair), dict(zero_channels=0, clock="accepted", late_bins=[16, 12, 1]))
+        zero = prefix.replace("0 retained", "1 retained") + pair + (
+            "\nmicrophone zero packet: 0 starts 46240 for 512 frames, channels 1"
+            "\nmicrophone zero cycles: 0 packet 3 cycle 2400, previous 480 offset 1440, next none")
+        self.assertEqual(read(zero)["clock"], "accepted")
+        for old, new in (("channels 1", "channels 1, clock rejected"), ("next accepted", "next rejected"),
+                         ("prior rejected [0", "prior rejected [2"), ("packet 3 prior", "packet 2 prior")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                read(zero.replace(old, new))
+        with self.assertRaises(ValueError):
+            read(prefix+pair+"\nmicrophone gap late: 0 packet 3 unavailable")
+
     def test_native_declaration_belongs_to_next_packet(self):
         raw = input_gap(self.text, self.gap)
         line = ("microphone gap native: 0 packet 3 driver 1920, available 1 to 0, "

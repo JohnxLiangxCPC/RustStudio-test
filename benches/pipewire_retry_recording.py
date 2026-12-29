@@ -183,6 +183,25 @@ def return_payload(text, source, index, before, after, raw):
                 or cycle[3] != f"{before} offset {raw['frames']}"):
             raise ValueError("zero-channel packet disagrees with return boundary")
         found = dict(zero_channels=int(row[3]), frames=int(row[2]), clock=row[4])
+    # The zero-channel trace does not contain ordinary stereo packets.
+    # Match the post-gap delivery independently, even on older CLI builds
+    # that did not print the clock decision alongside the zero-channel mask.
+    pairs = re.findall(rf"^{source} gap late: {index} (.*)$", text, re.M)
+    if pairs:
+        pair, = pairs
+        if pair != f"packet {packet} unavailable":
+            counts = r"(accepted|rejected) \[(\d+), (\d+), (\d+)\]"
+            match = re.fullmatch(rf"packet {packet} prior {counts}, next {counts}, "
+                                 r"dispatch interval -?\d+ ns", pair)
+            if not match:
+                raise ValueError("unexpected first packet in late trace")
+            for group in (1, 5):
+                bins = [int(match[group+i]) for i in range(1, 4)]
+                if match[group] == "rejected" and any(bins):
+                    raise ValueError("late frames attributed to a rejected packet")
+            if found.get("clock") not in (None, match[5]):
+                raise ValueError("conflicting clock decisions for first packet")
+            found.update(clock=match[5], late_bins=bins)
     return found
 
 
@@ -442,8 +461,8 @@ def check_staggered_return(text, row):
     slow, fast, mask = ("left", "right", 1) if row["right_first"] else ("right", "left", 2)
     if packet["zero_channels"] != mask:
         raise ValueError("first packet does not isolate the delayed port")
-    # Some test binaries only provide the stream rejection count. In that
-    # case any rejection leaves the specific packet's clock status unknown.
+    # Only fall back to the stream total if neither per-packet trace
+    # identifies this clock decision.
     rejected, = re.findall(rf"^{name} packet sizes: \d+ raw frames, (\d+) rejected frames,", text, re.M)
     clock = packet["clock"]
     if clock == "rejected" or (clock is None and int(rejected) != 0):
