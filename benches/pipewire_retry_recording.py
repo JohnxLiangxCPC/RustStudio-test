@@ -1331,37 +1331,30 @@ def stereo_bookends(audio, gaps):
 def failed_mix(text, fps, submitted, published, *, edited=False, cut=None):
     """Use only decoded, published pictures to locate a failed attempt on its mix clock."""
     from audio_gaps import interrupted_coverage
-    from segment_tools import check_mixed_tail, interrupted_audio
+    from segment_tools import check_mixed_tail, interrupted_audio, published_mix_range
 
-    rows = [line for line in text.splitlines() if line.startswith("Published mix")]
-    pattern = (r"Published mix \(48000 Hz, end excluded\): 0\.\.(\d+) of (\d+) stereo frames, "
-               r"(\d+) after the published range")
-    if len(rows) != 1 or not (match := re.fullmatch(pattern, rows[0])):
-        raise ValueError("missing or invalid Linux mix publication")
-    saved, mixed, tail = map(int, match.groups())
     step = 48000 // fps
     video = [s["video_packets"] for s in published]
     frames = sum(video)
-    if (not 0 < saved == frames * step - 1600 or mixed != saved + tail or mixed % 480
-            or not saved <= submitted * step <= mixed < (submitted+1)*step + 480):
-        raise ValueError("mix disagrees with published video or submitted pictures")
-    result = dict(saved=saved, mixed=mixed, tail=tail)
+    profile = f"720p{fps}"
+    media = dict(profile=profile, frames=frames, segments=len(video), video_frames_by_file=video,
+                 audio_packets_by_file=[s["audio_packets"] for s in published])
     measured = interrupted_coverage(text, require_classes=True)
+    interval = published_mix_range(text, media, "Linux", submitted=submitted,
+                                   coverage=measured.get("coverage") if measured else None)
+    if not interval or not interval["end"]:
+        raise ValueError("missing Linux mix publication")
+    result = dict(saved=interval["end"], mixed=interval["mixed_frames"], tail=interval["tail_frames"])
     if measured is None and cut is None:
         return result
     if not measured or "publication" not in measured or "coverage" not in measured:
         raise ValueError("missing published input gap")
-    profile = f"720p{fps}"
-    media = dict(profile=profile, frames=frames, segments=len(video), video_frames_by_file=video,
-                 audio_packets_by_file=[s["audio_packets"] for s in published])
     if edited:
         media["aac_leading_frames"] = 0
     evidence = interrupted_audio(text, media, "Linux")
     check_mixed_tail(evidence, frames - fps//30, submitted, profile)
     coverage = evidence["reported_interrupted_mix"]
     gap = coverage["longest_incomplete_gap"]
-    if mixed != coverage["mixed_frames"]:
-        raise ValueError("inconsistent interrupted mix length")
     if cut is not None:
         if (measured["missing"] != {cut.title(): gap["frames"]} or gap["frames"] < 4800
                 or gap["start"] < 4800 or gap["start"] + gap["frames"] > submitted * step - 4800):

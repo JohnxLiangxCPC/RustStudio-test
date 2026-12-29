@@ -34,6 +34,43 @@ class EditReport(unittest.TestCase):
         yield (lambda text, result: match_failure(text, result, platform="Linux")), failed, media, \
             line(96000, 2, 48000), 48000
 
+    def test_synced_partial_never_extends_the_published_mix(self):
+        phase = ("MP4 segment 3 failed while publishing 00003.mp4. 00003.partial.mp4 was finalized "
+                 "and synced. Verify it before copying to a new filename.\n")
+        row = ("Published mix (48000 Hz, end excluded): 0..94400 of 96000 stereo frames, "
+               "1600 after the published range\n")
+        for fps in (30, 60):
+            _, (verify, log, media, summary, _) = self.reports(fps)
+            base = log.split("MP4 segment 3")[0] + f"Source pictures: {fps*2} submitted, repeats 0\n"
+            text = base + phase + row + summary
+            evidence = verify(text, media)
+            self.assertEqual(evidence["reported_partial_phase"], "publishing")
+            self.assertEqual(evidence["reported_mix_range"],
+                             dict(start=0, end=94400, mixed_frames=96000, tail_frames=1600))
+            self.assertNotIn("reported_mix_range", verify(log, media))
+            for bad in (text+"\n"+row, text.replace("0..94400", "0..96000").replace("1600 after", "0 after"),
+                        text.replace("1600 after", "1599 after"), text.replace("0..94400", "1..94401"),
+                        text.replace("of 96000", "of 100800").replace("1600 after", "6400 after"),
+                        text.replace("00003.partial", "00004.partial"), text.replace("was finalized", "may be finalized"),
+                        text.replace("stereo frames,", "frames,"), text.replace("0..94400", "0..094400"),
+                        text.replace("0..94400", "0..94400\n"), text.replace(phase, phase*2)):
+                with self.subTest(fps=fps, bad=bad), self.assertRaises(ValueError):
+                    verify(bad, media)
+
+    def test_mix_preroll_and_coverage_share_one_clock(self):
+        from segment_tools import published_mix_range
+        media = dict(profile="720p30", frames=30)
+        line = ("Published mix (48000 Hz, end excluded): 120..48120 of 48480 stereo frames, "
+                "360 after the published range")
+        coverage = dict(mixed_frames=48480, preroll_frames=120)
+        self.assertEqual(published_mix_range(line, media, "macOS", coverage=coverage)["start"], 120)
+        windows = line.replace("120..48120", "0..48000").replace("360 after", "480 after")
+        self.assertEqual(published_mix_range(windows, media, "Windows")["end"], 48000)
+        for platform, mix in (("Windows", coverage), ("macOS", dict(coverage, mixed_frames=48960)),
+                              ("macOS", dict(coverage, preroll_frames=0))):
+            with self.assertRaises(ValueError):
+                published_mix_range(line, media, platform, coverage=mix)
+
     def test_edited_or_legacy_report(self):
         for fps in (30, 60):
             for verify, log, media, summary, last in self.reports(fps):
