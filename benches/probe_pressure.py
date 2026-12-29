@@ -1,0 +1,96 @@
+"""Profile two continuously linked synthetic inputs under controlled encoder load."""
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+import tempfile
+
+from pipewire_cycles import ticks
+from probe_drivers import verify
+from stall_profile import local_edges, shared_frames
+from worker_trace_pair import frame_count, observe, placement, stop, wait_for, worker
+
+
+def cases():
+    block = [("idle", 0), ("separate", 0), ("shared", 0), ("shared", 19)]
+    return [dict(stall="pressure", fixed=True, trace_fixed=True, cut=None,
+                 mode=mode, worker_nice=nice, attempt=i)
+            for i, (mode, nice) in enumerate(block + block[::-1], 1)]
+
+
+def prepare(row, stack, root):
+    mode = row["mode"]
+    cpus = placement(os.sched_getaffinity(0), "shared" if mode == "idle" else mode, row["attempt"])
+    if mode == "idle":
+        return cpus, None, None
+    progress = stack.enter_context(tempfile.TemporaryFile())
+    encoder = sp.Popen(["taskset", "-c", str(cpus[1]), "ffmpeg", "-nostdin", "-loglevel", "error",
+                        "-nostats", "-stats_period", "0.1", "-progress", "pipe:1", "-re", "-f", "lavfi",
+                        "-i", "testsrc2=size=1920x1080:rate=60", "-an", "-c:v", "libx264",
+                        "-preset", "veryfast", "-threads", "4", "-bf", "0", "-tune", "zerolatency",
+                        "-f", "null", "-"], cwd=root, stdout=progress, stderr=sp.DEVNULL)
+    stack.callback(stop, encoder)
+    wait_for(encoder, lambda: frame_count(progress) >= 6)
+    return cpus, progress, encoder
+
+
+def measure(cli, row, load):
+    cpus, progress, encoder = load
+    if encoder is None:
+        proc = Path("/proc") / str(cli.pid)
+        path = wait_for(cli, lambda: worker(proc))
+        tid = int(Path(path).parent.name)
+        if (tid == cli.pid or os.sched_getaffinity(tid) != os.sched_getaffinity(0)
+                or os.getpriority(os.PRIO_PROCESS, tid) != 0 or os.sched_getscheduler(tid) != os.SCHED_OTHER):
+            raise ValueError("unexpected idle worker")
+        os.sched_setaffinity(tid, {cpus[0]})
+    lower, upper, row["worker"] = observe(cli, row, progress, encoder, cpus if encoder else None)
+    if encoder is None and (worker(proc) != path or os.sched_getaffinity(tid) != {cpus[0]}):
+        raise ValueError("idle worker changed")
+    return lower, upper
+
+
+def pressure_edges(output, name, track, cycles, mixed):
+    # Avoid importing probe_relink twice while its command line is starting.
+    from pipewire_retry_recording import FOLLOWER, gap_coverage, match_cycles, native_span
+    from probe_relink import trace_intervals
+
+    stamps = {ticks(c["stamp"]): c for c in cycles}
+    if len(stamps) != len(cycles):
+        raise ValueError("ambiguous pressure clock")
+    counts = {t: c["inputs"].get(FOLLOWER[name]) for t, c in stamps.items()}
+    edges, shared = local_edges(output, name, track["jumps"], counts, mixed)
+    pairs = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing \d+ input frames$", output, re.M)
+    drivers = re.findall(rf"^{name} gap native: (\d+) packet \d+ driver (unknown|\d+),", output, re.M)
+    _, intervals = trace_intervals(output, name, track["jumps"])
+    for i, (edge, pair, native, interval) in enumerate(zip(edges, pairs, drivers, intervals, strict=True)):
+        before, after = map(int, pair)
+        if int(native[0]) != i:
+            raise ValueError("misordered pressure gap")
+        driver = None if native[1] == "unknown" else int(native[1])
+        raw = dict(driver=driver, frames=edge["frames"], prior=interval[0],
+                   timestamp=interval[0]+edge["frames"])
+        empty = native_span(output, i, raw, name)["empty"]
+        edge["empty"] = empty["status"]
+        if before not in stamps or after not in stamps or before >= after:
+            edge["window"] = "unmatched"
+            continue
+        bracket = match_cycles(cycles, before, after, name)
+        if bracket["xruns"] != edge["xrun_delta"]:
+            raise ValueError("conflicting pressure counters")
+        edge.update(window="matched", absent=bracket["absent_frames"], visible=len(bracket["visible"]),
+                    coverage=gap_coverage(cycles, before, after, raw, name, empty))
+    return edges, shared
+
+
+def profile_pressure(output, row, records, lower, upper, nodes):
+    options = dict(separate="shared", switch=True)
+    cycles = verify(records, lower, upper, nodes, options)
+    mixed = shared_frames(output)
+    row["shared_frames"] = len(mixed)
+    for name, observations in cycles.items():
+        track = row[name]
+        if len(mixed) > sum(track[k] for k in ("expired", "holes", "underrun")):
+            raise ValueError("shared frames exceed track loss")
+        track["edges"], track["shared"] = pressure_edges(output, name, track, observations, mixed)
+        track["profile"] = options["drivers"][name]

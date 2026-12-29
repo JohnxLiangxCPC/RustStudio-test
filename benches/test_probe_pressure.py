@@ -1,0 +1,52 @@
+import unittest
+
+from probe_pressure import cases, pressure_edges
+from worker_trace_pair import placement
+
+
+class ConnectedPressure(unittest.TestCase):
+    def test_cpu_roles_reverse_between_blocks(self):
+        rows = cases()
+        self.assertEqual(len(rows), 8)
+        for a, b in zip(rows[:4], rows[:3:-1], strict=True):
+            self.assertEqual((a["mode"], a["worker_nice"]), (b["mode"], b["worker_nice"]))
+            for row, cpu in ((a, 1), (b, 3)):
+                mode = row["mode"]
+                self.assertIsNone(row["cut"])
+                if mode != "idle":
+                    self.assertEqual(placement({1, 3}, mode, row["attempt"]),
+                                     (cpu, cpu if mode == "shared" else 4-cpu))
+
+    def setUp(self):
+        self.output = """system gap position: 0 starts 20 for 480 frames
+system gap cycles: 480 to 1440, missing 480 input frames
+system gap native: 0 packet 4 driver 960, available 0 to 0, discontinuity false to true, reasons none to empty_sized, empty 1 chunks 480 frames at 0
+system gap buffer: 0 prior 480 frames held 40 ns, next dequeue 20000000 ns after return
+system gap handoff: 0 prior producer 5 ns consumer 10 ns, next held 40 ns producer 6 ns consumer 20 ns
+system gap dispatch: 0 elapsed 20000000 ns, CPU 100 ns, runnable wait 18000000 ns, timeslices 2"""
+        self.cycles = [dict(stamp=n*10_000_000, duration=480, inputs={"ruststudio-system": int(n == 3)})
+                       for n in (1, 2, 3)]
+
+    def read(self):
+        return pressure_edges(self.output, "system", dict(jumps=1), self.cycles, {20, 21, 600})
+
+    def test_aligned_gap_and_independent_mixer_loss(self):
+        (edge,), shared = self.read()
+        self.assertEqual(edge["coverage"]["visible_empty"], 480)
+        self.assertEqual((edge["xrun_delta"], edge["wait_ns"]), (1, 18_000_000))
+        self.assertEqual(shared, dict(rise=2, ambiguous=0, unmatched=1))
+
+    def test_no_counter_inference_across_window_or_absent_endpoint(self):
+        self.cycles[0]["inputs"].clear()
+        (edge,), shared = self.read()
+        self.assertIsNone(edge["xrun_delta"])
+        self.assertEqual(shared["unknown"], 2)
+        self.cycles.pop(0)
+        (edge,), _ = self.read()
+        self.assertEqual(edge["window"], "unmatched")
+        self.assertNotIn("coverage", edge)
+
+    def test_missing_clock_is_not_a_missing_follower(self):
+        self.cycles.pop(1)
+        with self.assertRaises(ValueError):
+            self.read()

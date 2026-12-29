@@ -618,6 +618,10 @@ def trial(binary, row):
             wait_for(cli, active)
             return cli, nodes
 
+        if row.get("stall") == "pressure":
+            from probe_pressure import prepare
+            row["stage"] = "prepare-pressure"
+            load = prepare(row, stack, root)
         started = time.monotonic_ns()
         cli, initial = open_probe("markers" if pulses else "tone-mic")
         event = row.get("event")
@@ -646,6 +650,13 @@ def trial(binary, row):
                 for name, node in zip(INPUTS, NODES, strict=True):
                     row["drivers"][name]["phases"] = switch_summary(
                         observed[name], node, windows, row["switch"])
+        elif row.get("stall") == "pressure":
+            from probe_pressure import measure
+            row["stage"] = "pressure"
+            before = snapshot()
+            lower, upper = measure(cli, row, load)
+            if graph() != initial or snapshot().get("Dummy-Driver") != before["Dummy-Driver"]:
+                raise ValueError("changed source or driver during pressure")
         elif "stall" in row:
             row["stage"] = "stall"
             time.sleep(.4)
@@ -917,7 +928,11 @@ def trial(binary, row):
             if profile.wait(timeout=3):
                 raise RuntimeError("profiler exit")
             raw.seek(0)
-            compare(output, row, json.load(raw), lower, upper, pause)
+            if row["stall"] == "pressure":
+                from probe_pressure import profile_pressure
+                profile_pressure(output, row, json.load(raw), lower, upper, before)
+            else:
+                compare(output, row, json.load(raw), lower, upper, pause)
         if "stall" in row or event == "repeat":
             from stall_profile import verify_waits
             row["stage"] = "worker-waits"
@@ -941,6 +956,8 @@ if __name__ == "__main__":
     mode.add_argument("--clock-phase", action="store_true")
     mode.add_argument("--continuity", type=int, choices=(5, 3600))
     mode.add_argument("--profile-stalls", action="store_true")
+    mode.add_argument("--profile-pressure", action="store_true",
+                      help="compare two connected inputs with idle, separate and shared encoder placement")
     mode.add_argument("--tails", action="store_true")
     mode.add_argument("--dual-repeat", action="store_true", help="two shared gaps in a single probe")
     mode.add_argument("--dual", action="store_true", help="overlapping and separate input cuts")
@@ -969,6 +986,9 @@ if __name__ == "__main__":
                 for group in ("shared", "microphone", "system")]
     elif args.continuity:
         rows = [dict(seconds=args.continuity, fixed=True, cut=None)]
+    elif args.profile_pressure:
+        from probe_pressure import cases
+        rows = cases()
     elif args.profile_stalls:
         rows = [dict(stall=kind, fixed=True, trace_fixed=True, cut=None, hold_ms=hold)
                 for hold in (55, 95) for kind in ("control", "probe", "daemon")]
@@ -1024,6 +1044,8 @@ if __name__ == "__main__":
             trial(args.binary.resolve(strict=True), row)
         except (ValueError, RuntimeError, sp.SubprocessError, KeyError) as error:
             row["error"] = type(error).__name__
+            if row.get("stall") == "pressure":
+                row["reason"] = str(error)[:100]
             if (row["stage"] == "profile" or "seconds" in row or
                     row.get("event") in ("dual-repeat", "return-channel")) and isinstance(error, ValueError):
                 row["reason"] = str(error)[:80]
