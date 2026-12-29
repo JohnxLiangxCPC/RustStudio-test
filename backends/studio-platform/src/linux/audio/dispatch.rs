@@ -4443,6 +4443,47 @@ fn positive_returns_exclude_callbacks_timeouts_and_interruptions() {
 }
 
 #[test]
+#[ignore = "requires a private PipeWire server without capture streams"]
+fn core_replies_can_wake_the_loop_without_audio() {
+    use std::{cell::Cell, rc::Rc};
+
+    assert_eq!(
+        std::env::var("PIPEWIRE_REMOTE").as_deref(),
+        Ok("ruststudio-audio-test")
+    );
+    let main = pipewire::main_loop::MainLoopRc::new(None).unwrap();
+    let context = pipewire::context::ContextRc::new(&main, None).unwrap();
+    let core = context.connect_rc(None).unwrap();
+    let failed = super::failure::CoreFailure::default();
+    // Finish the handshake before counting any control replies.
+    for round in 0..=3 {
+        let done = Rc::new(Cell::new(false));
+        let seen = done.clone();
+        let sequence = core.sync(0).unwrap();
+        let _events = core
+            .add_listener_local()
+            .done(move |id, seq| {
+                if id == pipewire::core::PW_ID_CORE && seq == sequence {
+                    seen.set(true);
+                }
+            })
+            .register();
+        let start = Instant::now();
+        let result = loop {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            let code = super::iterate(&main, &failed, Duration::from_millis(50)).unwrap();
+            if done.get() {
+                break code;
+            }
+        };
+        if round > 0 {
+            println!("core reply {round} iterate result {result}");
+            assert!(result > 0);
+        }
+    }
+}
+
+#[test]
 fn private_loop_can_wake_on_a_descriptor_without_audio() {
     let main = pipewire::main_loop::MainLoopRc::new(None).unwrap();
     let (reader, writer) = io::pipe().unwrap();

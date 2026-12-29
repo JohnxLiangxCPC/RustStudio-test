@@ -1,5 +1,6 @@
 //! Compare the driver, monotonic cycle and delay-adjusted timestamps
 //! only in terms of elapsed 48 kHz frames. Their origins may differ.
+mod ready_pairs;
 mod recording_wait;
 pub(super) use recording_wait::recording_waits;
 mod sizes;
@@ -483,6 +484,7 @@ pub(super) struct Stats {
     previous_nonzero: bool,
     zero_packets: ZeroTrace,
     trace: Option<Vec<Interval>>,
+    ready_pairs: Option<Box<ready_pairs::Summary>>,
     size_trace: sizes::Trace,
     prior_late: Option<(u64, LatePacket)>,
     previous: Option<Boundary>,
@@ -699,6 +701,7 @@ impl Stats {
     pub(super) fn enable_trace(&mut self) {
         self.prior_late = None;
         self.trace = Some(Vec::with_capacity(MAX_GAPS));
+        self.ready_pairs = Some(Box::default());
         self.size_trace = sizes::Trace::enabled();
         self.zero_packets = ZeroTrace::enabled();
         self.controls = Vec::with_capacity(MAX_GAPS);
@@ -892,6 +895,11 @@ impl Stats {
         // Every delivery closes a window, even a rejected or contiguous
         // packet. Several packets can be drained before a single video poll.
         let video = std::mem::take(&mut self.pending_video);
+        let poll = self.trace.as_ref().and_then(|_| current.poll_since(&prior));
+        if let Some(summary) = &mut self.ready_pairs {
+            let offset = i128::from(first) - i128::from(start) - i128::from(length);
+            summary.observe(offset, poll.as_ref());
+        }
         let timestamp = first.saturating_sub(start);
         if timestamp.saturating_sub(length) <= TIMESTAMP_TOLERANCE {
             return;
@@ -920,7 +928,7 @@ impl Stats {
                     .zip(prior.scheduler)
                     .filter(|_| current.dispatch > prior.dispatch)
                     .and_then(|(next, prev)| next.worker_cpu_since(prev)),
-                native_poll: current.poll_since(&prior),
+                native_poll: poll,
                 dispatch: [prior.dispatch, current.dispatch],
                 prior_delivery: prior.delivered,
                 prior: prior.handoff(),
@@ -1105,6 +1113,9 @@ impl Stats {
                 gaps - trace.len() as u64
             )?;
             writeln!(out, "{name} gap positions: {} from mix start", trace.len())?;
+            if let Some(summary) = &self.ready_pairs {
+                summary.write(out, name)?;
+            }
             self.size_trace.write(out, name, origin)?;
             self.write_deliveries(out, name, origin)?;
             writeln!(out, "{name} gap handoffs: {} pairs", trace.len())?;
