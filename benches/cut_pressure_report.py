@@ -118,7 +118,48 @@ def published(group):
                 median_decoded_fraction=[round(median(r), 6) if r else None for r in ratios])
 
 
-def report(lines, *, publication=False):
+def recovered(rows):
+    """Count only complete 10 ms returns and compare identical AAC positions."""
+    if any(r["recovery"] is None for r in rows.values()):
+        raise ValueError("recovery analysis needs measured recovery blocks")
+
+    def timing(group):
+        starts, closed, waits, maxima, near = zip(*(r["recovery"] for r in group))
+        count = sum(closed)
+        return dict(episodes=sum(starts), confirmed=count, open=sum(starts)-count,
+                    near=sum(near), mean_ms=round(sum(waits)/(48*count), 4) if count else None,
+                    maximum_ms=round(max(maxima)/48, 4) if count else None)
+
+    def compare(group, region):
+        # Pool energy across equal-length blocks. The seam control uses
+        # every second file even when neither input had a loss.
+        blocks = 0
+        sums = [0]*6
+        for key, row in group:
+            _, complete, _, _, near = row["recovery"]
+            blocks += (complete-near, near, int(key[1] == "destroy"))[region]
+            for i in range(6):
+                sums[i] += row["playback"][6*region+i]
+        if not blocks:
+            return None
+
+        def ratio(a, b):
+            return [round(sqrt(sums[a+i]/sums[b+i]), 6) if sums[b+i] else None for i in (0, 1)]
+
+        return dict(blocks=blocks, continuous_to_mix=ratio(2, 0), split_to_continuous=ratio(4, 2))
+
+    result = {}
+    for flag, name in enumerate(("separate", "shared")):
+        result[name] = timing(r for key, r in rows.items() if key[4] == flag)
+    for flag, name in enumerate(("plain", "edited")):
+        group = [(key, r) for key, r in rows.items() if key[2] == flag]
+        result[name] = dict(away=compare(group, 0), near=compare(group, 1), seam=compare(group, 2))
+    return result
+
+
+def report(lines, *, publication=False, recovery=False):
+    if publication and recovery:
+        raise ValueError("choose one comparison")
     rows = {}
     for line in lines:
         key, row = parse(line)
@@ -175,6 +216,9 @@ def report(lines, *, publication=False):
     if len({row["recovery"] is None for row in rows.values()}) != 1:
         raise ValueError("incomplete recovery observations")
     result = dict(quantum=periods.pop())
+    if recovery:
+        result.update(recovered(rows))
+        return result
     if publication:
         for flag, name in enumerate(("separate", "shared")):
             group = [r for key, r in rows.items() if key[-1] == flag]
@@ -198,7 +242,11 @@ def report(lines, *, publication=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
-    parser.add_argument("--publication", action="store_true",
-                        help="compare saved and later losses, and decoded levels in the same take")
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument("--recovery", action="store_true",
+                      help="compare stable returns with continuous and per-file AAC decodes")
+    view.add_argument("--publication", action="store_true",
+                      help="compare saved and later losses, and decoded levels in the same take")
     args = parser.parse_args()
-    print(json.dumps(report(args.results.read_text().splitlines(), publication=args.publication), indent=2))
+    print(json.dumps(report(args.results.read_text().splitlines(), publication=args.publication,
+                            recovery=args.recovery), indent=2))

@@ -94,6 +94,35 @@ class PairedCuts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report([bad]+rows[1:])
 
+    def test_recovery_excludes_unconfirmed_windows_and_compares_same_samples(self):
+        with self.assertRaisesRegex(ValueError, "measured recovery"):
+            report(self.lines, recovery=True)
+        rows = []
+        for line in self.lines:
+            long_take = "destroy" in line
+            saved = 94400 if long_take else 46400
+            retained = f"retained={saved-100}/0/0/100 energy=" + "/".join(["0"]*16)
+            if long_take:
+                timing = "2/2/192/144/1"
+                start = [16, 0, 4, 4, 1, 0]
+                seam = [16, 16, 4, 4, 1, 1]
+                if line.split()[3] == "1":
+                    seam[4:] = [4, 4]
+                power = [1]*6+start+seam
+            else:
+                timing = "1/0/0/0/0"
+                power = [0]*18
+            rows.append(f"{line} {retained} recovery={timing} playback="+"/".join(map(str, power)))
+        result = report(rows, recovery=True)
+        for key in ("separate", "shared"):
+            self.assertEqual(result[key], dict(episodes=24, confirmed=16, open=8, near=8,
+                                              mean_ms=2, maximum_ms=3))
+        self.assertEqual(result["plain"]["near"]["continuous_to_mix"], [0.5, None])
+        self.assertEqual(result["plain"]["near"]["split_to_continuous"], [0.5, 0])
+        self.assertEqual(result["plain"]["seam"]["split_to_continuous"], [0.5, 0.5])
+        self.assertEqual(result["edited"]["seam"]["split_to_continuous"], [1, 1])
+        self.assertEqual(result["edited"]["away"]["blocks"], 8)
+
     def test_no_pooling_of_mixed_periods(self):
         lines = [s+" quantum=256" for s in self.lines]
         self.assertEqual(report(lines)["quantum"], 256)
