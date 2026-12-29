@@ -10,6 +10,19 @@ from audio_gaps import mix_losses
 TRACKS = ("system", "microphone")
 
 
+def recorder_error(status, text):
+    """Keep the exit status and allowlisted categories without copying stderr."""
+    markers = (("queue", "encoder queue full at playout deadline"),
+               ("playout", "Linux playout crossed the deadline"),
+               ("submission", "Linux playout fell behind the audio clock"),
+               ("delivery", "stopped delivering"),
+               ("publication", "failed while publishing"),
+               ("priority", "OpenH264 nice trial could not verify"),
+               ("preflight", "preflight failed"))
+    labels = [key for key, marker in markers if marker in text]
+    return f"recorder exit {status}, diagnostics {','.join(labels) or 'unknown'}"
+
+
 def cases(fps):
     if fps not in (30, 60):
         raise ValueError("unsupported frame rate")

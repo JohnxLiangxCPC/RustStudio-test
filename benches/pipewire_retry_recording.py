@@ -1725,7 +1725,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 proc.stdin.write(b"\n")
                 proc.stdin.flush()
             row["stage"] = "finish"
-            if proc.wait(timeout=20) != int(collision):
+            status = proc.wait(timeout=20)
+            if status != int(collision):
+                if native_priority is not None:
+                    from native_priority import recorder_error
+                    log.seek(0)
+                    raise RuntimeError(recorder_error(status, log.read()))
                 raise RuntimeError("recorder failed")
             if pressure or native_priority is not None:
                 driver_end = time.monotonic_ns()

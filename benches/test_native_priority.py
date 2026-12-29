@@ -14,6 +14,12 @@ class NativePriority(unittest.TestCase):
             self.assertEqual(pairs[:6], [(q, n) for q in (512, 256, 128) for n in (0, 5)])
             self.assertEqual(pairs[6:], pairs[:6][::-1])
 
+    def test_failed_process_keeps_only_fixed_labels_and_status(self):
+        from native_priority import recorder_error
+        log = "secret file stopped delivering, Linux playout crossed the deadline /private/path"
+        self.assertEqual(recorder_error(1, log), "recorder exit 1, diagnostics playout,delivery")
+        self.assertEqual(recorder_error(-9, "secret"), "recorder exit -9, diagnostics unknown")
+
     def test_reject_other_modes_before_launch(self):
         args = dict(profile=True, standalone=True, native_priority=(5, 256))
         for change in (dict(relink=True), dict(standalone=False), dict(profile=False),
