@@ -41,19 +41,20 @@ jobs:
           echo "::notice::Three public GStreamer codec integration tests passed"
       - name: Build public diagnostic CLI
         run: python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-codecs
-      - name: Decode generated MP4 and FLV audio independently
+      - name: Verify markers and decoded tracks with the public media probe
+        shell: bash
         run: |
-          docker run --rm -v "$PWD/target/release/studio-cli:/cli:ro" debian:trixie-slim sh -ec '
+          docker run --rm -v "$PWD/target/release/studio-cli:/cli:ro" -v "$PWD/benches:/bench:ro" debian:trixie-slim sh -ec '
             apt-get update -qq
-            apt-get install -y --no-install-recommends ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-bad
-            /cli test-encode-linux /tmp/trial --profile 720p30 || { echo "::error::Synthetic recording failed"; exit 1; }
-            cd /tmp/trial
-            for video in *.mp4 shared.flv; do
-              info=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels -of csv=p=0 "$video")
-              test "$info" = "aac,48000,2"
-              ffmpeg -nostdin -v error -xerror -i "$video" -map 0:a:0 -f f32le /tmp/check.f32 -y
-              bytes=$(stat -c %s /tmp/check.f32)
-              test "$bytes" -gt 0
-              echo "::notice::$video $info decoded $((bytes / 8)) stereo frames"
+            apt-get install -y --no-install-recommends python3 ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-bad
+            status=0
+            for profile in 720p30 1080p30; do
+              if python3 -B /bench/media_probe.py /cli --linux --profile "$profile" > /tmp/report 2>&1; then
+                grep -E "^(Two-second|Decoded YUV|Linux synthetic|One OpenH264)" /tmp/report | sed "s/^/::notice::$profile /"
+              else
+                tail -3 /tmp/report | cut -c1-360 | sed "s/^/::error::$profile /"
+                status=1
+              fi
             done
+            exit "$status"
           '
