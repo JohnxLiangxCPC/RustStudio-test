@@ -235,6 +235,62 @@ def report(text, items):
     return result
 
 
+def pressure_window(result, row):
+    """Cross-check one three-second pressure trial against its independent probe readings."""
+    mix = result["mix_loss"]
+    pulse = mix and mix.get("pulse_loss")
+    rejected = row["exit"] == 1
+    if (row["exit"] not in (0, 1) or not pulse or not result["mix_windows"]
+            or pulse["trace"] != ("rejected" if rejected else "regular")
+            or pulse["seconds"] != 3 or not all(pulse["positions_checked"].values())):
+        raise ValueError("incomplete pressure window")
+    window, = result["mix_windows"]
+    track, = pulse["windows"]
+    if (window["end"] != 3*RATE or track["end"] != window["end"]
+            or track["missing"]["both"] != window["shared"]
+            or track["any_missing"] != sum(group["frames"] for group in window["groups"])):
+        raise ValueError("pressure and mixer windows disagree")
+    shared = [0, 0, 0]
+    for part in mix["ranges"]:
+        if "system" in part and "microphone" in part:
+            start, end = part["start"], part["start"] + part["frames"]
+            for i in range(3):
+                shared[i] += max(0, min(end, (i+1)*RATE) - max(start, i*RATE))
+    if shared != row["shared_by_second"]:
+        raise ValueError("shared positions disagree with pulse seconds")
+
+    xruns = {}
+    for name in ("system", "microphone"):
+        xruns[name] = result[name]["xruns"]
+        # The full profile can cover more cycles than the process lifetime.
+        if xruns[name] < row["extended"]["profiles"][name]["xruns"]:
+            raise ValueError("lost xrun increments from the probe lifetime")
+        counts = row[name]
+        missing = sum(counts[key] for key in ("expired", "holes", "underrun"))
+        if missing != track["missing"][name] or missing != window[name+"_only"] + window["shared"]:
+            raise ValueError("per-input pressure loss disagrees with mixer")
+    summary = dict(trace=pulse["trace"], missing=track["missing"], any_missing=track["any_missing"],
+                   profile_xruns=xruns, groups=window["groups"])
+    if rejected:
+        if "offsets" in row or "calibration" in pulse or "excursion" in pulse or "offset_frames" in track:
+            raise ValueError("offsets on rejected pressure trial")
+        return summary
+
+    offsets = row["offsets"]
+    if len(offsets) != 3 or (track.get("pairs"), track.get("first_pair")) != (3, 0):
+        raise ValueError("expected three paired pressure markers")
+    peak = max(range(3), key=lambda i: abs(offsets[i]-offsets[0]))
+    change = offsets[-1]-offsets[0]
+    excursion = offsets[peak]-offsets[0]
+    if (track["offset_frames"] != dict(first=offsets[0], last=offsets[-1], minimum=min(offsets),
+                                       maximum=max(offsets), peak_pair=peak, peak_change=excursion)
+            or pulse["calibration"]["change_frames"] != change
+            or (pulse["excursion"]["pair"], pulse["excursion"]["change_frames"]) != (peak, excursion)):
+        raise ValueError("pressure offsets disagree with pulse windows")
+    summary.update(change_frames=change, peak_pair=peak, peak_change=excursion)
+    return summary
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)

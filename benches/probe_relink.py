@@ -1177,35 +1177,10 @@ def trial(binary, row):
             row["stage"] = "calibration"
             check_pulses(output, row)
         if pulses and row.get("stall") == "pressure":
+            from recording_xrun_windows import pressure_window, records as read_records, report
             row["stage"] = "compare-windows"
-            from recording_xrun_windows import report, records as read_records
             raw.seek(0)
-            parsed = report(output, read_records(raw))
-            mix = parsed["mix_loss"]
-            pulse_loss = mix["pulse_loss"]
-            expected = "rejected" if rejected else "regular"
-            if pulse_loss["trace"] != expected or pulse_loss["seconds"] != 3 or not all(pulse_loss["positions_checked"].values()):
-                raise ValueError("missing pulse positions or wrong status")
-            window, = parsed["mix_windows"]
-            track, = pulse_loss["windows"]
-            if track["missing"]["both"] != sum(row["shared_by_second"]) or window["shared"] != track["missing"]["both"]:
-                raise ValueError("shared pulse totals differ")
-            for name in ("system", "microphone"):
-                assert track["missing"][name] == window[name+"_only"]+window["shared"]
-            assert track["any_missing"] == sum(g["frames"] for g in window["groups"])
-            row["checked"] = [expected,track["any_missing"],window["shared"],parsed["system"]["xruns"],parsed["microphone"]["xruns"]]
-            if rejected:
-                assert not ({"calibration","excursion"} & pulse_loss.keys()) and "offset_frames" not in track
-            else:
-                offsets = row["offsets"]
-                largest = max(range(len(offsets)), key=lambda i:abs(offsets[i]-offsets[0]))
-                excursion = pulse_loss["excursion"]
-                assert (track["pairs"],track["first_pair"]) == (3,0)
-                assert track["offset_frames"] == dict(first=offsets[0],last=offsets[-1],minimum=min(offsets),
-                    maximum=max(offsets),peak_pair=largest,peak_change=offsets[largest]-offsets[0])
-                assert (excursion["pair"],excursion["change_frames"]) == (largest,offsets[largest]-offsets[0])
-                assert pulse_loss["calibration"]["change_frames"] == offsets[-1]-offsets[0]
-                row["changes"] = [pulse_loss["calibration"]["change_frames"],excursion["change_frames"],largest]
+            row["window"] = pressure_window(report(output, read_records(raw)), row)
         row["stage"] = "complete"
 
 

@@ -1,7 +1,7 @@
-name: Cross-check marker offsets and mixer losses in PipeWire profiles
+name: Cross-check pressure windows, scheduling delays and xrun counts in PipeWire profiles
 on:
   push:
-    branches: [probe/live-mixer-offsets-20261229]
+    branches: [probe/live-pressure-windows-20261229]
 permissions:
   contents: read
 env:
@@ -50,10 +50,20 @@ jobs:
           import json, sys
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
-          brief = [{k:r.get(k) for k in ("attempt","worker_nice","capture_frames","exit","stage","reason","error","checked","shared_by_second","offsets","changes")} for r in rows]
-          for i in range(0,len(rows),2):
-              print("::notice::PULSE " + json.dumps(brief[i:i+2],separators=(",",":")))
-          assert len(rows)==12 and all(r["stage"]=="complete" and r["checked"] for r in rows)
+          brief = [{k:r.get(k) for k in ("attempt","worker_nice","capture_frames","exit","stage","reason","error","window","shared_by_second","offsets","worker","encoded_frames")} for r in rows]
+          for record,original in zip(brief,rows):
+              if "extended" in original:
+                  profiles = original["extended"]["profiles"]
+                  record["quanta"] = [profiles[name]["quanta"] for name in ("system","microphone")]
+                  record["probe_xruns"] = [profiles[name]["xruns"] for name in ("system","microphone")]
+              if record.get("window"):
+                  def key(track):
+                      return None if not track else [track["match"],track["xrun"],track["wait"]]
+                  window = record["window"]
+                  window["groups"] = [[g["frames"],key(g["system"]),key(g["microphone"])] for g in window["groups"]]
+          for i in range(len(rows)):
+              print("::notice::PULSE " + json.dumps(brief[i:i+1],separators=(",",":")))
+          assert len(rows)==12 and all(r["stage"]=="complete" and r["window"] for r in rows)
           for group in (rows[:6],rows[6:]):
               assert {(r["capture_frames"],r["worker_nice"]) for r in group} == {
                   (n, nice) for n in (960,1024,2048) for nice in (0,19)}

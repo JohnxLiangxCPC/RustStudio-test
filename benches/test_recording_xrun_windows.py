@@ -264,3 +264,38 @@ Pulse pair 2: system 120000, microphone 120024"""
             self.assertNotIn("calibration", pulse)
             self.assertNotIn("excursion", pulse)
             self.assertNotIn("offset_frames", pulse["windows"][0])
+
+    def pressure_row(self):
+        return dict(exit=0, offsets=[-48, 96, 24], shared_by_second=[2, 2, 0],
+                    system=dict(expired=2, holes=4, underrun=6),
+                    microphone=dict(expired=8, holes=0, underrun=0),
+                    extended=dict(profiles=dict(system=dict(xruns=0), microphone=dict(xruns=1))))
+
+    def test_pressure_window_checks_the_subinterval_and_signed_peak(self):
+        row = self.pressure_row()
+        result = windows.report(self.calibrated(), self.rows)
+        summary = windows.pressure_window(result, row)
+        self.assertEqual(summary["profile_xruns"]["microphone"], 2)
+        self.assertEqual((summary["change_frames"], summary["peak_change"], summary["peak_pair"]), (72, 144, 1))
+        self.assertEqual(sum(group["frames"] for group in summary["groups"]), 16)
+        for args in (dict(shared_by_second=[2, 0, 2]), dict(offsets=[-48, 95, 24]),
+                     dict(system=dict(expired=1, holes=4, underrun=6)), dict(exit=1)):
+            with self.assertRaises(ValueError):
+                windows.pressure_window(result, dict(row, **args))
+        row["extended"]["profiles"]["microphone"]["xruns"] = 3
+        with self.assertRaisesRegex(ValueError, "lost xrun"):
+            windows.pressure_window(result, row)
+
+    def test_pressure_rejection_preserves_counts_only_with_complete_positions(self):
+        row = self.pressure_row()
+        row["exit"] = 1
+        result = windows.report(self.pulse_log(rejected=True), self.rows)
+        with self.assertRaisesRegex(ValueError, "offsets on rejected"):
+            windows.pressure_window(result, row)
+        del row["offsets"]
+        summary = windows.pressure_window(result, row)
+        self.assertEqual(summary["missing"], dict(system=12, microphone=8, both=4))
+        self.assertNotIn("peak_change", summary)
+        legacy = windows.report(self.pulse_log(rejected=True, shared=False), self.rows)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            windows.pressure_window(legacy, row)
