@@ -259,6 +259,32 @@ def submitted_video(output, saved, *, submitted=None, partial=False):
     return dict(submitted=total, saved=published, unconfirmed=remaining)
 
 
+def published_mix_range(output, result, platform, *, coverage=None, submitted=None):
+    """Read one optional CLI range against captured pictures, excluding any codec lead."""
+    rows = [line for line in output.splitlines() if line.startswith("Published mix")]
+    if not rows:
+        return None
+    n = r"(0|[1-9][0-9]{0,19})"
+    pattern = (rf"Published mix \(48000 Hz, end excluded\): {n}\.\.{n} of {n} stereo frames, "
+               rf"{n} after the published range")
+    if len(rows) != 1 or not (match := re.fullmatch(pattern, rows[0])):
+        raise ValueError("Malformed or duplicate published mix range")
+    start, end, mixed, tail = map(int, match.groups())
+    mode = MODES[result["profile"]]
+    captured = result["frames"] - (mode.linux_lead if platform == "Linux" else 0)
+    if (not 0 <= start <= end <= mixed < 2**64 or mixed % 480 or mixed <= start
+            or (platform != "macOS" and start) or mixed - end != tail
+            or end - start != captured * mode.step or result.get("captured_frames", captured) != captured):
+        raise ValueError("Published mix disagrees with decoded video")
+    if coverage and (mixed != coverage["mixed_frames"] or start != coverage["preroll_frames"]):
+        raise ValueError("Published mix disagrees with interrupted input coverage")
+    if platform == "Linux" and submitted is not None:
+        prepared, carry = divmod(mixed, mode.step)
+        if not captured <= submitted <= prepared <= submitted+1 or carry >= 480:
+            raise ValueError("Published mix disagrees with playout submissions")
+    return dict(start=start, end=end, mixed_frames=mixed, tail_frames=tail)
+
+
 def match_failure(output, result, *, platform=None):
     """Check one attempt against independently decoded, published media."""
     if not result["interrupted"] or result["profile"] not in MODES:
@@ -301,14 +327,20 @@ def match_failure(output, result, *, platform=None):
                                partial=result["partial"] is not None)
     if coverage:
         evidence["reported_video_frames"] = coverage
+    counts = evidence.get("reported_video_frames") or evidence.get("reported_source_pictures")
+    submitted = counts["submitted"] if counts else None
     if platform == "Linux":
         published = result["captured_frames"]
-        if coverage or pictures or result["partial"] is None:
-            # A counted drain saves all submissions. Older partial reports
-            # without a producer count cannot identify the unsaved boundary.
-            submissions = coverage or pictures
-            submitted = submissions["submitted"] if submissions else published
+        # A counted drain saves all submissions. Older partial reports
+        # without a producer count cannot identify the unsaved boundary.
+        if submitted is None and result["partial"] is None:
+            submitted = published
+        if submitted is not None:
             check_mixed_tail(evidence, published, submitted, result["profile"])
+    interval = published_mix_range(output, result, platform, coverage=evidence.get("reported_interrupted_mix"),
+                                   submitted=submitted)
+    if interval:
+        evidence["reported_mix_range"] = interval
     if retry:
         evidence["encoder_retry"] = retry
     if result["partial"] is None:

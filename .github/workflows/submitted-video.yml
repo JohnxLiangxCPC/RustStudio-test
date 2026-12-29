@@ -1,7 +1,7 @@
-name: Verify native interrupted video counts
+name: Verify host offsets after repeated interruptions
 on:
   push:
-    branches: [probe/submitted-video-intel]
+    branches: [probe/mac-double-interruption-20261229]
 permissions:
   contents: read
 env:
@@ -35,27 +35,13 @@ jobs:
           media-tools/ffmpeg -version
           media-tools/ffprobe -version
           echo "$RUNNER_TEMP/media-tools" >> "$GITHUB_PATH"
-      - name: Check backend selection and published picture counts
+      - name: Check native macOS publication and both host offsets
         shell: bash
         run: |
           set -eo pipefail
-          cargo test --locked -p studio-cli --all-features --lib -- selected_backend_determines_lead_in ten_submitted_frames_exclude | tee origin.log
-          grep -F 'selected_backend_determines_lead_in_even_during_cross_platform_replay ... ok' origin.log
-          grep -F 'ten_submitted_frames_exclude_the_lead_in_after_finalization ... ok' origin.log
-      - name: Verify 59 saved frames and eight seeks at 720p30 and 1080p30
-        shell: bash
-        run: |
-          set -eo pipefail
-          test_name=native_worker_preserves_frames_on_queue_overflow
-          cargo test --locked -p studio-cli --all-features --lib -- --ignored "$test_name" --test-threads=1 2>&1 | tee interruption.log || {
-            python3 - <<'PY'
-          import pathlib, re
-          lines = pathlib.Path("interruption.log").read_text().splitlines()
-          start = next((i for i, line in enumerate(lines) if "panicked at" in line), 0)
-          detail = " | ".join(line.strip() for line in lines[start:start + 14] if line.strip())
-          detail = re.sub(r"/(?:private/)?var/folders/[^ ]+", "<temp>", detail)
-          print("::error::" + detail[:1500].replace("%", "%25"))
-          PY
+          cargo test --locked -p studio-cli --all-features --lib macos_interrupted_retry_preserves_both_host_offsets -- --ignored --nocapture --test-threads=1 2>&1 | tee checked.log || {
+            grep -E -A10 'panicked at|^error' checked.log | head -35 | sed -E 's@/(private/)?var/folders/[^ ]+@<temp>@g;s/^/::error::/'
             exit 1
           }
-          grep -F "$test_name ... ok" interruption.log
+          grep -F 'test result: ok. 1 passed' checked.log
+          grep -E 'Host clock first=|test result:' checked.log | sed 's/^/::notice::/'
