@@ -1147,6 +1147,28 @@ class RecoveryEdges(unittest.TestCase):
         self.assertGreater(edge["left"]["first_level"], .02)
         self.assertEqual(edge["aligned_delay"], 960)
 
+    def test_restart_keeps_original_observations_and_requires_clean_control(self):
+        end, cut = 7000, 5500
+        pcm = self.samples(end, end, 10000)
+        for i in range(cut, cut+512):
+            pcm[(LEAD_IN+i)*2] = .15 * math.sin(math.tau*660*i/48000)
+        with self.assertRaisesRegex(ValueError, "expected quiet system left"):
+            recovery_edges(pcm, 12000, dict(system=end))
+        edge = recovery_edges(pcm, 12000, dict(system=end), restarts=[cut])["system"]
+        control = edge["restart_control"]
+        self.assertEqual((control["cut"], control["start"]), (cut, cut-960))
+        self.assertTrue(control["crossings"])
+        for hit in control["crossings"]:
+            self.assertEqual(hit["side"], "left")
+            self.assertTrue(end-1440 <= hit["start"] < end-960)
+            self.assertGreaterEqual(hit["level"], .02)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            recovery_edges(pcm, 12000, dict(system=end), restarts=[cut, cut+600])
+        for i in range(cut-960, cut):
+            pcm[(LEAD_IN+i)*2] = .15 * math.sin(math.tau*660*i/48000)
+        with self.assertRaisesRegex(ValueError, "control"):
+            recovery_edges(pcm, 12000, dict(system=end), restarts=[cut])
+
     def test_left_channel_recovers_after_right(self):
         pcm = self.samples(5647, 4111, 4111)
         edge = recovery_edges(pcm, 12000, dict(system=4111))["system"]

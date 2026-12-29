@@ -247,7 +247,7 @@ def decode_gap_windows(folder, seconds, segments):
     return decode_stereo_frames(folder, seconds * 48000, segments)
 
 
-def recovery_edges(pcm, frames, ends):
+def recovery_edges(pcm, frames, ends, *, restarts=()):
     """Measure the two fixture tones relative to their own mixer recovery frames."""
     result = {}
     hop = 48  # 1 ms between 10 ms Hann window centres
@@ -259,10 +259,33 @@ def recovery_edges(pcm, frames, ends):
     # Anchor the quiet check inside the common outage. An abrupt return of
     # the earlier tone can also register in the second frequency bin.
     baseline = min(ends.values())
-    quiet = stereo_windows(pcm, range(baseline - 3*SHORT, baseline - 2*SHORT, hop))
+    original = range(baseline - 3*SHORT, baseline - 2*SHORT, hop)
+    hits = [cut for cut in restarts if original[0] < cut + 1024 and cut < original[-1] + SHORT]
+    if len(hits) > 1:
+        raise ValueError("ambiguous decoder restarts before recovery")
+    # Only an independent unedited decoder has a fresh first packet here.
+    # Keep the original observations and require a full quiet group before
+    # that packet as well. Continuous decoding must pass at the original offsets.
+    control = original
+    if hits:
+        cut, = hits
+        control = range(cut - 2*SHORT, cut - SHORT, hop)
+        if control.start < 0 or any(control.start < c+1024 and c < control[-1]+SHORT for c in restarts):
+            raise ValueError("no clean control before decoder restart")
+    observations = stereo_windows(pcm, original)
+    quiet = stereo_windows(pcm, control) if hits else observations
     for name, end in ends.items():
-        if "1" in quiet["left"][name] + quiet["right"][name]:
-            raise ValueError(f"expected quiet {name} before recovery")
+        crossings = []
+        for index, side in enumerate(("left", "right")):
+            for start, bit in zip(original, observations[side][name], strict=True):
+                if bit == "0":
+                    continue
+                if not hits or start >= cut+1024 or start+SHORT <= cut:
+                    raise ValueError(f"expected quiet {name} {side} at {start} before recovery {end}")
+                level = tone_level(tone_window(pcm, start, index), 660 if name == "system" else 440)
+                crossings.append(dict(side=side, start=start, level=level))
+            if "1" in quiet[side][name]:
+                raise ValueError(f"expected quiet {name} {side} at control {control.start} before recovery {end}")
         offsets = range(end - 2*SHORT - SHORT//2, min(end + 10*SHORT, frames) - SHORT + 1, hop)
         channels = stereo_windows(pcm, offsets)
         left, right = (channels[side][name] for side in ("left", "right"))
@@ -281,6 +304,8 @@ def recovery_edges(pcm, frames, ends):
                         aligned_delay=delay * SHORT, first_five=aligned[:5])
 
         edge = dict(end=end, left=confirmation(left), right=confirmation(right), **confirmation(strong))
+        if hits:
+            edge["restart_control"] = dict(cut=cut, start=control.start, crossings=crossings)
         # A later dip can delay the 50 ms confirmation even if the first 10 ms is strong.
         for index, side in enumerate(("left", "right")):
             level = tone_level(tone_window(pcm, end, index), 660 if name == "system" else 440)
@@ -313,7 +338,9 @@ def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None):
         separate.extend(decode(["-i", folder / f"{index:05d}.mp4"], count))
     independent = weak_stereo_windows(separate, frames)
     if recovery_ends is not None:
-        edges = recovery_edges(separate, frames, recovery_ends)
+        from itertools import accumulate
+        cuts = [n*1024-LEAD_IN for n in accumulate(counts[:-1])]
+        edges = recovery_edges(separate, frames, recovery_ends, restarts=cuts)
     del separate
     with joined_aac(folder, segments) as packets:
         continuous = decode(["-f", "aac", "-i", "pipe:0"], sum(counts), packets)
