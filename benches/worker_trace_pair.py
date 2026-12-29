@@ -68,9 +68,45 @@ def frame_count(progress):
     return int(frames[-1]) if frames else 0
 
 
-def observe(probe, row, progress):
+def placement(allowed, mode, attempt):
+    # Reverse logical CPU roles in the second block. Each worker stays on
+    # one CPU throughout a block, only the encoder's placement changes.
+    if mode not in ("shared", "separate"):
+        return None
+    if len(allowed) < 2:
+        raise ValueError("placement requires two logical CPUs")
+    pair = sorted(allowed)[:2]
+    index = (attempt - 1) // 4
+    return pair[index], pair[index if mode == "shared" else 1 - index]
+
+
+def check_placement(probe, path, encoder, cpus, *, apply=False):
+    proc = Path("/proc") / str(probe.pid)
+    worker_cpu, encoder_cpu = cpus
+    allowed = os.sched_getaffinity(0)
+    task = Path(path).parent
+    tid = int(task.name)
+    if (task.parent != proc / "task" or tid == probe.pid or probe.poll() is not None
+            or worker(proc) != path or os.sched_getaffinity(probe.pid) != allowed
+            or not {worker_cpu, encoder_cpu} <= allowed):
+        raise ValueError("unexpected capture identity or CPU set")
+    if apply:
+        if os.sched_getaffinity(tid) != allowed:
+            raise ValueError("unexpected initial worker placement")
+        os.sched_setaffinity(tid, {worker_cpu})
+    if worker(proc) != path or os.sched_getaffinity(tid) != {worker_cpu}:
+        raise ValueError("worker placement changed")
+    tasks = list((Path("/proc") / str(encoder.pid) / "task").iterdir())
+    if (encoder.poll() is not None or not tasks or
+            any(os.sched_getaffinity(int(t.name)) != {encoder_cpu} for t in tasks)):
+        raise ValueError("encoder placement changed")
+
+
+def observe(probe, row, progress, encoder, cpus):
     proc = Path("/proc") / str(probe.pid)
     path = wait_for(probe, lambda: worker(proc))
+    if cpus:
+        check_placement(probe, path, encoder, cpus, apply=True)
     with open(path, "rb") as handle:
         time.sleep(.1)
         start, lower, first = sample(handle)
@@ -95,6 +131,8 @@ def observe(probe, row, progress):
             if row["encoded_frames"] <= 0:
                 raise RuntimeError("encoder did not advance")
         upper, end, last = sample(handle)
+        if cpus:
+            check_placement(probe, path, encoder, cpus)
         if worker(proc) != path or any(a > b for a, b in zip(first, last)):
             raise ValueError("worker changed or counters reset")
     cpu, wait, slices = (b - a for a, b in zip(first, last))
@@ -217,11 +255,13 @@ def measure(binary, row):
             for channel in ("FL", "FR"):
                 run("pw-link", source + "_" + channel, dest + "_" + channel)
 
-        progress = None
-        if row["mode"] == "encode":
+        progress = encoder = None
+        cpus = placement(os.sched_getaffinity(0), row["mode"], row["attempt"])
+        if row["mode"] == "encode" or cpus:
             row["stage"] = "encoder"
             progress = stack.enter_context(tempfile.TemporaryFile())
-            encoder = spawn("ffmpeg", "-nostdin", "-loglevel", "error", "-nostats",
+            prefix = ["taskset", "-c", str(cpus[1])] if cpus else []
+            encoder = spawn(*prefix, "ffmpeg", "-nostdin", "-loglevel", "error", "-nostats",
                             "-stats_period", "0.1", "-progress", "pipe:1", "-re",
                             "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30",
                             "-an", "-c:v", "libx264", "-preset", "veryfast",
@@ -250,7 +290,7 @@ def measure(binary, row):
         link("test-output:monitor", "ruststudio-system:input")
         link("tone-mic:capture", "ruststudio-mic:input")
         row["stage"] = "sampling"
-        lower, upper, row["worker"] = observe(probe, row, progress)
+        lower, upper, row["worker"] = observe(probe, row, progress, encoder, cpus)
         row["stage"] = "delivery"
         code = probe.wait(timeout=6)
         output.seek(0)
@@ -282,14 +322,20 @@ def measure(binary, row):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--load-comparison", action="store_true",
-                        help="pair idle and paced H.264 runs and include a pause control")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--placement", action="store_true",
+                       help="compare shared and separate logical CPUs under paced encoding")
+    modes.add_argument("--load-comparison", action="store_true",
+                       help="pair idle and paced H.264 runs and include a pause control")
     args = parser.parse_args()
     failed = False
     trials = [("idle", trace) for trace in (False, True, True, False)]
     if args.load_comparison:
         first = [("idle", False), ("encode", False), ("encode", True), ("idle", True)]
         trials = first + first[::-1] + [("pause", True)]
+    elif args.placement:
+        block = ["shared", "separate", "separate", "shared"]
+        trials = [(name, True) for name in block + block]
     for index, (mode, trace) in enumerate(trials, 1):
         row = dict(attempt=index, mode=mode, trace=trace)
         try:

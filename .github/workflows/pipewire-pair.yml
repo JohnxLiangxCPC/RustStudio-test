@@ -1,7 +1,7 @@
-name: PipeWire capture under H.264 load
+name: PipeWire worker CPU placement
 on:
   push:
-    branches: [probe/pipewire-load-20261229]
+    branches: [probe/pipewire-placement-20261229]
 
 permissions:
   contents: read
@@ -48,9 +48,9 @@ jobs:
             -v "$PWD/benches/worker_trace_pair.py:/bench/worker_trace_pair.py:ro" \
             debian:trixie-slim sh -ec '
               apt-get update -qq
-              apt-get install -y --no-install-recommends python3 ffmpeg pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
+              apt-get install -y --no-install-recommends python3 ffmpeg util-linux pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
               echo "::notice::Runtime $(dpkg-query -W pipewire-bin)"
               pw-profiler --help 2>&1 | grep -q -- "-J" || { echo "::error::Missing JSON profiler"; exit 1; }
-              python3 -B /bench/worker_trace_pair.py /probe --load-comparison
+              python3 -B /bench/worker_trace_pair.py /probe --placement
             ' | tee "$RUNNER_TEMP/pairs"
-          test "$(grep -c '^::notice::PAIR .*"xruns":{' "$RUNNER_TEMP/pairs")" -eq 9
+          test "$(grep -c '^::notice::PAIR .*"xruns":{' "$RUNNER_TEMP/pairs")" -eq 8

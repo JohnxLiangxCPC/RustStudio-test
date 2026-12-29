@@ -2,7 +2,7 @@
 import tempfile
 import unittest
 
-from worker_trace_pair import NODES, counters, edges, frame_count, match_edges, parse_audio
+from worker_trace_pair import NODES, counters, edges, frame_count, match_edges, parse_audio, placement
 
 
 def cycle(index, runs):
@@ -67,3 +67,13 @@ class WorkerTracePair(unittest.TestCase):
             f.write(b"0\n")
             f.flush()
             self.assertEqual(frame_count(f), 100)
+
+    def test_placement_reverses_the_worker_without_assuming_contiguous_cpus(self):
+        order = ["shared", "separate", "separate", "shared"] * 2
+        self.assertEqual([placement({3, 7, 10}, mode, i)
+                          for i, mode in enumerate(order, 1)],
+                         [(3, 3), (3, 7), (3, 7), (3, 3),
+                          (7, 7), (7, 3), (7, 3), (7, 7)])
+        self.assertIsNone(placement({3}, "encode", 1))
+        with self.assertRaises(ValueError):
+            placement({3}, "shared", 1)
