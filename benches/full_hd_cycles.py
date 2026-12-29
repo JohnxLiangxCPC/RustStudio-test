@@ -1,4 +1,5 @@
 """Align Full HD recording losses with bounded packet and profiler evidence."""
+from full_hd_dispatch import attach
 from probe_pressure import counter_timeline, pressure_edges, xrun_intervals
 from recording_xruns import NODES, follower_report, gap_history, mixer_report, profiles
 
@@ -94,6 +95,7 @@ def summarize(text, records, worker, lower, upper, expected_frames, driver, *, p
                 data["losses"].extend(split_loss(part, name, data["gaps"], spans, cycles, node, base))
         if sum(r["frames"] for r in data["losses"]) != mix[name+"_only"] + mix["shared"]:
             raise ValueError("incomplete mixer attribution")
+    attach(text, tracks, clocks, intervals, shared)
     if pause is not None:
         window = pause_window(shared, pause, lower, upper)
         for name in TRACKS:

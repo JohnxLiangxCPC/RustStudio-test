@@ -1,0 +1,58 @@
+"""Packet timing for the Full HD capture graph, independent of the video encoder."""
+from native_dispatch import collect
+from native_polls import partition
+from native_signals import adjacent, compare
+from recording_xruns import NODES, observe_wake
+
+
+def timing(row):
+    """Do not subtract cumulative runnable time from the thread clock bounds."""
+    clock, poll, scheduler = row["clock"], row["poll"], row["scheduler"]
+    result = dict(cpu_ns=None, off_cpu_ns=None, waited_period=None,
+                  poll_ns=partition(poll), phase_cpu_ns=None)
+    if clock is not None:
+        result["cpu_ns"] = clock["cpu_ns"]
+        result["off_cpu_ns"] = [max(0, clock[key] - clock["cpu_ns"]) for key in ("lower_ns", "upper_ns")]
+    if scheduler is not None:
+        result["waited_period"] = scheduler["wait_ns"] * 48000 >= row["prior_frames"] * 10**9
+    if poll is not None:
+        result.update(intervening=poll["intervening_polls"], counts=poll["counts"],
+                      callback_cycle_ns=poll.get("callback_cycle_ns"))
+        if "spa_phases" in poll:
+            result["phase_cpu_ns"] = {k: v["cpu_ns"] for k, v in poll["spa_phases"].items()}
+    return result
+
+
+def attach(text, tracks, clocks, intervals, shared):
+    """Compare the last skipped and returning cycle signals with the final poll."""
+    edges = {name: tracks[name]["gaps"] for name in ("system", "microphone")}
+    observations = collect(text, edges)
+    for name, node in zip(edges, NODES, strict=True):
+        gaps, rows = edges[name], observations[name]
+        for gap, row in zip(gaps, rows, strict=True):
+            gap["dispatch"] = timing(row)
+        aligned = {i for i, gap in enumerate(gaps) if gap.get("aligned")}
+        if not aligned:
+            continue
+        cycles = clocks[node]
+        base = shared.index(cycles[0]["stamp"])
+        latest = 0
+        samples = []
+        for i, cycle in enumerate(cycles):
+            sample, group, latest = observe_wake(cycle, cycles[i-1] if i else None, node, latest)
+            samples.append((sample, group))
+        for pair in adjacent(cycles, samples, intervals[name], aligned):
+            index, end = pair["gap"], pair["returned"]
+            gap = gaps[index]
+            if gap["returning"] != base + end:
+                raise ValueError("inconsistent packet return cycle")
+            # compare() requires a constant period between the chosen cycle
+            # and the return reference. A new period can begin at the return.
+            signals = {}
+            for label, i in (("preceding", end-1), ("returning", end)):
+                signal = compare(pair[label], i, end, cycles[i]["duration"], rows[index]["poll"])
+                if signal is not None:
+                    signal["cycle"] += base
+                    signal["observed"] += base
+                signals[label] = signal
+            gap["dispatch"]["signals"] = signals

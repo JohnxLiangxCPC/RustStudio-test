@@ -11,6 +11,8 @@ microphone gap buffer: 0 prior 480 frames held 200 ns, next dequeue 25000000 ns 
 microphone gap handoff: 0 prior producer 1 ns consumer 2 ns, next held 200 ns producer 1 ns consumer 3 ns
 microphone gap native: 0 packet 3 driver 1440, available 0 to 0, discontinuity false to false, reasons none to none, empty none
 microphone gap dispatch: 0 elapsed 25000000 ns, CPU 200 ns, runnable wait 250 ns, timeslices 3
+microphone gap worker: 0 CPU 9000 ns in 24999900 to 25000100 ns
+microphone gap poll: 0 unavailable
 system: 2000/2000 aligned frames, missing 0
 microphone: 1480/2000 aligned frames, missing 520
 Both inputs missing: 0 stereo frames
@@ -19,7 +21,7 @@ microphone mix losses: 1 spans
 microphone mix loss: 200 for 520 frames, unseen"""
 
 
-def observe(log=LOG, *, absent=False, count=1):
+def observe(log=LOG, *, absent=False, count=1, timed=False):
     records = []
     for i in range(6):
         records.extend([dict(type="info"),
@@ -30,6 +32,9 @@ def observe(log=LOG, *, absent=False, count=1):
                 continue
             records.append(dict(type="follower", id=j+7, name=node,
                                 xrun_count=10 + j*((i >= 3)+(i >= 5))))
+            if timed and j:
+                signal = 10**9 + i*10**7 + 100
+                records[-1].update(status="finished", signal=signal, awake=signal+10, finish=signal+20)
     return summarize(log, records, dict(xruns=[0, count], cycles=4),
                      1_010_000_000, 1_040_000_000, 2000, 5)["microphone"]
 
@@ -44,6 +49,41 @@ class CycleLoss(unittest.TestCase):
         self.assertEqual(mic["gaps"][0]["returning"], 4)
         with self.assertRaises(ValueError):
             observe(count=2)
+
+    def test_dispatch_clock_and_missing_poll(self):
+        data = observe()["gaps"][0]["dispatch"]
+        self.assertEqual(data["off_cpu_ns"], [24990900, 24991100])
+        self.assertEqual(data["cpu_ns"], 9000)
+        self.assertFalse(data["waited_period"])
+        self.assertIsNone(data["poll_ns"])
+        self.assertEqual(data["signals"], dict(preceding=None, returning=None))
+        with self.assertRaises(ValueError):
+            observe(LOG.replace("worker: 0", "worker: 1"))
+
+    def test_event_wait_and_signals_use_common_cycle_origin(self):
+        text = LOG.replace("poll: 0 unavailable", (
+            "poll: 0 0 intervening, before final poll 99 ns, until dequeue 24999900 ns, "
+            "intervening time 0 ns, first callback 24999800 ns, callback relative to cycle 299 to 301 ns, "
+            "input after first 10 ns, CPU before callback 6 ns, "
+            "SPA before/wait/after 5/24999786/9 ns, CPU 1/3/2 ns, poll request 10 ms"))
+        data = observe(text, timed=True)["gaps"][0]["dispatch"]
+        self.assertEqual(sum(data["poll_ns"].values()), 24999999)
+        self.assertEqual(data["phase_cpu_ns"]["wait"], 3)
+        signal = data["signals"]["returning"]
+        self.assertEqual((signal["cycle"], signal["observed"], signal["phase"]), (4, 4, "inside"))
+        self.assertEqual(signal["exit_minus_signal_ns"], [190, 192])
+        self.assertEqual(data["signals"]["preceding"]["cycle"], 3)
+        with self.assertRaises(ValueError):
+            observe(text.replace("24999786", "24999787"))
+
+    def test_missing_clock_is_not_zero_and_period_is_inclusive(self):
+        text = LOG.replace("CPU 9000 ns in 24999900 to 25000100 ns", "unavailable")
+        data = observe(text.replace("runnable wait 250", "runnable wait 10000000"))["gaps"][0]["dispatch"]
+        self.assertIsNone(data["off_cpu_ns"])
+        self.assertTrue(data["waited_period"])
+        self.assertIsNone(observe(text.replace(
+            "elapsed 25000000 ns, CPU 200 ns, runnable wait 250 ns, timeslices 3", "unavailable"
+        ))["gaps"][0]["dispatch"]["waited_period"])
 
     def test_shared_frames_count_only_the_mixer_intersection(self):
         trace = LOG.replace("2000/2000 aligned frames, missing 0", "1960/2000 aligned frames, missing 40")

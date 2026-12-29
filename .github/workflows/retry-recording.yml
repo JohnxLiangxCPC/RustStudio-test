@@ -1,7 +1,7 @@
-name: Report shared positions and complete per-cycle trace slices
+name: Measure packet CPU time and event waits at Full HD recording gaps
 on:
   push:
-    branches: [probe/hd-cycles-count-shared-20261229]
+    branches: [probe/hd-cycle-dispatch-20261229]
 permissions:
   contents: read
 env:
@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_full_hd_capture test_full_hd_cycles 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_full_hd_capture test_full_hd_cycles test_native_dispatch 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
