@@ -86,7 +86,7 @@ def compare_mix(trace, coverage):
     return [end-first, counts(sa, sm), counts(ma, mm), counts(sa & ma, sm & mm)]
 
 
-def trial(binary, policy, profile, mixing):
+def trial(binary, policy, profile, mixing, interrupt_channel=False):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         env = dict(os.environ, XDG_RUNTIME_DIR=str(root), PIPEWIRE_RUNTIME_DIR=str(root),
@@ -125,7 +125,30 @@ def trial(binary, policy, profile, mixing):
         stack.callback(stop, cli)
         rows = []
 
-        def attempt(command, expected="active", side=None, pause_ms=0):
+        def hide_mic(graph):
+            client, = [v["id"] for v in json.loads(run("pw-dump"))
+                       if v["type"] == "PipeWire:Interface:Client"
+                       and v["info"]["props"].get("pipewire.sec.pid") == cli.pid]
+            run("pw-cli", "--", "permissions", str(client), str(graph["tone-mic"][0]), "-----")
+
+        def replace_mic(original):
+            properties = ('{ factory.name = audiotestsrc node.name = tone-mic media.class = Audio/Source '
+                          'node.group = pipewire.dummy node.driver = false object.linger = true '
+                          'audio.channels = 2 audio.rate = 48000 audio.position = "FL,FR" '
+                          'node.param.Props = { live = false frequency = 440.0 volume = 0.5 } '
+                          'node.param.PortConfig = ' + PORTS.replace("direction: Input", "direction: Output") + ' }')
+            run("pw-cli", "create-node", "adapter", properties)
+            new = wait_for(daemon, lambda: nodes().get("tone-mic"))
+            if new[1] == original[1]:
+                raise ValueError("replacement did not get a fresh serial")
+
+        def reply():
+            if not select.select([cli.stdout], [], [], 7)[0]:
+                raise RuntimeError("private retry did not finish")
+            return cli.stdout.readline().strip()
+
+        def attempt(command, expected="active", side=None, pause_ms=0, event=None):
+            partial = None
             measure = profile and expected == "active"
             if measure:
                 raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
@@ -148,11 +171,23 @@ def trial(binary, policy, profile, mixing):
                     if result.returncode and (result.returncode != 255 or
                                               result.stderr.strip() != b"failed to link ports: Invalid argument"):
                         result.check_returncode()
+                elif event:
+                    link("tone-mic:capture", "ruststudio-mic:input")
+                    if reply() != "stereo":
+                        raise ValueError("missing stereo control")
+                    run("pw-link", "-d", "tone-mic:capture_" + side, "ruststudio-mic:input_" + side)
+                    label, count = reply().split()
+                    partial = int(count)
+                    if label != "partial" or partial < 4096 or nodes() != graph:
+                        raise ValueError("missing partial delivery on the original graph")
+                    if event == "hide":
+                        hide_mic(graph)
+                    elif event == "destroy":
+                        run("pw-cli", "destroy", str(before.pop("tone-mic")[0]))
+                    else:
+                        raise ValueError("unknown interruption")
                 elif expected == "unverified":
-                    client, = [v["id"] for v in json.loads(run("pw-dump"))
-                               if v["type"] == "PipeWire:Interface:Client"
-                               and v["info"]["props"].get("pipewire.sec.pid") == cli.pid]
-                    run("pw-cli", "--", "permissions", str(client), str(graph["tone-mic"][0]), "-----")
+                    hide_mic(graph)
                 else:
                     link("tone-mic:capture", "ruststudio-mic:input")
             if pause_ms:
@@ -162,15 +197,16 @@ def trial(binary, policy, profile, mixing):
                     time.sleep(pause_ms / 1000)
                 finally:
                     cli.send_signal(signal.SIGCONT)
-            if not select.select([cli.stdout], [], [], 7)[0]:
-                raise RuntimeError("private retry did not finish")
-            state, bound, (system, mic), trace, coverage = json.loads(cli.stdout.readline())
+            state, bound, (system, mic), trace, coverage = json.loads(reply())
             if (coverage is not None) != (mixing and measure):
                 raise ValueError("unexpected mix on a rejected or unmeasured stream")
             if state != expected or bound is not True:
                 raise ValueError(f"expected {expected} with retained pin, got {state} {bound}")
             minimum = 48000 if measure else 4096
-            if (expected == "active" and min(system, mic) < minimum) or (expected != "active" and mic):
+            if event:
+                if system < 4096 or mic < 4096 + partial or trace is not None:
+                    raise ValueError("unconfirmed stereo or one-sided delivery")
+            elif (expected == "active" and min(system, mic) < minimum) or (expected != "active" and mic):
                 raise ValueError(f"unexpected delivery during {expected}: {system}, {mic}")
             wait_for(cli, lambda: not set(NODES).intersection(nodes()))
             if before != nodes():
@@ -192,38 +228,45 @@ def trial(binary, policy, profile, mixing):
                       pause_ms=pause_ms, **detail), separators=(",", ":")), flush=True)
             rows.append(dict(command=command, state=expected, side=side, system=system, mic=mic))
 
-        attempt(policy)
-        attempt("retry")
-        for side in ("FL", "FR"):
-            attempt("retry", "route", side)
-            attempt("retry")
-        if policy == "continuous":
-            attempt("retry", "unverified")
-            attempt("retry")
+            if event:
+                rows[-1].update(event=event, partial=partial)
 
-        if mixing:
-            attempt("retry", pause_ms=55)
-        if profile:
-            attempt("retry", pause_ms=95)
-        original = nodes()["tone-mic"]
-        run("pw-cli", "destroy", str(original[0]))
-        wait_for(daemon, lambda: "tone-mic" not in nodes())
-        attempt("retry", "removed")
-        properties = ('{ factory.name = audiotestsrc node.name = tone-mic media.class = Audio/Source '
-                      'node.group = pipewire.dummy node.driver = false object.linger = true '
-                      'audio.channels = 2 audio.rate = 48000 audio.position = "FL,FR" '
-                      'node.param.Props = { live = false frequency = 440.0 volume = 0.5 } '
-                      'node.param.PortConfig = ' + PORTS.replace("direction: Input", "direction: Output") + ' }')
-        run("pw-cli", "create-node", "adapter", properties)
-        new = wait_for(daemon, lambda: nodes().get("tone-mic"))
-        if new[1] == original[1]:
-            raise ValueError("replacement did not get a fresh serial")
-        attempt("retry", "removed")
-        attempt(policy)
-        stop(daemon)
-        start()
-        attempt("retry", "server")
-        attempt(policy)
+        if interrupt_channel:
+            attempt(policy)
+            for side in ("FL", "FR"):
+                attempt("cut-" + side, "unverified", side, event="hide")
+                attempt("retry")
+                original = nodes()["tone-mic"]
+                attempt("cut-" + side, "unverified", side, event="destroy")
+                attempt("retry", "removed")
+                replace_mic(original)
+                attempt("retry", "removed")
+                attempt(policy)
+        else:
+            attempt(policy)
+            attempt("retry")
+            for side in ("FL", "FR"):
+                attempt("retry", "route", side)
+                attempt("retry")
+            if policy == "continuous":
+                attempt("retry", "unverified")
+                attempt("retry")
+
+            if mixing:
+                attempt("retry", pause_ms=55)
+            if profile:
+                attempt("retry", pause_ms=95)
+            original = nodes()["tone-mic"]
+            run("pw-cli", "destroy", str(original[0]))
+            wait_for(daemon, lambda: "tone-mic" not in nodes())
+            attempt("retry", "removed")
+            replace_mic(original)
+            attempt("retry", "removed")
+            attempt(policy)
+            stop(daemon)
+            start()
+            attempt("retry", "server")
+            attempt(policy)
         cli.stdin.close()
         if cli.wait(timeout=5):
             raise RuntimeError("private test process failed")
@@ -237,6 +280,12 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--mix", action="store_true", help="profile coverage in a new mixer for each retry")
     mode.add_argument("--profile", action="store_true", help="sample one second per recovery and add a stopped-process control")
+    mode.add_argument("--interrupt-channel", action="store_true",
+                      help="withdraw visibility or remove the mic during one-sided delivery")
     args = parser.parse_args()
-    for policy in ("fresh", "continuous"):
-        trial(args.binary.resolve(strict=True), policy, args.profile or args.mix, args.mix)
+    binary = args.binary.resolve(strict=True)
+    if args.interrupt_channel:
+        trial(binary, "continuous", True, False, interrupt_channel=True)
+    else:
+        for policy in ("fresh", "continuous"):
+            trial(binary, policy, args.profile or args.mix, args.mix)

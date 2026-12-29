@@ -1,7 +1,7 @@
-name: PipeWire audio recovery
+name: Check microphone interruptions during one-sided capture
 on:
   push:
-    branches: [probe/pipewire-staggered-20261228]
+    branches: [probe/channel-visibility-20261229]
 
 permissions:
   contents: read
@@ -25,22 +25,25 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
           pkg-config --modversion libpipewire-0.3
           rustc --version
-      - name: Test audio clocks and timeline recovery
+      - name: Build the probe and check channel tracking
         shell: bash
         run: |
-          python3 .github/cargo-check.py test --locked -p studio-core --lib audio:: | tee "$RUNNER_TEMP/clocks.log"
-          grep -F '::recovery_matches_per_sample_oracle_with_ties_and_truncated_trace ... ok' "$RUNNER_TEMP/clocks.log"
-      - name: Test Linux capture and staggered queue delivery
+          flags=(--locked --release -p studio-platform --features linux-pipewire --example test_audio_pin_retry)
+          python3 .github/cargo-check.py test "${flags[@]}"
+          python3 .github/cargo-check.py build "${flags[@]}"
+          python3 -B benches/test_pipewire_pin_retry.py
+      - name: Test fixed microphone retries and channel interruptions
         shell: bash
         run: |
-          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib linux::audio | tee "$RUNNER_TEMP/dispatch.log"
-          for case in \
-            staggered_inputs_preserve_both_real_gaps_and_remove_only_late_silence \
-            staggered_poll_never_advances_an_unverified_batch \
-            deferred_queue_retains_dispatch_age_and_order_across_append_and_overflow \
-            every_forward_empty_tail_survives_dispatch_and_clock_correction_exactly_once \
-            every_unmarked_forward_tail_retains_its_original_clock_reset \
-            return_phases_partition_one_poll_and_reject_inverted_clocks
-          do
-            grep -F "::dispatch::$case ... ok" "$RUNNER_TEMP/dispatch.log"
-          done
+          docker run --rm -v "$PWD/target/release/examples/test_audio_pin_retry:/probe:ro" -v "$PWD/benches:/bench:ro" debian:trixie-slim sh -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends pipewire-bin libpipewire-0.3-modules libspa-0.2-modules dbus-daemon python3
+            pipewire --version | sed "s/^/::notice::/"
+            for flag in "" "--interrupt-channel"; do
+              python3 -B /bench/pipewire_pin_retry.py /probe $flag >/tmp/result 2>&1 || {
+                tail -16 /tmp/result | cut -c1-220 | sed "s/^/::error::/"
+                exit 1
+              }
+              cat /tmp/result
+            done
+          '
