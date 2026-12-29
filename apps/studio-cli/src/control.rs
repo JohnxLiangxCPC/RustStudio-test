@@ -96,6 +96,21 @@ pub struct GraphGaps {
     pub unmapped: u64,
 }
 
+/// Channel with a non-zero post-gain peak in every block of a one-sided run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalSide {
+    Left,
+    Right,
+}
+
+/// Half-open range in 48 kHz frames relative to the first mixer block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OneSidedRun {
+    pub signal: SignalSide,
+    pub start: u64,
+    pub end: u64,
+}
+
 /// Fully received 10 ms mixer blocks per input, measured before summing.
 /// A partial block belongs to none of these categories. The mixer can run
 /// ahead of the encoder, including on an interrupted recording.
@@ -103,6 +118,14 @@ pub struct GraphGaps {
 pub struct InputActivity {
     /// Enabled with a non-zero peak after gain.
     pub signal_blocks: u64,
+    /// Subsets of signal_blocks with the opposite channel zero throughout.
+    pub left_only_blocks: u64,
+    pub right_only_blocks: u64,
+    /// First longest contiguous run with signal on the same side only.
+    pub longest_one_sided: Option<OneSidedRun>,
+    /// First 50 ms with both channels active after the longest one-sided
+    /// run. Start in mix frames, including any unpublished audio.
+    pub stereo_return: Option<u64>,
     /// Enabled with a zero peak on both channels after gain.
     pub silent_blocks: u64,
     /// Muted or set to zero volume, regardless of the input samples.

@@ -154,12 +154,34 @@ fn append_activity(report: &mut String, inputs: &[studio_recorder::InputDiagnost
     );
     for (name, input) in ["System audio", "Microphone"].into_iter().zip(inputs) {
         let activity = input.activity;
+        if activity.longest_one_sided.is_some() {
+            append_stereo_return(report, name, activity.stereo_return);
+        }
         write!(
             report,
             "\nInput activity  ·  {name}  ·  {} with signal, {} silent, {} muted or at zero volume",
             activity.signal_blocks, activity.silent_blocks, activity.muted_blocks
         )
         .unwrap();
+    }
+}
+
+fn append_stereo_return(report: &mut String, name: &str, start: Option<u64>) {
+    write!(
+        report,
+        "\nBoth channels after longest one-sided input  ·  {name}  ·  "
+    )
+    .unwrap();
+    if let Some(first) = start {
+        write!(
+            report,
+            "50 ms from {} (mix frame range {first}..{})",
+            audio_time(first),
+            first + 2400
+        )
+        .unwrap();
+    } else {
+        report.push_str("50 ms not confirmed");
     }
 }
 
@@ -422,6 +444,17 @@ mod tests {
     }
 
     #[test]
+    fn channel_return_is_a_mix_observation_and_can_be_unconfirmed() {
+        let mut report = String::new();
+        append_stereo_return(&mut report, "System audio", None);
+        append_stereo_return(&mut report, "Microphone", Some(4800));
+        assert!(report.contains("System audio  ·  50 ms not confirmed"));
+        assert!(
+            report.contains("Microphone  ·  50 ms from 00:00:00.100 (mix frame range 4800..7200)")
+        );
+    }
+
+    #[test]
     fn pre_gap_channel_hint_needs_at_least_ten_ms_difference() {
         let mut report = String::new();
         append_before_gap(&mut report, "System audio", None);
@@ -473,6 +506,7 @@ mod tests {
             signal_blocks: 27,
             silent_blocks: 5,
             muted_blocks: 3,
+            ..Default::default()
         };
         app.recorder.missing = [1, 480];
         app.recorder.saved_inputs = Some(inputs);

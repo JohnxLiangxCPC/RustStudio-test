@@ -234,7 +234,10 @@ fn run_with(
         let _ = report.levels.stereo_tail[i].report(
             &mut std::io::stderr().lock(),
             name,
-            report.levels.single_side[i],
+            [
+                report.levels.activity[i].left_only_blocks,
+                report.levels.activity[i].right_only_blocks,
+            ],
         );
     }
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
@@ -1486,9 +1489,10 @@ struct Levels {
     sources: [studio_core::audio::Source; 2],
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     stereo_tail: [advice::StereoTail; 2],
-    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-    single_side: [[u64; 2]; 2],
     activity: [crate::InputActivity; 2],
+    one_sided: [Option<crate::control::OneSidedRun>; 2],
+    stereo_candidate: [Option<std::ops::Range<u64>>; 2],
+
     silent_blocks: [u16; 2],
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     input_masks: Option<[studio_core::audio::SharedGaps; 2]>,
@@ -1506,6 +1510,59 @@ struct Levels {
     all(target_os = "linux", feature = "linux-pipewire")
 ))]
 impl Levels {
+    fn observe_stereo_return(&mut self, i: usize, both: bool, end: u64) {
+        let activity = &mut self.activity[i];
+        let candidate = &mut self.stereo_candidate[i];
+        if !both || activity.longest_one_sided.is_none() || activity.stereo_return.is_some() {
+            *candidate = None;
+            return;
+        }
+        let start = end - studio_core::audio::FRAMES as u64;
+        let first = candidate
+            .as_ref()
+            .filter(|span| span.end == start)
+            .map_or(start, |span| span.start);
+        *candidate = Some(first..end);
+        if end - first >= 2400 {
+            activity.stereo_return = Some(first);
+        }
+    }
+
+    fn observe_side(&mut self, i: usize, signal: crate::control::SignalSide, start: u64, end: u64) {
+        let activity = &mut self.activity[i];
+        match signal {
+            crate::control::SignalSide::Left => activity.left_only_blocks += 1,
+            crate::control::SignalSide::Right => activity.right_only_blocks += 1,
+        }
+        // The previous one-sided block can only extend the run if its
+        // end touches this block. Partial, silent and muted blocks break it.
+        let start = self.one_sided[i]
+            .filter(|run| run.signal == signal && run.end == start)
+            .map_or(start, |run| run.start);
+        let current = crate::control::OneSidedRun { signal, start, end };
+        self.one_sided[i] = Some(current);
+        if activity
+            .longest_one_sided
+            .is_none_or(|best| end - start > best.end - best.start)
+        {
+            activity.longest_one_sided = Some(current);
+            activity.stereo_return = None;
+        }
+    }
+
+    fn audible(pcm: &studio_core::audio::MixBlock, channel: usize, gain: f32) -> bool {
+        let (head, tail) = pcm.split_at(8);
+        if head.iter().any(|frame| frame[channel] * gain != 0.0) {
+            return true;
+        }
+        let peak = tail
+            .iter()
+            .map(|frame| frame[channel].abs().to_bits())
+            .max()
+            .unwrap_or(0);
+        f32::from_bits(peak) * gain != 0.0
+    }
+
     #[cfg(any(windows, test, all(target_os = "linux", feature = "linux-pipewire")))]
     fn add(
         &mut self,
@@ -1606,22 +1663,21 @@ impl Levels {
                     activity.silent_blocks += 1;
                 } else {
                     activity.signal_blocks += 1;
+                    let start = end - FRAMES as u64;
+                    if !Self::audible(&pcm, 0, gain) {
+                        self.observe_side(i, crate::control::SignalSide::Right, start, end);
+                    } else if !Self::audible(&pcm, 1, gain) {
+                        self.observe_side(i, crate::control::SignalSide::Left, start, end);
+                    }
                 }
             }
+            let both = count == FRAMES
+                && gain > 0.0
+                && !silent
+                && self.one_sided[i].is_none_or(|run| run.end != end);
+            self.observe_stereo_return(i, both, end);
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-            {
-                let both = if count == FRAMES && gain > 0.0 && !silent {
-                    let [left, right] =
-                        [0, 1].map(|c| pcm.iter().any(|frame| frame[c] * gain != 0.0));
-                    if left != right {
-                        self.single_side[i][usize::from(right)] += 1;
-                    }
-                    left && right
-                } else {
-                    false
-                };
-                self.stereo_tail[i].observe(both);
-            }
+            self.stereo_tail[i].observe(both);
             self.silent_blocks[i] = if silent {
                 self.silent_blocks[i].saturating_add(1)
             } else {
@@ -1999,6 +2055,44 @@ fn rms_is_post_gain_stereo_and_independent_of_peak_hold() {
 }
 
 #[test]
+fn confirm_stereo_only_after_five_complete_enabled_blocks_following_the_longest_run() {
+    use studio_core::audio::{ClockedInput, FRAMES};
+    let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+    let mut levels = Levels::default();
+    let mut pos = 0;
+    let mut play = |kinds: &[u8]| {
+        for &kind in kinds {
+            let first = 9600 + pos * FRAMES as u64;
+            levels
+                .control
+                .set_volume([if kind == b'm' { 0 } else { 100 }, 100]);
+            let sample = match kind {
+                b'L' => [0.5, 0.0],
+                b'R' => [0.0, 0.5],
+                b's' => [0.0; 2],
+                _ => [0.5; 2],
+            };
+            let n = if kind == b'p' { FRAMES / 2 } else { FRAMES };
+            inputs[0]
+                .push(first, &[sample; FRAMES][..n], false)
+                .unwrap();
+            inputs[1].push(first, &[[0.5; 2]; FRAMES], false).unwrap();
+            levels.add(&mut inputs, first).unwrap();
+            assert_eq!(levels.activity[1].stereo_return, None);
+            pos += 1;
+        }
+        levels.activity[0].stereo_return
+    };
+    assert_eq!(play(b"bbbbbLLbbbbmbbbbsbbbbpbbbb"), None);
+    assert_eq!(play(b"b"), Some(22 * 480));
+    // A tie keeps the first run. A new longest run needs new evidence.
+    assert_eq!(play(b"RRbbbbb"), Some(22 * 480));
+    assert_eq!(play(b"RRRbbbb"), None);
+    assert_eq!(play(b"b"), Some(37 * 480));
+    assert_eq!(play(b"mps"), Some(37 * 480));
+}
+
+#[test]
 fn complete_block_activity_does_not_classify_zero_filled_samples_as_silence_or_mute() {
     use studio_core::audio::{ClockedInput, FRAMES};
     let mut inputs = [ClockedInput::default(), ClockedInput::default()];
@@ -2078,6 +2172,13 @@ fn silence_requires_three_seconds_of_valid_enabled_pcm_and_clears_on_signal() {
             signal_blocks: 1,
             silent_blocks: 601,
             muted_blocks: 0,
+            right_only_blocks: 1,
+            longest_one_sided: Some(crate::control::OneSidedRun {
+                signal: crate::control::SignalSide::Right,
+                start: 301 * 480,
+                end: 302 * 480
+            }),
+            ..Default::default()
         }
     );
     assert_eq!(
@@ -2086,6 +2187,7 @@ fn silence_requires_three_seconds_of_valid_enabled_pcm_and_clears_on_signal() {
             signal_blocks: 0,
             silent_blocks: 301,
             muted_blocks: 302,
+            ..Default::default()
         }
     );
     assert!(signal.next_attempt().input_diagnostics().is_none());
