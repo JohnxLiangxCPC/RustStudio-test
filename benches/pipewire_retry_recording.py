@@ -1953,13 +1953,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 attempts = []
                 observations = []
                 serial = None
-                for delay in lite_delays:
+                for attempt, delay in enumerate(lite_delays, 1):
                     graph = connect(serial)
                     serial = graph[NODES[1]][1]
                     task = capture_task(json.loads(run(audio, "pw-dump")), graph)
                     partial, = wait(lambda: list(parent.glob("RustStudio-*/00001.partial.mp4")))
                     folder = partial.parent
                     attempts.append(folder)
+                    nice = 19 if row.get("low_priority") == attempt else 0
+                    capture_priority(task, nice, apply=True)
                     with task.open("rb", buffering=0) as handle:
                         points = [sample(handle)]
                         time.sleep(delay/1000)
@@ -1968,6 +1970,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         points.append(sample(handle))
                         time.sleep(.65)
                         points.append(sample(handle))
+                    capture_priority(task, nice)
                     observations.append((graph, points))
                 if proc.wait(timeout=12) or snapshot(attempts[0]) != preserved:
                     raise ValueError("Lite retry failed or changed the first files")

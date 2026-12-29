@@ -22,11 +22,14 @@ def capture_phases(records, graph, points):
     labels = ("connected", "disconnect", "disconnected")
     bounds = [(a[1], b[0]) for a, b in zip(points, points[1:])]
     options = dict(separate="shared", switch=True)
-    cycles = verify(records, bounds[0][0], bounds[-1][1], graph, options)
+    cycles = verify(records, bounds[0][0], bounds[-1][1], graph, options, sequence=True)
     result = dict(worker={name: dict(elapsed_ns=wall, cpu_ns=cpu, wait_ns=wait, slices=slices)
                           for name, (wall, cpu, wait, slices) in zip(labels, phases, strict=True)})
     for key, node in zip(("system", "microphone"), NODES, strict=True):
         ticks = cycles[key]
+        steps = [b["sequence"]-a["sequence"] for a, b in zip(ticks, ticks[1:])]
+        if any(delta <= 0 for delta in steps):
+            raise ValueError("driver sequence reset during one attempt")
         seen = [node in t["inputs"] for t in ticks]
         if not all(seen) and key == "system":
             raise ValueError("system follower disappeared")
@@ -41,11 +44,13 @@ def capture_phases(records, graph, points):
             # Do not bridge absent observations. An increase over such an
             # edge remains unassigned even if both endpoints are in a phase.
             edges = [b["inputs"][node]-a["inputs"][node]
-                     for a, b in zip(inside, inside[1:]) if node in a["inputs"] and node in b["inputs"]]
+                     for a, b in zip(inside, inside[1:])
+                     if b["sequence"] == a["sequence"]+1 and node in a["inputs"] and node in b["inputs"]]
             stages[label] = dict(visible=len(counts), absent=len(inside)-len(counts),
                                  edges=len(edges), xruns=sum(edges) if edges else None)
         driver = options["drivers"][key]
         result[key] = dict(phases=stages, xruns=driver["xruns"], irregular=driver["other_steps"],
+                           skipped_cycles=sum(delta-1 for delta in steps),
                            unassigned=driver["xruns"]-sum(p["xruns"] or 0 for p in stages.values()))
     return result
 
@@ -127,14 +132,17 @@ def main():
     parser.add_argument("desktop_test", type=Path)
     parser.add_argument("portal", type=Path)
     parser.add_argument("--reverse", action="store_true", help="exchange the two disconnection delays")
+    parser.add_argument("--low-priority", choices=(1, 2), type=int,
+                        help="lower only this attempt's private capture thread to nice 19")
     args = parser.parse_args()
     delays = (680, 550) if args.reverse else (550, 680)
-    row = {}
+    row = dict(low_priority=args.low_priority)
     trial(args.desktop_test.resolve(strict=True), args.portal.resolve(strict=True), 30, row,
           profile=True, lite_delays=delays)
-    for index, (delay, attempt) in enumerate(zip(delays, row["attempts"], strict=True)):
-        print("::notice::LITE " + json.dumps(dict(attempt=index+1, delay_ms=delay, **attempt),
-                                             separators=(",", ":")))
+    for index, (delay, attempt) in enumerate(zip(delays, row["attempts"], strict=True), 1):
+        nice = 19 if args.low_priority == index else 0
+        data = dict(attempt=index, delay_ms=delay, nice=nice, **attempt)
+        print("::notice::LITE " + json.dumps(data, separators=(",", ":")))
 
 
 if __name__ == "__main__":
