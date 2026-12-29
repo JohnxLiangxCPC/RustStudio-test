@@ -83,10 +83,12 @@ def verify_waits(output, diagnostics, row):
         prefix = f"{label} capture worker runnable wait measured at "
         lines = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
         track = row[name]
-        if prefix in output:
+        hint = f"{label} recorded zero runnable wait at "
+        advice = [line for line in diagnostics.splitlines() if line.startswith(hint)]
+        if prefix in output or hint in output:
             raise ValueError("scheduler hint on stdout")
         if "timing" not in track:
-            if lines:
+            if lines or advice:
                 raise ValueError("unexpected scheduler hint")
             continue
         edges = track.get("edges")
@@ -104,6 +106,12 @@ def verify_waits(output, diagnostics, row):
                          f"Wait reached one packet period in {long} measured intervals.")
         else:
             expected += "Wait unavailable."
+        zero = sum(ns == 0 for _, ns, _ in samples)
+        track["zero_waits"] = zero
+        check = (f"{hint}{zero} of {len(samples)} measured gaps. Capture can still stall. "
+                 "Check PipeWire xrun counters across those gaps.")
+        if advice != ([check] if zero else []):
+            raise ValueError("incorrect zero wait advice")
         if lines != [expected]:
             raise ValueError("incorrect capture scheduling advice")
 

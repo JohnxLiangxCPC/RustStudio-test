@@ -128,6 +128,7 @@ fn write_gap_waits(
     let mut traced = 0;
     let mut measured = 0;
     let mut long = 0;
+    let mut zero = 0;
     let mut peak = None;
     for (index, (frames, wait)) in intervals.enumerate() {
         traced += 1;
@@ -135,6 +136,9 @@ fn write_gap_waits(
             continue;
         };
         measured += 1;
+        if ns == 0 {
+            zero += 1;
+        }
         if u128::from(ns) * u128::from(studio_media::SAMPLE_RATE)
             >= u128::from(frames) * 1_000_000_000
         {
@@ -157,7 +161,14 @@ fn write_gap_waits(
             "Peak {ns} ns at gap {index}. Wait reached one packet period in {long} measured intervals."
         ),
         None => writeln!(out, "Wait unavailable."),
+    }?;
+    if zero > 0 {
+        writeln!(
+            out,
+            "{name} recorded zero runnable wait at {zero} of {measured} measured gaps. Capture can still stall. Check PipeWire xrun counters across those gaps."
+        )?;
     }
+    Ok(())
 }
 
 pub(super) fn write(
@@ -513,6 +524,32 @@ mod tests {
         assert!(render(1, None).ends_with("Wait unavailable.\n"));
         assert!(render(1, Some(0)).contains("Peak 0 ns at gap 0."));
         assert!(render(0, Some(1)).is_empty());
+    }
+
+    #[test]
+    fn zero_wait_advice_excludes_unknown_intervals_and_omitted_gaps() {
+        let waits = [
+            (512, None),
+            (512, Some(0)),
+            (0, Some(0)),
+            (512, Some(42)),
+            (480, Some(0)),
+        ];
+        let mut out = Vec::new();
+        write_gap_waits(&mut out, "Microphone", 9, waits.into_iter()).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("measured at 3 of 5 traced gaps (9 total). Peak 42 ns at gap 3."));
+        assert_eq!(
+            text.lines().nth(1),
+            Some(
+                "Microphone recorded zero runnable wait at 2 of 3 measured gaps. Capture can still stall. Check PipeWire xrun counters across those gaps."
+            )
+        );
+        for wait in [None, Some(1)] {
+            let mut out = Vec::new();
+            write_gap_waits(&mut out, "Microphone", 1, [(480, wait)].into_iter()).unwrap();
+            assert!(!String::from_utf8(out).unwrap().contains("xrun"));
+        }
     }
 
     #[test]
