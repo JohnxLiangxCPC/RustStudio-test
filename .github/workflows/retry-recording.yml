@@ -1,7 +1,7 @@
-name: Verify the confirmed AAC tail after a Linux recording interruption
+name: Match interrupted MP4s to Linux microphone failures
 on:
   push:
-    branches: [probe/linux-aac-confirmed-tail-20261229]
+    branches: [probe/withdraw-after-mp4-cuts-20261229]
 permissions:
   contents: read
 env:
@@ -21,16 +21,26 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Check published audio lengths and the interrupted file hint
+      - name: Build the locked Linux test executable
         shell: bash
         run: |
-          python3 .github/cargo-check.py test --locked -p studio-core --lib recording::progress | tee "$RUNNER_TEMP/index"
-          grep -F "audio_spans_follow_packet_ownership_and_never_point_to_a_partial_file ... ok" "$RUNNER_TEMP/index"
-          grep -F "bounded_index_never_truncates_a_span_into_a_false_match ... ok" "$RUNNER_TEMP/index"
-          python3 .github/cargo-check.py test --locked -p studio-cli --all-features --lib aac_restart:: | tee "$RUNNER_TEMP/aac"
-          grep -F "restart_advice_requires_indexed_post_gap_frames_in_a_later_file ... ok" "$RUNNER_TEMP/aac"
-      - name: Build and test the six locked Linux members
+          cargo test --locked -p studio-cli --all-features --lib --no-run --message-format=json 2> >(tee "$RUNNER_TEMP/buildlog" >&2) |
+            jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/binary"
+          test "$(wc -l < "$RUNNER_TEMP/binary")" -eq 1
+      - name: Check worker failure, MP4 preservation and exact AAC durations
         shell: bash
         run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features
+          docker run --rm -v "$(cat "$RUNNER_TEMP/binary"):/probe:ro" -v "$PWD/benches:/bench:ro" debian:trixie-slim sh -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-tools gstreamer1.0-libav
+            for mode in --covered-read --interrupted-mp4; do
+              python3 -B /bench/pipewire_pin_retry.py /probe "$mode" >/tmp/withdraw 2>&1 || {
+                grep "^::notice::" /tmp/withdraw || true
+                tail -21 /tmp/withdraw | cut -c1-158 | paste -sd "|" | sed "s/^/::error::/"
+                exit 1
+              }
+              grep "^::notice::" /tmp/withdraw | paste -sd "|" | sed "s/|::notice::/|/g"
+            done
+            test "$(grep -c "^::notice::WITHDRAW " /tmp/withdraw)" -eq 8
+          '

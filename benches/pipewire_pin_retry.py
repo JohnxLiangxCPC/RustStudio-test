@@ -86,7 +86,29 @@ def compare_mix(trace, coverage):
     return [end-first, counts(sa, sm), counts(ma, mm), counts(sa & ma, sm & mm)]
 
 
-def trial(binary, policy, mode):
+def check_published_tracks(root, policy, rate, edited):
+    from fractions import Fraction
+
+    count = 1 if policy == "hide" else 2
+    audio = video = 0
+    for index in range(1, count + 1):
+        path = root / "take" / f"{index:05}.mp4"
+        info = json.loads(sp.check_output(
+            ["ffprobe", "-v", "error", "-show_streams", "-of", "json", path], timeout=5))
+        tracks = {stream["codec_type"]: stream for stream in info["streams"]}
+        if len(info["streams"]) != 2 or tracks["video"]["codec_name"] != "h264" or tracks["audio"]["codec_name"] != "aac":
+            raise ValueError("missing H.264 or AAC track")
+        if int(tracks["video"]["nb_frames"]) != rate or tracks["audio"]["channels"] != 2:
+            raise ValueError("unexpected frame count or channel layout")
+        video += tracks["video"]["duration_ts"] * Fraction(tracks["video"]["time_base"]) * 48000
+        audio += tracks["audio"]["duration_ts"] * Fraction(tracks["audio"]["time_base"]) * 48000
+        expected = index * 48000
+        if video != expected or audio != (expected if edited else (expected+1023)//1024*1024):
+            raise ValueError(f"unexpected track ends at cut {index}: {video}, {audio}")
+    return audio-video
+
+
+def trial(binary, policy, mode, *, rate=None, edited=False):
     mixing = mode == "mix"
     profile = mode in ("mix", "profile", "interrupt-channel")
     hold = mode == "hold-consumer"
@@ -145,14 +167,24 @@ def trial(binary, policy, mode):
             link("test-output:monitor", "ruststudio-system:input")
             return graph
 
-        if mode == "covered-read":
-            name = "audio_probe::covered_read_reports_worker_exit"
+        if mode in ("covered-read", "interrupted-mp4"):
+            recording = mode == "interrupted-mp4"
+            if recording:
+                name = "linux_record::short_rotation::withdrawal::last_published_audio"
+                env.update(TEST_EVENT=policy, TEST_RATE=str(rate), TEST_EDITS=str(int(edited)))
+            else:
+                name = "audio_probe::covered_read_reports_worker_exit"
             cli = sp.Popen([binary, "--ignored", "--exact", name, "--nocapture"], env=env,
                            cwd=root, stdout=sp.PIPE, text=True)
             stack.callback(stop, cli)
             graph = connect()
             link("tone-mic:capture", "ruststudio-mic:input")
-            wait_for(cli, (root / "covered").is_file)
+            marker = root / ("interrupt" if recording else "covered")
+            deadline = time.monotonic() + 12
+            while not marker.is_file():
+                if cli.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError(f"{mode} did not reach the interruption")
+                time.sleep(.01)
             worker = worker_task()
             if policy == "hide":
                 hide_mic(graph, client_id())
@@ -162,8 +194,13 @@ def trial(binary, policy, mode):
             (root / "worker-exited").touch(exist_ok=False)
             output, _ = cli.communicate(timeout=6)
             if cli.returncode or "test result: ok. 1 passed" not in output:
-                raise ValueError("covered read missed the microphone failure")
-            print(f"::notice::covered read passed before and after {policy}", flush=True)
+                raise ValueError(f"{mode} missed the microphone failure")
+            if recording:
+                row, = [line for line in output.splitlines() if line.startswith("WITHDRAW ")]
+                tail = check_published_tracks(root, policy, rate, edited)
+                print(f"::notice::{row} event={policy} tail={tail}", flush=True)
+            else:
+                print(f"::notice::covered read passed before and after {policy}", flush=True)
             return
 
         args = [binary, "--mix" if mixing else "--profile"] if profile else [binary]
@@ -394,9 +431,17 @@ if __name__ == "__main__":
                       help="refresh a loaded queue only after the capture worker has exited")
     mode.add_argument("--covered-read", dest="mode", action="store_const", const="covered-read",
                       help="use the studio_recorder test executable with a fully buffered read")
+    mode.add_argument("--interrupted-mp4", dest="mode", action="store_const", const="interrupted-mp4",
+                      help="verify a published H.264 and AAC prefix after fixed microphone loss")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    if args.mode == "covered-read":
+    if args.mode == "interrupted-mp4":
+        for rate in (30, 60):
+            for policy in ("hide", "destroy"):
+                for edited in (False, True):
+                    trial(binary, policy, args.mode, rate=rate, edited=edited)
+        policies = ()
+    elif args.mode == "covered-read":
         policies = ("hide", "destroy")
     elif args.mode in ("hold-consumer", "conflicts", "interrupt-channel"):
         policies = ("continuous",)

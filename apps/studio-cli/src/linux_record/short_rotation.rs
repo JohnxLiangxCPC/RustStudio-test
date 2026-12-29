@@ -1,5 +1,6 @@
 //! Exercise both published audio timelines at the first one-second video cut.
 mod playback;
+mod withdrawal;
 use super::segment_decode::decode;
 use super::*;
 use std::{f64::consts::TAU, fs, num::NonZeroU32, ops::Range};
