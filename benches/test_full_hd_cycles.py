@@ -266,23 +266,37 @@ class ShortWaitReport(unittest.TestCase):
     def test_partial_and_shared_coverage_and_unavailable_cpu(self):
         from full_hd_dispatch import verify_short_waits
 
-        def gap(short, wall, cpu, shared):
-            return dict(shared_frames=shared, dispatch=dict(
+        def gap(short, wall, cpu, shared, after=0, cost=None):
+            return dict(prior_frames=128, shared_frames=shared, dispatch=dict(
                 waited_period=None if short is None else not short,
-                poll_ns=None if wall is None else dict(wait=wall), phase_cpu_ns=dict(wait=cpu)))
+                poll_ns=None if wall is None else dict(wait=wall, after=after),
+                phase_cpu_ns=dict(wait=cpu, after=cost)))
 
         tracks = dict(system=dict(gaps=[], losses=[]), microphone=dict(
-            gaps=[gap(True, 10, None, 0), gap(True, 10, 0, 3), gap(True, None, None, 2),
+            gaps=[gap(True, 10, None, 0, 2666667), gap(True, 10, 0, 3, 3565304, 3565109),
+                  gap(True, None, None, 2),
                   gap(False, 50, 3, 0), gap(None, 60, 2, 0)],
             losses=[dict(gap=0, frames=2), dict(gap=0, frames=3), dict(gap=1, frames=6),
                     dict(gap=2, frames=6), dict(gap=3, frames=20), dict(gap=4, frames=1),
                     dict(status="ambiguous", frames=3)]))
-        text = ("Microphone final event wait measured for 8 of 12 single-input missing frames with "
+        text = ("Microphone time from event wait return to first audio callback reached one packet period "
+                "for 8 of 8 single-input missing frames with short runnable wait. Thread CPU reached one "
+                "period for 3 of 3 measured in that subset.\n"
+                "Microphone time from event wait return to first audio callback reached one packet period "
+                "for 3 of 3 shared missing frames with short runnable wait. Thread CPU reached one "
+                "period for 3 of 3 measured in that subset.\n"
+                "Microphone final event wait measured for 8 of 12 single-input missing frames with "
                 "short runnable wait. Longest at gap 0 lasted 10 ns, thread CPU unavailable.\n"
                 "Microphone final event wait measured for 3 of 5 shared missing frames with "
                 "short runnable wait. Longest at gap 1 lasted 10 ns, thread CPU 0 ns.")
         verify_short_waits(text, tracks)
         for wrong in ("", text.replace("gap 0", "gap 1"), text.replace("unavailable", "0 ns"),
-                      text.replace("8 of 12", "8 of 15"), text + "\n" + text):
+                      text.replace("8 of 12", "8 of 15"), text.replace("3 of 3 measured", "3 of 8 measured"),
+                      text + "\n" + text):
             with self.assertRaises(ValueError):
                 verify_short_waits(wrong, tracks)
+        tracks["microphone"]["gaps"][0]["dispatch"]["poll_ns"]["after"] = 2666666
+        tracks["microphone"]["gaps"][1]["dispatch"]["phase_cpu_ns"]["after"] = 0
+        with self.assertRaisesRegex(ValueError, "post-wait CPU"):
+            verify_short_waits(text, tracks)
+        verify_short_waits(text.replace("8 of 8", "3 of 8").replace("3 of 3 measured", "0 of 3 measured"), tracks)
