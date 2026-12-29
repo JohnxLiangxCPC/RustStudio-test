@@ -42,7 +42,11 @@ connection.stateUpdateHandler = { state in
         })
     case .failed, .waiting:
         guard let status = rejection else { exit(1) }
-        print("rejected \(status)")
+        switch OSStatus(status) {
+        case errSecHostNameMismatch: print("hostname-mismatch")
+        case errSecCreateChainFailed: print("chain-incomplete")
+        default: print("unexpected trust error \(status)")
+        }
         exit(2)
     default:
         break

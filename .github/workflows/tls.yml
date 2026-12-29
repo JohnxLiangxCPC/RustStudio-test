@@ -1,35 +1,15 @@
-name: Local TLS certificate checks with Network.framework and GnuTLS
+name: Check Network.framework host and incomplete issuer chain errors
 on:
   push:
-    branches: [probe/native-tls-local-20261229]
+    branches: [probe/network-trust-verdicts-20261229]
 permissions:
   contents: read
 jobs:
-  verify:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 6
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Exercise GnuTLS with a temporary local issuer and the unmodified system store
-        shell: bash
-        run: |
-          set -eo pipefail
-          docker run --rm -v "$PWD:/project:ro" -w /project debian:trixie-slim sh -ec '
-            apt-get update -qq
-            apt-get install -y --no-install-recommends binutils python3 gcc libc6-dev libgnutls28-dev ca-certificates openssl
-            report=$(python3 -B tls_handshake.py)
-            echo "::notice::HANDSHAKES $report"
-          ' 2>&1 | tee "$RUNNER_TEMP/result" || {
-            tail -15 "$RUNNER_TEMP/result" | sed -E 's@/tmp/[^ ]+@<temporary>@g;s/^/::error::/' | cut -c1-180
-            exit 1
-          }
   native:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26]
+        os: [macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 6
     steps:
@@ -42,6 +22,7 @@ jobs:
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
           export MACOSX_DEPLOYMENT_TARGET=14.0
           echo "::notice::SDK $(xcrun --sdk macosx --show-sdk-version) $(openssl version)"
+          grep -E 'errSec(HostNameMismatch|CreateChainFailed) ' "$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/Security.framework/Headers/SecBase.h" | sed 's/^/::notice::STATUS /' || true
           python3 -B macos/tls_handshake.py > "$RUNNER_TEMP/result" 2> "$RUNNER_TEMP/err" || {
             grep -E 'error:|Error:|Exception:|Warning:|warning:' "$RUNNER_TEMP/err" | head -9 | sed -E 's@/var/folders/[^ ]+@<temporary>@g;s/^/::error::/' | cut -c1-260
             exit 1

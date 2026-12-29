@@ -51,8 +51,8 @@ def measure():
         trials = [exchange(root, version, *case)
                   for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3)
                   for case in ((HOST, "temporary", "verified"),
-                               ("other.example.test", "temporary", "rejected -67602"),
-                               (HOST, "system", "rejected -67843"))]
+                               ("other.example.test", "temporary", "hostname-mismatch"),
+                               (HOST, "system", "chain-incomplete"))]
     return dict(os=platform.mac_ver()[0], machine=platform.machine(), server=ssl.OPENSSL_VERSION, trials=trials)
 
 
