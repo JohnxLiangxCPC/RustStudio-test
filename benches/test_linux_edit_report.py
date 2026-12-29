@@ -57,6 +57,36 @@ class EditReport(unittest.TestCase):
                 with self.subTest(fps=fps, bad=bad), self.assertRaises(ValueError):
                     verify(bad, media)
 
+    def test_conflicting_final_filename_is_not_a_published_successor(self):
+        from pathlib import Path
+        import tempfile
+        from segment_tools import inventory
+
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            first = root / "00001.mp4"
+            pending = root / "00002.partial.mp4"
+            first.touch()
+            pending.touch()
+            self.assertEqual(inventory(root, True), ([first], pending))
+            (root / "00002.mp4").write_bytes(b"existing")
+            with self.assertRaises(ValueError):
+                inventory(root, True)
+
+    def test_saved_mix_and_gap_report_must_agree_even_for_an_open_file(self):
+        _, (verify, log, media, _, _) = self.reports(30)
+        mix = """Interrupted mix (48 kHz, before volume). May include unsaved audio.
+System missing 480 frames (10 ms), longest 10 ms at 00:00:01.950
+Interrupted input coverage: 96000 mixed, 0 preroll, 480 incomplete, longest 480 from 93600 at 48000 Hz
+"""
+        row = ("Published mix (48000 Hz, end excluded): 0..94400 of 96000 stereo frames, "
+               "1600 after the published range\n")
+        data = dict(media, audio_packets_by_file=[47, 47])
+        evidence = verify(log + row + mix, data)
+        self.assertEqual(evidence["reported_mix_range"]["mixed_frames"], 96000)
+        with self.assertRaisesRegex(ValueError, "interrupted input coverage"):
+            verify(log + row + mix.replace("96000 mixed", "96480 mixed"), data)
+
     def test_mix_preroll_and_coverage_share_one_clock(self):
         from segment_tools import published_mix_range
         media = dict(profile="720p30", frames=30)

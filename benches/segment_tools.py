@@ -333,21 +333,19 @@ def match_failure(output, result, *, platform=None):
     evidence = dict(reported_published_ms=duration)
     evidence.update(interrupted_audio(output, result, platform))
     evidence.update(source_pictures(output, result, platform=platform, partial=result["partial"] is not None, retry=retry))
+    counts = evidence.get("reported_video_frames") or evidence.get("reported_source_pictures")
+    submitted = counts["submitted"] if counts else None
     if platform == "Linux":
         evidence.update(linux_edit_report(output, result))
         published = result["captured_frames"]
-        pictures = evidence.get("reported_source_pictures")
-        if pictures or result["partial"] is None:
-            # A counted drain saves all submissions. Older partial reports
-            # without a producer count cannot identify the unsaved boundary.
-            submitted = pictures["submitted"] if pictures else published
+        # A counted drain saves all submissions. Older partial reports
+        # without a producer count cannot identify the unsaved boundary.
+        if submitted is None and result["partial"] is None:
+            submitted = published
+        if submitted is not None:
             check_mixed_tail(evidence, published, submitted, result["profile"])
-    counts = evidence.get("reported_video_frames") or evidence.get("reported_source_pictures")
-    total = counts["submitted"] if counts else None
-    if total is None and result["partial"] is None:
-        total = result.get("captured_frames", frames)
     interval = published_mix_range(output, result, platform, coverage=evidence.get("reported_interrupted_mix"),
-                                   submitted=total)
+                                   submitted=submitted)
     if interval:
         evidence["reported_mix_range"] = interval
     if retry:
