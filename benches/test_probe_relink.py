@@ -1,6 +1,6 @@
 import unittest
 
-from probe_relink import check_shared_spans, check_gap_timing, trace_intervals
+from probe_relink import return_span, check_shared_spans, check_gap_timing, trace_intervals
 
 
 def edge(index, dequeue, delivery, frames=480):
@@ -11,6 +11,28 @@ def edge(index, dequeue, delivery, frames=480):
             f"next dequeue {after} ns after return\n"
             f"system gap handoff: {index} prior producer 250 ns consumer 4000000 ns, "
             f"next held 300 ns producer 400 ns consumer {receive} ns\n")
+
+
+class ReturnSpanTests(unittest.TestCase):
+    log = """system zero packets: 4 retained, 0 omitted
+system zero packet: 0 starts 0 for 480 frames, channels 3
+system zero cycles: 0 packet 0 cycle 100, previous none, next 580 offset 0
+system zero packet: 1 starts 2400 for 512 frames, channels 2, clock accepted
+system zero cycles: 1 packet 3 cycle 2500, previous 1060 offset 960, next 3012 offset 0
+system zero packet: 2 starts 2912 for 256 frames, channels 2
+system zero cycles: 2 packet 4 cycle 3012, previous 2500 offset 0, next 3268 offset 0
+system zero packet: 3 starts 3648 for 480 frames, channels 2
+system zero cycles: 3 packet 6 cycle 3748, previous 3268 offset 0, next none"""
+
+    def test_excludes_startup_silence_and_later_unrelated_zero_packets(self):
+        self.assertEqual(return_span(self.log, "system", 3, 2400, 2), (768, 2))
+
+    def test_rejects_omitted_shifted_or_unconfirmed_returns(self):
+        for old, new in (("0 omitted", "1 omitted"), ("starts 2912", "starts 2913"),
+                         ("256 frames, channels 2", "256 frames, channels 1"),
+                         ("next 3268 offset 0", "next none"), ("packet 4 cycle", "packet 3 cycle")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                return_span(self.log.replace(old, new), "system", 3, 2400, 2)
 
 
 class SharedTraceTests(unittest.TestCase):

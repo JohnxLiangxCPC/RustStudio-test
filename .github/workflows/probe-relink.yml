@@ -1,7 +1,7 @@
 name: Verify post-gap one-sided PCM duration with private PipeWire sources
 on:
   push:
-    branches: [ci/linux-one-sided-return-20261229]
+    branches: [probe/linux-one-sided-scope-20261229]
 permissions:
   contents: read
 env:
@@ -21,7 +21,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
       - name: Check interval validation
-        run: cd benches && python3 -B -m unittest test_probe_relink
+        shell: bash
+        run: |
+          cd benches
+          python3 -B -m unittest test_probe_relink 2>&1 | tee "$RUNNER_TEMP/tests"
+          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
       - name: Check audio probe diagnostics
         run: python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib audio_probe
       - name: Build CLI

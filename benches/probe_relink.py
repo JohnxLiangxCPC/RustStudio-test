@@ -16,6 +16,34 @@ ROUTES = {"system": ("test-output:monitor", "ruststudio-system:input"),
           "microphone": ("tone-mic:capture", "ruststudio-mic:input")}
 
 
+def return_span(output, source, first, start, mask):
+    """Only the consecutive zero deliveries beginning at this gap belong to the return."""
+    retained, = re.findall(rf"^{source} zero packets: (\d+) retained, 0 omitted$", output, re.M)
+    packets = re.findall(rf"^{source} zero packet: (\d+) starts (-?\d+) for (\d+) frames, channels ([123])"
+                         r"(?:, clock (?:accepted|rejected))?$", output, re.M)
+    neighbors = re.findall(rf"^{source} zero cycles: (\d+) packet (\d+) cycle \d+, .*?, "
+                           r"next (none|\d+ offset -?\d+)$", output, re.M)
+    if not len(packets) == len(neighbors) == int(retained):
+        raise ValueError("incomplete one-sided trace")
+    previous = -1
+    frames = count = 0
+    for i, (entry, edge) in enumerate(zip(packets, neighbors, strict=True)):
+        position, offset, size, side = map(int, entry)
+        sequence = int(edge[1])
+        if position != i or int(edge[0]) != i or sequence <= previous:
+            raise ValueError("wrong zero packet order")
+        previous = sequence
+        if sequence != first+count:
+            continue
+        if (offset != start+frames or not size or side != mask or not edge[2].endswith(" offset 0")):
+            raise ValueError("unexpected one-sided packet")
+        frames += size
+        count += 1
+    if not count:
+        raise ValueError("missing first one-sided packet")
+    return frames, count
+
+
 def check_return_channels(output, diagnostics, row):
     """Match one raw gap to the first packet received during a staggered return."""
     phrase = "longest confirmed one-sided return after a traced gap"
@@ -50,26 +78,13 @@ def check_return_channels(output, diagnostics, row):
     if (lines != [expected] or channels != mask or length <= 0 or row[source]["jumps"] != 1
             or start != 144000-row["continuous_tail"]):
         raise ValueError("silent channel did not match the first return packet")
-    retained, = re.findall(rf"^{source} zero packets: (\d+) retained, 0 omitted$", output, re.M)
-    packets = re.findall(rf"^{source} zero packet: (\d+) starts (-?\d+) for (\d+) frames, channels ([123])"
-                         r"(?:, clock (?:accepted|rejected))?$", output, re.M)
-    neighbors = re.findall(rf"^{source} zero cycles: (\d+) packet (\d+) cycle \d+, .*?, next \d+ offset 0$",
-                           output, re.M)
-    if not len(packets) == len(neighbors) == int(retained):
-        raise ValueError("incomplete one-sided trace")
-    frames = 0
-    for i, (entry, edge) in enumerate(zip(packets, neighbors, strict=True)):
-        position, offset, size, side = map(int, entry)
-        if (tuple(map(int, edge)) != (i, int(packet)+i) or position != i or offset != start+frames
-                or not size or side != mask):
-            raise ValueError("unexpected one-sided packet")
-        frames += size
+    frames, count = return_span(output, source, int(packet), start, mask)
     side = "left" if mask == 1 else "right"
     expected = (f"{label} {phrase} measured {frames} all-zero frames on the {side} channel "
-                f"(gap {index}, packet count {retained}). The next raw packet had nonzero samples on both channels.")
+                f"(gap {index}, packet count {count}). The next raw packet had nonzero samples on both channels.")
     if durations != [expected]:
         raise ValueError("wrong one-sided duration")
-    row.update(zero_channels=channels, return_clock=clock, return_frames=frames, return_packets=int(retained))
+    row.update(zero_channels=channels, return_clock=clock, return_frames=frames, return_packets=count)
 
 
 def check_channels(output, diagnostics, row):
