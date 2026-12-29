@@ -21,6 +21,8 @@ def collect_polls(text, name, edges, buffers, handoffs):
                                           "until_dequeue_ns", "until_first_process_ns", "input_after_first_ns")}
         sample.update(after_return_ns=buf["after"], producer_ns=send["producer"],
                       counts=None if work is None else {k: work[k] for k in ("with_callback", "timeouts", "interrupted")})
+        if "callback_cycle_ns" in poll:
+            sample["callback_cycle_ns"] = poll["callback_cycle_ns"]
         if "spa_phases" in poll:
             sample["spa_phases"] = poll["spa_phases"]
         results.append(sample)
@@ -37,10 +39,15 @@ def partition(poll):
         return None
     main = ("after_return_ns", "producer_ns", "intervening_polls", "before_final_poll_ns", "until_dequeue_ns")
     optional = ("intervening_ns", "until_first_process_ns", "input_after_first_ns")
-    if type(poll) is not dict or set(poll) - {"spa_phases"} != {*main, *optional, "counts"}:
+    if type(poll) is not dict or set(poll) - {"spa_phases", "callback_cycle_ns"} != {*main, *optional, "counts"}:
         raise ValueError("incomplete poll data")
     if any(not valid(poll[k]) for k in main) or any(poll[k] is not None and not valid(poll[k]) for k in optional):
         raise ValueError("invalid poll timing")
+    if "callback_cycle_ns" in poll:
+        bounds = poll["callback_cycle_ns"]
+        if (poll["until_first_process_ns"] is None or type(bounds) is not list or len(bounds) != 2
+                or any(type(x) is not int for x in bounds) or not -(2**63) <= bounds[0] <= bounds[1] < 2**63):
+            raise ValueError("invalid callback reference")
     n, counts = poll["intervening_polls"], poll["counts"]
     if counts is not None and (poll["intervening_ns"] is None or type(counts) is not dict
                                or set(counts) != {"with_callback", "timeouts", "interrupted"}

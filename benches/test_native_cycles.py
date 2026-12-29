@@ -56,3 +56,61 @@ class NativeCycles(unittest.TestCase):
         self.assertEqual(first["relation"], "ambiguous")
         self.assertNotIn("gap", first)
         self.assertFalse(second["mixer_loss"])
+
+
+class SignalTests(unittest.TestCase):
+    def row(self, preceding=-50, conflict=False):
+        from test_native_dispatch import example
+        row = example()
+        for run in row["capture"]["system"]:
+            run["aligned"] = True
+        data = cycles([0, 0, 0, 1, 2, 2])
+        node = NODES[0]
+        if not conflict:
+            data[2]["followers"][node].update(status="not-triggered")
+        for i, offset in ((3, preceding), (4, 10)):
+            at = data[3]["stamp"] + offset
+            data[i]["followers"][node].update(signal=at, awake=at+2, finish=at+3)
+        timeline = dict(spans=[[1, 3]], changes=[change(3, [0]), change(4, [])])
+        result = track(data, node, timeline, row["capture"]["system"])
+        row.update(cycles=dict(system=result), period=480)
+        return row
+
+    def test_previous_signal_and_callback_clock_bracket(self):
+        from native_signals import signal_summary
+        entry, = signal_summary(self.row(), "system")
+        self.assertEqual(entry["preceding"], dict(cycle=2, observed=3, phase="inside",
+                                                exit_minus_signal_ns=[37, 46], wake_ns=2))
+        self.assertEqual(entry["returning"], dict(cycle=3, observed=4, phase="after",
+                                                exit_minus_signal_ns=[-23, -14], wake_ns=2))
+
+    def test_clock_uncertainty_spans_both_wait_edges(self):
+        from native_signals import signal_summary
+        for offset, phase in ((-85, "before"), (-80, "uncertain"), (-10, "uncertain"), (-4, "after")):
+            entry, = signal_summary(self.row(offset), "system")
+            self.assertEqual(entry["preceding"]["phase"], phase)
+
+    def test_no_choice_between_conflicting_signals_or_inferred_exit(self):
+        from native_signals import signal_summary
+        row = self.row(conflict=True)
+        entry, = signal_summary(row, "system")
+        self.assertIsNone(entry["preceding"])
+        for key in ("spa_phases", "callback_cycle_ns"):
+            row = self.row()
+            del row["dispatch"]["system"][0]["poll"][key]
+            entry, = signal_summary(row, "system")
+            self.assertIsNone(entry["returning"]["exit_minus_signal_ns"])
+            self.assertIsNone(entry["returning"]["phase"])
+
+    def test_reject_changed_reference_observation_and_event_wake(self):
+        from native_signals import signal_summary
+        for change in (dict(signal_ns=0), dict(observed=4), dict(wake_ns=5), dict(end_ns=1), dict(start_ns=True)):
+            row = self.row()
+            row["cycles"]["system"]["signals"][0]["preceding"].update(change)
+            with self.assertRaises(ValueError):
+                signal_summary(row, "system")
+        for bounds in ([5, -4], [0, True], [-2**63-1, 2]):
+            row = self.row()
+            row["dispatch"]["system"][0]["poll"]["callback_cycle_ns"] = bounds
+            with self.assertRaises(ValueError):
+                signal_summary(row, "system")

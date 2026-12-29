@@ -217,3 +217,19 @@ def poll_wall_parts(poll):
     if any(type(x) is not int or x < 0 for x in parts.values()):
         raise ValueError("invalid poll interval")
     return parts
+
+
+def cycle_reference_ns(cycle):
+    """Reproduce the CLI's rounded 48 kHz monotonic reference locally."""
+    return (cycle * 1_000_000_000 + 24_000) // 48_000
+
+
+def wait_position(first, last, wait, request):
+    # Half-open hook interval. Keep clock uncertainty at both boundaries.
+    phase = ("before" if last < 0 else "after" if first >= wait else
+             "inside" if 0 <= first and last < wait else "uncertain")
+    relation = None
+    if request is not None:
+        limit = request * 1_000_000
+        relation = "before" if last < limit else "at_or_after" if first >= limit else "uncertain"
+    return dict(from_wait_start_ns=[first, last], phase=phase, relative_to_request=relation)

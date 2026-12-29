@@ -2,6 +2,7 @@
 
 from native_capture import TRACKS, count
 from native_cycles import RADIUS
+from native_signals import signal_summary
 
 
 def check_cycles(row):
@@ -54,6 +55,8 @@ def check_cycles(row):
                         or not count(wake) or not measured or wake > flat["peak_ns"]
                         or controls.setdefault(index, wake) != wake):
                     raise ValueError("invalid nearby wake")
+        if "signals" in track:
+            signal_summary(row, name)
         if observed != total:
             raise ValueError("inconsistent xrun total")
         if len(controls) > measured or any(event["end"] in controls for event in events):
@@ -126,4 +129,6 @@ def wake_summary(rows):
                     group["above_both"] += wake > max(event["before"][1], event["after"][1])
             item[source] = dict(missing=row[source], flat=track["flat"], groups=groups,
                                 returns=return_comparisons(track["events"], row["capture"][source]))
+            if "signals" in track:
+                item[source]["signals"] = signal_summary(row, source)
     return result

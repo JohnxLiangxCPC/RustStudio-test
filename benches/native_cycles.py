@@ -2,6 +2,7 @@
 from collections import defaultdict
 
 from native_capture import TRACKS
+from native_signals import adjacent
 from recording_xruns import NODES, observe_wake, profile_cycles, wake_stats
 
 
@@ -64,7 +65,8 @@ def track(cycles, node, timeline, runs):
             relation = "outside"
         event.update(relation=relation, signal=sample["signal_state"], state=sample["state"],
                      wake_ns=sample["wake_ns"], before=neighbor(i, -1), after=neighbor(i, 1))
-    return dict(cycles=len(cycles), flat=wake_stats(observed, list(clean.values())), events=events)
+    return dict(cycles=len(cycles), signals=adjacent(cycles, samples, spans, affected),
+                flat=wake_stats(observed, list(clean.values())), events=events)
 
 
 def context(records, start, end, outer, capture):
