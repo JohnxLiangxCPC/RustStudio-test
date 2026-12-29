@@ -417,6 +417,50 @@ impl SoftwareVideo {
     }
 }
 
+/// A single 48 kHz stereo VisualOn session, independent of video hardware.
+pub struct AacEncoder {
+    encoder: Encoder,
+}
+
+impl AacEncoder {
+    pub fn open() -> io::Result<Self> {
+        gst::init().map_err(io::Error::other)?;
+        Ok(Self {
+            encoder: Encoder::open("voaacenc", AUDIO)?,
+        })
+    }
+
+    /// One raw access unit per complete PCM block. The caller flushes
+    /// AAC_DELAY silent frames before padding and draining the last block.
+    pub fn encode(&mut self, samples: &[Stereo; AAC_FRAMES]) -> io::Result<Vec<u8>> {
+        self.send(samples)?;
+        self.receive()
+    }
+
+    fn send(&mut self, samples: &[Stereo; AAC_FRAMES]) -> io::Result<()> {
+        self.encoder.send(Self::pcm(samples)?, AAC_FRAMES as u64)
+    }
+
+    fn receive(&mut self) -> io::Result<Vec<u8>> {
+        self.encoder.receive(AAC_FRAMES as u64)
+    }
+
+    fn pcm(samples: &[Stereo; AAC_FRAMES]) -> io::Result<Vec<u8>> {
+        let mut pcm = Vec::with_capacity(AAC_FRAMES * 4);
+        for &value in samples.as_flattened() {
+            if !value.is_finite() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid PCM"));
+            }
+            pcm.extend_from_slice(&((value * 32768.0).round() as i16).to_le_bytes());
+        }
+        Ok(pcm)
+    }
+
+    pub fn finish(self) -> io::Result<()> {
+        self.encoder.finish()
+    }
+}
+
 enum VideoEncoder {
     OpenH264(SoftwareVideo),
     Hardware(hardware::Video),

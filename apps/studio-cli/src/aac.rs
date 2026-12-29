@@ -67,3 +67,35 @@ fn pack_video_intervals_with_padding_only_at_the_end() {
     }
     assert!(result[48000..].iter().all(|v| *v == [0.0; 2]));
 }
+
+#[cfg(all(test, target_os = "linux", feature = "linux-codecs"))]
+mod surround;
+
+// Short, bounded Linux fixtures only. Longer replays use the streaming verifier.
+#[cfg(all(test, target_os = "linux", feature = "linux-codecs"))]
+pub(crate) fn decode_fixture(path: &std::path::Path, frames: usize) -> io::Result<Vec<Stereo>> {
+    use studio_platform::linux_codecs::{AAC_DELAY, AAC_FRAMES};
+    // Leave the sample rate and channel count to the decoder.
+    let decoded = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-xerror", "-f", "aac", "-i"])
+        .arg(path)
+        .args(["-f", "f32le", "-"])
+        .output()?;
+    assert!(
+        decoded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decoded.stderr)
+    );
+    let padded = (frames + AAC_DELAY).next_multiple_of(AAC_FRAMES);
+    assert_eq!(decoded.stdout.len(), padded * 8);
+    let (frames, _) = decoded.stdout.as_chunks::<8>();
+    Ok(frames
+        .iter()
+        .map(|pair| {
+            [
+                f32::from_le_bytes(pair[..4].try_into().unwrap()),
+                f32::from_le_bytes(pair[4..].try_into().unwrap()),
+            ]
+        })
+        .collect())
+}

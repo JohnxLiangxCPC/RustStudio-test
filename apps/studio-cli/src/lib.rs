@@ -1,6 +1,8 @@
 //! Native recording sessions shared by the desktop and command line.
 #[cfg(any(windows, test, all(target_os = "linux", feature = "linux-codecs")))]
 mod aac;
+#[cfg(all(test, target_os = "linux", feature = "linux-codecs"))]
+mod adts;
 mod audio_probe;
 mod control;
 #[cfg(any(
