@@ -1192,6 +1192,11 @@ impl Inputs {
             .map(|s| (s.stamps.packets, s.stamps.gaps))
     }
 
+    #[cfg(all(test, target_os = "linux", feature = "linux-pipewire", feature = "linux-codecs"))]
+    pub(crate) fn first_delivery_gaps(&self) -> [Option<std::ops::Range<u64>>; 2] {
+        self.stats.each_ref().map(|s| s.stamps.first_gap.clone())
+    }
+
     pub(crate) fn packet_starts(&self) -> [Option<u64>; 2] {
         self.stats.each_ref().map(|s| s.latest)
     }

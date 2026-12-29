@@ -128,6 +128,13 @@ fn last_published_audio() -> io::Result<()> {
             assert!(system > 0 && mic > 0 && both <= sm.min(mm));
             assert!(sm + mm - both <= mixed as u64);
             println!("BEFORE {start} {end} {system} {mic} {sg} {mg} {sm} {mm} {both}");
+            // These are raw packet timestamps, not the mixer's loss mask.
+            for (side, gap) in input.first_delivery_gaps().into_iter().enumerate() {
+                if let Some(gap) = gap {
+                    let relative = |t: u64| i128::from(t) - i128::from(start);
+                    println!("JUMP {side} {} {}", relative(gap.start), relative(gap.end));
+                }
+            }
         }
         fs::write(root.join("interrupt"), [])?;
         while !root.join("worker-exited").try_exists()? {

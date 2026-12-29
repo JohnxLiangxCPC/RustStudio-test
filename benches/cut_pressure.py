@@ -88,6 +88,28 @@ def check_count(rate, policy, queued, row, metrics):
             raise ValueError(f"unexpected {key} in matched recording")
 
 
+def first_jumps(rows, metrics, policy):
+    """Split each first raw jump at mix start, confirmed video end and mix end."""
+    counts, = [s[6:] for s in metrics.split() if s.startswith("jumps=")]
+    system, mic = map(int, counts.split("/"))
+    length, = [int(s[4:]) for s in metrics.split() if s.startswith("mix=")]
+    # One VisualOn lead-in precedes the captured portion of the published video.
+    saved = (48000 if policy == "hide" else 96000) - 1600
+    if min(system, mic) < 0 or length <= saved:
+        raise ValueError("unexpected jump counts or mix duration")
+    spans = {}
+    for row in rows:
+        tag, side, start, end = row.split()
+        start, end = int(start), int(end)
+        if tag != "JUMP" or side not in ("0", "1") or side in spans or end-start <= 96:
+            raise ValueError("invalid first jump")
+        edges = [start, *(min(end, max(start, t)) for t in (0, saved, length)), end]
+        spans[side] = [b-a for a, b in zip(edges, edges[1:])]
+    if spans.keys() != {str(i) for i, n in enumerate((system, mic)) if n}:
+        raise ValueError("missing or extra jump")
+    return "/".join(str(n) for side in ("0", "1") for n in spans.get(side, (0,)*4))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -99,9 +121,10 @@ if __name__ == "__main__":
         mode = "queued-mp4" if queued else "interrupted-mp4"
         with ExitStack() as stack:
             load = Load(stack, index, shared, args.quantum)
-            row, metrics = trial(binary, policy, mode, rate=rate, edited=edited,
+            row, metrics, jumps = trial(binary, policy, mode, rate=rate, edited=edited,
                                  profile_cuts=True, load=load)
             check_count(rate, policy, queued, row, metrics)
+            metrics += " first=" + first_jumps(jumps, metrics, policy)
             if args.quantum is not None:
                 metrics += f" quantum={args.quantum}"
             print(f"MATCH {rate} {policy} {edited} {int(queued)} {int(shared)} {load.summary} {metrics}",

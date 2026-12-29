@@ -28,6 +28,16 @@ class PairedCuts(unittest.TestCase):
                 self.assertEqual(group[arm]["jumps"], [8, 24])
                 self.assertEqual(group[arm]["mixed"], 633600)
 
+    def test_first_jump_is_counted_once_per_route(self):
+        rows = [s+" first=0/100/10/0/200/0/0/0" for s in self.lines]
+        self.assertEqual(report(rows)["first_jumps"],
+                         [dict(observed=32, frames=[0, 3200, 320, 0]),
+                          dict(observed=32, frames=[6400, 0, 0, 0])])
+        for extra in ("", " first=0/0/0/0/200/0/0/0", " first=0/96/0/0/200/0/0/0",
+                      " first=0/46401/0/0/200/0/0/0", " first=1/100/1/0/200/0/0/0"):
+            with self.assertRaises(ValueError):
+                report([self.lines[0]+extra]+rows[1:])
+
     def test_no_pooling_of_mixed_periods(self):
         lines = [s+" quantum=256" for s in self.lines]
         self.assertEqual(report(lines)["quantum"], 256)

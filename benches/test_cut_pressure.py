@@ -3,7 +3,7 @@ from collections import Counter
 from itertools import product
 import unittest
 
-from cut_pressure import cases, check_count
+from cut_pressure import cases, check_count, first_jumps
 
 
 class MatchedCuts(unittest.TestCase):
@@ -36,6 +36,18 @@ class MatchedCuts(unittest.TestCase):
                     check_count(fps, event, full, changed, mix)
             with self.assertRaises(ValueError):
                 check_count(fps, event, not full, row, metrics)
+
+    def test_jump_crosses_origin_published_end_or_mix_end(self):
+        totals = "mix=52800 jumps=2/1"
+        self.assertEqual(first_jumps(["JUMP 1 46380 46500", "JUMP 0 -100 20"], totals, "hide"),
+                         "100/20/0/0/0/20/100/0")
+        self.assertEqual(first_jumps(["JUMP 0 52700 53000"], "mix=52800 jumps=1/0", "hide"),
+                         "0/0/100/200/0/0/0/0")
+        self.assertEqual(first_jumps(["JUMP 1 94400 94500"], "mix=100800 jumps=0/1", "destroy"),
+                         "0/0/0/0/0/0/100/0")
+        for bad in ([], ["JUMP 1 0 150"], ["JUMP 0 4 100"], ["JUMP 0 0 100"]*2):
+            with self.assertRaises(ValueError):
+                first_jumps(bad, "mix=52800 jumps=1/0", "hide")
 
     def test_reject_previous_longer_empty_queue_at_sixty_fps(self):
         with self.assertRaisesRegex(ValueError, "submitted"):

@@ -20,6 +20,8 @@ def parse(line):
         counts[name] = tuple(map(int, raw.split("/")))
     shapes = dict(cpus=2, encoded=1, load_us=1, mix=1, packets=2, jumps=2, missing=3,
                   cycles=1, xruns=2, wall_us=1, cpu_us=1, wait_us=1, slices=1)
+    if "first" in counts:
+        shapes["first"] = 8
     if "quantum" in counts:
         shapes["quantum"] = 1
         if counts["quantum"] not in ((128,), (256,), (512,)):
@@ -36,8 +38,17 @@ def parse(line):
             or any(j >= p for j, p in zip(counts["jumps"], counts["packets"]))
             or any(counts[k][0] == 0 for k in ("wall_us", "slices", "load_us", "encoded"))):
         raise ValueError("inconsistent mixed duration, coverage or load")
+    if "first" in counts:
+        saved = (48000 if policy == "hide" else 96000) - 1600
+        for i, jumps in enumerate(counts["jumps"]):
+            parts = counts["first"][4*i:4*i+4]
+            if ((jumps == 0 and any(parts)) or (jumps > 0 and sum(parts) <= 96)
+                    or parts[1] > saved or parts[2] > expected-saved
+                    or (parts[0] and any(parts[2:]) and parts[1] != saved)
+                    or (parts[3] and any(parts[:2]) and parts[2] != expected-saved)):
+                raise ValueError("inconsistent first jump")
     key = (rate, policy, int(edited), int(full), int(shared))
-    return key, dict(quantum=counts.get("quantum", (None,))[0], capture=capture, external=external, mixed=expected, both=both,
+    return key, dict(first=counts.get("first"), quantum=counts.get("quantum", (None,))[0], capture=capture, external=external, mixed=expected, both=both,
                      missing=system + mic - both, xruns=counts["xruns"], jumps=counts["jumps"],
                      wait=counts["wait_us"][0], encoded=counts["encoded"][0])
 
@@ -76,7 +87,14 @@ def report(lines):
     periods = {row["quantum"] for row in rows.values()}
     if len(periods) != 1:
         raise ValueError("recordings have inconsistent graph periods")
+    if len({row["first"] is None for row in rows.values()}) != 1:
+        raise ValueError("incomplete first jump observations")
     result = dict(quantum=periods.pop())
+    if all(row["first"] is not None for row in rows.values()):
+        result["first_jumps"] = [
+            dict(observed=sum(bool(r["jumps"][side]) for r in rows.values()),
+                 frames=[sum(r["first"][4*side+j] for r in rows.values()) for j in range(4)])
+            for side in (0, 1)]
     for full in (0, 1):
         separate, shared = [[rows[key + (full, flag)] for key in blocks] for flag in (0, 1)]
         deltas = [b["wait"]-a["wait"] for a, b in zip(separate, shared)]
