@@ -1,7 +1,7 @@
-name: Compare unpinned native minutes under extra CPU load
+name: Exercise the Ubuntu source at a 128-frame audio period
 on:
   push:
-    branches: [probe/native-minute-unpinned-load-20261229]
+    branches: [probe/full-hd-unpinned-128-20261229]
 permissions:
   contents: read
 env:
@@ -29,6 +29,8 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Build the native source with Ubuntu headers
+        run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
       - name: Build recorder
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
@@ -40,6 +42,7 @@ jobs:
         run: |
           failed=0
           docker run --rm \
+            -v "$RUNNER_TEMP/pattern:/pattern:ro" \
             -v "$PWD/target/release/studio-cli:/cli:ro" \
             -v "$PWD/target/release/examples/test_portal:/portal:ro" \
             -v "$PWD/benches:/project/benches:ro" \
@@ -47,15 +50,12 @@ jobs:
             debian:trixie-slim sh -ec '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
-              apt-get install -y --no-install-recommends gcc libc6-dev pkg-config libpipewire-0.3-dev python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              cc -O2 -o /pattern /project/benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
-              echo "::notice::Pattern compiled"
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 256 || result=1
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 256 --extra-encoder || result=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 128 || result=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 128 --extra-encoder || result=1
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          grep '^::notice::Pattern compiled' "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::FULLHD /' || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'

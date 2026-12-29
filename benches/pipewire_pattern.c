@@ -125,7 +125,7 @@ static void draw(const struct pattern *p, uint8_t *pixels, uint64_t slot)
 static void process(void *data)
 {
     struct pattern *p = data;
-    if (!p->start || p->awaiting_stop)
+    if (p->failed || !p->start || p->awaiting_stop)
         return;
     uint64_t slot = slot_at(now_ns() - p->start, p->fps);
     if (slot < p->next) {
@@ -139,7 +139,9 @@ static void process(void *data)
         uint32_t stride = p->width * 3, size = stride * p->height;
         if (!header || b->n_datas != 1 || !b->datas[0].data || !b->datas[0].chunk ||
             b->datas[0].maxsize < size) {
-            pw_stream_return_buffer(p->stream, buffer);
+            // Fatal negotiation error. Quit without publishing an invalid
+            // picture. The main loop destroys the stream and its entire pool,
+            // including this outstanding buffer, even on PipeWire 1.0.
             fail(p, "missing header or packed RGB plane");
             return;
         }
