@@ -85,10 +85,21 @@ def recording(text):
 
 
 def observe(records, graph, first, last, quantum):
+    # Profile actual driver periods, independent of the requested node latency.
+    periods = {}
+    previous = None
+    changes = 0
     for row in records:
         if row.get("type") == "clock" and first[1] <= row["nsec"] <= last[0]:
-            if row["duration"] != quantum or row["id"] != graph["Dummy-Driver"][0]:
+            frames = row.get("duration")
+            if (type(frames) is not int or not 0 < frames < 2**32
+                    or quantum is not None and frames != quantum
+                    or row["id"] != graph["Dummy-Driver"][0]):
                 raise ValueError("unexpected audio period or driver")
+            periods[frames] = periods.get(frames, 0) + 1
+            if previous is not None and previous != frames:
+                changes += 1
+            previous = frames
         elif row.get("type") == "follower" and row["name"] in NODES:
             if row["id"] != graph[row["name"]][0]:
                 raise ValueError("changed capture follower")
@@ -96,7 +107,10 @@ def observe(records, graph, first, last, quantum):
     (span, cpu, wait, slices), = worker_intervals([first, last])
     if ticks["span_ns"] < (SECONDS-5)*10**9 or not slices:
         raise ValueError("insufficient profiler coverage")
-    return dict(cycles=ticks["cycles"], xruns=[ticks["system"], ticks["microphone"]],
+    if sum(periods.values()) != ticks["cycles"]:
+        raise ValueError("driver period coverage disagrees with worker interval")
+    return dict(periods=[dict(frames=n, cycles=count) for n, count in sorted(periods.items())],
+                period_changes=changes, cycles=ticks["cycles"], xruns=[ticks["system"], ticks["microphone"]],
                 span_us=span//1000, graph_us=ticks["span_ns"]//1000,
                 cpu_us=cpu//1000, wait_us=wait//1000, slices=slices)
 
@@ -141,7 +155,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             raise ValueError("unexpected audio configuration")
         config.write_text(template.replace(marker, marker+"\n    { name = libpipewire-module-profiler }"))
         audio = server(root, config, REMOTE)
-        run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(quantum))
+        if quantum is not None:
+            run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(quantum))
         config = root / "video.conf"
         config.write_text("\n".join(s for s in VIDEO.read_text().splitlines() if "videotestsrc" not in s)+"\n")
         if "studio-mock" in config.read_text():
@@ -341,7 +356,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("cli", "portal", "pattern"):
         parser.add_argument(name, type=Path)
-    parser.add_argument("--quantum", type=int, choices=(128, 256, 512), default=256)
+    period = parser.add_mutually_exclusive_group()
+    period.add_argument("--quantum", type=int, choices=(128, 256, 512))
+    period.add_argument("--negotiated-quantum", dest="quantum", action="store_const", const=None,
+                        help="leave the private audio graph's period to PipeWire")
+    parser.set_defaults(quantum=256)
     parser.add_argument("--extra-encoder", action="store_true",
                         help="run a second synthetic 1080p30 x264 workload without pinning CPUs")
     parser.add_argument("--trace-cycles", action="store_true",

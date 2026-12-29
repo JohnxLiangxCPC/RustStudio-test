@@ -42,6 +42,26 @@ class MinuteTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hd.observe(bad, graph, first, last, 256)
 
+    def test_negotiated_periods_count_transitions_in_worker_window(self):
+        graph = {name: (i, 100+i) for i, name in enumerate(("Dummy-Driver", *hd.NODES))}
+        first, last = (10, 20, (0, 0, 1)), (57_000_000_020, 57_000_000_040, (20, 5, 4))
+        rows = []
+        for i, (stamp, frames) in enumerate([(19, 64), (20, 480), (100, 256), (200, 256),
+                                               (last[0], 480), (last[0]+1, 128)]):
+            rows.extend([dict(type="info", count=i),
+                         dict(type="clock", id=0, duration=frames, nsec=stamp, rate="1/48000")])
+            for name in hd.NODES:
+                rows.append(dict(type="follower", name=name, id=graph[name][0], xrun_count=i))
+        report = hd.observe(rows, graph, first, last, None)
+        self.assertEqual(report["periods"], [dict(frames=256, cycles=2), dict(frames=480, cycles=2)])
+        self.assertEqual(report["period_changes"], 2)
+        self.assertEqual(report["xruns"], [3, 3])
+        for key, value in [("duration", 0), ("duration", True), ("duration", 2**32), ("id", 1)]:
+            bad = copy.deepcopy(rows)
+            bad[5][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                hd.observe(bad, graph, first, last, None)
+
     @patch("full_hd_capture.verify_worker", return_value=dict(mean_ms=1, over_budget=0,
            max_queue_ms=1, slowest_index=1, slowest_ms=2, video_ms=1, audio_ms=1, mux_ms=0))
     @patch("full_hd_capture.take_report")

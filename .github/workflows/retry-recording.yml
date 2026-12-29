@@ -1,7 +1,7 @@
-name: Compare ready returns across every audio packet pair during Full HD capture
+name: Compare negotiated and forced PipeWire periods under the same encoder load
 on:
   push:
-    branches: [probe/hd-ready-rates-20261229]
+    branches: [probe/hd-negotiated-20261229]
 permissions:
   contents: read
 env:
@@ -9,10 +9,6 @@ env:
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
   retry:
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [loaded, baseline]
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -45,7 +41,7 @@ jobs:
         shell: bash
         run: |
           failed=0
-          docker run --rm -e MODE=${{ matrix.mode }} \
+          docker run --rm \
             -v "$RUNNER_TEMP/pattern:/pattern:ro" \
             -v "$PWD/target/release/studio-cli:/cli:ro" \
             -v "$PWD/target/release/examples/test_portal:/portal:ro" \
@@ -55,9 +51,10 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              opts="--trace-cycles"
-              if test "$MODE" = loaded; then opts="$opts --extra-encoder"; fi
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 128 $opts
+              failed=0
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --negotiated-quantum --extra-encoder --trace-cycles || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 128 --extra-encoder --trace-cycles || failed=1
+              exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           python3 - "$RUNNER_TEMP/results" <<'PYTHON'
           import base64, gzip, json, sys
@@ -73,7 +70,7 @@ jobs:
                   for i, part in enumerate(parts):
                       print(f"::notice::GZIP {row['quantum']} {i}/{len(parts)} {part}")
           PYTHON
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 1 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
