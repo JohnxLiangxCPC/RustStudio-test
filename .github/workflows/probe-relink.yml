@@ -1,7 +1,7 @@
 name: Verify pinned microphone startup and retry routes
 on:
   push:
-    branches: [ci/pipewire-same-process-pin-20261229]
+    branches: [ci/pin-scheduler-20261229]
 permissions:
   contents: read
 env:
@@ -16,7 +16,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Verify retry interval attribution
+        run: python3 -B benches/test_pipewire_pin_retry.py
       - name: Install PipeWire headers
+        timeout-minutes: 3
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
@@ -43,8 +46,10 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
               python3 -B /bench/pipewire_pin_retry.py /probe
+              python3 -B /bench/pipewire_pin_retry.py /probe --profile
             ' 2> "$RUNNER_TEMP/pin-errors" | tee "$RUNNER_TEMP/attempts" || {
               tail -8 "$RUNNER_TEMP/pin-errors" | cut -c1-180 | while read -r line; do echo "::error::$line"; done
               exit 1
             }
-          test "$(grep -c '^::notice::PIN ' "$RUNNER_TEMP/attempts")" -eq 2
+          test "$(grep -c '^::notice::PIN ' "$RUNNER_TEMP/attempts")" -eq 4
+          test "$(grep -c '^::notice::START ' "$RUNNER_TEMP/attempts")" -eq 15

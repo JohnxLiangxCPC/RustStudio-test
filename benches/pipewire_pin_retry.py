@@ -5,18 +5,69 @@ import json
 import os
 from pathlib import Path
 import select
+import signal
 import subprocess as sp
 import tempfile
+import time
 
-from worker_trace_pair import NODES, PORTS, REMOTE, stop, wait_for
+from worker_trace_pair import NODES, PORTS, REMOTE, counters, stop, wait_for
 
 
-def trial(binary, policy):
+def compare(records, trace, totals, graph):
+    """Match only cycles inside this open stream, never across a restart."""
+    if len(trace) != 2 or any(len(channel) < 2 for channel in trace):
+        raise ValueError("incomplete retry trace")
+    first = max(channel[0][0] for channel in trace)
+    last = min(channel[-1][0] for channel in trace)
+    if first >= last:
+        raise ValueError("no common graph interval")
+    # Invert the nearest-frame rounding used by GraphTime and tick_index.
+    lower = (first * 10**9 - 500_000_000 + 47999) // 48000
+    upper = ((last + 1) * 10**9 - 500_000_001) // 48000
+    for item in records:
+        if (item.get("type") == "follower" and item["name"] in NODES
+                and item["id"] != graph[item["name"]][0]):
+            raise ValueError("unexpected follower identity")
+    matched = {}
+    profile = counters(records, lower, upper, matched=matched)
+    result = {}
+    for name, channel, total in zip(("system", "microphone"), trace, totals, strict=True):
+        if (channel[0][3] is not None or sum(row[2] for row in channel) != total
+                or any(n <= 0 for _, _, n, _ in channel)):
+            raise ValueError("inconsistent startup packets")
+        ticks = matched[name]
+        waits, missing, edges, jumps = [], 0, 0, []
+        for (before, start, size, _), (after, actual, _, wait) in zip(channel, channel[1:]):
+            a, b = ticks.get(before), ticks.get(after)
+            paired = a is not None and b is not None and before < after
+            if paired:
+                edges += 1
+                if wait is not None:
+                    waits.append(wait)
+            length = actual - (start + size)
+            if length > 0:
+                missing += length
+                jumps.append([length, b - a if paired else None, wait])
+        if not edges:
+            raise ValueError("no paired startup packets")
+        result[name] = dict(xruns=profile[name], edges=edges, unpaired=len(channel)-1-edges,
+                            waits=len(waits), peak_ns=max(waits, default=None), missing=missing,
+                            jumps=jumps)
+    return result
+
+
+def trial(binary, policy, profile):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         env = dict(os.environ, XDG_RUNTIME_DIR=str(root), PIPEWIRE_RUNTIME_DIR=str(root),
                    PIPEWIRE_REMOTE=REMOTE, LC_ALL="C")
         config = Path(__file__).with_name("pipewire-audio.conf").resolve()
+
+        if profile:
+            marker = "{ name = libpipewire-module-metadata }"
+            text = config.read_text()
+            config = root / "profile.conf"
+            config.write_text(text.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
 
         def run(*args):
             return sp.check_output(args, cwd=root, env=env, timeout=3, stderr=sp.DEVNULL)
@@ -39,11 +90,18 @@ def trial(binary, policy):
             return daemon
 
         daemon = start()
-        cli = sp.Popen([binary], cwd=root, env=env, stdin=sp.PIPE, stdout=sp.PIPE, text=True)
+        args = [binary, "--profile"] if profile else [binary]
+        cli = sp.Popen(args, cwd=root, env=env, stdin=sp.PIPE, stdout=sp.PIPE, text=True)
         stack.callback(stop, cli)
         rows = []
 
-        def attempt(command, expected="active", side=None):
+        def attempt(command, expected="active", side=None, pause_ms=0):
+            measure = profile and expected == "active"
+            if measure:
+                raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+                profiler = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], env=env, cwd=root,
+                                    stdout=raw, stderr=sp.DEVNULL)
+                stack.callback(stop, profiler)
             before = nodes()
             cli.stdin.write(command + "\n")
             cli.stdin.flush()
@@ -67,17 +125,35 @@ def trial(binary, policy):
                     run("pw-cli", "--", "permissions", str(client), str(graph["tone-mic"][0]), "-----")
                 else:
                     link("tone-mic:capture", "ruststudio-mic:input")
+            if pause_ms:
+                time.sleep(.35)
+                cli.send_signal(signal.SIGSTOP)
+                try:
+                    time.sleep(pause_ms / 1000)
+                finally:
+                    cli.send_signal(signal.SIGCONT)
             if not select.select([cli.stdout], [], [], 7)[0]:
                 raise RuntimeError("private retry did not finish")
-            reply = cli.stdout.readline().split()
-            if len(reply) != 4 or reply[:2] != [expected, "true"]:
-                raise ValueError(f"expected {expected} with retained pin, got {reply}")
-            system, mic = map(int, reply[2:])
-            if (expected == "active" and min(system, mic) < 4096) or (expected != "active" and mic):
+            state, bound, (system, mic), trace = json.loads(cli.stdout.readline())
+            if state != expected or bound is not True:
+                raise ValueError(f"expected {expected} with retained pin, got {state} {bound}")
+            minimum = 48000 if measure else 4096
+            if (expected == "active" and min(system, mic) < minimum) or (expected != "active" and mic):
                 raise ValueError(f"unexpected delivery during {expected}: {system}, {mic}")
             wait_for(cli, lambda: not set(NODES).intersection(nodes()))
             if before != nodes():
                 raise ValueError("unrelated change of synthetic sources")
+            if measure:
+                # Allow the profiler to publish its last batch before closing.
+                time.sleep(.35)
+                profiler.send_signal(signal.SIGINT)
+                if profiler.wait(timeout=3):
+                    raise RuntimeError("profiler exit")
+                raw.seek(0)
+                detail = compare(json.load(raw), trace, (system, mic), graph)
+                raw.close()
+                print("::notice::START " + json.dumps(dict(policy=policy, index=len(rows),
+                      pause_ms=pause_ms, **detail), separators=(",", ":")), flush=True)
             rows.append(dict(command=command, state=expected, side=side, system=system, mic=mic))
 
         attempt(policy)
@@ -89,6 +165,8 @@ def trial(binary, policy):
             attempt("retry", "unverified")
             attempt("retry")
 
+        if profile:
+            attempt("retry", pause_ms=95)
         original = nodes()["tone-mic"]
         run("pw-cli", "destroy", str(original[0]))
         wait_for(daemon, lambda: "tone-mic" not in nodes())
@@ -118,6 +196,7 @@ def trial(binary, policy):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--profile", action="store_true", help="sample one second per recovery and add a stopped-process control")
     args = parser.parse_args()
     for policy in ("fresh", "continuous"):
-        trial(args.binary.resolve(strict=True), policy)
+        trial(args.binary.resolve(strict=True), policy, args.profile)
