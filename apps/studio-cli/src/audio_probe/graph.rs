@@ -3,6 +3,7 @@
 mod recording_wait;
 pub(super) use recording_wait::recording_waits;
 mod sizes;
+mod startup;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use studio_core::audio::{ClockedInput, LateFrames, TIMESTAMP_TOLERANCE};
@@ -360,6 +361,7 @@ pub(super) struct Stats {
     omitted_controls: u64,
     previous_nonzero: bool,
     zero_packets: ZeroTrace,
+    startup: Option<Box<startup::Trace>>,
     trace: Option<Vec<Interval>>,
     size_trace: sizes::Trace,
     prior_late: Option<(u64, LatePacket)>,
@@ -622,12 +624,16 @@ impl Stats {
         self.trace = Some(Vec::with_capacity(MAX_GAPS));
         self.size_trace = sizes::Trace::enabled();
         self.zero_packets = ZeroTrace::enabled();
+        self.startup = Some(Box::new(startup::Trace::new()));
         self.controls = Vec::with_capacity(MAX_GAPS);
     }
 
     pub(super) fn accept_clock(&mut self, sequence: u64) {
         if self.trace.is_some() {
             self.zero_packets.accept(sequence);
+            if let Some(startup) = &mut self.startup {
+                startup.accept(sequence);
+            }
         }
     }
 
@@ -643,6 +649,9 @@ impl Stats {
     ) {
         if self.trace.is_none() {
             return;
+        }
+        if let Some(startup) = &mut self.startup {
+            startup.read(first, pcm, coverage);
         }
         let trace = &mut self.zero_packets;
         let end = first.saturating_add(pcm.len() as u64);
@@ -688,6 +697,10 @@ impl Stats {
         }
         let left = samples.iter().all(|frame| frame[0] == 0.0);
         let right = samples.iter().all(|frame| frame[1] == 0.0);
+        let channels = u8::from(left) | (u8::from(right) << 1);
+        if let Some(startup) = &mut self.startup {
+            startup.observe(self.packets, first, samples.len(), channels);
+        }
         let prior_nonzero = std::mem::replace(&mut self.previous_nonzero, !left && !right);
         if !left && !right {
             if prior_nonzero
@@ -724,7 +737,7 @@ impl Stats {
             next: None,
             first,
             frames: samples.len(),
-            channels: u8::from(left) | (u8::from(right) << 1),
+            channels,
         });
     }
 
@@ -1022,6 +1035,9 @@ impl Stats {
             )?;
             writeln!(out, "{name} gap positions: {} from mix start", trace.len())?;
             self.size_trace.write(out, name, origin)?;
+            if let Some(startup) = &self.startup {
+                startup.write(out, name, origin)?;
+            }
             self.write_deliveries(out, name, origin)?;
             writeln!(out, "{name} gap handoffs: {} pairs", trace.len())?;
             writeln!(out, "{name} gap scheduler: {} pairs", trace.len())?;

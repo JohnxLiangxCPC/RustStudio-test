@@ -1,0 +1,189 @@
+//! Relate raw arrivals to the first actual read without retaining PCM.
+use std::collections::VecDeque;
+use std::io::{Result, Write};
+use studio_core::audio::{BlockCoverage, MixBlock};
+
+const TAIL: usize = 15;
+
+struct Packet {
+    sequence: u64,
+    first: u64,
+    frames: usize,
+    channels: u8,
+}
+
+struct Read {
+    first: u64,
+    zeros: [usize; 4],
+    missing: usize,
+    signal: [Option<usize>; 2],
+}
+
+pub(super) struct Trace {
+    pending: Option<Packet>,
+    first: Option<Packet>,
+    tail: VecDeque<Packet>,
+    omitted: u64,
+    read: Option<Read>,
+}
+
+impl Trace {
+    pub(super) fn new() -> Self {
+        Self {
+            pending: None,
+            first: None,
+            tail: VecDeque::with_capacity(TAIL),
+            omitted: 0,
+            read: None,
+        }
+    }
+
+    pub(super) fn observe(&mut self, sequence: u64, first: u64, frames: usize, channels: u8) {
+        if self.read.is_none() {
+            self.pending = Some(Packet {
+                sequence,
+                first,
+                frames,
+                channels,
+            });
+        }
+    }
+
+    pub(super) fn accept(&mut self, sequence: u64) {
+        let Some(packet) = self.pending.take_if(|p| p.sequence == sequence) else {
+            return;
+        };
+        if self.first.is_none() {
+            self.first = Some(packet);
+        } else {
+            if self.tail.len() == TAIL {
+                self.tail.pop_front();
+                self.omitted += 1;
+            }
+            self.tail.push_back(packet);
+        }
+    }
+
+    pub(super) fn read(&mut self, first: u64, pcm: &MixBlock, coverage: &BlockCoverage) {
+        if self.read.is_some() {
+            return;
+        }
+        self.pending = None;
+        let mut zeros = [0; 4];
+        let mut signal = [None; 2];
+        let mut missing = coverage.missing_offsets().peekable();
+        for (i, &[left, right]) in pcm.iter().enumerate() {
+            if missing.next_if_eq(&i).is_some() {
+                continue;
+            }
+            zeros[usize::from(left == 0.0) | (usize::from(right == 0.0) << 1)] += 1;
+            if left != 0.0 {
+                signal[0].get_or_insert(i);
+            }
+            if right != 0.0 {
+                signal[1].get_or_insert(i);
+            }
+        }
+        self.read = Some(Read {
+            first,
+            zeros,
+            signal,
+            missing: pcm.len() - coverage.received(),
+        });
+    }
+
+    pub(super) fn write(&self, out: &mut impl Write, name: &str, origin: u64) -> Result<()> {
+        let Some(read) = &self.read else {
+            return Ok(());
+        };
+        let offset = |frame: u64| i128::from(frame) - i128::from(origin);
+        let onset = |i: Option<usize>| i.map_or_else(|| "none".to_owned(), |n| n.to_string());
+        let [neither, left, right, both] = read.zeros;
+        writeln!(
+            out,
+            "{name} first read: starts {}, pre-gain zeros neither {neither}, left {left}, right {right}, both {both}, missing {}, first nonzero offsets {} and {}",
+            offset(read.first),
+            read.missing,
+            onset(read.signal[0]),
+            onset(read.signal[1])
+        )?;
+        writeln!(
+            out,
+            "{name} startup accepted: {} retained, {} omitted",
+            usize::from(self.first.is_some()) + self.tail.len(),
+            self.omitted
+        )?;
+        for packet in self.first.iter().chain(&self.tail) {
+            writeln!(
+                out,
+                "{name} startup packet: {} starts {} for {} frames, zero channels {}",
+                packet.sequence,
+                offset(packet.first),
+                packet.frames,
+                packet.channels
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use studio_core::audio::{FRAMES, TimelineBuffer};
+
+    fn report(trace: &Trace) -> String {
+        let mut out = Vec::new();
+        trace.write(&mut out, "mic", 100).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn first_read_separates_partial_coverage_silence_and_each_onset() {
+        let mut trace = Trace::new();
+        trace.observe(0, 98, 4, 1);
+        trace.accept(0);
+        trace.observe(1, 99, 3, 2); // rejected
+        trace.observe(2, 102, 7, 0);
+        trace.accept(2);
+        assert!(report(&trace).is_empty());
+        let mut buffer = TimelineBuffer::default();
+        buffer.push(102, &[[0., 1.], [0., 0.], [1., 0.], [1., 1.]]);
+        let mut pcm = [[0.; 2]; FRAMES];
+        let coverage = buffer.read_coverage(100, &mut pcm);
+        trace.read(100, &pcm, &coverage);
+        trace.observe(3, 108, 1, 3);
+        trace.accept(3);
+        trace.read(580, &pcm, &coverage);
+        assert_eq!(
+            report(&trace),
+            concat!(
+                "mic first read: starts 0, pre-gain zeros neither 1, left 1, right 1, both 1, missing 476, first nonzero offsets 4 and 2\n",
+                "mic startup accepted: 2 retained, 0 omitted\n",
+                "mic startup packet: 0 starts -2 for 4 frames, zero channels 1\n",
+                "mic startup packet: 2 starts 2 for 7 frames, zero channels 0\n"
+            )
+        );
+    }
+
+    #[test]
+    fn keep_first_and_recent_acceptances_across_clock_resets() {
+        let mut trace = Trace::new();
+        let capacity = trace.tail.capacity();
+        for n in 0..20 {
+            trace.observe(n, 100, 512, 3);
+            trace.accept(n);
+        }
+        let mut pcm = [[0.; 2]; FRAMES];
+        let coverage = TimelineBuffer::default().read_coverage(100, &mut pcm);
+        trace.read(100, &pcm, &coverage);
+        let text = report(&trace);
+        assert_eq!(trace.tail.capacity(), capacity);
+        assert!(text.contains("both 0, missing 480, first nonzero offsets none and none"));
+        assert!(text.contains("startup accepted: 16 retained, 4 omitted"));
+        assert!(text.contains("startup packet: 0 starts 0"));
+        assert!(!text.contains("startup packet: 4 starts"));
+        assert!(text.contains("startup packet: 5 starts 0"));
+        assert!(text.contains("startup packet: 19 starts 0"));
+    }
+}
