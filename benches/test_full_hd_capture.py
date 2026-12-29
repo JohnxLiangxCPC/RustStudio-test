@@ -94,3 +94,11 @@ class InterruptedProfile(unittest.TestCase):
             self.assertEqual(report["stage"], "decoding" if broken else "complete")
             self.assertEqual(report["worker"], observe.return_value)
             self.assertNotIn("discontinuity", report)
+
+    def test_decode_failure_retains_original_parse_error(self):
+        report = {}
+        with patch("full_hd_capture.verify_files", side_effect=ValueError("bad MP4")):
+            with self.assertRaisesRegex(ValueError, "bad MP4") as raised:
+                hd.finish(report, "folder", io.StringIO("["), {}, [], 128, "", False, None)
+        self.assertIsInstance(raised.exception.__context__, json.JSONDecodeError)
+        self.assertEqual(report, dict(stage="decoding"))

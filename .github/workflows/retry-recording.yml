@@ -1,7 +1,7 @@
-name: Keep independent MP4 verification after a profiler discontinuity
+name: Retain both errors if profiling and decoding fail
 on:
   push:
-    branches: [probe/hd-verify-on-profile-break-20261229]
+    branches: [probe/hd-release-profile-20261229]
 permissions:
   contents: read
 jobs:

@@ -258,6 +258,7 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             report["cycles"] = summarize(text, records, worker, points[0][1], points[1][0],
                                          SECONDS * RATE, graph["Dummy-Driver"][0], pause=pause)
             verify_short_waits(text, report["cycles"])
+        del records
     except ProfileBreak as error:
         # The input samples delimit the inner interval, independent of
         # whether the graph clock or the profiler sequence went backwards.
