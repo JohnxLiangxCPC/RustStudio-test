@@ -1,7 +1,7 @@
-name: Verify pinned microphone startup and retry routes
+name: Compare raw and mixed losses on reopened PipeWire streams
 on:
   push:
-    branches: [probe/pin-startup-windows-20261229]
+    branches: [ci/pin-retry-mix-20261229]
 permissions:
   contents: read
 env:
@@ -32,6 +32,8 @@ jobs:
             exit 1
           }
           grep -E 'test result: ok. [1-9][0-9]* passed' "$RUNNER_TEMP/pin" | while read -r line; do echo "::notice::$line"; done
+      - name: Verify delivery-driven mixer coverage
+        run: python3 .github/cargo-check.py test --locked --release -p studio-platform --features linux-pipewire --example test_audio_pin_retry
       - name: Build private-graph retry example
         run: cargo build --release --locked -p studio-platform --example test_audio_pin_retry --features linux-pipewire
       - name: Exercise both pin policies in one process per policy
@@ -45,23 +47,24 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
+              python3 -B /bench/pipewire_pin_retry.py /probe
               python3 -B /bench/pipewire_pin_retry.py /probe --profile
+              python3 -B /bench/pipewire_pin_retry.py /probe --mix
             ' 2> "$RUNNER_TEMP/pin-errors" > "$RUNNER_TEMP/attempts" || {
               tail -8 "$RUNNER_TEMP/pin-errors" | cut -c1-180 | while read -r line; do echo "::error::$line"; done
               exit 1
             }
-          test "$(grep -c '^::notice::PIN ' "$RUNNER_TEMP/attempts")" -eq 2
-          test "$(grep -c '^::notice::START ' "$RUNNER_TEMP/attempts")" -eq 15
+          test "$(grep -c '^::notice::PIN ' "$RUNNER_TEMP/attempts")" -eq 6
+          test "$(grep -c '^::notice::START ' "$RUNNER_TEMP/attempts")" -eq 32
           python3 - "$RUNNER_TEMP/attempts" <<'PY'
           import json, sys
           from pathlib import Path
           lines = Path(sys.argv[1]).read_text().splitlines()
-          for row in lines:
-              if row.startswith("::notice::PIN "):
-                  print(row)
           data = [json.loads(v.removeprefix("::notice::START ")) for v in lines if v.startswith("::notice::START ")]
-          for policy, n in (("fresh", 7), ("continuous", 8)):
-              cases = [v for v in data if v["policy"] == policy]
+          for policy, n in (("fresh", 8), ("continuous", 9)):
+              cases = [v for v in data if v["policy"] == policy and "mix" in v]
               assert len(cases) == n
-              print("::notice::WINDOWS " + json.dumps(cases, separators=(",", ":")))
+              assert sorted(v["pause_ms"] for v in cases) == [0]*(n-2) + [55,95]
+              for i in range(0,n,5):
+                  print("::notice::MIX " + json.dumps(cases[i:i+5], separators=(",", ":")))
           PY

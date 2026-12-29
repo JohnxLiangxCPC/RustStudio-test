@@ -1,5 +1,9 @@
 //! Driven only by benches/pipewire_pin_retry.py on its own synthetic server.
 #[cfg(target_os = "linux")]
+#[path = "test_audio_pin_retry/coverage.rs"]
+mod coverage;
+
+#[cfg(target_os = "linux")]
 fn main() -> std::io::Result<()> {
     use std::{
         env,
@@ -16,6 +20,7 @@ fn main() -> std::io::Result<()> {
         pin: Arc<MicrophonePin>,
         frames: &mut [usize; 2],
         trace: Option<&mut Trace>,
+        mut mix: Option<&mut coverage::Coverage>,
     ) -> io::Result<()> {
         let mut input = DualInput::open_fixed_microphone(pin)?;
         let limit = if trace.is_some() {
@@ -51,12 +56,18 @@ fn main() -> std::io::Result<()> {
                         wait,
                     ));
                 }
+                if let Some(m) = mix.as_mut() {
+                    m.push(i, packet.first_sample, packet.samples, packet.discontinuity);
+                }
                 frames[i] += packet.samples.len();
                 signal[i] |= packet
                     .samples
                     .iter()
                     .any(|s| s[0].abs() > 0.01 && s[1].abs() > 0.01);
             })?;
+            if let Some(m) = mix.as_mut() {
+                m.drain();
+            }
         }
         input.shutdown()
     }
@@ -69,7 +80,9 @@ fn main() -> std::io::Result<()> {
         env::var("PIPEWIRE_RUNTIME_DIR").unwrap(),
         env::var("XDG_RUNTIME_DIR").unwrap()
     );
-    let profile = env::args().nth(1).as_deref() == Some("--profile");
+    let mode = env::args().nth(1);
+    let mixing = mode.as_deref() == Some("--mix");
+    let profile = mixing || mode.as_deref() == Some("--profile");
     let mut pin = Arc::new(MicrophonePin::default());
     for command in io::stdin().lock().lines() {
         match command?.as_str() {
@@ -80,7 +93,8 @@ fn main() -> std::io::Result<()> {
         }
         let mut frames = [0; 2];
         let mut trace = profile.then(Trace::default);
-        let result = match attempt(pin.clone(), &mut frames, trace.as_mut()) {
+        let mut mix = mixing.then(coverage::Coverage::default);
+        let result = match attempt(pin.clone(), &mut frames, trace.as_mut(), mix.as_mut()) {
             Ok(()) => "active",
             Err(error) => match AudioFailure::from_error(&error) {
                 Some(AudioFailure::FixedMicrophone) => "unverified",
@@ -90,7 +104,8 @@ fn main() -> std::io::Result<()> {
                 _ => return Err(error),
             },
         };
-        let reply = serde_json::to_string(&(result, pin.is_bound(), frames, trace))?;
+        let coverage = mix.filter(|_| result == "active").map(|m| m.summary());
+        let reply = serde_json::to_string(&(result, pin.is_bound(), frames, trace, coverage))?;
         println!("{reply}");
         io::stdout().flush()?;
     }

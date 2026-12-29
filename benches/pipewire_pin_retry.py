@@ -56,7 +56,37 @@ def compare(records, trace, totals, graph):
     return result
 
 
-def trial(binary, policy, profile):
+def compare_mix(trace, coverage):
+    """Compare positions, not just counts. Never publish absolute graph time."""
+    first, end, ranges, both = coverage
+    if (len(trace) != 2 or first != max(channel[0][1] for channel in trace)
+            or not 0 < end-first <= 5*48000 or (end-first) % 480):
+        raise ValueError("invalid mix extent")
+    losses = []
+    for channel, intervals in zip(trace, ranges, strict=True):
+        raw = set()
+        for before, after in zip(channel, channel[1:]):
+            raw.update(range(max(first, before[1]+before[2]), min(end, after[1])))
+        mixed = set()
+        previous = first-1
+        for a, b in intervals:
+            if not previous < a < b <= end:
+                raise ValueError("invalid mix gap")
+            mixed.update(range(a, b))
+            previous = b
+        losses.append((raw, mixed))
+
+    def counts(raw, mixed):
+        return [len(raw & mixed), len(raw - mixed), len(mixed - raw)]
+
+    (sa, sm), (ma, mm) = losses
+    if len(sm & mm) != both:
+        raise ValueError("incorrect simultaneous loss")
+    # Rows are system, microphone, intersection. Columns are matched, raw only, mix only.
+    return [end-first, counts(sa, sm), counts(ma, mm), counts(sa & ma, sm & mm)]
+
+
+def trial(binary, policy, profile, mixing):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         env = dict(os.environ, XDG_RUNTIME_DIR=str(root), PIPEWIRE_RUNTIME_DIR=str(root),
@@ -90,7 +120,7 @@ def trial(binary, policy, profile):
             return daemon
 
         daemon = start()
-        args = [binary, "--profile"] if profile else [binary]
+        args = [binary, "--mix" if mixing else "--profile"] if profile else [binary]
         cli = sp.Popen(args, cwd=root, env=env, stdin=sp.PIPE, stdout=sp.PIPE, text=True)
         stack.callback(stop, cli)
         rows = []
@@ -134,7 +164,9 @@ def trial(binary, policy, profile):
                     cli.send_signal(signal.SIGCONT)
             if not select.select([cli.stdout], [], [], 7)[0]:
                 raise RuntimeError("private retry did not finish")
-            state, bound, (system, mic), trace = json.loads(cli.stdout.readline())
+            state, bound, (system, mic), trace, coverage = json.loads(cli.stdout.readline())
+            if (coverage is not None) != (mixing and measure):
+                raise ValueError("unexpected mix on a rejected or unmeasured stream")
             if state != expected or bound is not True:
                 raise ValueError(f"expected {expected} with retained pin, got {state} {bound}")
             minimum = 48000 if measure else 4096
@@ -152,6 +184,8 @@ def trial(binary, policy, profile):
                 raw.seek(0)
                 detail = compare(json.load(raw), trace, (system, mic), graph)
                 raw.close()
+                if mixing:
+                    detail["mix"] = compare_mix(trace, coverage)
                 print("::notice::START " + json.dumps(dict(policy=policy, index=len(rows),
                       pause_ms=pause_ms, **detail), separators=(",", ":")), flush=True)
             rows.append(dict(command=command, state=expected, side=side, system=system, mic=mic))
@@ -165,6 +199,8 @@ def trial(binary, policy, profile):
             attempt("retry", "unverified")
             attempt("retry")
 
+        if mixing:
+            attempt("retry", pause_ms=55)
         if profile:
             attempt("retry", pause_ms=95)
         original = nodes()["tone-mic"]
@@ -196,7 +232,9 @@ def trial(binary, policy, profile):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--profile", action="store_true", help="sample one second per recovery and add a stopped-process control")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--mix", action="store_true", help="profile coverage in a new mixer for each retry")
+    mode.add_argument("--profile", action="store_true", help="sample one second per recovery and add a stopped-process control")
     args = parser.parse_args()
     for policy in ("fresh", "continuous"):
-        trial(args.binary.resolve(strict=True), policy, args.profile)
+        trial(args.binary.resolve(strict=True), policy, args.profile or args.mix, args.mix)

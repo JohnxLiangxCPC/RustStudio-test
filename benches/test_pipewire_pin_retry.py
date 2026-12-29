@@ -1,7 +1,7 @@
 """Controls for the startup graph-clock and retry trace comparison."""
 import unittest
 
-from pipewire_pin_retry import NODES, compare
+from pipewire_pin_retry import NODES, compare, compare_mix
 
 
 class Startup(unittest.TestCase):
@@ -41,6 +41,28 @@ class Startup(unittest.TestCase):
         self.graph[NODES[0]] = (50, 55)
         with self.assertRaisesRegex(ValueError, "follower identity"):
             self.measure()
+
+
+class Mix(unittest.TestCase):
+    # System misses [400, 550), mic misses [450, 600) and starts 100 frames later.
+    trace = [[[0, 0, 400, None], [1, 550, 600, 0]],
+             [[0, 100, 350, None], [1, 600, 500, 0]]]
+
+    def test_equal_totals_with_different_positions(self):
+        coverage = [100, 1060, [[[420, 570]], [[450, 600]]], 120]
+        self.assertEqual(compare_mix(self.trace, coverage),
+                         [960, [130, 20, 20], [150, 0, 0], [100, 0, 20]])
+
+    def test_clip_both_sides_of_mix(self):
+        coverage = [100, 580, [[], [[450, 580]]], 0]
+        self.assertEqual(compare_mix(self.trace, coverage),
+                         [480, [0, 150, 0], [130, 0, 0], [0, 100, 0]])
+
+    def test_reject_wrong_origin_overlaps_and_false_shared_total(self):
+        for bad in [[0, 960, [[], []], 0], [100, 580, [[], []], 1],
+                    [100, 580, [[[120, 160], [155, 250]], []], 0]]:
+            with self.assertRaises(ValueError):
+                compare_mix(self.trace, bad)
 
 
 if __name__ == "__main__":
