@@ -165,7 +165,7 @@ def mixer_report(text, tracks):
     """Join only mixer-confirmed losses to raw jumps. Work per boundary, never per frame."""
     names = ("system", "microphone")
     if not re.search(r"^(system|microphone) mix (?:loss|range)", text, re.M):
-        return None
+        return None, None
     inputs = {}
     total = None
     for name in names:
@@ -189,7 +189,7 @@ def mixer_report(text, tracks):
     losses = mix_losses(text, inputs, both, total, check_longest=False, shared=peak, allow_unclassified=True)
     summary = dict(system_only=left-both, microphone_only=right-both, shared=both, ranges=None)
     if not all(losses[name]["complete"] for name in names):
-        return summary
+        return total, summary
 
     # Cut at changes in actual coverage, packet visibility or possible gap owners.
     # Independent drivers have different cycle origins. Use mixer positions only.
@@ -233,7 +233,7 @@ def mixer_report(text, tracks):
         if shared[:n] != common["intervals"] or len(shared)-n != common["omitted"]:
             raise ValueError("shared loss positions disagree")
     summary["ranges"] = ranges
-    return summary
+    return total, summary
 
 
 def gap_history(text, name, *, allow_prefix=False):
@@ -282,7 +282,7 @@ def report(text, records):
         samples, stats = follower_report(cycles, node, timeline["changes"])
         result[name] = dict(cycles=len(cycles), xruns=total, gaps=edges, counter_timeline=timeline,
                             follower_samples=samples, wake_stats=stats)
-    result["mix_loss"] = mixer_report(text, result)
+    _, result["mix_loss"] = mixer_report(text, result)
     return result
 
 

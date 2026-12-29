@@ -31,6 +31,18 @@ def profile(path):
 
 
 def verify(result):
+    # The driver's clock starts 256 frames before the mix. A single jump
+    # therefore spans two mix windows, without increasing the counter twice.
+    windows = result["mix_windows"]
+    if len(windows) != WINDOWS:
+        raise ValueError("wrong number of mix windows")
+    for i, row in enumerate(windows):
+        expected = 256 if i < 2 else 0
+        groups = [dict(frames=expected, system=dict(match="unique", xrun="rise", wait="zero"),
+                       microphone=dict(match="unique", xrun="rise", wait="unknown"))] if expected else []
+        if row != dict(start=i*14400000, end=(i+1)*14400000, shared=expected,
+                       system_only=0, microphone_only=0, groups=groups):
+            raise ValueError("wrong mix-relative loss position")
     for name in ("system", "microphone"):
         mic = name == "microphone"
         track = result[name]
@@ -68,9 +80,17 @@ def main():
             for name, timing in (("system", "elapsed 21333333 ns, CPU 10 ns, runnable wait 0 ns, timeslices 1"),
                                  ("microphone", "unavailable")):
                 print(f"{name} gap trace: 1 intervals, 0 omitted", file=out)
-                print(f"{name} gap position: 0 starts 14400000 for 512 frames", file=out)
+                print(f"{name} gap position: 0 starts 14399744 for 512 frames", file=out)
                 print(f"{name} gap cycles: {before} to {before+1024}, missing 512 input frames", file=out)
                 print(f"{name} gap dispatch: 0 {timing}", file=out)
+                print(f"{name}: 172799488/172800000 aligned frames, missing 512", file=out)
+                print(f"{name} mix losses: unavailable", file=out)
+                print(f"{name} mix ranges: 1 spans", file=out)
+                print(f"{name} mix range: 14399744 for 512 frames", file=out)
+            print("Both inputs missing: 512 stereo frames", file=out)
+            print("Longest shared gap: 512 stereo frames from 14399744 at 48000 Hz", file=out)
+            print("Shared mix trace: 1 intervals, 0 omitted", file=out)
+            print("Shared mix gap: 0 starts 14399744 for 512 frames", file=out)
         profile(raw)
         started = time.monotonic()
         result = json.loads(subprocess.check_output(
@@ -79,7 +99,7 @@ def main():
         verify(result)
         print(json.dumps(dict(profile_bytes=raw.stat().st_size, seconds=round(elapsed, 3),
                               peak_kib=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
-                              windows=WINDOWS, cycles=CYCLES,
+                              windows=WINDOWS, cycles=CYCLES, shared=[w["shared"] for w in result["mix_windows"]],
                               xruns=[result[n]["xruns"] for n in ("system", "microphone")])))
 
 

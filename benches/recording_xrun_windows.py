@@ -150,13 +150,87 @@ class Track:
                     omitted_gaps=self.omitted, gaps=gap_edges(text, self.name, counts, self.pairs), windows=self.windows)
 
 
+def gap_evidence(text, name, track):
+    """Classify a gap once. Never add worker time or xrun counts across ranges."""
+    from probe_relink import trace_intervals
+
+    gaps = track["gaps"]
+    periods = [None] * len(gaps)
+    if re.search(rf"^{name} gap (?:buffer|handoff):", text, re.M):
+        _, timings = trace_intervals(text, name, len(gaps))
+        periods = [row[0] for row in timings]
+    evidence = []
+    for edge, frames in zip(gaps, periods, strict=True):
+        delta = edge["xrun_delta"]
+        change = "unknown" if delta is None else "rise" if delta else "flat"
+        wait = edge["wait_ns"]
+        if wait is None:
+            delay = "unknown"
+        elif not wait:
+            delay = "zero"
+        elif frames is None:
+            delay = "positive"
+        else:
+            delay = "long" if wait*48000 >= frames*1_000_000_000 else "short"
+        evidence.append(("unique", change, delay))
+    return evidence
+
+
+def mix_windows(text, result, total):
+    """Split the union once on the mixer clock, independent of driver origins."""
+    mix = result["mix_loss"]
+    if mix is None or mix["ranges"] is None:
+        return None
+    if total > 120 * WINDOW:
+        raise ValueError("mix exceeds ten hours")
+    names = ("system", "microphone")
+    evidence = {name: gap_evidence(text, name, result[name]) for name in names}
+
+    def owner(part, name):
+        if name not in part:
+            return None
+        gaps = part[name]["gaps"]
+        if gaps is None:
+            return ("incomplete", None, None)
+        if len(gaps) != 1:
+            return ("ambiguous" if gaps else "unmatched", None, None)
+        return evidence[name][gaps[0]]
+
+    def fields(key):
+        return None if key is None else dict(match=key[0], xrun=key[1], wait=key[2])
+
+    counts = [Counter() for _ in range(0, total, WINDOW)]
+    for part in mix["ranges"]:
+        start = part["start"]
+        stop = start + part["frames"]
+        pair = tuple(owner(part, name) for name in names)
+        while start < stop:
+            index = start // WINDOW
+            end = min(stop, (index+1)*WINDOW)
+            counts[index][pair] += end-start
+            start = end
+    windows = []
+    for i, groups in enumerate(counts):
+        row = dict(start=i*WINDOW, end=min((i+1)*WINDOW, total), groups=[],
+                   system_only=0, microphone_only=0, shared=0)
+        for (left, right), frames in groups.items():
+            kind = "shared" if left and right else "system_only" if left else "microphone_only"
+            row[kind] += frames
+            row["groups"].append(dict(frames=frames, system=fields(left), microphone=fields(right)))
+        windows.append(row)
+    if any(sum(w[key] for w in windows) != mix[key] for key in ("system_only", "microphone_only", "shared")):
+        raise ValueError("loss windows disagree with mix totals")
+    return windows
+
+
 def report(text, items):
     tracks = [Track(name, node, text) for name, node in zip(("system", "microphone"), NODES, strict=True)]
     for clock, cycle in profile_cycles(items):
         for track in tracks:
             track.add(clock, cycle)
     result = {track.name: track.finish(text) for track in tracks}
-    result["mix_loss"] = mixer_report(text, result)
+    total, result["mix_loss"] = mixer_report(text, result)
+    result["mix_windows"] = mix_windows(text, result, total)
     return result
 
 

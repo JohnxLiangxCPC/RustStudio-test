@@ -127,3 +127,40 @@ class WindowReports(unittest.TestCase):
                         text.replace("dispatch: 63", "dispatch: 64"), text.replace("position: 63", "bad: 63")):
             with self.assertRaises(ValueError):
                 windows.report(invalid, self.rows)
+
+    def test_split_on_mixer_time_not_driver_origin_or_repeated_gap(self):
+        with patch.object(windows, "WINDOW", 455):
+            summary = windows.report(self.text, self.rows)["mix_windows"]
+        self.assertEqual([(w["start"], w["end"], w["system_only"], w["microphone_only"], w["shared"])
+                          for w in summary], [(0, 455, 10, 0, 1), (455, 910, 0, 4, 5), (910, 1000, 0, 0, 0)])
+        self.assertEqual(summary[2]["groups"], [])
+        shared = summary[0]["groups"][1]
+        self.assertEqual(shared, dict(frames=1, system=dict(match="unique", xrun="flat", wait="zero"),
+                                     microphone=dict(match="unique", xrun="rise", wait="unknown")))
+        self.assertEqual(shared, summary[1]["groups"][0])
+        self.assertEqual(summary[1]["groups"][1]["system"], dict(match="unmatched", xrun=None, wait=None))
+
+    def test_period_boundary_and_unknown_timing(self):
+        timings = """
+system gap buffer: 0 prior 480 frames held 1 ns, next dequeue 20000000 ns after return
+system gap handoff: 0 prior producer 1 ns consumer 2 ns, next held 2 ns producer 2 ns consumer 1 ns"""
+        for ns, suffix, expected in [(1, "", "positive"), (9999999, timings, "short"), (10000000, timings, "long")]:
+            text = self.text.replace("wait 0 ns", f"wait {ns} ns") + suffix
+            row = windows.report(text, self.rows)["mix_windows"][0]
+            self.assertEqual(row["groups"][0]["system"]["wait"], expected)
+        with self.assertRaises(ValueError):
+            windows.report(self.text+timings.split("system gap handoff")[0], self.rows)
+
+    def test_unavailable_mixer_and_truncated_or_overlapping_gap_tables(self):
+        text = self.text.split("microphone mix losses:")[0] + "microphone mix losses: unavailable"
+        for log in (self.text.split("system:")[0], text):
+            self.assertIsNone(windows.report(log, self.rows)["mix_windows"])
+        row = windows.report(self.bounded_log(), self.rows)["mix_windows"][0]
+        self.assertEqual(row["groups"][0]["system"], dict(match="incomplete", xrun=None, wait=None))
+        text = self.text.replace("system gap trace: 1", "system gap trace: 2") + """
+system gap position: 1 starts 454 for 480 frames
+system gap cycles: 48000 to 48960, missing 480 input frames
+system gap dispatch: 1 unavailable"""
+        row = windows.report(text, self.rows)["mix_windows"][0]
+        self.assertEqual(row["groups"][1]["system"], dict(match="ambiguous", xrun=None, wait=None))
+        self.assertEqual(sum(g["frames"] for g in row["groups"]), 20)

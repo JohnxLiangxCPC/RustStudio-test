@@ -1,7 +1,7 @@
-name: Compare streamed and detailed PipeWire reports on recorded profiles
+name: Check split mixer losses on a separate driver clock
 on:
   push:
-    branches: [probe/paired-xrun-windows-20261229]
+    branches: [probe/mixer-clock-windows-20261229]
 permissions:
   contents: read
 env:
@@ -32,44 +32,3 @@ jobs:
           }
           sed 's/^/::notice::REPLAY /' "$RUNNER_TEMP/stats"
           python3 -c 'import json,sys; data=json.load(open(sys.argv[1])); assert data["profile_bytes"] > 64<<20 and 0 < data["peak_kib"] < 96*1024' "$RUNNER_TEMP/stats"
-      - name: Install Linux development libraries
-        timeout-minutes: 4
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Build recorder and test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check audio and video through rotation without a route cut
-        shell: bash
-        run: |
-          failed=0
-          docker run --rm \
-            -v "$PWD/target/release/studio-cli:/cli:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              result=0
-              for item in 1:0 1:55 4:0 8:0; do
-                set --
-                if [ "${item#*:}" != 0 ]; then set -- --recorder-pause-ms "${item#*:}"; fi
-                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --pressure-trial "${item%:*}" --aac-edits "$@" || result=1
-              done
-              exit "$result"
-            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          python3 - "$RUNNER_TEMP/results" <<'PY'
-          import json, sys
-          prefix = "::notice::RECORD "
-          with open(sys.argv[1]) as f:
-              rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
-          for r in rows:
-              print("::notice::PAIR " + json.dumps({k:r.get(k) for k in ("attempt","fps","stage","reason","error","both","system","microphone","window_results")},separators=(",",":")))
-          assert [(r["attempt"],r.get("pause_ms",0),r["fps"]) for r in rows]==[(i,p,f) for i,p in ((1,0),(1,55),(4,0),(8,0)) for f in (30,60)]
-          assert all(r["stage"]=="complete" and len(r["window_results"])==2 for r in rows)
-          PY
-          exit "$failed"
