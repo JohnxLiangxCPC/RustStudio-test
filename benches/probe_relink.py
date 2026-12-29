@@ -650,6 +650,14 @@ def trial(binary, row):
                            for name, target in zip(("test-output", source), NODES, strict=True))
 
             wait_for(cli, active)
+            if "capture_frames" in row:
+                props = {v["id"]: v["info"]["props"] for v in json.loads(run("pw-dump"))
+                         if v["type"] == "PipeWire:Interface:Node"}
+                request = f'{row["capture_frames"]}/48000'
+                for name in NODES:
+                    node, serial = nodes[name]
+                    if (props[node]["object.serial"] != serial or props[node].get("node.latency") != request):
+                        raise ValueError("capture latency request missing on a pinned input")
             return cli, nodes
 
         if row.get("stall") == "pressure":
@@ -688,12 +696,6 @@ def trial(binary, row):
             from probe_pressure import measure
             row["stage"] = "pressure"
             before = snapshot()
-            if "capture_frames" in row:
-                nodes = [v["info"]["props"] for v in json.loads(run("pw-dump"))
-                         if v["type"] == "PipeWire:Interface:Node" and v["info"]["props"]["node.name"] in NODES]
-                request = f'{row["capture_frames"]}/48000'
-                if len(nodes) != 2 or any(node.get("node.latency") != request for node in nodes):
-                    raise ValueError("capture latency request missing on a pinned input")
             lower, upper = measure(cli, row, load)
             if graph() != initial or snapshot().get("Dummy-Driver") != before["Dummy-Driver"]:
                 raise ValueError("changed source or driver during pressure")
@@ -988,6 +990,8 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
+    mode.add_argument("--identity-periods", action="store_true",
+                      help="verify fixed source failure and reopening for each capture frame request")
     mode.add_argument("--channels", action="store_true")
     mode.add_argument("--return-channels", action="store_true", help="restore one port before its sibling")
     mode.add_argument("--clock-groups", action="store_true")
@@ -1070,6 +1074,10 @@ if __name__ == "__main__":
         rows = [dict(event="channels", fixed=True, cut=None)]
         rows.extend(dict(event="channels", fixed=True, cut=None, route=route, side=side, hold_ms=hold)
                     for route in ROUTES for side in ("FL", "FR") for hold in (120, None))
+    elif args.identity_periods:
+        rows = [dict(fixed=True, event=event, cut=None if event == "hide" else "microphone",
+                     hold_ms=25, capture_frames=frames, trace_fixed=event == "remove")
+                for frames in (960, 1024, 2048) for event in ("replace", "hide", "remove")]
     elif args.identity:
         rows = [dict(fixed=fixed, event=event, cut="microphone", hold_ms=25)
                 for fixed, event in [(True, "reconnect"), (False, "switch"), (True, "replace")]]
