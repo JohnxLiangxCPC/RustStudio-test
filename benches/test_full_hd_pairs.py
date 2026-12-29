@@ -1,0 +1,46 @@
+import unittest
+
+from full_hd_pairs import ready_pairs
+
+
+def pair_log(name, gaps, gap_detail=None):
+    zero = "with positive results 0, polls 0, max result 0, elapsed 0 ns, CPU 0 ns, peak pair 0 ns"
+    detail = gap_detail or f"measured 0, {zero}"
+    return (f"\n{name} input: {5+gaps} packets, forward gaps {gaps}, widest 480 frames\n"
+            f"{name} ready pairs: contiguous total 3, measured 2, with positive results 2, polls 3, "
+            f"max result 1, elapsed 13 ns, CPU 3 ns, peak pair 7 ns\n"
+            f"{name} ready pairs: gap total {gaps}, {detail}\n"
+            f"{name} ready pairs: other total 1, measured 1, {zero}\n")
+
+
+class PairChecks(unittest.TestCase):
+    def test_gap_summary_counts_pairs_separately_from_positive_polls(self):
+        def gap(work):
+            return dict(dispatch=dict(earlier=work))
+
+        def positive(count, result, wall, cpu):
+            return gap(dict(other=dict(ready=dict(count=count, max_result=result, wall_ns=wall, cpu_ns=cpu))))
+
+        gaps = [gap(None), gap({}), positive(2, 3, 20, 12), positive(1, 1, 10, 4)]
+        text = pair_log("system", 4, "measured 3, with positive results 2, polls 3, max result 3, "
+                        "elapsed 30 ns, CPU 16 ns, peak pair 20 ns")
+        data = ready_pairs(text, "system", gaps)
+        self.assertEqual(data["gap"]["measured"], 3)
+        self.assertEqual(data["gap"]["positive"], 2)
+        for old, new in [("measured 3", "measured 4"), ("result 3,", "result 2,"),
+                         ("peak pair 20", "peak pair 19"), ("CPU 16", "CPU 15")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                ready_pairs(text.replace(old, new), "system", gaps)
+
+    def test_bad_packet_counts_and_impossible_control_totals(self):
+        text = pair_log("system", 0)
+        self.assertEqual(ready_pairs(text, "system", [])["contiguous"]["polls"], 3)
+        for old, new in [("5 packets", "6 packets"), ("measured 2", "measured 1"),
+                         ("polls 3", "polls 1"), ("max result 1", "max result 0"),
+                         ("elapsed 13", "elapsed 15"), ("CPU 3", "CPU 14"),
+                         ("other total", "gap total"), ("peak pair 0", "peak pair 1")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                ready_pairs(text.replace(old, new), "system", [])
+        for bad in ("", text+text):
+            with self.assertRaises(ValueError):
+                ready_pairs(bad, "system", [])

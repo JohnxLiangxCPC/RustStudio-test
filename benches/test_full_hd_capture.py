@@ -105,8 +105,10 @@ class InterruptedProfile(unittest.TestCase):
     @patch("full_hd_capture.verify_files", return_value=[])
     def test_discontinuous_clock_keeps_only_independent_packet_evidence(self, verify):
         from test_full_hd_cycles import LOG
+        from test_full_hd_pairs import pair_log
         text = LOG.replace("2000/2000", "2880000/2880000").replace("1480/2000", "2879480/2880000")
         text += "\nMicrophone EMPTY declarations for 520 missing mix frames. Covered 0, outside 520, unknown 0."
+        text += pair_log("system", 0) + pair_log("microphone", 1)
         for sample in (text, text.replace("worker: 0", "worker: 1"), text.replace("outside 520", "outside 0")):
             report = {}
             points = [(100, 120, (0, 0, 0)), (200, 210, (1, 1, 1))]
@@ -119,6 +121,7 @@ class InterruptedProfile(unittest.TestCase):
             if sample == text:
                 mic = report["packets"]["microphone"]
                 self.assertNotIn("xruns", mic)
+                self.assertEqual(mic["ready_pairs"]["gap"]["measured"], 0)
                 self.assertEqual(mic["losses"], [dict(start=200, frames=520, gap=0, status="unaligned")])
                 gap, = mic["gaps"]
                 self.assertIsNone(gap["xrun_delta"])
