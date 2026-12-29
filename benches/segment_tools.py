@@ -298,6 +298,25 @@ def published_mix_range(output, result, platform, *, coverage=None, submitted=No
     return dict(start=start, end=end, mixed_frames=mixed, tail_frames=tail)
 
 
+def lite_retry_mix_ranges(first, retry, failure, first_frames, retry_frames):
+    """Compare the two Lite clipboard captures with their own microphone failures."""
+    prefix = "Lite copied Published mix"
+    if not any(prefix in text for text in (first, retry, failure)):
+        return None  # Older paired reports do not include either clipboard row.
+    if prefix in failure:
+        raise ValueError("unexpected clipboard row after the second failure")
+
+    def check(copy, report, frames):
+        rows = [line.removeprefix("Lite copied ") for line in copy.splitlines() if line.startswith(prefix)]
+        measured = interrupted_coverage(report)
+        if len(rows) != 1 or not measured or not measured.get("coverage"):
+            raise ValueError("expected one copied range and one measured mix per interrupted take")
+        media = dict(profile="720p30", frames=frames)
+        return published_mix_range(rows[0], media, "Linux", coverage=measured["coverage"])
+
+    return check(first, first, first_frames), check(retry, failure, retry_frames)
+
+
 def match_failure(output, result, *, platform=None):
     """Check one attempt against independently decoded, published media."""
     if not result["interrupted"] or result["profile"] not in MODES:

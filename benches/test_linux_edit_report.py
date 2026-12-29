@@ -87,6 +87,34 @@ Interrupted input coverage: 96000 mixed, 0 preroll, 480 incomplete, longest 480 
         with self.assertRaisesRegex(ValueError, "interrupted input coverage"):
             verify(log + row + mix.replace("96000 mixed", "96480 mixed"), data)
 
+    def test_lite_copied_ranges_belong_to_their_own_failure_and_video(self):
+        from segment_tools import lite_retry_mix_ranges
+
+        def copied(total):
+            return (f"Lite copied Published mix (48000 Hz, end excluded): 0..46400 of {total} stereo frames, "
+                    f"{total-46400} after the published range\n")
+
+        def loss(total):
+            return ("Interrupted mix (48 kHz, before volume). May include unsaved audio.\n"
+                    "Microphone missing 480 frames (10 ms), longest 10 ms at 00:00:00.500\n"
+                    f"Interrupted input coverage: {total} mixed, 0 preroll, 480 incomplete, "
+                    "longest 480 from 24000 at 48000 Hz\n")
+
+        a, b = copied(73920), copied(81120)
+        one, two = loss(73920), loss(81120)
+        check = lite_retry_mix_ranges
+        self.assertIsNone(check(one, "", two, 30, 30))
+        pair = check(a+one, b, two, 30, 30)
+        self.assertEqual([r["tail_frames"] for r in pair], [27520, 34720])
+        for first, retry, failure in [(a+one, "", two), (one, b, two), (a+one, b+b, two),
+                                      (b+one, a, two), (a+one, a, two), (a+one, b, two+b),
+                                      (a+one, b, ""), (a+one, b.replace("34720", "34721"), two)]:
+            with self.assertRaises(ValueError):
+                check(first, retry, failure, 30, 30)
+        for old, new in [(29, 30), (30, 31)]:
+            with self.assertRaises(ValueError):
+                check(a+one, b, two, old, new)
+
     def test_mix_preroll_and_coverage_share_one_clock(self):
         from segment_tools import published_mix_range
         media = dict(profile="720p30", frames=30)
