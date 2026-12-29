@@ -105,7 +105,7 @@ struct Trace {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     mix_age: mix_age::Clock,
     pairs: Vec<[u64; 2]>,
-    missing: Vec<[u16; 2]>,
+    missing: Vec<[u16; 3]>,
     markers: Vec<[u16; 2]>,
 }
 
@@ -119,10 +119,10 @@ impl Trace {
             )
             .unwrap();
         }
-        for (i, [system, mic]) in self.missing.iter().enumerate() {
+        for (i, [system, mic, both]) in self.missing.iter().enumerate() {
             write!(
                 output,
-                "\nPulse second {i}: system missing {system}, microphone missing {mic}"
+                "\nPulse second {i}: system missing {system}, microphone missing {mic}, both missing {both}"
             )
             .unwrap();
         }
@@ -179,7 +179,7 @@ impl Comparison {
                 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
                 mix_age: mix_age::Clock::new(seconds),
                 pairs: Vec::with_capacity(seconds as usize + 1),
-                missing: vec![[0; 2]; seconds as usize],
+                missing: vec![[0; 3]; seconds as usize],
                 markers: vec![[0; 2]; seconds as usize],
             }),
             ..Self::default()
@@ -205,6 +205,12 @@ impl Comparison {
             let seconds = frames.div_ceil(SECOND) as usize;
             trace.missing.truncate(seconds);
             trace.markers.truncate(seconds);
+        }
+    }
+
+    pub(super) fn add_shared(&mut self, start: u64, shared: u64) {
+        if let Some(trace) = &mut self.trace {
+            trace.missing[(start/SECOND) as usize][2] += shared as u16;
         }
     }
 
@@ -279,10 +285,10 @@ impl Comparison {
     pub(super) fn rejection_counts(&self) -> Option<String> {
         let trace = self.trace.as_ref()?;
         let mut lines = Vec::with_capacity(trace.missing.len());
-        for (i, ([left, right], [system, mic])) in
+        for (i, ([left, right, both], [system, mic])) in
             trace.missing.iter().zip(&trace.markers).enumerate()
         {
-            lines.push(format!("Rejected pulse second {i}: system missing {left}, markers {system}, microphone missing {right}, markers {mic}"));
+            lines.push(format!("Rejected pulse second {i}: system missing {left}, markers {system}, microphone missing {right}, markers {mic}, both missing {both}"));
         }
         for (name, d) in ["system", "microphone"].into_iter().zip(&self.detectors) {
             lines.push(match d.first_reset {

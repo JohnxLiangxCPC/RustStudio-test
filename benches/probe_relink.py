@@ -1176,6 +1176,24 @@ def trial(binary, row):
         if pulses and not rejected:
             row["stage"] = "calibration"
             check_pulses(output, row)
+        if pulses and row.get("stall") == "pressure":
+            row["stage"] = "compare-windows"
+            from recording_xrun_windows import report, records as read_records
+            raw.seek(0)
+            parsed = report(output, read_records(raw))
+            mix = parsed["mix_loss"]
+            check = mix["pulse_loss"]
+            expected = "rejected" if rejected else "regular"
+            if check["trace"] != expected or check["seconds"] != 3 or not all(check["positions_checked"].values()):
+                raise ValueError("missing pulse positions or wrong status")
+            window, = parsed["mix_windows"]
+            track, = check["windows"]
+            if track["missing"]["both"] != sum(row["shared_by_second"]) or window["shared"] != track["missing"]["both"]:
+                raise ValueError("shared pulse totals differ")
+            for name in ("system", "microphone"):
+                assert track["missing"][name] == window[name+"_only"]+window["shared"]
+            assert track["any_missing"] == sum(g["frames"] for g in window["groups"])
+            row["checked"] = [expected,track["any_missing"],window["shared"],parsed["system"]["xruns"],parsed["microphone"]["xruns"]]
         row["stage"] = "complete"
 
 

@@ -191,6 +191,7 @@ fn run_with(
                     }
                     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
                     pulses.begin_mix(first + offset, offset);
+                    let before = control.both_missing_frames();
                     inputs.levels.sum_observed(
                         &mut inputs.buffers,
                         first + offset,
@@ -198,6 +199,7 @@ fn run_with(
                             pulses.observe(i, offset, pcm, coverage);
                         },
                     )?;
+                    pulses.add_shared(offset, control.both_missing_frames()-before);
                 } else {
                     inputs.mix(first + offset)?;
                 }
@@ -367,10 +369,11 @@ impl AudioReport {
                 if let Some(masks) = &levels.input_masks {
                     let (ranges, omitted) = masks[index].trace().unwrap();
                     if omitted == 0 {
-                        println!("{name} mix losses: {} spans", ranges.len());
+                        println!("{name} mix losses: unavailable");
+                        println!("{name} mix ranges: {} spans", ranges.len());
                         for gap in ranges {
                             println!(
-                                "{name} mix loss: {} for {} frames, unchecked",
+                                "{name} mix range: {} for {} frames",
                                 gap.start - levels.origin.unwrap(),
                                 gap.end - gap.start
                             );
@@ -1110,11 +1113,9 @@ impl Inputs {
             self.devices.trace_scheduler();
         }
         self.levels.shared = studio_core::audio::SharedGaps::traced();
-        if self.levels.control.trace_recording_gaps() {
-            self.levels.input_masks = Some(std::array::from_fn(|_| {
-                studio_core::audio::SharedGaps::traced()
-            }));
-        }
+        self.levels.input_masks = Some(std::array::from_fn(|_| {
+            studio_core::audio::SharedGaps::traced()
+        }));
         for stats in &mut self.stats {
             stats.dispatch.graph.enable_trace();
         }
