@@ -90,3 +90,36 @@ def summarize(row):
                 raise ValueError("dispatch and mixer traces disagree")
             items[i]["missing"] += run["end"] - run["start"]
     return result
+
+
+def verify_summary(text, dispatch, capture, shared):
+    """Recompute the CLI peak independently from actual missing mixer positions."""
+    expected = []
+    measured = summarize(dict(dispatch=dispatch, capture=capture))
+    for source, label in zip(TRACKS, ("System audio", "Microphone"), strict=True):
+        totals = [0, 0]
+        covered = [0, 0]
+        peaks = [None, None]
+        for run in capture[source]:
+            start, end = run["start"], run["end"]
+            both = len(shared.intersection(range(start, end)))
+            for k, frames in enumerate((end-start-both, both)):
+                totals[k] += frames
+                if not frames or run["status"] != "unique":
+                    continue
+                sample = measured[source][run["index"]]
+                if sample["off_cpu_ns"] is None:
+                    continue
+                covered[k] += frames
+                low, high = sample["off_cpu_ns"]
+                candidate = (low, -run["index"], high, sample["cpu_ns"])
+                if peaks[k] is None or candidate[:2] > peaks[k][:2]:
+                    peaks[k] = candidate
+        for k, kind in enumerate(("single-input", "shared")):
+            if peaks[k] is not None:
+                low, negated, high, cpu = peaks[k]
+                expected.append(f"{label} worker CPU timing covered {covered[k]} of {totals[k]} {kind} missing frames. "
+                                f"Largest lower bound at gap {-negated} with {low} to {high} ns off CPU and {cpu} ns on CPU.")
+    actual = [line for line in text.splitlines() if "worker CPU timing covered" in line]
+    if actual != expected:
+        raise ValueError("incorrect worker CPU summary")

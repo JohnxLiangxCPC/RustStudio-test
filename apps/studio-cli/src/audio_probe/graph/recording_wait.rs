@@ -3,15 +3,28 @@ use super::super::AudioReport;
 use super::DispatchTiming;
 use std::io::{self, Write};
 use std::ops::Range;
+use std::time::Duration;
 
 struct Jump {
     range: Range<u64>,
     prior: u64,
     timing: Option<DispatchTiming>,
+    worker_cpu: Option<(Duration, [Duration; 2])>,
+}
+
+#[derive(Debug, PartialEq)]
+struct WorkerPeak {
+    index: usize,
+    cpu: Duration,
+    minimum: Duration,
+    maximum: Duration,
 }
 
 #[derive(Default, Debug, PartialEq)]
 struct Counts {
+    // Independent of schedstat coverage. Only count unique mixer positions.
+    measured_frames: u64,
+    worker: Option<WorkerPeak>,
     long: u64,
     shorter: u64,
     // Subset of shorter. Missing schedstat samples stay in unknown.
@@ -39,7 +52,23 @@ impl Counts {
         };
         if matches.next().is_some() {
             self.ambiguous += frames;
-        } else if let Some(timing) = jump.timing.filter(|_| jump.prior > 0) {
+            return;
+        }
+        if let Some((cpu, [lower, upper])) = jump.worker_cpu {
+            self.measured_frames += frames;
+            let minimum = lower.saturating_sub(cpu);
+            if self.worker.as_ref().is_none_or(|old| {
+                minimum > old.minimum || (minimum == old.minimum && index < old.index)
+            }) {
+                self.worker = Some(WorkerPeak {
+                    index,
+                    cpu,
+                    minimum,
+                    maximum: upper.saturating_sub(cpu),
+                });
+            }
+        }
+        if let Some(timing) = jump.timing.filter(|_| jump.prior > 0) {
             let ns = timing.runnable_wait_ns;
             if u128::from(ns) * u128::from(studio_media::SAMPLE_RATE)
                 >= u128::from(jump.prior) * 1_000_000_000
@@ -80,6 +109,18 @@ impl Counts {
                 self.ambiguous,
                 self.unmatched
             )?;
+            if let Some(peak) = &self.worker {
+                writeln!(
+                    out,
+                    "{name} worker CPU timing covered {} of {} {kind} missing frames. Largest lower bound at gap {} with {} to {} ns off CPU and {} ns on CPU.",
+                    self.measured_frames,
+                    self.total(),
+                    peak.index,
+                    peak.minimum.as_nanos(),
+                    peak.maximum.as_nanos(),
+                    peak.cpu.as_nanos()
+                )?;
+            }
             if let Some((index, timing)) = self.delayed {
                 writeln!(
                     out,
@@ -158,6 +199,7 @@ fn input(report: &AudioReport, index: usize, missing: u64, both: u64) -> Option<
             range: gap.first_missing..gap.first_missing.checked_add(gap.missing)?,
             prior: gap.prior_frames,
             timing: gap.scheduler,
+            worker_cpu: gap.worker_cpu,
         });
     }
     let (ranges, 0) = levels.input_masks.as_ref()?[index].trace()? else {
@@ -206,6 +248,7 @@ mod tests {
         Jump {
             range,
             prior: 512,
+            worker_cpu: None,
             timing: wait.map(|runnable_wait_ns| DispatchTiming {
                 elapsed: std::time::Duration::from_millis(10),
                 runtime_ns: 1000,
@@ -213,6 +256,33 @@ mod tests {
                 timeslices: 1,
             }),
         }
+    }
+
+    #[test]
+    fn worker_bounds_prefer_first_tie_and_count_unique_positions_without_schedstat() {
+        let ns = Duration::from_nanos;
+        let measured = |range, cpu, a, b| Jump {
+            worker_cpu: Some((ns(cpu), [ns(a), ns(b)])),
+            ..jump(range, None)
+        };
+        let jumps = [
+            measured(7..10, 5, 25, 30),
+            measured(0..4, 3, 23, 50),
+            measured(1..3, 1, 90, 92),
+            measured(4..6, 9, 8, 10),
+        ];
+        let [only, shared] = classify(&[0..11], &[4..7], &jumps, 0..11, [8, 3]).unwrap();
+        assert_eq!((only.unknown, only.ambiguous, only.unmatched), (5, 2, 1));
+        let mut text = Vec::new();
+        only.write(&mut text, "Microphone", "single-input").unwrap();
+        shared.write(&mut text, "Microphone", "shared").unwrap();
+        let report = String::from_utf8(text).unwrap();
+        assert!(report.contains(
+            "worker CPU timing covered 5 of 8 single-input missing frames. Largest lower bound at gap 0 with 20 to 25 ns off CPU and 5 ns on CPU."
+        ));
+        assert!(report.contains(
+            "worker CPU timing covered 2 of 3 shared missing frames. Largest lower bound at gap 3 with 0 to 1 ns off CPU and 9 ns on CPU."
+        ));
     }
 
     #[test]

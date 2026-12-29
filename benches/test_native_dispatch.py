@@ -45,3 +45,17 @@ class DispatchTests(unittest.TestCase):
             row["capture"]["system"][0].update(change)
             with self.assertRaises(ValueError):
                 summarize(row)
+
+    def test_summary_checks_split_class_coverage_and_unavailable_samples(self):
+        from native_dispatch import verify_summary
+        row = example()
+        row["capture"]["system"].append(dict(start=6, end=7, status="ambiguous"))
+        row["capture"]["microphone"] = [dict(start=3, end=5, status="unmatched")]
+        text = ("System audio worker CPU timing covered 3 of 4 single-input missing frames. "
+                "Largest lower bound at gap 0 with 139 to 159 ns off CPU and 21 ns on CPU.\n"
+                "System audio worker CPU timing covered 2 of 2 shared missing frames. "
+                "Largest lower bound at gap 0 with 139 to 159 ns off CPU and 21 ns on CPU.\n")
+        verify_summary(text, **row, shared={3, 4})
+        for bad in (text * 2, "", text.replace("3 of 4", "4 of 4"), text.replace("139", "140")):
+            with self.assertRaisesRegex(ValueError, "worker CPU summary"):
+                verify_summary(bad, **row, shared={3, 4})
