@@ -478,19 +478,15 @@ def pulse_source(root, env, stack, run, snapshot):
     return source, player
 
 
-def pulse_ages(output, pairs):
-    lines = [s for s in output.splitlines() if s.startswith("Pulse mix age ")]
-    ages = []
-    for line, (i, system, mic) in zip(lines, pairs, strict=True):
-        match = re.fullmatch(rf"Pulse mix age {i}: system (-?\d+) ns, microphone (-?\d+) ns", line)
-        if not match:
-            raise ValueError("missing or inconsistent pulse age")
-        a, b = map(int, match.groups())
-        # Within the same mix block both channels use the same observation.
-        if system // 480 == mic // 480 and abs((a-b)*48000 - (mic-system)*1_000_000_000) > 48000:
-            raise ValueError("conflicting pulse ages in a shared block")
-        ages.append([a, b])
-    return ages
+def pulse_ages(output, pairs, row=None):
+    from pulse_age import read_mix_ages
+
+    timings = read_mix_ages(output, [(s, m) for _, s, m in pairs])
+    if timings is None or timings["summary_ns"]["unavailable"]:
+        raise ValueError("missing pulse age")
+    if row is not None:
+        row["age_summary"] = timings["summary_ns"]
+    return timings["pairs_ns"]
 
 
 def check_pulses(output, row):
@@ -506,7 +502,7 @@ def check_pulses(output, row):
     delta = [m - s for _, s, m in pairs]
     row.update(offsets=delta, seconds=seconds)
     if "capture_frames" in row:
-        row["mix_age_ns"] = pulse_ages(output, pairs)
+        row["mix_age_ns"] = pulse_ages(output, pairs, row)
     for channel, name in enumerate(ROUTES, 1):
         expected = sum(row[name][k] for k in ("expired", "holes", "underrun"))
         if sum(s[channel] for s in seconds) != expected:
