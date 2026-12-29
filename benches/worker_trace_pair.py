@@ -279,12 +279,44 @@ def parse_audio(text):
     return result
 
 
-def measure(binary, row):
+def parse_mix(text):
+    line, = re.findall(r"^mix (\d+) (\d+) (\d+) (\d+) (\d+) (\d+|-)$", text, re.M)
+    frames, system, mic, shared, skipped = map(int, line[:5])
+    recovery = None if line[5] == "-" else int(line[5])
+    if (frames % 480 or not frames or shared > min(system, mic)
+            or system + mic - shared > frames
+            or recovery is not None and (not shared or recovery + 2400 > frames)):
+        raise ValueError("invalid corrected coverage")
+    return dict(frames=frames, system=system, microphone=mic, both=shared,
+                skipped=skipped, recovery=recovery)
+
+
+def verify_mix(mix, mode):
+    skipped = mix["skipped"]
+    if mode in ("skip-system", "skip-microphone"):
+        name = mode.removeprefix("skip-")
+        if not skipped or mix[name] != skipped or mix["both"] or mix["system"] + mix["microphone"] != skipped:
+            raise ValueError("unexpected isolated omission")
+    elif skipped:
+        raise ValueError("unexpected omitted packet")
+    elif mode == "pause":
+        if not mix["both"] or mix["recovery"] is None:
+            raise ValueError("missing interruption or joint recovery")
+    elif mix["system"] or mix["microphone"]:
+        raise ValueError("incomplete baseline")
+
+
+def measure(binary, row, *, mix_check=False):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         env = dict(os.environ, PIPEWIRE_REMOTE=REMOTE, PIPEWIRE_RUNTIME_DIR=str(root),
                    XDG_RUNTIME_DIR=str(root), RUSTSTUDIO_PRIVATE_OBSERVE_WORKER="1",
                    RUSTSTUDIO_PRIVATE_TRACE_GAPS=str(int(row["trace"])))
+
+        if mix_check:
+            env["RUSTSTUDIO_PRIVATE_MIX"] = row["mode"]
+        else:
+            env.pop("RUSTSTUDIO_PRIVATE_MIX", None)
 
         def spawn(*args, out=sp.DEVNULL):
             child = sp.Popen(args, env=env, cwd=root, stdout=out, stderr=sp.STDOUT)
@@ -367,6 +399,10 @@ def measure(binary, row):
         if row["mode"] == "pause":
             if not row["xruns"] or not any(g["rise"] for g in row["xruns"]["gaps"].values()):
                 raise RuntimeError("control found no gap with a follower xrun")
+        if mix_check:
+            row["stage"] = "mix"
+            row["mix"] = parse_mix(text)
+            verify_mix(row["mix"], row["mode"])
         row["stage"] = "complete"
 
 
@@ -374,6 +410,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--mix-check", action="store_true",
+                       help="verify both corrected mixer inputs, single omissions and recovery")
     modes.add_argument("--placement", action="store_true",
                        help="compare shared and separate logical CPUs under paced encoding")
     modes.add_argument("--load-comparison", action="store_true",
@@ -388,6 +426,8 @@ def main():
     if args.load_comparison:
         first = [("idle", False), ("encode", False), ("encode", True), ("idle", True)]
         trials = first + first[::-1] + [("pause", True)]
+    elif args.mix_check:
+        trials = [(name, True) for name in ("idle", "skip-system", "skip-microphone", "pause")]
     elif args.placement:
         block = ["shared", "separate", "separate", "shared"]
         trials = [(name, True) for name in block + block]
@@ -396,7 +436,7 @@ def main():
     for index, (mode, trace) in enumerate(trials, 1):
         row = dict(attempt=index, mode=mode, trace=trace)
         try:
-            measure(args.binary.resolve(strict=True), row)
+            measure(args.binary.resolve(strict=True), row, mix_check=args.mix_check)
         except (OSError, ValueError, RuntimeError, sp.SubprocessError, TypeError,
                 KeyError, AttributeError) as error:
             failed = True

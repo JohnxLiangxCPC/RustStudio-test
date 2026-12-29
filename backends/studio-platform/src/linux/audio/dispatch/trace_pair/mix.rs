@@ -1,0 +1,123 @@
+//! Private, delivery-driven mix. Never send the generated PCM to the observer.
+use std::num::NonZeroU32;
+use studio_core::audio::{ClockedInput, FRAMES, SharedGaps, Source, limit};
+use studio_media::{
+    SAMPLE_RATE, Stereo,
+    frame::{AudioBlock, Layout, Timestamp},
+};
+
+#[derive(Default)]
+pub(super) struct Mix {
+    inputs: [ClockedInput; 2],
+    sources: [Source; 2],
+    starts: [Option<u64>; 2],
+    next: Option<u64>,
+    frames: u64,
+    missing: [u64; 2],
+    shared: SharedGaps,
+    both: u64,
+    audible: [bool; 2],
+    nonzero: bool,
+    skipped: u64,
+}
+
+impl Mix {
+    pub(super) fn push(
+        &mut self,
+        input: usize,
+        first: u64,
+        samples: &[Stereo],
+        discontinuity: bool,
+        skip: bool,
+    ) {
+        if skip {
+            self.skipped += samples.len() as u64;
+            return;
+        }
+        self.inputs[input]
+            .push(first, samples, discontinuity)
+            .expect("generated packet");
+        self.starts[input].get_or_insert(first);
+    }
+
+    pub(super) fn drain(&mut self) {
+        let [Some(a), Some(b)] = self.starts else {
+            return;
+        };
+        // Wait until both corrected ends have advanced through this block.
+        // An internal hole still counts, the unobserved tail never does.
+        let stop = self
+            .inputs
+            .iter()
+            .map(|input| input.corrected_end().unwrap())
+            .min()
+            .unwrap();
+        let mut first = *self.next.get_or_insert(a.max(b));
+        let rate = NonZeroU32::new(SAMPLE_RATE).unwrap();
+        while first + FRAMES as u64 <= stop {
+            let pts = Timestamp {
+                ticks: first.try_into().unwrap(),
+                ticks_per_second: rate,
+            };
+            let mut pcm = [[[0.0; 2]; FRAMES]; 2];
+            let mut mix = [[0.0; 2]; FRAMES];
+            let coverage: [_; 2] = std::array::from_fn(|i| {
+                let mask = self.inputs[i].read_coverage(first, &mut pcm[i]);
+                self.missing[i] += (FRAMES - mask.received()) as u64;
+                assert!(mask.missing_offsets().all(|j| pcm[i][j] == [0.0; 2]));
+                let block = if mask.received() > 0 {
+                    AudioBlock::new(first, pts, rate, Layout::Stereo, pcm[i].as_flattened())
+                } else {
+                    None
+                };
+                let meter = self.sources[i].add(block, 0.5, &mut mix).unwrap();
+                self.audible[i] |= meter.levels.peak > 0.0;
+                mask
+            });
+            self.both += self.shared.observe(&coverage[0], &coverage[1]).unwrap() as u64;
+            limit(&mut mix);
+            for (j, sample) in mix.iter().enumerate() {
+                for (channel, value) in sample.iter().enumerate() {
+                    let expected = (pcm[0][j][channel] + pcm[1][j][channel]) * 0.5;
+                    assert!((*value - expected).abs() <= f32::EPSILON);
+                    self.nonzero |= *value != 0.0;
+                }
+            }
+            first += FRAMES as u64;
+            self.frames += FRAMES as u64;
+        }
+        self.next = Some(first);
+    }
+
+    pub(super) fn report(&self) {
+        assert!(self.frames > 96000 && self.audible == [true; 2] && self.nonzero);
+        let recovery = self.shared.recovery().and_then(|r| r.both);
+        println!(
+            "mix {} {} {} {} {} {}",
+            self.frames,
+            self.missing[0],
+            self.missing[1],
+            self.both,
+            self.skipped,
+            recovery.map_or_else(|| "-".to_owned(), |n| n.to_string())
+        );
+    }
+}
+
+#[test]
+fn mix_excludes_leading_skew_and_counts_only_the_intersection() {
+    let mut mix = Mix::default();
+    let block = [[0.5, -0.25]; FRAMES];
+    for n in 0..10 {
+        let first = n * FRAMES as u64;
+        mix.push(0, first, &block, false, n == 2 || n == 3);
+        if n != 0 {
+            mix.push(1, first, &block, false, n == 3 || n == 4);
+        }
+        mix.drain();
+    }
+    assert_eq!(mix.frames, 9 * FRAMES as u64);
+    assert_eq!(mix.missing, [2 * FRAMES as u64; 2]);
+    assert_eq!(mix.both, FRAMES as u64);
+    assert_eq!(mix.shared.recovery().unwrap().both, Some(FRAMES as u64));
+}

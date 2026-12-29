@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from worker_trace_pair import (NODES, Step, cadence, counters, frame_count, match_edges,
-                               parse_audio, placement, read_steps, tick_index)
+                               parse_audio, parse_mix, placement, read_steps, tick_index, verify_mix)
 
 
 def cycle(index, runs):
@@ -96,3 +96,20 @@ class WorkerTracePair(unittest.TestCase):
         self.assertIsNone(placement({3}, "encode", 1))
         with self.assertRaises(ValueError):
             placement({3}, "shared", 1)
+
+    def test_omission_is_charged_to_the_selected_input_only(self):
+        result = parse_mix("mix 144000 0 512 0 512 -\n")
+        verify_mix(result, "skip-microphone")
+        for mode in ("idle", "skip-system", "pause"):
+            with self.assertRaises(ValueError):
+                verify_mix(result, mode)
+
+    def test_verified_recovery_distinguishes_zero_delay_from_unknown(self):
+        result = parse_mix("mix 144000 2560 2560 2560 0 0\n")
+        verify_mix(result, "pause")
+        with self.assertRaises(ValueError):
+            verify_mix(dict(result, recovery=None), "pause")
+        for bad in ("mix 144000 4 1 2 0 0", "mix 480 480 480 0 0 -",
+                    "mix 480 0 0 0 0 0", "mix 481 0 0 0 0 -"):
+            with self.assertRaises(ValueError):
+                parse_mix(bad)

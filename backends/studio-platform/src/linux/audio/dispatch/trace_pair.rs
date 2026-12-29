@@ -1,4 +1,5 @@
 //! Private, generated stereo only. Run through benches/worker_trace_pair.py.
+mod mix;
 use super::{AudioLatency, DispatchSample, DualInput, Endpoint};
 use std::time::{Duration, Instant};
 
@@ -111,6 +112,14 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
         "1" => true,
         _ => panic!("unexpected trace state"),
     };
+    let mix_mode = std::env::var("RUSTSTUDIO_PRIVATE_MIX").ok();
+    let skip = match mix_mode.as_deref() {
+        None | Some("idle" | "pause") => None,
+        Some("skip-system") => Some(0),
+        Some("skip-microphone") => Some(1),
+        _ => panic!("unexpected mix control"),
+    };
+    let mut mixer = mix_mode.map(|_| mix::Mix::default());
     let mut input = DualInput::open_with_latency(None, AudioLatency::Frames960)?;
     let mut ready = [false; 2];
     let start = Instant::now();
@@ -133,19 +142,33 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
     while begin.elapsed() < Duration::from_secs(3) {
         let before = Instant::now();
         let poll = input.poll_timed_until(None, |packet| {
-            tracks[usize::from(packet.endpoint == Endpoint::Microphone)].observe(
+            let i = usize::from(packet.endpoint == Endpoint::Microphone);
+            tracks[i].observe(
                 packet.first_sample,
                 packet.samples.len() as u64,
                 packet.graph.cycle,
                 packet.dispatch,
                 packet.scheduler,
             );
+            if let Some(mixer) = &mut mixer {
+                // A deliberate post-capture omission must leave the raw trace intact.
+                mixer.push(
+                    i,
+                    packet.first_sample,
+                    packet.samples,
+                    packet.discontinuity,
+                    skip == Some(i) && tracks[i].packets == 100,
+                );
+            }
         })?;
         peak = peak.max(
             before
                 .elapsed()
                 .saturating_sub(poll.lock + poll.wait + poll.drain),
         );
+        if let Some(mixer) = &mut mixer {
+            mixer.drain();
+        }
         polls += 1;
     }
     input.shutdown()?;
@@ -171,6 +194,9 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
         }
         assert!(t.samples > 96000 && t.packets >= 2);
         assert_eq!(t.measured > 0, traced);
+    }
+    if let Some(mixer) = mixer {
+        mixer.report();
     }
     Ok(())
 }
