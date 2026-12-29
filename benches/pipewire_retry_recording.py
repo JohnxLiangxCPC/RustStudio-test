@@ -597,6 +597,24 @@ def first_read(text, source, losses):
                 zeros=[neither, left, right, both], missing=missing)
 
 
+def check_delayed_start(row, mic):
+    """The delayed private microphone port must be silent throughout the first read."""
+    from recording_content import SHORT
+
+    late = 1 if row["startup_mic_first"] == "FL" else 0
+    mask = 1 << late
+    if (row["startup_delay_ns"] < row["startup_delay_ms"]*1_000_000
+            or mic["raw"][mask] != SHORT or mic["missing"]
+            or mic["zeros"][mask] + mic["zeros"][3] != SHORT
+            or mic["onsets"][late] is not None or mic["onsets"][1-late] is None):
+        raise ValueError("delayed port disagrees with initial microphone delivery")
+    for mode in ("independent", "continuous"):
+        first = row["standalone"]["first_tones"][mode]
+        levels = first["microphone"]
+        if not levels[late] < .02 <= levels[1-late] or min(first["system"]) < .02:
+            raise ValueError(f"{mode} decoding did not isolate the delayed microphone port")
+
+
 def startup_report(text, row):
     from audio_gaps import mix_losses
     from recording_content import SHORT
@@ -617,6 +635,8 @@ def startup_report(text, row):
         reported = [s for w in take["weak_positions"] if w["start"] == 0 for s in w[mode]]
         if reported != weak:
             raise ValueError("first tone levels disagree with decoded windows")
+    if row.get("startup_delay_ms"):
+        check_delayed_start(row, result["microphone"])
     return result
 
 

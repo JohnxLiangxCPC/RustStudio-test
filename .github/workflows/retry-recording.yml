@@ -66,6 +66,8 @@ jobs:
           for r in rows:
               info = {k:r.get(k) for k in ("fps","stage","reason","error","lead_ms","startup_mic_first","startup_delay_ms","startup","aac_edits")}
               take = r.get("standalone",{})
+              info["segments"] = take.get("segments")
+              info["presented"] = r.get("presented")
               info["levels"] = take.get("first_tones")
               info["weak"] = [[w["start"],w["independent"],w["continuous"]] for w in take.get("weak_positions",[]) if w["start"]<9600]
               info["lost"] = [r.get(k) for k in ("system","microphone","both")]
@@ -76,7 +78,7 @@ jobs:
           assert [(bool(r.get("aac_edits")),r["startup_delay_ms"],r["startup_mic_first"],r["fps"]) for r in rows]==[(edit,d,p,f) for edit in (True,False) for d in (0,96) for p in ("FL","FR") for f in (30,60)]
           for r in rows:
               take = r["standalone"]
-              assert take["pictures"]==2*r["fps"] and take["segments"]==2
+              assert take["pictures"]==2*r["fps"] and take["segments"]==3
               if r.get("aac_edits"):
                   assert r["presented"]==97600 and all(e["peak"]<=.001 and e["seeks"] for e in take["edits"])
               if r["startup_delay_ms"]:

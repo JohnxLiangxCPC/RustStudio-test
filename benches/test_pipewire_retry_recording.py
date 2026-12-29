@@ -405,6 +405,22 @@ microphone zero cycles: 0 packet 0 cycle 100, previous none, next 356 offset 0""
             self.assertEqual(start["onsets"], [10, 224])
             self.assertEqual(start["missing"], 10)
 
+    def test_delayed_link_requires_one_sided_raw_read_and_both_decoders(self):
+        from pipewire_retry_recording import check_delayed_start
+        levels = dict(system=[.12, .12], microphone=[.25, .003])
+        tones = dict(independent=levels, continuous=levels)
+        row = dict(startup_mic_first="FL", startup_delay_ns=96000000, startup_delay_ms=96,
+                   standalone=dict(first_tones=tones))
+        mic = dict(zeros=[0, 0, 479, 1], raw=[0, 0, 480, 0], missing=0, onsets=[0, None])
+        check_delayed_start(row, mic)
+        for change in (dict(raw=[1, 0, 479, 0]), dict(missing=1), dict(zeros=[0, 1, 478, 1]),
+                       dict(onsets=[None, None]), dict(onsets=[0, 479])):
+            with self.assertRaisesRegex(ValueError, "delivery"):
+                check_delayed_start(row, dict(mic, **change))
+        tones["continuous"] = dict(levels, microphone=[.25, .02])
+        with self.assertRaisesRegex(ValueError, "continuous decoding"):
+            check_delayed_start(row, mic)
+
     def test_reject_invalid_first_read_or_unmatched_packet(self):
         from pipewire_retry_recording import first_read
         for old, new in (("missing 10", "missing 9"), ("2 retained", "1 retained"),
