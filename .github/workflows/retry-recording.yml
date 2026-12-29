@@ -1,7 +1,7 @@
-name: Compare startup scheduling for parallel and sequential microphone links
+name: Control microphone to video startup time on both link paths
 on:
   push:
-    branches: [probe/linux-startup-links-20261229]
+    branches: [probe/linux-startup-video-gaps-20261229]
 permissions:
   contents: read
 env:
@@ -46,11 +46,13 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for mode in serial parallel parallel serial; do
-                set --
-                if [ "$mode" = parallel ]; then set -- --startup-parallel; fi
-                for port in FL FR; do
-                  python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-continuous 0 --startup-profile --startup-mic-first "$port" "$@" || result=1
+              for gap in 0 24 12; do
+                for mode in serial parallel; do
+                  set --
+                  if [ "$mode" = parallel ]; then set -- --startup-parallel; fi
+                  for port in FL FR; do
+                    python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-continuous 0 --startup-profile --startup-mic-first "$port" --startup-video-gap-ms "$gap" "$@" || result=1
+                  done
                 done
               done
               exit "$result"
@@ -62,7 +64,7 @@ jobs:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
           reports = []
           for r in rows:
-              info = {k:r.get(k) for k in ("fps","stage","reason","error","startup_mic_first","startup_parallel")}
+              info = {k:r.get(k) for k in ("fps","stage","reason","error","startup_mic_first","startup_parallel","startup_video_gap_ms","startup_video")}
               take = r.get("standalone",{})
               info["lost"] = [r.get(k) for k in ("system","microphone","both")]
               if "startup" in r:
@@ -70,30 +72,39 @@ jobs:
                   info["mic"] = [mic["packets"][0],mic["raw"],mic["zeros"],mic["onsets"]]
                   info["levels"] = [[round(x,6) for x in t["microphone"]] for t in take["first_tones"].values()]
               if early := r.get("schedule",{}).get("startup"):
-                  info["worker"] = early["worker"]
+                  info["video"] = early["microphone"]["video"]
                   info["overlap"] = early["overlap_ns"]
                   for name in ("system","microphone"):
                       track = early[name]
                       packets = track["packets"]
                       info[name] = dict(xruns=track["xruns"],ports=track["link_offsets_ns"],
-                          pairs=[[p["index"],p["counter"],p["xruns"],p["overlap"],p["timing"][2] if p["timing"] else None] for p in packets])
+                          count=len(packets),unknown=sum(p["counter"] is None for p in packets),
+                          pairs=[[p["seq"],p["overlap"],p["xruns"],p["timing"][2] if p["timing"] else None] for p in packets if p["overlap"]])
               reports.append(info)
-          for i in range(0,len(reports),2):
-              print("::notice::SCHED "+json.dumps(reports[i:i+2],separators=(",",":")))
-          assert len(rows)==16 and all(r["stage"]=="complete" for r in rows)
-          assert [(r["startup_parallel"],r["startup_mic_first"],r["fps"]) for r in rows]==[(b,p,f) for b in (False,True,True,False) for p in ("FL","FR") for f in (30,60)]
+          for i in range(0,len(reports),3):
+              print("::notice::VIDEO "+json.dumps(reports[i:i+3],separators=(",",":")))
+          assert len(rows)==24 and all(r["stage"]=="complete" for r in rows)
+          assert [(r["startup_video_gap_ms"],r["startup_parallel"],r["startup_mic_first"],r["fps"]) for r in rows]==[(g,b,p,f) for g in (0,24,12) for b in (False,True) for p in ("FL","FR") for f in (30,60)]
           for r in rows:
               take = r["standalone"]
               assert take["pictures"]==2*r["fps"] and take["segments"]==3
               early = r["schedule"]["startup"]
               assert (early["overlap_ns"]>0)==r["startup_parallel"]
               assert len(early["worker"])==2
+              video = r["startup_video"]
+              assert video["gap_ns"]==r["startup_video_gap_ms"]*1000000 + video["late_ns"] and video["late_ns"]>=0
               for name in ("system","microphone"):
                   first = r["startup"][name]
                   entries = early[name]["packets"]
                   assert len(entries)==len(first["packets"]) and len(entries)>1
                   assert entries[0]["timing"] is None and entries[0]["xruns"] is None
                   assert any(p["counter"] is not None for p in entries)
+                  track = early[name]
+                  if track["video"]:
+                      a,b = track["video"]["command_ns"]
+                      assert b-a==video["duration_ns"]>0
+                      assert a-max(y for x,y in track["link_offsets_ns"].values())==video["gap_ns"]
+                      assert [entry[:2] for entry in track["video"]["after_video"]]==[[p["seq"],p["overlap"]] for p in entries if p["overlap"]]
                   assert sum(first["zeros"])+first["missing"]==480
                   assert sum(first["raw"])+first["absent"]+first["ambiguous"]==480
           PY

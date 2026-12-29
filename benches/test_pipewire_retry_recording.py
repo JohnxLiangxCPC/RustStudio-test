@@ -385,6 +385,51 @@ MP4 segment 2 failed while publishing 00002.mp4. 00002.partial.mp4 was finalized
                 inventory(root, True)
 
 
+class StartupVideo(unittest.TestCase):
+    def test_wait_uses_latest_completion_and_deducts_existing_overhead(self):
+        from unittest.mock import Mock, patch
+        from pipewire_retry_recording import timed_video_link
+
+        links = dict(FL=(20, 100), FR=(40, 90))
+        connect = Mock()
+        with patch("time.monotonic_ns", side_effect=[1000100, 12000107, 12000188]), patch("time.sleep") as sleep:
+            result = timed_video_link(links, 12, connect)
+        sleep.assert_called_once_with(.011)
+        connect.assert_called_once_with()
+        self.assertEqual(result, dict(gap_ns=12000007, duration_ns=81, late_ns=7))
+
+    def test_zero_gap_and_overdue_requests_never_add_another_interval(self):
+        from unittest.mock import patch
+        from pipewire_retry_recording import timed_video_link
+
+        for gap in (0, 12):
+            with patch("time.monotonic_ns", side_effect=[13000000, 13000001, 13000003]), patch("time.sleep") as sleep:
+                result = timed_video_link(dict(FL=(1, 2), FR=(5, 8)), gap, lambda: None)
+            sleep.assert_not_called()
+            self.assertEqual(result["late_ns"], 12999993-gap*1000000)
+
+    def test_early_request_and_incomplete_mic_links_fail_before_connect(self):
+        from unittest.mock import Mock, patch
+        from pipewire_retry_recording import timed_video_link
+
+        connect = Mock()
+        for links in (dict(FL=(2, 4)), dict(FL=(1, 2), FR=(2, 3))):
+            with patch("time.monotonic_ns", side_effect=[5, 6]), patch("time.sleep"), self.assertRaises(ValueError):
+                timed_video_link(links, 12, connect)
+        connect.assert_not_called()
+
+    def test_driver_offsets_preserve_sign_and_unknown_cycles(self):
+        from pipewire_retry_recording import startup_video_offsets
+
+        ticks = [dict(stamp=1000), dict(stamp=1100)]
+        offsets = dict(FL=[-70, -50], FR=[-80, -60])
+        video = dict(gap_ns=20, duration_ns=40)
+        packets = [dict(seq=i, index=index, overlap=160) for i, index in enumerate((0, 1, None))]
+        result = startup_video_offsets(video, offsets, packets, ticks)
+        self.assertEqual(result, dict(command_ns=[-30, 10], after_video=[[0, 160, -10], [1, 160, 90], [2, 160, None]]))
+        self.assertIsNone(startup_video_offsets(video, None, packets, ticks))
+
+
 class StartupCycles(unittest.TestCase):
     def setUp(self):
         self.packets = [[0, -512, 512, 2], [1, 0, 512, 2], [2, 512, 512, 0]]

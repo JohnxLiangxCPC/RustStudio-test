@@ -640,6 +640,41 @@ def startup_cycles(text, source, packets, ticks):
     return result
 
 
+def timed_video_link(links, gap_ms, connect):
+    """Request a minimum interval from completion of both mic link commands."""
+    if set(links) != {"FL", "FR"} or any(a >= b for a, b in links.values()) or gap_ms < 0:
+        raise ValueError("invalid microphone command intervals")
+    origin = max(b for _, b in links.values())
+    due = origin + gap_ms*1_000_000
+    remaining = due - time.monotonic_ns()
+    if remaining > 0:
+        time.sleep(remaining/1_000_000_000)
+    start = time.monotonic_ns()
+    if start < due:
+        raise ValueError("video link requested too early")
+    connect()
+    end = time.monotonic_ns()
+    if end <= start:
+        raise ValueError("invalid video link duration")
+    return dict(gap_ns=start-origin, duration_ns=end-start, late_ns=start-due)
+
+
+def startup_video_offsets(video, offsets, packets, ticks):
+    """Compare command times to the first accepted cycle and each cycle covering the first read."""
+    if offsets is None:
+        return None
+    first = ticks[packets[0]["index"]]["stamp"]
+    start = max(b for _, b in offsets.values()) + video["gap_ns"]
+    end = start + video["duration_ns"]
+    overlaps = []
+    for packet in packets:
+        if packet["overlap"]:
+            index = packet["index"]
+            delta = None if index is None else ticks[index]["stamp"]-first-end
+            overlaps.append([packet["seq"], packet["overlap"], delta])
+    return dict(command_ns=[start, end], after_video=overlaps)
+
+
 def startup_schedule(text, row, records, graph, points, links):
     """Sample the same capture worker before linking and through initial playout."""
     worker = worker_intervals(points)
@@ -652,6 +687,11 @@ def startup_schedule(text, row, records, graph, points, links):
     if (overlap > 0) != row["startup_parallel"]:
         raise ValueError("unexpected startup link overlap")
     result = dict(worker=worker, overlap_ns=overlap)
+    video = row.get("startup_video")
+    if video is not None:
+        start = max(b for _, b in links.values()) + video["gap_ns"]
+        if not points[1][1] <= start < start + video["duration_ns"] <= upper:
+            raise ValueError("video link outside startup samples")
     for name in ROUTES:
         ticks = cycles[name]
         packets = row["startup"][name]["packets"]
@@ -662,6 +702,8 @@ def startup_schedule(text, row, records, graph, points, links):
             offsets = {port: [a-stamp, b-stamp] for port, (a, b) in links.items()}
         result[name] = dict(packets=entries, link_offsets_ns=offsets,
                             xruns=options["drivers"][name]["xruns"])
+        if video is not None:
+            result[name]["video"] = startup_video_offsets(video, offsets, entries, ticks)
     return result
 
 
@@ -1806,6 +1848,17 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 raise ValueError("synthetic microphone changed")
             for name in NODES:
                 run(audio, "pw-cli", "set-param", str(graph[name][0]), "PortConfig", PORTS)
+
+            def video_ports():
+                def ports(flag, name):
+                    return [s.strip() for s in run(video, "pw-link", flag).splitlines()
+                            if s.strip().startswith(name+":")]
+                target, = wait(lambda: ports("-i", "ruststudio-probe"))
+                source, = ports("-o", "studio-mock")
+                return source, target
+
+            # Resolve the video names before measuring even for a zero gap.
+            prepared = video_ports() if "startup_video_gap_ms" in row else None
             if row.get("startup_profile"):
                 row["stage"] = "startup-worker"
                 startup_task = capture_task(json.loads(run(audio, "pw-dump")), graph)
@@ -1832,12 +1885,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             else:
                 link(*ROUTES["microphone"])
 
-            def ports(flag, name):
-                return [s.strip() for s in run(video, "pw-link", flag).splitlines()
-                        if s.strip().startswith(name+":")]
-            target, = wait(lambda: ports("-i", "ruststudio-probe"))
-            source, = ports("-o", "studio-mock")
-            run(video, "pw-link", source, target)
+            if prepared is None:
+                run(video, "pw-link", *video_ports())
+            else:
+                row["stage"] = "startup-video"
+                row["startup_video"] = timed_video_link(
+                    startup_links, row["startup_video_gap_ms"], lambda: run(video, "pw-link", *prepared))
             if row.get("startup_delay_ms"):
                 # Start video while only one microphone channel is connected.
                 start = time.monotonic_ns()
@@ -2103,6 +2156,8 @@ if __name__ == "__main__":
                         help="observe capture counters before startup links and match the first driver cycles")
     parser.add_argument("--startup-parallel", action="store_true",
                         help="release both microphone links together during --startup-profile")
+    parser.add_argument("--startup-video-gap-ms", type=int, choices=(0, 12, 24),
+                        help="resolve video ports early and wait from the later microphone command completion")
     parser.add_argument("--startup-delay-ms", type=int, choices=(0, 96), default=0,
                         help="defer the other microphone link until this long after connecting video")
     parser.add_argument("--trace-take", action="store_true",
@@ -2140,6 +2195,8 @@ if __name__ == "__main__":
     if continuous and (args.relink or args.profile or args.trace_take or args.stop_on_retry
                        or args.final_collision or args.cancel_retry):
         parser.error("--trace-continuous runs a separate uninterrupted recording")
+    if args.startup_video_gap_ms is not None and not args.startup_profile:
+        parser.error("--startup-video-gap-ms requires --startup-profile")
     if args.startup_parallel and not args.startup_profile:
         parser.error("--startup-parallel requires --startup-profile")
     if args.startup_profile and (args.trace_continuous != 0 or args.startup_delay_ms):
@@ -2184,6 +2241,8 @@ if __name__ == "__main__":
             row["worker_nice"] = args.trace_continuous
             if args.startup_profile:
                 row.update(startup_profile=True, startup_parallel=args.startup_parallel)
+                if args.startup_video_gap_ms is not None:
+                    row["startup_video_gap_ms"] = args.startup_video_gap_ms
             row.update(startup_mic_first=args.startup_mic_first or "FL", startup_delay_ms=args.startup_delay_ms)
         if args.final_collision:
             row["final_collision"] = True
