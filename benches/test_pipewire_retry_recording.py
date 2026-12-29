@@ -8,7 +8,7 @@ from recording_content import LEAD_IN, recovery_edges
 from pipewire_retry_recording import (align, check_staggered_return, combined_gap, connect_channels,
                                       dropout, follower_edges, input_gap, inventory, native_span, return_timing,
                                       packet_pair, restore_links, retry_report, return_payload, schedule,
-                                      retry_budget, retry_commands, retry_tail, stereo_bookends)
+                                      retry_budget, retry_commands, retry_tail, stereo_bookends, tail_error)
 
 
 def output(fps):
@@ -370,6 +370,28 @@ class RetryCoverage(unittest.TestCase):
         self.assertEqual(weak[2]["continuous"], ["system_right"])
         with self.assertRaises(ValueError):
             retry_tail(audio, segments[:-1])
+
+    def test_history_offsets_validate_complete_adts(self):
+        from io import BytesIO
+        from aac_adts import check_packets, packet_offsets
+        unit = b"\xff\xf1\x4c\x80\x01\x1f\xfc\x01"
+        longer = unit[:5]+b"\x3f\xfc\x01\x02"
+        self.assertEqual(list(packet_offsets(BytesIO(unit+longer+unit), 3)), [0, 8, 17])
+        check_packets(BytesIO(unit), 1)
+        for invalid in (unit+b"x", unit[:-1], b"x"+unit[1:]):
+            with self.assertRaises(ValueError):
+                check_packets(BytesIO(invalid), 1)
+
+    def test_suffix_pcm_ignores_padding_but_keeps_both_channels(self):
+        ref = [0.] * 4096
+        pcm = ref.copy()
+        pcm[1], pcm[2048], pcm[-1] = -0.5, 0.25, 0.75
+        result = tail_error(ref, pcm, 704)
+        self.assertEqual((result["first_peak"], result["rest_peak"]), (0.5, 0.25))
+        self.assertAlmostEqual(result["rms"], math.sqrt(.3125 / 2688))
+        for invalid in (pcm[:-2], [float("nan")]+pcm[1:]):
+            with self.assertRaises(ValueError):
+                tail_error(ref, invalid, 704)
 
     def test_command_offsets_follow_actual_order(self):
         routes = ("system", "microphone")

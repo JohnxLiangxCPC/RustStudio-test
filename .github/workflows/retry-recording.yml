@@ -1,7 +1,7 @@
 name: Check recovered Linux MP4 with synthetic PipeWire inputs
 on:
   push:
-    branches: [probe/linux-retry-aac-tail-20261229]
+    branches: [probe/linux-retry-aac-history-20261229]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Compare last ten stereo windows with the final AAC packet boundary
+      - name: Compare the same AAC tail after decoding zero, one or three preceding packets
         shell: bash
         run: |
           docker run --rm \
@@ -47,7 +47,7 @@ jobs:
               result=0
               for mode in "--parallel-channels" "--parallel-channels --right-first"; do
                 for order in "" "--mic-first"; do
-                  python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --relink --cut both $mode $order || result=1
+                  python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --relink --cut both --tail-history $mode $order || result=1
                 done
               done
               exit "$result"
@@ -66,6 +66,6 @@ jobs:
           for r in rows:
               assert not r["traced"] and "schedule" not in r
               summary = {k:r[k] for k in ("fps", "mic_first", "right_first", "submitted", "remaining")}
-              summary.update({k:r["retry"][k] for k in ("segments", "pictures", "stereo", "tail")})
-              print("::notice::TAIL " + json.dumps(summary, separators=(",", ":")))
+              summary.update({k:r["retry"][k] for k in ("segments", "pictures", "stereo", "tail", "history")})
+              print("::notice::HISTORY " + json.dumps(summary, separators=(",", ":")))
           PY

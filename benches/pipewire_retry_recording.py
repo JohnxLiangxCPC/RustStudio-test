@@ -442,6 +442,58 @@ def retry_tail(audio, segments):
                 padding=sum(sizes)*1024-end-LEAD_IN, weak=windows)
 
 
+def tail_error(reference, decoded, padding):
+    """Compare both speakers on the presented portion of the final segment."""
+    if (len(reference) != len(decoded) or not 0 <= padding < 1024
+            or not reference or len(reference) % 2048):
+        raise ValueError("invalid decoded tail length")
+    end = len(reference) - padding*2
+    errors = [abs(a-b) for a, b in zip(reference[:end], decoded[:end], strict=True)]
+    if not all(map(math.isfinite, errors)):
+        raise ValueError("nonfinite decoded audio")
+    return dict(first_peak=max(errors[:2048]), rest_peak=max(errors[2048:], default=None),
+                rms=math.sqrt(sum(v*v for v in errors)/len(errors)))
+
+
+def tail_history(folder, segments, audio, tail):
+    """Decode exactly the same final AAC packets with zero, one or three packets of history."""
+    from array import array
+    import sys
+    from aac_adts import packet_offsets
+    from recording_content import SHORT, weak_stereo_windows
+    from segment_tools import joined_aac
+
+    total = sum(s["audio_packets"] for s in segments)
+    boundary = total - tail["last_packets"]
+    if boundary < 3 or tail["last_frames"] <= 0:
+        raise ValueError("insufficient audio history")
+    with joined_aac(folder, segments) as stream:
+        offsets = list(packet_offsets(stream, total))
+
+        def decode(index):
+            stream.seek(offsets[index])
+            pcm = array("f", sp.check_output(
+                ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-f", "aac", "-i", "pipe:0",
+                 "-ac", "2", "-f", "f32le", "pipe:1"], input=stream.read(), timeout=15))
+            if sys.byteorder != "little":
+                pcm.byteswap()
+            if len(pcm) != (total-index)*2048:
+                raise ValueError("wrong AAC suffix length")
+            return pcm
+
+        reference = decode(0)
+        cut = boundary*2048
+        result = {}
+        for history in (0, 1, 3):
+            suffix = decode(boundary-history)[history*2048:]
+            report = tail_error(reference[cut:], suffix, tail["padding"])
+            # Keep the preceding samples fixed for windows straddling the cut.
+            weak = weak_stereo_windows(reference[:cut]+suffix, audio["windows"]*SHORT)
+            report["weak"] = retry_tail(dict(audio, independent=weak), segments)["weak"]
+            result[history] = report
+        return result
+
+
 def stereo_bookends(audio, gaps):
     """Find 50 ms of both tones on both sides before the cut and near the end."""
     before = min(g["start"] for g in gaps.values()) // 480
@@ -460,7 +512,7 @@ def stereo_bookends(audio, gaps):
 
 
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
-            retry=False):
+            retry=False, history=False):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -512,6 +564,8 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         if retry and cut == "both":
             result["stereo"] = stereo_bookends(audio, gaps)
             result["tail"] = retry_tail(audio, segments)
+            if history:
+                result["history"] = tail_history(folder, segments, audio, result["tail"])
     return result
 
 
@@ -846,7 +900,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["stage"] = "decode"
             row["standalone" if standalone else "retry"] = inspect(
                 output, fps, row["remaining"] * fps, gap=row.get("gap"), cut=cut, gaps=row.get("gaps"),
-                retry=not standalone)
+                retry=not standalone, history=row.get("tail_history", False))
             if not standalone:
                 row["budget"] = retry_budget(row, fps)
                 if relink:
@@ -890,7 +944,11 @@ if __name__ == "__main__":
                         help="pause between the two return links on the last input")
     parser.add_argument("--parallel-channels", action="store_true",
                         help="start both channel link commands together for each returning input")
+    parser.add_argument("--tail-history", action="store_true",
+                        help="compare AAC decoder history in the final file of a dual-input retry")
     args = parser.parse_args()
+    if args.tail_history and not (args.relink and args.cut == "both"):
+        parser.error("--tail-history requires --relink --cut both")
     if args.parallel_channels and args.channel_delay_ms:
         parser.error("--parallel-channels cannot delay a channel")
     if (args.right_first or args.channel_delay_ms or args.parallel_channels) and not (args.relink or args.trace_take):
@@ -911,6 +969,7 @@ if __name__ == "__main__":
             row.update(right_first=args.right_first, channel_delay_ms=args.channel_delay_ms)
             if args.cut == "both":
                 row["mic_first"] = args.mic_first
+                row["tail_history"] = args.tail_history
             row["hold_ms"] = args.hold_ms or 120
             row["parallel_channels"] = args.parallel_channels
         try:
