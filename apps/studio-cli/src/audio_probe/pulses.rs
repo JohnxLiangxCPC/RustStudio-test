@@ -90,6 +90,8 @@ pub(super) struct Comparison {
 // most 48,000 missing frames per input, and fewer marker onsets.
 // Reserve all three arrays before polling, including one extra edge pair.
 struct Trace {
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    mix_age: mix_age::Clock,
     pairs: Vec<[u64; 2]>,
     missing: Vec<[u16; 2]>,
     markers: Vec<[u16; 2]>,
@@ -119,7 +121,26 @@ fn offset([system, mic]: [u64; 2]) -> i64 {
     mic as i64 - system as i64
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+mod mix_age;
+
 impl Comparison {
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(super) fn begin_mix(&mut self, first: u64, offset: u64) {
+        if let Some(trace) = &mut self.trace {
+            let now = studio_platform::linux::audio::GraphTime::monotonic_ns();
+            trace.mix_age.begin(offset, first, now);
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(super) fn write_mix_age(&self, out: impl io::Write) -> io::Result<()> {
+        if let Some(trace) = &self.trace {
+            trace.mix_age.write(out)?;
+        }
+        Ok(())
+    }
+
     #[cfg(any(test, windows, all(target_os = "linux", feature = "linux-pipewire")))]
     pub(super) fn traced(seconds: u32) -> io::Result<Self> {
         if !(3..=28800).contains(&seconds) {
@@ -134,6 +155,8 @@ impl Comparison {
     pub(super) fn with_trace_capacity(seconds: u32) -> Self {
         Self {
             trace: Some(Trace {
+                #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                mix_age: mix_age::Clock::new(seconds),
                 pairs: Vec::with_capacity(seconds as usize + 1),
                 missing: vec![[0; 2]; seconds as usize],
                 markers: vec![[0; 2]; seconds as usize],
@@ -213,6 +236,8 @@ impl Comparison {
         }
         if let Some(trace) = &mut self.trace {
             if trace.pairs.len() <= trace.missing.len() {
+                #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                trace.mix_age.accept(pair);
                 trace.pairs.push(pair);
             } else {
                 self.invalid = true;

@@ -158,6 +158,8 @@ fn run_with(
             while blocks < total && clock.elapsed() >= Duration::from_millis(50 + blocks * 10) {
                 let offset = blocks * FRAMES as u64;
                 if let Some(pulses) = &mut pulses {
+                    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                    pulses.begin_mix(first + offset, offset);
                     inputs.levels.sum_observed(
                         &mut inputs.buffers,
                         first + offset,
@@ -223,6 +225,8 @@ fn run_with(
             println!("{counts}");
         }
         println!("{}", report?);
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        pulses.write_mix_age(std::io::stdout().lock())?;
     }
     Ok(())
 }

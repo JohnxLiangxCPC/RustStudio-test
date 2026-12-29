@@ -1,7 +1,7 @@
 name: Compare pinned pulse alignment and observed driver periods
 on:
   push:
-    branches: [ci/linux-fixed-pulse-periods-20261229]
+    branches: [ci/linux-pulse-block-age-20261229]
 permissions:
   contents: read
 env:
@@ -51,8 +51,8 @@ jobs:
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
           for r in rows:
-              summary = {k:r.get(k) for k in ("stage","reason","capture_frames","trace_fixed","drivers","offsets","seconds")}
-              print("::notice::PULSE " + json.dumps(summary,separators=(",",":")))
+              summary = {k:r.get(k) for k in ("stage","reason","capture_frames","trace_fixed","drivers","offsets","seconds","mix_age_ns")}
+              print("::notice::AGE " + json.dumps(summary,separators=(",",":")))
           assert len(rows) == 6 and all(r["stage"] == "complete" for r in rows)
           assert {(r["capture_frames"],r["trace_fixed"]) for r in rows} == {
               (n, trace) for n in (960,1024,2048) for trace in (False,True)}

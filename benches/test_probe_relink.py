@@ -13,6 +13,20 @@ def edge(index, dequeue, delivery, frames=480):
             f"next held 300 ns producer 400 ns consumer {receive} ns\n")
 
 
+class PulseAgeTests(unittest.TestCase):
+    def test_signed_per_marker_clocks_and_distinct_blocks(self):
+        from probe_relink import pulse_ages
+
+        text = ("Pulse mix age 0: system 3000000 ns, microphone -2000000 ns\n"
+                "Pulse mix age 1: system 900 ns, microphone 300 ns")
+        pairs = [(0, 0, 240), (1, 48479, 48480)]
+        self.assertEqual(pulse_ages(text, pairs), [[3000000, -2000000], [900, 300]])
+        for bad in (text.splitlines()[0], text.replace("age 1", "age 0"),
+                    text.replace("-2000000", "-2000100"), text+"\n"+text):
+            with self.assertRaises(ValueError):
+                pulse_ages(bad, pairs)
+
+
 class EmptyAdviceTests(unittest.TestCase):
     def test_clip_to_both_ranges_and_keep_first_tie(self):
         from probe_relink import empty_advice
