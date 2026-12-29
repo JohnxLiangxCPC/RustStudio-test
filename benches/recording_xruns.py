@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-from pipewire_cycles import ticks
+from pipewire_cycles import follower_state, ticks
 from probe_drivers import unsigned
 from probe_pressure import counter_timeline
 from stall_profile import local_edges
@@ -29,7 +29,7 @@ def profiles(records):
         elif kind == "clock":
             clock = unsigned(item, "id")
             current = dict(stamp=unsigned(item, "nsec"), duration=unsigned(item, "duration"),
-                           rate=item.get("rate"), inputs={}, driver=None)
+                           rate=item.get("rate"), inputs={}, followers={}, driver=None)
             clocks.setdefault(clock, []).append(current)
         elif kind == "driver":
             if current is None or current["driver"] is not None:
@@ -43,6 +43,7 @@ def profiles(records):
             if identity.setdefault(node, key) != key:
                 raise ValueError("capture stream or driver changed")
             current["inputs"][node] = unsigned(item, "xrun_count")
+            current["followers"][node] = item
     if len({entry[1] for entry in identity.values()}) != 2:
         raise ValueError("expected two distinct RustStudio inputs")
     result = {}
@@ -58,6 +59,44 @@ def profiles(records):
             raise ValueError("repeated or reversed driver clock")
         result[node] = selected
     return result
+
+
+def follower_samples(cycles, node, changes):
+    """Retain observations at each counter edge and one row on either side."""
+    selected = {i for c in changes for i in (c["start"]-1, c["start"], c["end"], c["end"]+1)}
+    samples = []
+    latest = 0
+    for i, cycle in enumerate(cycles):
+        item = cycle["followers"].get(node)
+        status = item.get("status") if item else None
+        timed = status in ("triggered", "finished")
+        signal = unsigned(item, "signal") if timed else 0
+        # Include unselected rows when detecting old snapshots. A signal
+        # observed again with a new status is still the same signal.
+        previous = latest
+        latest = max(latest, signal)
+        if i not in selected:
+            continue
+        state = follower_state(item) if item else "absent"
+        sample = dict(cycle=i, state=state, finished=status == "finished" if timed else None,
+                      signal_ns=None, signal_state="unknown", wake_ns=None, work_ns=None)
+        samples.append(sample)
+        if not signal or not cycle["stamp"]:
+            continue
+        offset = sample["signal_ns"] = signal - cycle["stamp"]
+        if signal <= previous:
+            sample["signal_state"] = "repeated" if signal == previous else "reversed"
+        elif offset < 0:
+            sample["signal_state"] = "early"
+        elif offset * 48000 >= cycle["duration"] * 1_000_000_000:
+            sample["signal_state"] = "late"
+        else:
+            sample["signal_state"] = "current"
+            if state in ("ordered", "finish_before_wake"):
+                sample["wake_ns"] = item["awake"] - signal
+            if state == "ordered" and status == "finished":
+                sample["work_ns"] = item["finish"] - item["awake"]
+    return samples
 
 
 def report(text, records):
@@ -82,7 +121,8 @@ def report(text, records):
             a, b = int(before), int(after)
             edge["window"] = "matched" if a < b and a in counts and b in counts else "unmatched"
         timeline = counter_timeline(cycles, node, pairs, edges, total)
-        result[name] = dict(cycles=len(cycles), xruns=total, gaps=edges, counter_timeline=timeline)
+        result[name] = dict(cycles=len(cycles), xruns=total, gaps=edges, counter_timeline=timeline,
+                            follower_samples=follower_samples(cycles, node, timeline["changes"]))
     return result
 
 

@@ -74,3 +74,45 @@ microphone gap dispatch: 0 unavailable"""
         for records in ([], {}, self.records[:10], [None]):
             with self.assertRaises(ValueError):
                 report(self.trace, records)
+
+    def test_wake_and_finish_must_belong_to_the_selected_signal(self):
+        for i, (status, awake, finish) in enumerate([("triggered", -2, -1), ("triggered", 4, 3),
+                                                     ("finished", 0, 12)]):
+            signal = 1_000_000_010+i*10_000_000
+            self.records[9+10*i].update(status=status, signal=signal, awake=signal+awake, finish=signal+finish)
+        parsed = report(self.trace, self.records)
+        self.assertEqual(parsed["system"]["follower_samples"], [])
+        samples = parsed["microphone"]["follower_samples"]
+        self.assertEqual([(s["cycle"], s["state"], s["finished"], s["signal_ns"], s["wake_ns"], s["work_ns"])
+                          for s in samples], [(0, "wake_before_signal", False, 10, None, None),
+                                              (1, "finish_before_wake", False, 10, 4, None),
+                                              (2, "ordered", True, 10, 0, 12)])
+        self.assertNotIn("1000000010", json.dumps(samples))
+
+    def test_repeated_signal_is_not_a_fresh_wake_even_when_status_changes(self):
+        from recording_xruns import follower_samples
+
+        def observation(t, signal, status="finished"):
+            return dict(stamp=t, duration=480, followers={"node": dict(
+                status=status, signal=signal, awake=signal+10, finish=signal+40)})
+
+        rows = [observation(1, 10_000_020, "triggered"), observation(10_000_001, 10_000_020),
+                observation(20_000_001, 10_000_019), observation(30_000_001, 30_000_000),
+                observation(40_000_001, 50_000_001), observation(50_000_001, 50_000_002)]
+        samples = follower_samples(rows, "node", [dict(start=2, end=3), dict(start=3, end=4)])
+        self.assertEqual([s["cycle"] for s in samples], [1, 2, 3, 4, 5])
+        self.assertEqual([s["signal_state"] for s in samples],
+                         ["repeated", "reversed", "early", "late", "current"])
+        self.assertTrue(all(s["wake_ns"] is None and s["work_ns"] is None for s in samples[:-1]))
+        self.assertEqual((samples[-1]["wake_ns"], samples[-1]["work_ns"]), (10, 30))
+
+    def test_missing_status_and_unfinished_sample_never_create_work_time(self):
+        self.records[9]["status"] = "not-triggered"
+        self.records[29].update(status="triggered", signal=1_020_000_000, awake=1_020_000_005, finish=1_020_000_008)
+        samples = report(self.trace, self.records)["microphone"]["follower_samples"]
+        self.assertEqual([s["state"] for s in samples], ["not_triggered", "unknown", "ordered"])
+        self.assertEqual([s["wake_ns"] for s in samples], [None, None, 5])
+        self.assertTrue(all(s["work_ns"] is None for s in samples))
+        self.records[29]["awake"] = True
+        with self.assertRaises(ValueError):
+            report(self.trace, self.records)

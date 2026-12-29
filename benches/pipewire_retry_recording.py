@@ -1795,6 +1795,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         raise ValueError("offline check failed " + check.stderr.splitlines()[-1][-128:])
                     saved = json.loads(check.stdout)
                     row["saved_xruns"] = []
+                    row["followers"] = []
                     for name in ("system","microphone"):
                         entry = saved[name]
                         outer = row["schedule"]["extended"]
@@ -1809,6 +1810,37 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                                     continue
                                 assert entry["gaps"][i][key] == e[key]
                         row["saved_xruns"].append([entry["cycles"],entry["xruns"],len(entry["gaps"])])
+                        samples = entry["follower_samples"]
+                        selected = {i for c in changes for i in (c["start"]-1,c["start"],c["end"],c["end"]+1)
+                                    if 0 <= i < entry["cycles"]}
+                        assert [s["cycle"] for s in samples]==sorted(selected)
+                        clock = None
+                        raw_samples = {}
+                        for item in records:
+                            if item.get("type")=="clock":
+                                clock = item
+                            elif item.get("type")=="follower" and item["name"]==FOLLOWER[name]:
+                                raw_samples[clock["nsec"]]=item
+                        stamps = [r["nsec"] for r in records if r.get("type")=="clock" and
+                                  r["id"]==outer["profiles"][name]["driver"] and
+                                  min(raw_samples)<=r["nsec"]<=max(raw_samples)]
+                        assert len(stamps)==entry["cycles"]
+                        for sample in samples:
+                            at = stamps[sample["cycle"]]
+                            item = raw_samples.get(at)
+                            if not item:
+                                assert sample["state"]=="absent"
+                                continue
+                            if sample["signal_ns"] is not None:
+                                assert item["signal"]==at+sample["signal_ns"]
+                            if sample["wake_ns"] is not None:
+                                assert sample["signal_state"]=="current"
+                                assert item["awake"]==item["signal"]+sample["wake_ns"]>=item["signal"]
+                            if sample["work_ns"] is not None:
+                                assert item["status"]=="finished"
+                                assert item["finish"]==item["awake"]+sample["work_ns"]>=item["awake"]
+                        row["followers"].append([[s[k] for k in ("cycle","state","finished","signal_ns",
+                                                                 "signal_state","wake_ns","work_ns")] for s in samples])
                 if observer:
                     row["active"] = row["schedule"].pop("active")
                     if row.get("fixed_quantum") and any(row["schedule"][k]["quanta"] != [512] for k in ROUTES):
