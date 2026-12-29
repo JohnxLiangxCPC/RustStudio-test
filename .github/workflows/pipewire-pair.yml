@@ -1,7 +1,7 @@
-name: Trace captured and decoded tone loss under paced video load
+name: Compare decoded tone loss on separate and shared logical CPUs
 on:
   push:
-    branches: [probe/pipewire-coverage-by-cpu-20261229]
+    branches: [probe/pipewire-tones-isolated-worker-20261229]
 
 permissions:
   contents: read
@@ -52,11 +52,11 @@ jobs:
               apt-get install -y --no-install-recommends python3 ffmpeg util-linux pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
               echo "::notice::Runtime $(dpkg-query -W pipewire-bin)"
               pw-profiler --help 2>&1 | grep -q -- "-J" || { echo "::error::Missing JSON profiler"; exit 1; }
-              python3 -B /bench/worker_trace_pair.py /probe --channel-loss --latency-sweep
+              python3 -B /bench/worker_trace_pair.py /probe --channel-loss --isolate-worker
             ' | tee "$RUNNER_TEMP/pairs" | sed 's/^::notice::PAIR /PAIR /'
-          test "$(grep -c '^::notice::PAIR .*"stage":"complete"' "$RUNNER_TEMP/pairs")" -eq 12
+          test "$(grep -c '^::notice::PAIR .*"stage":"complete"' "$RUNNER_TEMP/pairs")" -eq 8
       # GitHub retains at most ten notices per step. Publish each CPU on its own.
       - name: First logical CPU
-        run: grep '^::notice::PAIR ' "$RUNNER_TEMP/pairs" | sed -n '1,6p'
+        run: grep '^::notice::PAIR ' "$RUNNER_TEMP/pairs" | sed -n '1,4p'
       - name: Second logical CPU
-        run: grep '^::notice::PAIR ' "$RUNNER_TEMP/pairs" | sed -n '7,12p'
+        run: grep '^::notice::PAIR ' "$RUNNER_TEMP/pairs" | sed -n '5,8p'
