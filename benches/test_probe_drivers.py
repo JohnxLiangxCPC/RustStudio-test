@@ -1,7 +1,7 @@
 from pathlib import Path
 import unittest
 
-from probe_drivers import DRIVERS, NODES, configure, verify
+from probe_drivers import DRIVERS, NODES, configure, packet_sizes, verify
 
 
 class DriverTests(unittest.TestCase):
@@ -36,3 +36,35 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(configure(text, "shared"), text)
         self.assertEqual(configure(text, "system").count("node.group = pipewire.second"), 3)
         self.assertEqual(configure(text, "microphone").count("node.group = pipewire.second"), 2)
+
+    def test_period_requires_matching_clock_and_actual_steps(self):
+        for item in self.items:
+            if item["type"] == "clock":
+                quantum = 256 if item["id"] else 512
+                item.update(duration=quantum, nsec=round(quantum * item["nsec"] * 100000000 / 48000))
+        # Extend the short-period clock through the full observation window.
+        for stamp in (16000000, 21333333):
+            self.items.extend([dict(type="info"),
+                               dict(type="clock", id=1, rate="1/48000", duration=256, nsec=stamp),
+                               dict(type="driver", id=1),
+                               dict(type="follower", name=NODES[1], id=3, xrun_count=2)])
+        row = dict(separate="microphone", quantum=256)
+        verify(self.items, 0, 21333333, self.nodes, row)
+        self.assertEqual(row["drivers"]["microphone"]["step_frames"], 256)
+        for record in self.items:
+            if record["type"] == "clock" and record["id"] == 1:
+                record["duration"] = 1024
+        row["quantum"] = 1024
+        with self.assertRaisesRegex(ValueError, "period"):
+            verify(self.items, 0, 21333333, self.nodes, row)
+        with self.assertRaises(ValueError):
+            configure("", "shared", 256)
+
+    def test_packet_sizes_require_consistent_counts(self):
+        text = "".join(f"{name} packet sizes: 768 raw frames, 0 rejected frames, "
+                       "min 256, max 512, 1 changes\n" for name in ("system", "microphone"))
+        row = {name: dict(packets=2, raw=768) for name in ("system", "microphone")}
+        packet_sizes(text, row)
+        self.assertEqual(row["microphone"]["max_frames"], 512)
+        with self.assertRaises(ValueError):
+            packet_sizes(text.replace("1 changes", "0 changes"), row)

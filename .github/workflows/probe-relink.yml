@@ -1,7 +1,7 @@
-name: Verify capture clocks on shared and separate PipeWire drivers
+name: Compare unequal PipeWire driver periods with packet sizes
 on:
   push:
-    branches: [probe/pipewire-clock-groups-20261229]
+    branches: [probe/pipewire-clock-periods-20261229]
 permissions:
   contents: read
 env:
@@ -39,6 +39,6 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --clock-groups
+              python3 -B /bench/probe_relink.py /probe --clock-periods
             ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 3
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 4

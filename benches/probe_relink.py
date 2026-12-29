@@ -356,7 +356,7 @@ def trial(binary, row):
             text = config.read_text()
             if "separate" in row:
                 from probe_drivers import configure
-                text = configure(text, row["separate"])
+                text = configure(text, row["separate"], row.get("quantum"))
             config = root / "profile.conf"
             config.write_text(text.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
         daemon = sp.Popen(["pipewire", "-c", config],
@@ -538,6 +538,9 @@ def trial(binary, row):
             if cli.returncode or row["elapsed_ns"] < seconds * 1_000_000_000:
                 raise ValueError("incomplete timed probe")
             row.update(summarize(output, seconds))
+            if "separate" in row:
+                from probe_drivers import packet_sizes
+                packet_sizes(output, row)
             row["stage"] = "complete"
             return
         if row.get("fault"):
@@ -635,6 +638,7 @@ if __name__ == "__main__":
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--channels", action="store_true")
     mode.add_argument("--clock-groups", action="store_true")
+    mode.add_argument("--clock-periods", action="store_true")
     mode.add_argument("--continuity", type=int, choices=(5, 3600))
     mode.add_argument("--profile-stalls", action="store_true")
     mode.add_argument("--tails", action="store_true")
@@ -647,7 +651,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.trace_fixed and not (args.identity or args.repeat):
         parser.error("--trace-fixed requires --identity or --repeat")
-    if args.clock_groups:
+    if args.clock_periods:
+        rows = [dict(seconds=5, separate=group, quantum=quantum, fixed=True, trace_fixed=True, cut=None)
+                for quantum in (256, 1024) for group in ("microphone", "system")]
+    elif args.clock_groups:
         rows = [dict(seconds=5, separate=group, fixed=True, trace_fixed=True, cut=None)
                 for group in ("shared", "microphone", "system")]
     elif args.continuity:
@@ -694,7 +701,7 @@ if __name__ == "__main__":
             trial(args.binary.resolve(strict=True), row)
         except (ValueError, RuntimeError, sp.SubprocessError, KeyError) as error:
             row["error"] = type(error).__name__
-            if (row["stage"] == "profile" or args.continuity or args.clock_groups) and isinstance(error, ValueError):
+            if (row["stage"] == "profile" or "seconds" in row) and isinstance(error, ValueError):
                 row["reason"] = str(error)[:80]
             failures += 1
         finally:
