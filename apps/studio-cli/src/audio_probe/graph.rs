@@ -1212,10 +1212,7 @@ impl Stats {
                     write!(
                         out,
                         "{name} gap ready: {index} {} polls without audio callback, max result {}, elapsed {} ns, CPU {} ns, wait ",
-                        work.ready_polls,
-                        work.max_ready,
-                        work.ready_ns,
-                        work.ready_cpu_ns
+                        work.ready_polls, work.max_ready, work.ready_ns, work.ready_cpu_ns
                     )?;
                     match work.ready_wait_ns() {
                         Some(ns) => writeln!(out, "{ns} ns")?,
