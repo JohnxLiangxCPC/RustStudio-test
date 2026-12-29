@@ -67,6 +67,9 @@ def reconcile(row):
             key = (left - offset, length, prior, wait, delta, aligned)
             if run["waited_period"] is not long or gaps.setdefault(i, key) != key:
                 raise ValueError("inconsistent packet wait or gap")
+    if "levels" in row:
+        from native_levels import validate
+        validate(row["levels"], positions["system"] & positions["microphone"], 96000)
     w = row["peak_work"]
     for region, left, right in ((w["before"], 0, w["start"]), (w, w["start"], w["end"]),
                                 (w["after"], w["end"], 96000)):

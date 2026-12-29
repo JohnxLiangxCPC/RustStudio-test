@@ -60,7 +60,7 @@ class NativePriority(unittest.TestCase):
                       runqueue_wait_ns=dict(peak_window=None))
         row = dict(number=1, fps=30, nice=5, worker_nice=0, period=128, stage="complete",
                    repeats=0, over=0, peak_ms=2, system=5, microphone=4, both=2,
-                   standalone=dict(pictures=60, segments=3, windows=200, weak={}),
+                   standalone=dict(pictures=60, segments=3, windows=200, weak={}, history={0: dict(levels=[])}),
                    native=dict(nice=5, capture={}, cycles={}, dispatch={}, verified_pictures=61, timing=timing, peak_work={}),
                    schedule=dict(worker=[[10, 1, 3, 2]]*3, system=graph, microphone=graph,
                                  extended=dict(profiles=dict(system=graph, microphone=graph))))

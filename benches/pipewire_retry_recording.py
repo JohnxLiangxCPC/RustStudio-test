@@ -1025,7 +1025,7 @@ def replay_cuts(counts, frames, history, reference, decode):
     return joined, cuts
 
 
-def continuous_history(folder, segments, audio, shared, *, edited=False):
+def continuous_history(folder, segments, audio, shared, *, edited=False, levels=False):
     """Use identical AAC units for all starts. Preserve cross-file analysis windows."""
     from aac_adts import packet_offsets
     from recording_content import SHORT, weak_stereo_windows
@@ -1050,6 +1050,9 @@ def continuous_history(folder, segments, audio, shared, *, edited=False):
                 raise ValueError("fresh AAC restart disagrees with independent MP4 windows")
             windows = weak_positions(dict(audio, independent=weak), segments, shared)
             result[n] = dict(cuts=cuts, weak_positions=windows)
+            if n == 0 and levels:
+                from native_levels import measure
+                result[n]["levels"] = measure(shared, frames, reference, pcm)
     return result
 
 
@@ -1096,7 +1099,7 @@ def stereo_bookends(audio, gaps):
 
 
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
-            retry=False, history=False, edited=False, shared=None):
+            retry=False, history=False, edited=False, shared=None, levels=False):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -1155,7 +1158,7 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         if interrupted:
             raise ValueError("expected a complete continuous take")
         result["weak_positions"] = weak_positions(audio, segments, shared, edits=audio.get("edits"))
-        result["history"] = continuous_history(folder, segments, audio, shared, edited=edited)
+        result["history"] = continuous_history(folder, segments, audio, shared, edited=edited, levels=levels)
     if edited:
         result["edits"] = audio["edits"]
     if gap is not None:
@@ -1796,7 +1799,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 shared = shared_frames(text, row["mix_frames"])
             row["standalone" if standalone else "retry"] = inspect(
                 output, fps, row["retry_frames"], gap=row.get("gap"), cut=cut, gaps=row.get("gaps"),
-                retry=not standalone, history=row.get("tail_history", False), edited=edited, shared=shared)
+                retry=not standalone, history=row.get("tail_history", False), edited=edited, shared=shared,
+                levels=native_priority is not None)
             if standalone and edited:
                 from retry_edits import verify_report
                 row["presented"] = verify_report(text, row["standalone"]["edits"])

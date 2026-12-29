@@ -1,7 +1,7 @@
-name: Compare per-input capture periods on separate drivers
+name: Check stereo AAC levels at exact shared loss positions
 on:
   push:
-    branches: [probe/native-per-input-periods-20261229]
+    branches: [probe/native-gap-levels-20261229]
 permissions:
   contents: read
 env:
@@ -33,7 +33,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Record sixteen balanced equal and mixed period trials
+      - name: Measure AAC levels on 8 driver trials and 8 reference trials
         shell: bash
         run: |
           failed=0
@@ -48,8 +48,9 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
               for rate in 30 60; do
-                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" --compare-periods || result=1
+                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" --pause-reference || result=1
               done
+              python3 -B /project/benches/native_priority.py /cli /portal --fps 60 --compare-drivers || result=1
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           python3 - "$RUNNER_TEMP/results" <<'PY'
@@ -74,11 +75,11 @@ jobs:
           from pathlib import Path
           root=Path(sys.argv[1])
           rows=[json.loads(line) for line in (root/"results").read_text().splitlines() if line.startswith("{")]
-          for fps in (30,60):
-              group=[r for r in rows if r["fps"]==fps]
+          for fps,ref in ((30,True),(60,True),(60,False)):
+              group=[r for r in rows if r["fps"]==fps and ("reference_ms" in r)==ref]
               path=root/"group.jsonl"
               path.write_text("".join(json.dumps(r)+"\n" for r in group))
-              flags=["--compare-periods"]
+              flags=["--pause-reference" if ref else "--compare-drivers"]
               args=[sys.executable,"-B","benches/native_priority_report.py","--fps",str(fps),*flags,"--wakes",str(path)]
               proc=subprocess.run(args,capture_output=True,text=True)
               if proc.returncode not in (0,1) or not proc.stdout:
@@ -92,8 +93,14 @@ jobs:
               signals = [sample for r in report["wakes"] if "error" not in r
                          for name in ("system","microphone") for pair in r[name]["signals"]
                          for sample in (pair["preceding"],pair["returning"]) if sample and sample["phase"]]
-              assert len(report["pairs"]) == 4
-              assert all("mixed_minus_equal" in p or "failed" in p for p in report["pairs"])
+              assert len(report["pairs"]) == (2 if ref else 4)
+              valid=[r for r in group if "error" not in r]
+              for r in valid:
+                  assert sum(x["bounds"][2]-x["bounds"][1] for x in r["levels"])==r["both"]
+              levels=[x for r in valid for x in r["levels"]]
+              print(f"::notice::LEVELS {fps} reference {ref} measured {len(levels)} shared gaps")
+              if ref and len(valid)==4:
+                  assert any(r["reference_ms"] and r["levels"] for r in valid)
               print(f"::notice::WORKER {fps} matched {len(dispatches)} measured {len(measured)} signals {len(signals)}")
               totals=[]
               for k,name in enumerate(("system","microphone")):
