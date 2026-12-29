@@ -2,7 +2,7 @@
 //! only in terms of elapsed 48 kHz frames. Their origins may differ.
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
-use studio_core::audio::TIMESTAMP_TOLERANCE;
+use studio_core::audio::{ClockedInput, LateFrames, TIMESTAMP_TOLERANCE};
 use studio_platform::linux::audio::{
     DispatchSample, DispatchTiming, EmptySpan, GapReasons, GraphTime, NativePollTiming, Packet,
 };
@@ -101,7 +101,33 @@ struct Picture {
     audio: u64,
 }
 
+// Only corrected positions that arrived in this push. These may precede
+// or follow the raw gap and are never added to its missing-frame count.
+#[derive(Clone, Copy)]
+struct LatePacket {
+    accepted: bool,
+    counts: LateFrames,
+}
+
+impl std::fmt::Display for LatePacket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} [{}, {}, {}]",
+            if self.accepted {
+                "accepted"
+            } else {
+                "rejected"
+            },
+            self.counts.within_10ms,
+            self.counts.through_50ms,
+            self.counts.through_200ms
+        )
+    }
+}
+
 struct Interval {
+    late: Option<[LatePacket; 2]>,
     // Zero-based delivery index immediately after the gap.
     packet: u64,
     driver: Option<u64>,
@@ -283,6 +309,7 @@ pub(super) struct Stats {
     previous_nonzero: bool,
     zero_packets: ZeroTrace,
     trace: Option<Vec<Interval>>,
+    prior_late: Option<(u64, LatePacket)>,
     previous: Option<Boundary>,
     pending_video: VideoWindow,
     total_hold: Duration,
@@ -326,7 +353,38 @@ impl Stats {
         )
     }
 
+    pub(super) fn late_snapshot(&self, buffer: &ClockedInput) -> Option<LateFrames> {
+        self.trace.as_ref().map(|_| buffer.late_frames())
+    }
+
+    pub(super) fn observe_late(
+        &mut self,
+        sequence: u64,
+        accepted: bool,
+        before: LateFrames,
+        after: LateFrames,
+    ) {
+        let current = LatePacket {
+            accepted,
+            counts: LateFrames {
+                within_10ms: after.within_10ms - before.within_10ms,
+                through_50ms: after.through_50ms - before.through_50ms,
+                through_200ms: after.through_200ms - before.through_200ms,
+            },
+        };
+        // The raw boundary is created before clock correction. Keep a
+        // rejected packet in sequence, even between two consecutive gaps.
+        if let Some((index, prior)) = self.prior_late.replace((sequence, current))
+            && sequence.checked_sub(1) == Some(index)
+            && let Some(gap) = self.trace.as_mut().and_then(|trace| trace.last_mut())
+            && gap.packet == sequence
+        {
+            gap.late = Some([prior, current]);
+        }
+    }
+
     pub(super) fn enable_trace(&mut self) {
+        self.prior_late = None;
         self.trace = Some(Vec::with_capacity(MAX_GAPS));
         self.zero_packets = ZeroTrace::enabled();
         self.controls = Vec::with_capacity(MAX_GAPS);
@@ -481,6 +539,7 @@ impl Stats {
             && trace.len() < MAX_GAPS
         {
             trace.push(Interval {
+                late: None,
                 packet: self.packets - 1,
                 driver,
                 native: [prior.native, current.native],
@@ -727,6 +786,17 @@ impl Stats {
                     interval.next.producer.as_nanos(),
                     interval.next.consumer.as_nanos(),
                 )?;
+                write!(out, "{name} gap late: {index} packet {} ", interval.packet)?;
+                if let Some([prior, next]) = interval.late {
+                    let [a, b] = interval.dispatch;
+                    writeln!(
+                        out,
+                        "prior {prior}, next {next}, dispatch interval {} ns",
+                        relative_ns(b, a)
+                    )?;
+                } else {
+                    writeln!(out, "unavailable")?;
+                }
                 write!(out, "{name} gap dispatch: {index} ")?;
                 write_scheduler(out, interval.scheduler)?;
                 write!(out, "{name} gap poll: {index} ")?;
@@ -897,6 +967,87 @@ fn describe(gap: Option<Gap>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_pairs_keep_adjacent_packet_deltas_and_rejections() {
+        let mut stats = Stats::default();
+        let buffer = ClockedInput::default();
+        assert!(stats.late_snapshot(&buffer).is_none());
+        stats.enable_trace();
+        let mut before = LateFrames {
+            within_10ms: 20,
+            through_50ms: 10,
+            through_200ms: 4,
+        };
+        for (index, accepted) in [true, false, true].into_iter().enumerate() {
+            let n = index as u64;
+            stats.observe(time(960 * n, 960 * n), 960 * n, 480);
+            let mut after = before;
+            if accepted {
+                after.within_10ms += 8 + n;
+                after.through_50ms += 12;
+                after.through_200ms += n;
+            }
+            stats.observe_late(n, accepted, before, after);
+            before = after;
+        }
+        let mut out = Vec::new();
+        stats.write_report(&mut out, "system", 2, 0).unwrap();
+        let report = String::from_utf8(out).unwrap();
+        assert!(
+            report.contains(
+                "gap late: 0 packet 1 prior accepted [8, 12, 0], next rejected [0, 0, 0]"
+            )
+        );
+        assert!(
+            report.contains(
+                "gap late: 1 packet 2 prior rejected [0, 0, 0], next accepted [10, 12, 2]"
+            )
+        );
+    }
+
+    #[test]
+    fn late_pairs_follow_corrected_input_after_underrun() {
+        let mut stats = super::super::EndpointStats::default();
+        let mut buffer = ClockedInput::default();
+        stats.dispatch.graph.enable_trace();
+        let mut pcm = [[0.0; 2]; 480];
+        buffer.read_coverage(0, &mut pcm);
+        buffer.read_coverage(480, &mut pcm);
+        let now = Instant::now();
+        for start in [0, 960, 1440] {
+            stats.dispatch.graph.observe(time(start, start), start, 480);
+            stats.observe_at(&mut buffer, start, &pcm, false, now, now);
+        }
+        let mut out = Vec::new();
+        stats
+            .dispatch
+            .graph
+            .write_report(&mut out, "system", 1, 0)
+            .unwrap();
+        let report = String::from_utf8(out).unwrap();
+        assert!(
+            report.contains(
+                "gap late: 0 packet 1 prior accepted [0, 480, 0], next accepted [0, 0, 0]"
+            )
+        );
+    }
+
+    #[test]
+    fn late_pairs_never_infer_zero_from_an_unobserved_packet() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        stats.observe(time(0, 0), 0, 480);
+        stats.observe(time(960, 960), 960, 480);
+        stats.observe_late(1, true, LateFrames::default(), LateFrames::default());
+        let mut out = Vec::new();
+        stats.write_report(&mut out, "system", 1, 0).unwrap();
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("gap late: 0 packet 1 unavailable")
+        );
+    }
 
     fn trace(stats: &mut Stats, cycle: u64, first: u64, samples: &[studio_media::Stereo]) {
         let current = Stats::test_boundary(time(cycle, cycle), first, samples.len() as u64);

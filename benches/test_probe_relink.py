@@ -1,6 +1,6 @@
 import unittest
 
-from probe_relink import check_gap_timing, trace_intervals
+from probe_relink import check_gap_timing, gap_late_pairs, trace_intervals
 
 
 def edge(index, dequeue, delivery, frames=480):
@@ -105,3 +105,33 @@ class StallTests(unittest.TestCase):
         rows[4]["count"] = 5
         with self.assertRaisesRegex(ValueError, "discontinuity"):
             counters(rows, 0, 20000000)
+
+class LatePairTests(unittest.TestCase):
+    def setUp(self):
+        self.stats = dict(jumps=2, late=[32, 64, 16], intervals_ns=[[480, 22, 27], [480, 8, 9]])
+        self.text = ("system input: 5 packets, forward gaps 2\n"
+                     "system gap native: 0 packet 2 driver unknown\n"
+                     "system gap native: 1 packet 3 driver 1\n"
+                     "system gap handoff: 0 prior producer 1 ns consumer 2 ns, "
+                     "next held 3 ns producer 4 ns consumer 5 ns\n"
+                     "system gap handoff: 1 prior producer 4 ns consumer 5 ns, "
+                     "next held 1 ns producer 2 ns consumer 14 ns\n"
+                     "system gap late: 0 packet 2 prior rejected [0, 0, 0], "
+                     "next accepted [32, 64, 0], dispatch interval 24 ns\n"
+                     "system gap late: 1 packet 3 prior accepted [32, 64, 0], "
+                     "next accepted [0, 0, 16], dispatch interval 0 ns\n")
+
+    def test_shared_middle_packet_and_batched_dispatch(self):
+        pairs = gap_late_pairs(self.text, "system", self.stats)
+        self.assertIsNone(pairs[0]["prior"])
+        self.assertEqual(pairs[0]["next"], pairs[1]["prior"])
+        self.assertEqual(pairs[1]["dispatch_ns"], 0)
+
+    def test_conflicting_or_incomplete_pairs(self):
+        for old, new in [("prior accepted [32", "prior accepted [33"),
+                         ("rejected [0", "rejected [1"), ("[0, 0, 16]", "[0, 0, 17]"),
+                         ("interval 24", "interval 23"), ("late: 1 packet 3", "late: 1 packet 2"),
+                         ("input: 5", "input: 3"), ("gap native: 0", "gap native: 1"),
+                         ("gap late: 1", "missing")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                gap_late_pairs(self.text.replace(old, new), "system", self.stats)

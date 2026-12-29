@@ -130,6 +130,48 @@ def check_gap_timing(output, diagnostics, name, label, stats, missing):
         raise ValueError("unexpected timing advice")
 
 
+def gap_late_pairs(output, name, stats):
+    """Check each adjacent pair without counting a shared middle packet twice."""
+    count = stats["jumps"]
+    packets, = re.findall(rf"^{name} input: (\d+) packets,", output, re.M)
+    rows = [line for line in output.splitlines() if line.startswith(f"{name} gap late:")]
+    native = re.findall(rf"^{name} gap native: (\d+) packet (\d+) driver ", output, re.M)
+    consumers = re.findall(rf"^{name} gap handoff: (\d+) prior producer \d+ ns consumer (\d+) ns, "
+                           r"next held \d+ ns producer \d+ ns consumer (\d+) ns$", output, re.M)
+    intervals = stats.get("intervals_ns")
+    if intervals is None:
+        _, intervals = trace_intervals(output, name, count)
+    if not len(rows) == len(native) == len(consumers) == len(intervals) == count:
+        raise ValueError("incomplete late packet pairs")
+    pattern = r"(accepted|rejected) \[(\d+), (\d+), (\d+)\]"
+    seen = {}
+    result = []
+    last = 0
+    for i, line in enumerate(rows):
+        index, packet = map(int, native[i])
+        handoff, before, after = map(int, consumers[i])
+        match = re.fullmatch(rf"{name} gap late: {i} packet {packet} prior {pattern}, next {pattern}, "
+                             r"dispatch interval (\d+) ns", line)
+        if not match or not (last < packet < int(packets)) or i != index or i != handoff:
+            raise ValueError("unmatched late packet pair")
+        dispatch = int(match[9])
+        if dispatch + after - before != intervals[i][2]:
+            raise ValueError("dispatch and delivery disagree")
+        pair = dict(packet=packet, dispatch_ns=dispatch)
+        for key, number, group in (("prior", packet-1, 1), ("next", packet, 5)):
+            bins = [int(match[k]) for k in range(group+1, group+4)]
+            value = bins if match[group] == "accepted" else None
+            if (value is None and any(bins)) or seen.setdefault(number, value) != value:
+                raise ValueError("conflicting late packet counts")
+            pair[key] = value
+        last = packet
+        result.append(pair)
+    for i, total in enumerate(stats["late"]):
+        if sum(bins[i] for bins in seen.values() if bins is not None) > total:
+            raise ValueError("late pairs exceed corrected input counts")
+    return result
+
+
 def check_underrun(output, diagnostics, name, label, underrun):
     counts, = re.findall(rf"^{name} late after underrun: (\d+) frames, behind cursor "
                          r"1\.\.=480 (\d+), 481\.\.=2400 (\d+), 2401\.\.=9600 (\d+)$", output, re.M)
@@ -174,6 +216,8 @@ def check(output, diagnostics, row):
                 raise ValueError("missing or incomplete gap trace")
         row[name]["late"] = check_underrun(output, diagnostics, name, label, underrun)
         check_gap_timing(output, diagnostics, name, label, row[name], missing)
+        if row.get("trace_fixed") or row.get("event") == "repeat":
+            row[name]["late_pairs"] = gap_late_pairs(output, name, row[name])
         if missing != int(total[1]) or int(total[0]) + missing != 144000:
             raise ValueError("mix counters do not reconcile")
         for value, phrase in ((expired, "were older"), (holes, "were missing inside"),

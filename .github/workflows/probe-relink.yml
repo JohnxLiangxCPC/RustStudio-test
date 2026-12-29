@@ -1,7 +1,7 @@
-name: Check late matches after producer and consumer stalls
+name: Compare corrected late counts across reconnects and stalls
 on:
   push:
-    branches: [probe/pipewire-late-matches-20261229]
+    branches: [probe/pipewire-gap-late-20261229]
 permissions:
   contents: read
 env:
@@ -25,8 +25,8 @@ jobs:
           python3 -B -m unittest discover -s benches -p test_probe_relink.py
           python3 -B -m unittest discover -s benches -p test_worker_trace_pair.py
           python3 -B -m unittest discover -s benches -p test_stall_reads.py
-      - name: Check timing and scheduling advice
-        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire audio_probe::advice
+      - name: Check late packets at each traced gap
+        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire audio_probe::graph::tests::late_pairs
       - name: Build Linux probe
         run: python3 .github/cargo-check.py build --locked -p studio-cli --bin studio-cli --features linux-pipewire
       - name: Repeat process controls
@@ -46,7 +46,7 @@ jobs:
               python3 -B /bench/probe_relink.py /probe --profile-reads
             ' | tee "$RUNNER_TEMP/relink"
           test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 9
-      - name: Compare consumer-only pauses with and without drain
+      - name: Check repeated reconnects and terminal cuts
         if: ${{ !cancelled() }}
         shell: bash
         run: |
@@ -61,6 +61,6 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --profile-consumer
+              python3 -B /bench/probe_relink.py /probe --repeat --trace-fixed
             ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 6
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 7
