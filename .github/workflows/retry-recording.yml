@@ -20,17 +20,25 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Build recorder and test portal
+      - name: Locate the exact desktop unit test executable reported by Cargo
+        shell: bash
         run: |
-          python3 .github/cargo-check.py test --locked --release -p desktop --features linux-recording --no-run
-          cp "$(find target/release/deps -type f -executable -name 'desktop-*' -print -quit)" target/release/desktop-test
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+          set -eo pipefail
+          cargo test --locked --release -p desktop --features linux-recording --no-run --message-format=json |
+            tee "$RUNNER_TEMP/desktop.jsonl" |
+            jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/binary" || {
+                jq -r 'select(.reason=="compiler-message" and .message.level=="error") | "::error::"+.message.message' "$RUNNER_TEMP/desktop.jsonl"
+                exit 1
+            }
+          test "$(wc -l < "$RUNNER_TEMP/binary")" -eq 1 || { echo "::error::Missing or multiple test executables"; exit 1; }
+          test -x "$(cat "$RUNNER_TEMP/binary")" || { echo "::error::Test file not executable"; exit 1; }
+      - name: Compile the test portal
+        run: python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
       - name: Check both clipboard actions and decode both first files
         shell: bash
         run: |
-          failed=0
           docker run --rm \
-            -v "$PWD/target/release/desktop-test:/cli:ro" \
+            -v "$(cat "$RUNNER_TEMP/binary"):/cli:ro" \
             -v "$PWD/target/release/examples/test_portal:/portal:ro" \
             -v "$PWD/benches:/project/benches:ro" \
             -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
@@ -38,5 +46,5 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
               apt-get install -y --no-install-recommends fonts-dejavu-core libfontconfig1 libxkbcommon0 libx11-6 libxcb1 libwayland-client0 libgl1 python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              python3 -B /project/benches/pipewire_retry_recording.py
+              python3 -B /project/benches/pipewire_retry_recording.py 2>&1 || exit 1
             '
