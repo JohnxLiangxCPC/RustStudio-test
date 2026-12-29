@@ -3,7 +3,7 @@
 from collections import Counter
 import re
 
-from worker_trace_pair import counters
+from worker_trace_pair import ProfileBreak, counters
 
 
 def shared_frames(text):
@@ -23,7 +23,7 @@ def shared_frames(text):
     return mixed
 
 
-def local_edges(text, name, jumps, ticks, mixed, skipped=()):
+def local_edges(text, name, jumps, ticks, mixed):
     positions = re.findall(rf"^{name} gap position: (\d+) starts (-?\d+) for (\d+) frames$", text, re.M)
     cycles = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing (\d+) input frames$", text, re.M)
     dispatch = re.findall(rf"^{name} gap dispatch: (\d+) (.+)$", text, re.M)
@@ -43,8 +43,7 @@ def local_edges(text, name, jumps, ticks, mixed, skipped=()):
                 raise ValueError("invalid scheduler sample")
             wait = int(match[1])
         a, b = ticks.get(before), ticks.get(after)
-        incomplete = any(before < right and after > left for left, right, _ in skipped)
-        delta = None if before >= after or a is None or b is None or incomplete else b - a
+        delta = None if before >= after or a is None or b is None else b - a
         if delta is not None and delta < 0:
             raise ValueError("xrun counter reset")
         for pos in range(max(start, 0), min(start + frames, 144000)):
@@ -58,6 +57,25 @@ def local_edges(text, name, jumps, ticks, mixed, skipped=()):
         edge["shared"] = overlap[i]
         counts["unknown" if delta is None else "rise" if delta else "flat"] += overlap[i]
     return edges, dict(counts)
+
+
+def profile_window(records, lower, upper, pause, matched):
+    try:
+        return counters(records, lower, upper, matched=matched)
+    except ProfileBreak as error:
+        if pause is None:
+            raise
+        # A stopped daemon may produce a discontinuous graph clock. Never
+        # subtract counters across it, even if the follower IDs still match.
+        begin, end = pause
+        left, right = begin - 100_000_000, end + 100_000_000
+        if not (lower < left <= error.before <= right < upper and left <= error.after <= right):
+            raise
+        before = counters(records, lower, left)
+        after = counters(records, right, upper)
+        matched.update(system={}, microphone={})
+        return dict(before=before, after=after, clock_step_ns=error.after-error.before,
+                    sequence_step=error.step, status="discontinuous")
 
 
 def verify_waits(output, diagnostics, row):
@@ -90,19 +108,16 @@ def verify_waits(output, diagnostics, row):
             raise ValueError("incorrect capture scheduling advice")
 
 
-def compare(output, row, records, lower, upper):
+def compare(output, row, records, lower, upper, pause):
     matched = {}
-    skipped = []
-    row["profile"] = counters(records, lower, upper, matched=matched,
-                              skipped=skipped if row["stall"] == "daemon" else None)
-    row["profile"]["skipped"] = sum(count for _, _, count in skipped)
+    row["profile"] = profile_window(records, lower, upper, pause, matched)
     mixed = shared_frames(output)
     row["shared_frames"] = len(mixed)
     for name in ("system", "microphone"):
         track = row[name]
         if len(mixed) > track["expired"] + track["holes"] + track["underrun"]:
             raise ValueError("shared loss exceeds individual loss")
-        edges, totals = local_edges(output, name, track["jumps"], matched[name], mixed, skipped)
+        edges, totals = local_edges(output, name, track["jumps"], matched[name], mixed)
         track.update(edges=edges, shared=totals)
     if row["stall"] == "probe" and not any(
             edge["xrun_delta"] for name in matched for edge in row[name]["edges"]):

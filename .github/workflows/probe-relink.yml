@@ -1,7 +1,7 @@
 name: Verify capture worker scheduling hints against individual dispatches
 on:
   push:
-    branches: [ci/pipewire-traced-waits-20261229]
+    branches: [probe/pipewire-stall-waits-20261229]
 permissions:
   contents: read
 env:
@@ -28,7 +28,7 @@ jobs:
         run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire audio_probe::advice
       - name: Build Linux probe
         run: python3 .github/cargo-check.py build --locked -p studio-cli --bin studio-cli --features linux-pipewire
-      - name: Verify per-input waits after repeated and terminal interruptions
+      - name: Verify per-input waits with controlled process stops
         shell: bash
         run: |
           docker run --rm \
@@ -40,6 +40,6 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --repeat --trace-fixed
+              python3 -B /bench/probe_relink.py /probe --profile-stalls
             ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 7
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 6

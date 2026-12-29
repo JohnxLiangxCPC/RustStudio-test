@@ -407,7 +407,9 @@ def trial(binary, row):
             lower = time.monotonic_ns()
             time.sleep(.6)
             child = {"probe": cli, "daemon": daemon, "control": None}[row["stall"]]
+            pause = None
             if child is not None:
+                begin = time.monotonic_ns()
                 child.send_signal(signal.SIGSTOP)
                 try:
                     state = Path(f"/proc/{child.pid}/status")
@@ -417,6 +419,8 @@ def trial(binary, row):
                     row["stopped_ns"] = time.monotonic_ns() - stopped
                 finally:
                     child.send_signal(signal.SIGCONT)
+                if child is daemon:
+                    pause = (begin, time.monotonic_ns())
             time.sleep(.8)
             upper = time.monotonic_ns()
             if graph() != initial:
@@ -586,7 +590,7 @@ def trial(binary, row):
             if profile.wait(timeout=3):
                 raise RuntimeError("profiler exit")
             raw.seek(0)
-            compare(output, row, json.load(raw), lower, upper)
+            compare(output, row, json.load(raw), lower, upper, pause)
         if "stall" in row or event == "repeat":
             from stall_profile import verify_waits
             row["stage"] = "worker-waits"
