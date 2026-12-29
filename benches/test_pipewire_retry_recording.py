@@ -310,6 +310,15 @@ class ClientTiming(unittest.TestCase):
         with self.assertRaises(ValueError):
             return_timing(clients, cycles + cycles, 480, "microphone")
 
+    def test_observed_order_can_reverse_or_tie(self):
+        cycles = [dict(stamp=10_000_000, inputs={})]
+        for left, right, sequence in [
+                ((2, 6), (3, 5), ("FL", "FR")),
+                ((3, 6), (1, 8), ("FR", "FL")),
+                ((3, 6), (3, 6), ("tie", "tie"))]:
+            timing = return_timing(dict(FR=right, FL=left), cycles, 480, "system")
+            self.assertEqual((timing["first_started"], timing["first_finished"]), sequence)
+
     def test_wait_for_both_on_failure(self):
         from threading import Barrier
         gate = Barrier(2, timeout=3)

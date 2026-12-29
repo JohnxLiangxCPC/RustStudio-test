@@ -243,7 +243,13 @@ def return_timing(clients, cycles, after, source):
     intervals = {k: [a-anchor["stamp"], b-anchor["stamp"]] for k, (a, b) in clients.items()}
     left, right = intervals["FL"], intervals["FR"]
     overlap = max(0, min(left[1], right[1]) - max(left[0], right[0]))
+    def earlier(index):
+        if left[index] == right[index]:
+            return "tie"
+        return "FL" if left[index] < right[index] else "FR"
+
     return dict(offsets_ns=intervals, overlap_ns=overlap, start_skew_ns=right[0]-left[0],
+                first_started=earlier(0), first_finished=earlier(1),
                 follower=FOLLOWER[source] in anchor["inputs"])
 
 
@@ -746,14 +752,14 @@ if __name__ == "__main__":
     parser.add_argument("--cut", choices=(*ROUTES, "both"),
                         help="interrupt this input during the short cut (default microphone)")
     parser.add_argument("--mic-first", action="store_true", help="reconnect the microphone first after a dual cut")
-    parser.add_argument("--right-first", action="store_true", help="restore FR before FL on each input")
+    parser.add_argument("--right-first", action="store_true", help="submit FR before FL on each input (parallel execution order is measured)")
     parser.add_argument("--channel-delay-ms", type=int, choices=(0, 32), default=0,
                         help="pause between the two return links on the last input")
     parser.add_argument("--parallel-channels", action="store_true",
                         help="start both channel link commands together for each input on a traced take")
     args = parser.parse_args()
-    if args.parallel_channels and (not args.trace_take or args.right_first or args.channel_delay_ms):
-        parser.error("--parallel-channels requires --trace-take without a channel order or delay")
+    if args.parallel_channels and (not args.trace_take or args.channel_delay_ms):
+        parser.error("--parallel-channels requires --trace-take without a channel delay")
     if (args.right_first or args.channel_delay_ms) and not (args.relink or args.trace_take):
         parser.error("channel return options require --relink or --trace-take")
     if args.mic_first and args.cut != "both":
