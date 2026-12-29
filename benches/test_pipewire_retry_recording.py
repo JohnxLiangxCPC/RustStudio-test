@@ -356,6 +356,17 @@ MP4 segment 2 failed while publishing 00002.mp4. 00002.partial.mp4 was finalized
         text = retry+"Linux software encoder queue full at playout deadline\nMP4 segment 2 failed while publishing"
         self.assertEqual(retry_exit(text, 1), dict(status=1, retry=True, signals=["queue", "publication"]))
 
+    def test_retry_command_diagnostics_exclude_port_names_and_external_paths(self):
+        from subprocess import CalledProcessError
+        from pipewire_retry_recording import retry_exit
+        failure = CalledProcessError(2, ("pw-link", "-d", "private:mic", "private:input"))
+        self.assertEqual(retry_exit("", None, failure),
+                         dict(status=None, retry=False, signals=[],
+                              command=dict(tool="pw-link", status=2, action="disconnect")))
+        for cmd in (["/private/tool", "private:input"], "pw-link -d private:mic", []):
+            self.assertEqual(retry_exit("", 1, CalledProcessError(3, cmd))["command"],
+                             dict(tool="other", status=3))
+
     def test_command_is_delivered_once_and_rejects_an_exited_reader(self):
         import subprocess
         import sys

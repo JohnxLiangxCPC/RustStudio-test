@@ -1493,7 +1493,7 @@ def retry_report(text, fps, *, early=False):
     return dict(take_report(after, fps, remaining, submitted, early=early), saved=saved)
 
 
-def retry_exit(text, status):
+def retry_exit(text, status, error=None):
     """Only disclose known diagnostics from the replacement, never paths or the original stall."""
     _, marker, attempt = text.rpartition("Retry after ")
     signals = {
@@ -1506,8 +1506,15 @@ def retry_exit(text, status):
         "cancelled": "Recording recovery cancelled.",
         "completed": "Recovery completed separately.",
     }
-    return dict(status=status, retry=bool(marker),
-                signals=[name for name, label in signals.items() if marker and label in attempt])
+    result = dict(status=status, retry=bool(marker),
+                  signals=[name for name, label in signals.items() if marker and label in attempt])
+    if isinstance(error, sp.CalledProcessError):
+        args = error.cmd if isinstance(error.cmd, (list, tuple)) else ()
+        tool = args[0] if args and args[0] in ("pw-link", "pw-dump", "pw-cli") else "other"
+        result["command"] = dict(tool=tool, status=error.returncode)
+        if tool == "pw-link" and "-d" in args:
+            result["command"]["action"] = "disconnect"
+    return result
 
 
 def send_retry_command(proc, command):
@@ -2033,6 +2040,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 first = folder / "00001.mp4"
                 wait(first.is_file)
                 saved = hashlib.sha256(first.read_bytes()).digest()
+                row["stage"] = "disconnect"
                 link("tone-mic:capture", "ruststudio-mic:input", "-d")
                 row["stage"] = "retry"
                 if cancel:
@@ -2267,13 +2275,13 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         except Exception as error:
             if not standalone:
                 status = proc.poll()
-                if isinstance(error, BrokenPipeError) and status is None:
+                if isinstance(error, (BrokenPipeError, sp.CalledProcessError)) and status is None:
                     try:
                         status = proc.wait(timeout=2)
                     except sp.TimeoutExpired:
                         pass
                 log.seek(0)
-                row["exit"] = retry_exit(log.read(), status)
+                row["exit"] = retry_exit(log.read(), status, error)
             raise
 
 
