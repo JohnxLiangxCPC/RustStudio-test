@@ -39,6 +39,44 @@ system gap dispatch: 0 elapsed 20000000 ns, CPU 100 ns, runnable wait 18000000 n
     def read(self):
         return pressure_edges(self.output, "system", dict(jumps=1), self.cycles, {20, 21, 600})
 
+    def test_detector_point_joins_only_a_unique_half_open_gap(self):
+        from probe_pressure import locate_gap
+
+        (edge,), _ = self.read()
+        self.assertEqual(locate_gap([edge], 19), dict(status="unmatched"))
+        self.assertEqual(locate_gap([edge], 500), dict(status="unmatched"))
+        self.assertEqual(locate_gap([edge, edge], 21), dict(status="ambiguous"))
+        self.assertEqual(locate_gap([dict(edge, start=-10)], 0)["offset"], 10)
+        for wait, expected in [(None, None), (0, False), (9_999_999, False), (10_000_000, True)]:
+            gap = locate_gap([dict(edge, wait_ns=wait)], 499)
+            self.assertIs(gap["waited_period"], expected)
+
+    def test_detector_cycle_visibility_and_empty_are_independent(self):
+        # One 480-frame gap split across unequal cycles. The declaration
+        # ends and the follower reappears at different positions.
+        self.cycles[1].update(duration=192, inputs={})
+        self.cycles.insert(2, dict(stamp=24_000_000, duration=288, inputs={"ruststudio-system": 0}))
+        output = self.output.replace("480 frames at 0", "200 frames at 0")
+        points = {n: dict(missing=n) for n in (20, 211, 212, 219, 220, 499)}
+        pressure_edges(output, "system", dict(jumps=1), self.cycles, set(), boundaries=points)
+        for n, point in points.items():
+            gap = point["gap"]
+            self.assertEqual(gap["cycle"]["visible"], n >= 212)
+            self.assertEqual(gap["cycle"]["start"], 192 if n >= 212 else 0)
+            self.assertEqual(gap["declared_empty"], n < 220)
+            self.assertEqual((gap["wait_ns"], gap["xrun_delta"]), (18_000_000, 1))
+
+    def test_unavailable_profile_keeps_the_independent_wait(self):
+        points = {"reset": dict(missing=20)}
+        for output, cycles, aligned, delta in (
+                (self.output, self.cycles[1:], None, None),
+                (self.output.replace("driver 960", "driver unknown"), self.cycles, False, 1)):
+            pressure_edges(output, "system", dict(jumps=1), cycles, {20}, boundaries=points)
+            gap = points["reset"]["gap"]
+            self.assertNotIn("cycle", gap)
+            self.assertIs(gap["aligned"], aligned)
+            self.assertEqual((gap["wait_ns"], gap["xrun_delta"]), (18_000_000, delta))
+
     def test_aligned_gap_and_independent_mixer_loss(self):
         (edge,), shared = self.read()
         self.assertEqual(edge["coverage"]["visible_empty"], 480)

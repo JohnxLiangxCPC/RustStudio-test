@@ -1095,6 +1095,8 @@ def trial(binary, row):
         check(output, diagnostics, row)
         if event == "return-channel":
             check_return_channels(output, diagnostics, row)
+        if rejected:
+            pressure_rejection(output, diagnostics, row)
         if "stall" in row:
             from stall_profile import compare
             row["stage"] = "profile"
@@ -1111,12 +1113,9 @@ def trial(binary, row):
             from stall_profile import verify_waits
             row["stage"] = "worker-waits"
             verify_waits(output, diagnostics, row)
-        if pulses:
+        if pulses and not rejected:
             row["stage"] = "calibration"
-            if rejected:
-                pressure_rejection(output, diagnostics, row)
-            else:
-                check_pulses(output, row)
+            check_pulses(output, row)
         row["stage"] = "complete"
 
 

@@ -57,7 +57,55 @@ def measure(cli, row, load):
     return lower, upper
 
 
-def pressure_edges(output, name, track, cycles, mixed):
+def locate_gap(edges, position):
+    """Compare relative mixer and raw positions. Resets can produce overlapping jumps."""
+    indexes = [i for i, edge in enumerate(edges)
+               if edge["start"] <= position < edge["start"] + edge["frames"]]
+    if len(indexes) != 1:
+        return dict(status="ambiguous" if indexes else "unmatched")
+    index, = indexes
+    edge = edges[index]
+    wait = edge["wait_ns"]
+    prior = edge["prior_frames"]
+    return dict(status="unique", index=index, offset=position-edge["start"], frames=edge["frames"],
+                prior_frames=prior, wait_ns=wait, xrun_delta=edge["xrun_delta"],
+                waited_period=None if wait is None else wait*48000 >= prior*1_000_000_000)
+
+
+def attach_boundaries(boundaries, edges, stamps, pairs, declarations, follower):
+    """Attach per-jump counters and, only on a verified timeline, one driver cycle."""
+    for point in boundaries.values():
+        gap = point["gap"] = locate_gap(edges, point["missing"])
+        if gap["status"] != "unique":
+            continue
+        i = gap["index"]
+        edge = edges[i]
+        declaration = declarations[i]
+        offset = gap["offset"]
+        gap["declared_empty"] = None
+        if declaration["status"] == "none":
+            gap["declared_empty"] = False
+        elif declaration["status"] == "positioned":
+            start = declaration["offset"]
+            gap["declared_empty"] = start <= offset < start + declaration["frames"]
+        gap["aligned"] = edge.get("aligned")
+        if not gap["aligned"]:
+            continue
+        before, after = map(int, pairs[i])
+        first = before + gap["prior_frames"]
+        target = first + offset
+        # match_cycles validated consecutive steps. Use actual durations
+        # because the driver can change period within an interval.
+        candidates = [(t, tick) for t, tick in stamps.items()
+                      if first <= t <= target < t+tick["duration"] <= after]
+        if len(candidates) != 1:
+            raise ValueError("incomplete pulse boundary cycle")
+        (t, tick), = candidates
+        gap["cycle"] = dict(start=t-first, frames=tick["duration"],
+                            visible=follower in tick["inputs"])
+
+
+def pressure_edges(output, name, track, cycles, mixed, *, boundaries=None):
     # Avoid importing probe_relink twice while its command line is starting.
     from pipewire_retry_recording import FOLLOWER, gap_coverage, match_cycles, native_span
     from probe_relink import trace_intervals
@@ -70,6 +118,7 @@ def pressure_edges(output, name, track, cycles, mixed):
     pairs = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing \d+ input frames$", output, re.M)
     drivers = re.findall(rf"^{name} gap native: (\d+) packet \d+ driver (unknown|\d+),", output, re.M)
     _, intervals = trace_intervals(output, name, track["jumps"])
+    declarations = []
     for i, (edge, pair, native, interval) in enumerate(zip(edges, pairs, drivers, intervals, strict=True)):
         before, after = map(int, pair)
         if int(native[0]) != i:
@@ -78,6 +127,7 @@ def pressure_edges(output, name, track, cycles, mixed):
         raw = dict(driver=driver, frames=edge["frames"], prior=interval[0],
                    timestamp=interval[0]+edge["frames"])
         empty = native_span(output, i, raw, name)["empty"]
+        declarations.append(empty)
         edge["empty"] = empty["status"]
         edge["prior_frames"] = interval[0]
         if before not in stamps or after not in stamps or before >= after:
@@ -90,6 +140,8 @@ def pressure_edges(output, name, track, cycles, mixed):
         edge.update(window="matched", aligned=aligned, absent=bracket["absent_frames"],
                     visible=len(bracket["visible"]),
                     coverage=gap_coverage(cycles, before, after, raw, name, empty))
+    if boundaries:
+        attach_boundaries(boundaries, edges, stamps, pairs, declarations, FOLLOWER[name])
     return edges, shared
 
 
@@ -139,6 +191,7 @@ def profile_pressure(output, row, records, lower, upper, nodes):
         track = row[name]
         if len(mixed) > sum(track[k] for k in ("expired", "holes", "underrun")):
             raise ValueError("shared frames exceed track loss")
-        track["edges"], track["shared"] = pressure_edges(output, name, track, observations, mixed)
+        track["edges"], track["shared"] = pressure_edges(
+            output, name, track, observations, mixed, boundaries=row.get("boundaries", {}).get(name))
         track["profile"] = options["drivers"][name]
         track["pressure"] = pressure_totals(track["edges"])

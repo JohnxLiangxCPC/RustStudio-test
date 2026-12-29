@@ -1,7 +1,7 @@
-name: Check rejected candidate and quiet guard boundaries against shared losses
+name: Match calibration interruptions with capture waits and PipeWire cycles
 on:
   push:
-    branches: [probe/linux-pulse-shared-guards-20261229]
+    branches: [probe/linux-pulse-boundary-cycles-20261229]
 permissions:
   contents: read
 env:
@@ -58,7 +58,7 @@ jobs:
                   data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps")]
               return data
           for i in range(0,len(rows),2):
-              print("::notice::GUARD " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
+              print("::notice::EDGE " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
           assert len(rows)==12 and all(r["stage"]=="complete" for r in rows)
           for group in (rows[:6], rows[6:]):
               assert {(r["capture_frames"],r["worker_nice"]) for r in group} == {
@@ -70,6 +70,14 @@ jobs:
               if r["exit"]==1:
                   assert r["worker_nice"]==19 and len(r["rejected_markers"])==3
                   assert "offsets" not in r and "mix_age_ns" not in r
+                  for name,bounds in r["boundaries"].items():
+                      for point in bounds.values():
+                          gap = point["gap"]
+                          if gap["status"] == "unique":
+                              edge = r[name]["edges"][gap["index"]]
+                              assert edge["start"]+gap["offset"]==point["missing"]
+                              assert gap["xrun_delta"]==edge["xrun_delta"] and gap["wait_ns"]==edge["wait_ns"]
+                              assert ("cycle" in gap)==bool(edge.get("aligned"))
               else:
                   assert r["exit"]==0 and r["age_summary"]["available"]==3
           PY
