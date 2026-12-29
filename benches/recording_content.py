@@ -247,9 +247,12 @@ def decode_gap_windows(folder, seconds, segments):
     return decode_stereo_frames(folder, seconds * 48000, segments)
 
 
-def recovery_edges(pcm, frames, ends, *, restarts=()):
+def recovery_edges(pcm, frames, ends, *, restarts=(), starts=None):
     """Measure the two fixture tones relative to their own mixer recovery frames."""
     result = {}
+    if starts is not None and (starts.keys() != ends.keys() or any(
+            type(start) is not int or not SHORT <= start < ends[name] for name, start in starts.items())):
+        raise ValueError("invalid tone interruption reference")
     hop = 48  # 1 ms between 10 ms Hann window centres
     # 41 consecutive windows cover 50 ms from first start to last end.
     required = 1 + 4 * SHORT // hop
@@ -310,11 +313,15 @@ def recovery_edges(pcm, frames, ends, *, restarts=()):
         for index, side in enumerate(("left", "right")):
             level = tone_level(tone_window(pcm, end, index), 660 if name == "system" else 440)
             edge[side]["first_level"] = level
+            if starts is not None:
+                offset = starts[name] - SHORT
+                edge[side]["before_level"] = tone_level(
+                    tone_window(pcm, offset, index), 660 if name == "system" else 440)
         result[name] = edge
     return result
 
 
-def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None):
+def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, recovery_starts=None):
     """Decode the presented prefix, retaining only full analysis windows."""
     if type(frames) is not int or not SHORT <= frames <= 60 * 48000:
         raise ValueError("expected a short private audio prefix")
@@ -340,13 +347,13 @@ def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None):
     if recovery_ends is not None:
         from itertools import accumulate
         cuts = [n*1024-LEAD_IN for n in accumulate(counts[:-1])]
-        edges = recovery_edges(separate, frames, recovery_ends, restarts=cuts)
+        edges = recovery_edges(separate, frames, recovery_ends, restarts=cuts, starts=recovery_starts)
     del separate
     with joined_aac(folder, segments) as packets:
         continuous = decode(["-f", "aac", "-i", "pipe:0"], sum(counts), packets)
     result = dict(windows=frames // SHORT, independent=independent, continuous=weak_stereo_windows(continuous, frames))
     if recovery_ends is not None:
-        result["edges"] = dict(independent=edges, continuous=recovery_edges(continuous, frames, recovery_ends))
+        result["edges"] = dict(independent=edges, continuous=recovery_edges(continuous, frames, recovery_ends, starts=recovery_starts))
     return result
 
 

@@ -406,6 +406,29 @@ microphone gap handoff: 0 prior producer 5 ns consumer 10 ns, next held 40 ns pr
             self.records.extend([dict(type="clock", nsec=self.ticks[i]["stamp"]),
                                  dict(type="follower", name="ruststudio-mic", xrun_count=i)])
 
+    def test_last_packet_and_pre_gain_run_before_the_cut(self):
+        def read(log):
+            raw = input_gap(log, self.gap)
+            return packet_pair(log, raw, self.ticks, self.records)["prior"]
+
+        self.assertEqual(read(self.text), dict(zero_channels=0, frames=480))
+        text = self.text.replace("0 retained", "2 retained") + """
+microphone zero packet: 0 starts 43840 for 480 frames, channels 2, clock accepted
+microphone zero cycles: 0 packet 1 cycle 0, previous none, next 480 offset 0
+microphone zero packet: 1 starts 44320 for 480 frames, channels 2, clock accepted
+microphone zero cycles: 1 packet 2 cycle 480, previous 0 offset 0, next 2400 offset 1440
+microphone zero read: packet 1 pre-gain zeros neither 0, left 0, right 950, both 0, missing 6, unchecked 4"""
+        prior = read(text)
+        self.assertEqual(prior["zero_channels"], 2)
+        self.assertEqual(prior["run"], dict(packets=2, frames=960, xruns=1, absent_frames=0))
+        self.assertEqual(prior["pre_gain"]["right"], 950)
+        self.assertNotIn("pre_gain", read(text.replace("right 950", "right 949")))
+        self.assertNotIn("run", read(text.replace("clock accepted", "clock rejected")))
+        for a, b in (("offset 1440", "offset 0"), ("44320", "44321"),
+                     ("previous 0", "previous 1"), ("next 480", "next 481")):
+            with self.subTest(field=a), self.assertRaises(ValueError):
+                read(text.replace(a, b))
+
     def test_distinguish_delivered_zero_samples_from_skipped_buffers(self):
         raw = input_gap(self.text, self.gap)
         def read(text):
@@ -1121,6 +1144,24 @@ class RecoveryEdges(unittest.TestCase):
         self.assertEqual(edges["microphone"]["aligned_delay"], 0)
         self.assertTrue(720 <= edges["system"]["center_delta"] <= 960)
         self.assertTrue(-240 <= edges["microphone"]["center_delta"] <= 0)
+
+    def test_last_window_ends_at_exact_mix_interruption(self):
+        from recording_content import HANN, SHORT, tone_level
+
+        pcm = self.samples(4111, 4111, 10000)
+        start = 1317
+        for i in range(start-SHORT, start):
+            pcm[2*(LEAD_IN+i)+1] = .15 * math.sin(math.tau*660*i/48000)
+        def read(starts):
+            return recovery_edges(pcm, 12000, dict(system=4111), starts=starts)["system"]
+
+        edge = read(dict(system=start))
+        samples = [pcm[2*(LEAD_IN+start-SHORT+i)+1]*HANN[i] for i in range(SHORT)]
+        self.assertEqual(edge["right"]["before_level"], tone_level(samples, 660))
+        self.assertEqual(edge["left"]["before_level"], 0.)
+        for starts in ({}, dict(system=479), dict(system=4111), dict(microphone=start)):
+            with self.subTest(starts=starts), self.assertRaises(ValueError):
+                read(starts)
 
     def test_first_window_starts_at_the_exact_mix_return(self):
         from recording_content import SHORT, HANN, tone_level

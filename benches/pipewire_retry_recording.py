@@ -524,15 +524,13 @@ def pre_gain_span(text, source, packet, frames):
     return result if total == frames else None
 
 
-def return_payload(text, source, index, before, after, raw, *, ticks=None):
-    """Match zero-channel PCM by packet sequence, never by a nearby timestamp."""
-    packet, = re.findall(rf"^{source} gap native: {index} packet (\d+) driver ", text, re.M)
+def zero_packets(text, source):
+    """Require complete delivery order before inferring a nonzero channel."""
     retained, = re.findall(rf"^{source} zero packets: (\d+) retained, 0 omitted$", text, re.M)
     positions = re.findall(rf"^{source} zero packet: (.*)$", text, re.M)
     cycles = re.findall(rf"^{source} zero cycles: (.*)$", text, re.M)
     if len(positions) != int(retained) or len(cycles) != len(positions):
         raise ValueError("incomplete zero-channel trace")
-    found = dict(zero_channels=0)
     rows = {}
     previous = -1
     for i, (position, clock) in enumerate(zip(positions, cycles, strict=True)):
@@ -543,14 +541,61 @@ def return_payload(text, source, index, before, after, raw, *, ticks=None):
         if not row or not cycle or int(cycle[1]) <= previous:
             raise ValueError("invalid zero-channel packet order")
         previous = int(cycle[1])
-        rows[previous] = dict(start=int(row[1]), frames=int(row[2]), mask=int(row[3]),
+        rows[previous] = dict(start=int(row[1]), frames=int(row[2]), mask=int(row[3]), clock=row[4],
                               cycle=int(cycle[2]), previous=cycle[3], next=cycle[4])
-        if previous != int(packet):
-            continue
-        if (int(row[1]) != raw["start"] + raw["frames"] or int(cycle[2]) != after
-                or cycle[3] != f"{before} offset {raw['frames']}"):
+    return rows
+
+
+def before_payload(text, source, index, before, after, raw, rows, ticks):
+    """Walk back from the last delivery before the timestamp jump."""
+    packet, = re.findall(rf"^{source} gap native: {index} packet (\d+) driver ", text, re.M)
+    last = int(packet) - 1
+    if last < 0:
+        raise ValueError("expected a preceding packet")
+    result = dict(zero_channels=0, frames=raw["prior"])
+    if last not in rows:
+        return result
+    edge = rows[last]
+    if (edge["cycle"] != before or edge["frames"] != raw["prior"]
+            or edge["start"] + edge["frames"] != raw["start"]
+            or edge["next"] != f"{after} offset {raw['frames']}"):
+        raise ValueError("zero-channel packet disagrees with interruption boundary")
+    result.update(zero_channels=edge["mask"], clock=edge["clock"])
+    if edge["clock"] != "accepted":
+        return result
+    first = last
+    while first - 1 in rows:
+        prev, current = rows[first-1], rows[first]
+        if (prev["clock"] != "accepted" or prev["mask"] != edge["mask"]
+                or prev["start"] + prev["frames"] != current["start"]):
+            break
+        if (current["previous"] != f"{prev['cycle']} offset 0"
+                or prev["next"] != f"{current['cycle']} offset 0" or prev["cycle"] >= current["cycle"]):
+            raise ValueError("wrong preceding interruption cycle")
+        first -= 1
+    frames = raw["start"] - rows[first]["start"]
+    result["run"] = dict(packets=last-first+1, frames=frames)
+    if first != last:
+        interval = match_cycles(ticks, rows[first]["cycle"], before, source)
+        result["run"].update(xruns=interval["xruns"], absent_frames=interval["absent_frames"])
+    read = pre_gain_span(text, source, first, frames)
+    if read is not None:
+        result["pre_gain"] = read
+    return result
+
+
+def return_payload(text, source, index, before, after, raw, *, ticks=None, rows=None):
+    """Match zero-channel PCM by packet sequence, never by a nearby timestamp."""
+    packet, = re.findall(rf"^{source} gap native: {index} packet (\d+) driver ", text, re.M)
+    if rows is None:
+        rows = zero_packets(text, source)
+    found = dict(zero_channels=0)
+    if int(packet) in rows:
+        edge = rows[int(packet)]
+        if (edge["start"] != raw["start"] + raw["frames"] or edge["cycle"] != after
+                or edge["previous"] != f"{before} offset {raw['frames']}"):
             raise ValueError("zero-channel packet disagrees with return boundary")
-        found = dict(zero_channels=int(row[3]), frames=int(row[2]), clock=row[4])
+        found = dict(zero_channels=edge["mask"], frames=edge["frames"], clock=edge["clock"])
     # The zero-channel trace does not contain ordinary stereo packets.
     # Match the post-gap delivery independently, even on older CLI builds
     # that did not print the clock decision alongside the zero-channel mask.
@@ -716,8 +761,10 @@ def packet_pair(text, raw, ticks, records, source="microphone", *, clients=None)
     result = match_cycles(ticks, before, after, source)
     if clients is not None:
         result["ports"] = return_timing(clients, ticks, after, source)
+    rows = zero_packets(text, source)
+    result["prior"] = before_payload(text, source, index, before, after, raw, rows, ticks)
     result.update(dequeue_ns=dequeue, delivery_ns=delivery,
-                  payload=return_payload(text, source, index, before, after, raw, ticks=ticks),
+                  payload=return_payload(text, source, index, before, after, raw, ticks=ticks, rows=rows),
                   native=native_span(text, index, raw, source),
                   followers=follower_edges(records, ticks, before, after, source))
     coverage = gap_coverage(ticks, before, after, raw, source, result["native"]["empty"])
@@ -1064,16 +1111,17 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         raise ValueError("picture count disagrees with CLI")
     if any(s["video_packets"] != fps for s in (segments if interrupted else segments[:-1])):
         raise ValueError("unexpected one-second rotation")
-    ends = None
+    starts = ends = None
     if gap is not None:
         sources = gaps if cut == "both" else {cut: gap}
         if cut == "both" and (not sources or set(sources) != ROUTES.keys()):
             raise ValueError("both input recovery references required")
+        starts = {key: g["start"] for key, g in sources.items()}
         ends = {key: g["start"] + g["length"] for key, g in sources.items()}
     if edited:
-        audio = retry_edits.decode(folder, pictures * step, segments, step, ends)
+        audio = retry_edits.decode(folder, pictures * step, segments, step, ends, starts=starts)
     else:
-        audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends)
+        audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends, recovery_starts=starts)
     weak = {}
     for mode in ("independent", "continuous"):
         weak[mode] = [[len(audio[mode][src][side]) for side in ("left", "right")]
@@ -1627,7 +1675,13 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if observer:
                     before_cut = time.monotonic_ns()
                 for name in routes:
-                    link(*ROUTES[name], "-d")
+                    source, target = ROUTES[name]
+                    ports = ("FR", "FL") if row.get("cut_first") == "FR" else ("FL", "FR")
+                    spans = connect_channels(ports, lambda side: run(
+                        audio, "pw-link", "-d", source+"_"+side, target+"_"+side),
+                        False, row.get("cut_delay_ms", 0))
+                    if standalone and cut in ROUTES:
+                        row["cut_delay_ns"] = spans[ports[1]][0] - spans[ports[0]][1]
                 if profile and not standalone:
                     split = [sample(handle)]
                 start = time.monotonic_ns()
@@ -1791,6 +1845,10 @@ if __name__ == "__main__":
                         help="disconnect duration for the separate traced recording (default 120)")
     parser.add_argument("--cut", choices=(*ROUTES, "both"),
                         help="interrupt this input during the short cut (default microphone)")
+    parser.add_argument("--cut-first", choices=("FL", "FR"),
+                        help="first port to disconnect on a traced single input (default FL)")
+    parser.add_argument("--cut-delay-ms", type=int, choices=(0, 32), default=0,
+                        help="pause between disconnecting the two ports on a traced single input")
     parser.add_argument("--mic-first", action="store_true", help="reconnect the microphone first after a dual cut")
     parser.add_argument("--right-first", action="store_true", help="submit FR before FL on each input (parallel execution order is measured)")
     parser.add_argument("--channel-delay-ms", type=int, choices=(0, 32), default=0,
@@ -1831,6 +1889,8 @@ if __name__ == "__main__":
         parser.error("--aac-edits cannot be combined with --tail-history")
     if args.tail_history and not (args.relink and args.cut == "both"):
         parser.error("--tail-history requires --relink --cut both")
+    if (args.cut_first or args.cut_delay_ms) and (not args.trace_take or args.cut == "both"):
+        parser.error("cut order and delay require --trace-take with a single input")
     if args.parallel_channels and args.channel_delay_ms:
         parser.error("--parallel-channels cannot delay a channel")
     if (args.right_first or args.channel_delay_ms or args.parallel_channels) and not (args.relink or args.trace_take):
@@ -1860,6 +1920,8 @@ if __name__ == "__main__":
             row["aac_edits"] = True
         if row["relink"]:
             row["cut"] = args.cut or "microphone"
+            if args.trace_take and args.cut != "both":
+                row.update(cut_first=args.cut_first or "FL", cut_delay_ms=args.cut_delay_ms)
             row.update(right_first=args.right_first, channel_delay_ms=args.channel_delay_ms)
             if args.cut == "both":
                 row["mic_first"] = args.mic_first
