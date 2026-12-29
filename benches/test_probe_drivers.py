@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import unittest
 
 from probe_drivers import DRIVERS, NODES, check_packet_order, check_switch_packets, configure, packet_sizes, switch_summary, verify
@@ -33,13 +34,29 @@ class DriverTests(unittest.TestCase):
 
     def test_clock_and_follower_failures_retain_only_relative_evidence(self):
         for index, change, message in [
-                (17, dict(nsec=10), "system duplicate driver clock at cycle 2, delta 0 ns"),
-                (21, dict(nsec=3), "microphone backward driver clock at cycle 2, delta -7 ns"),
+                (17, dict(nsec=10), "system duplicate driver clock at cycle 2, delta 0 ns, sequence delta unknown, xrun deltas 0/?"),
+                (21, dict(nsec=3), "microphone backward driver clock at cycle 2, delta -7 ns, sequence delta unknown, xrun deltas ?/1"),
                 (23, dict(xrun_count=0), "microphone xrun counter decreased at follower sample 2, delta -1")]:
             items = self.items.copy()
             items[index] = dict(items[index], **change)
-            with self.subTest(message=message), self.assertRaisesRegex(ValueError, "^" + message + "$"):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, "^" + re.escape(message) + "$"):
                 verify(items, 0, 20, self.nodes, dict(separate="microphone"))
+
+    def test_duplicate_clock_preserves_relative_profiler_and_both_follower_changes(self):
+        for advance in (0, 1, 3, -1):
+            items = []
+            for i, (stamp, count) in enumerate(((100, 900), (100, 900 + advance))):
+                items.extend([dict(type="info", count=count),
+                              dict(type="clock", id=0, rate="1/48000", duration=128, nsec=stamp),
+                              dict(type="driver", id=0),
+                              dict(type="follower", name=NODES[0], id=2, xrun_count=40+i),
+                              dict(type="follower", name=NODES[1], id=3, xrun_count=12)])
+                items.extend([dict(type="info", count=17),
+                              dict(type="clock", id=1, rate="1/48000", duration=128, nsec=stamp)])
+            with self.assertRaises(ValueError) as error:
+                verify(items, 90, 110, self.nodes, dict(separate="shared"))
+            self.assertEqual(str(error.exception), "system duplicate driver clock at cycle 1, delta 0 ns, "
+                             f"sequence delta {advance}, xrun deltas 1/0")
 
     def test_follower_counter_uses_sample_index_across_an_absent_cycle(self):
         items = self.items.copy()

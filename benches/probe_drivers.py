@@ -77,19 +77,23 @@ def unsigned(item, key):
 def verify(records, lower, upper, nodes, row):
     # Profiler records for distinct clocks can interleave. A new info
     # record ends the preceding cycle, even if its clock was out of range.
+    counts_by_clock = {}
     cycles = []
-    current = None
+    current = info = None
     for item in records:
         kind = item.get("type")
         if kind == "info":
             current = None
+            info = item
         elif kind == "clock":
             current = None
+            header, info = info, None
             stamp = unsigned(item, "nsec")
             if lower <= stamp <= upper:
                 if item.get("rate") != "1/48000" or not unsigned(item, "duration"):
                     raise ValueError("unexpected clock format")
                 current = dict(clock=unsigned(item, "id"), stamp=stamp, duration=item["duration"], inputs={})
+                counts_by_clock.setdefault(current["clock"], []).append((header or {}).get("count"))
                 cycles.append(current)
         elif current is not None and kind == "driver":
             if "driver" in current or unsigned(item, "id") != current["clock"]:
@@ -121,7 +125,14 @@ def verify(records, lower, upper, nodes, row):
         for index, (before, after) in enumerate(zip(stamps, stamps[1:]), 1):
             if after <= before:
                 kind = "duplicate" if after == before else "backward"
-                raise ValueError(f"{key} {kind} driver clock at cycle {index}, delta {after-before} ns")
+                # A repeated scheduled time alone cannot distinguish a repeated
+                # profiler sample from a new cycle with the same timestamp.
+                a, b = counts_by_clock[driver][index-1:index+1]
+                advance = b-a if all(type(n) is int and n >= 0 for n in (a, b)) else "unknown"
+                left, right = (tick["inputs"] for tick in ticks[index-1:index+1])
+                rises = [str(right[n]-left[n]) if n in left and n in right else "?" for n in NODES]
+                raise ValueError(f"{key} {kind} driver clock at cycle {index}, delta {after-before} ns, "
+                                 f"sequence delta {advance}, xrun deltas {'/'.join(rises)}")
         for index, (before, after) in enumerate(zip(counts, counts[1:]), 1):
             if after < before:
                 raise ValueError(f"{key} xrun counter decreased at follower sample {index}, delta {after-before}")
