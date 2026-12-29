@@ -37,7 +37,7 @@ impl Mix {
             return;
         }
         self.tracks[input].push(Delivery {
-            at: std::time::Instant::now(),
+            at: std::time::Duration::from_nanos(crate::linux::audio::GraphTime::monotonic_ns()),
             first,
             len: samples.len(),
             reset: discontinuity,

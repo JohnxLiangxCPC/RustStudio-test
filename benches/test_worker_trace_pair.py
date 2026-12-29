@@ -3,7 +3,8 @@ import tempfile
 import unittest
 
 from worker_trace_pair import (NODES, Step, cadence, counters, frame_count, match_edges,
-                               parse_audio, parse_deadlines, parse_lookahead, parse_mix, placement, read_steps, tick_index, verify_mix)
+                               parse_audio, parse_deadlines, parse_lookahead, parse_mix, parse_origin,
+                               placement, read_steps, tick_index, verify_mix)
 
 
 def cycle(index, runs):
@@ -151,3 +152,19 @@ class WorkerTracePair(unittest.TestCase):
                     complete + missed.replace("512", "480"), edge.replace("11", "-") + missed):
             with self.assertRaises(ValueError):
                 parse_lookahead(bad, normal)
+
+    def test_origin_requires_both_media_rates_and_signed_differences(self):
+        data = "".join(f"deadline {fps} 0 0 0 0 0 0\nlookahead {fps} 0 0 0 0 0 0\n"
+                       for fps in (30, 60))
+        deadlines = parse_deadlines(data, "shared")
+        limits = parse_lookahead(data, deadlines)
+        media = "".join("media-" + line for line in data.splitlines(True))
+        header = "origin -321 -100 -512\n"
+        result = parse_origin(data + header + media, deadlines, limits)
+        self.assertEqual(result["mic_minus_system_frames"], -512)
+        self.assertEqual(result["callback_minus_media_ns"], -321)
+        self.assertEqual(result["deadlines"], deadlines)
+        for bad in (header, media, header * 2 + media, header + media.split("media-deadline 60")[0],
+                    "origin 0 0 0\n" + media.replace("30 0 0 0 0 0 0\nmedia-deadline", "30 1 1 0 0 1 0\nmedia-deadline")):
+            with self.assertRaises(ValueError):
+                parse_origin(bad, deadlines, limits)

@@ -344,6 +344,19 @@ def parse_deadlines(text, mode):
     return records
 
 
+def parse_origin(text, deadlines, lookahead):
+    origin, = (line for line in text.splitlines() if line.startswith("origin "))
+    delay, callback, frames = map(int, origin.split()[1:])
+    media = "\n".join(line.removeprefix("media-") for line in text.splitlines()
+                      if line.startswith("media-"))
+    normal = parse_deadlines(media, "media")
+    limits = parse_lookahead(media, normal)
+    if delay == 0 and (any(normal[k] != deadlines[k] for k in normal) or limits != lookahead):
+        raise ValueError("identical origins disagree")
+    return dict(callback_minus_media_ns=delay, mic_minus_system_ns=callback,
+                mic_minus_system_frames=frames, deadlines=normal, lookahead=limits)
+
+
 def verify_mix(mix, mode):
     skipped = mix["skipped"]
     if mode in ("skip-system", "skip-microphone"):
@@ -462,6 +475,7 @@ def measure(binary, row, *, mix_check=False):
             verify_mix(row["mix"], row["mode"])
             row["deadlines"] = parse_deadlines(text, row["mode"])
             row["lookahead"] = parse_lookahead(text, row["deadlines"])
+            row["origin"] = parse_origin(text, row["deadlines"], row["lookahead"])
         row["stage"] = "complete"
 
 
