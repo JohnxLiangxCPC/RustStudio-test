@@ -638,7 +638,19 @@ impl EndpointStats {
             }
         }
         self.gaps += u64::from(discontinuity);
-        if let Some(reading) = buffer.push(first, samples, discontinuity) {
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        let late = self.dispatch.graph.late_snapshot(buffer);
+        let reading = buffer.push(first, samples, discontinuity);
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        if let Some(late) = late {
+            self.dispatch.graph.observe_late(
+                self.stamps.packets - 1,
+                reading.is_some(),
+                late,
+                buffer.late_frames(),
+            );
+        }
+        if let Some(reading) = reading {
             self.resyncs += u64::from(reading.reset && self.latest.is_some());
             self.rate = reading.rate_ppm;
             self.latest = Some(first);
