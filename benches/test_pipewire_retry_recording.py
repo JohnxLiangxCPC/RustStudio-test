@@ -385,6 +385,26 @@ MP4 segment 2 failed while publishing 00002.mp4. 00002.partial.mp4 was finalized
                 inventory(root, True)
 
 
+class StartupAdvice(unittest.TestCase):
+    def test_corroborated_prefix_including_partial_first_packet(self):
+        from pipewire_retry_recording import check_startup_advice
+
+        text = ("Microphone started with zeros on the right channel for the first 464 frames of the initial "
+                "480-frame block. Accepted packet positions and pre-gain readings agree. "
+                "If you expected stereo, check both input links before recording.")
+        system = dict(packets=[[0, 0, 512, 0]], missing=0, absent=0, ambiguous=0, onsets=[0, 0])
+        mic = dict(system, packets=[[0, -48, 512, 2], [1, 464, 512, 0]], onsets=[0, 464])
+        tracks = dict(system=system, microphone=mic)
+        self.assertEqual(check_startup_advice(text, tracks), 1)
+        for line in ("", text.replace("464", "512"), text.replace("right", "left"),
+                     text.replace("Microphone", "System audio")):
+            with self.assertRaisesRegex(ValueError, "startup channel advice"):
+                check_startup_advice(line, tracks)
+        for delta in (dict(onsets=[0, 463]), dict(onsets=[464, 464]), dict(missing=1),
+                      dict(absent=1), dict(ambiguous=1), dict(packets=[[0, 0, 480, 3]])):
+            self.assertEqual(check_startup_advice("", dict(tracks, microphone=dict(mic, **delta))), 0)
+
+
 class StartupVideo(unittest.TestCase):
     def test_wait_uses_latest_completion_and_deducts_existing_overhead(self):
         from unittest.mock import Mock, patch

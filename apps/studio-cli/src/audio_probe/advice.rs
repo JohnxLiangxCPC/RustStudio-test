@@ -281,6 +281,12 @@ pub(super) fn channel_edges(
     input: &EndpointStats,
 ) -> io::Result<()> {
     let graph = &input.dispatch.graph;
+    if let Some((side, frames)) = graph.startup_silence() {
+        writeln!(
+            out,
+            "{name} started with zeros on the {side} channel for the first {frames} frames of the initial 480-frame block. Accepted packet positions and pre-gain readings agree. If you expected stereo, check both input links before recording."
+        )?;
+    }
     for edge in [GapEdge::Before, GapEdge::After] {
         silent_edges(out, name, edge, graph.silent_edges(edge))?;
     }

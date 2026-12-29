@@ -2,7 +2,7 @@
 use super::{DispatchTiming, write_scheduler};
 use std::collections::VecDeque;
 use std::io::{Result, Write};
-use studio_core::audio::{BlockCoverage, MixBlock};
+use studio_core::audio::{BlockCoverage, FRAMES, MixBlock};
 
 const TAIL: usize = 15;
 
@@ -29,6 +29,12 @@ pub(super) struct Trace {
     tail: VecDeque<Packet>,
     omitted: u64,
     read: Option<Read>,
+}
+
+impl super::Stats {
+    pub(in super::super) fn startup_silence(&self) -> Option<(&'static str, usize)> {
+        self.startup.as_ref()?.silent_prefix()
+    }
 }
 
 impl Trace {
@@ -106,6 +112,48 @@ impl Trace {
         });
     }
 
+    // Raw timestamps can be corrected before mixing. Require an ordered,
+    // unique cover and corroborate the prefix with both actual signal onsets.
+    fn silent_prefix(&self) -> Option<(&'static str, usize)> {
+        let read = self.read.as_ref()?;
+        if self.omitted != 0 || read.missing != 0 {
+            return None;
+        }
+        let end = read.first.checked_add(FRAMES as u64)?;
+        let mut cursor = read.first;
+        let mut mask = None;
+        let mut prefix = 0;
+        for packet in self.first.iter().chain(&self.tail) {
+            let left = packet.first.max(read.first);
+            let right = packet.first.checked_add(packet.frames as u64)?.min(end);
+            if right <= left {
+                continue;
+            }
+            if left != cursor {
+                return None;
+            }
+            if *mask.get_or_insert(packet.channels) == packet.channels
+                && left - read.first == prefix
+            {
+                prefix = right - read.first;
+            }
+            cursor = right;
+        }
+        if cursor != end {
+            return None;
+        }
+        let (side, quiet, active) = match mask? {
+            1 => ("left", 0, 1),
+            2 => ("right", 1, 0),
+            _ => return None,
+        };
+        let frames = prefix as usize;
+        if read.signal[quiet].is_some_and(|i| i < frames) || read.signal[active]? >= frames {
+            return None;
+        }
+        Some((side, frames))
+    }
+
     pub(super) fn write(&self, out: &mut impl Write, name: &str, origin: u64) -> Result<()> {
         let Some(read) = &self.read else {
             return Ok(());
@@ -150,7 +198,7 @@ impl Trace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studio_core::audio::{FRAMES, TimelineBuffer};
+    use studio_core::audio::TimelineBuffer;
 
     fn report(trace: &Trace) -> String {
         let mut out = Vec::new();
@@ -212,6 +260,61 @@ mod tests {
         assert!(!text.contains("startup timing: packet 1 "));
         assert!(text.contains("startup timing: packet 2 cycle 1860, elapsed 120 ns, CPU 8 ns, runnable wait 0 ns, timeslices 1"));
         assert!(text.contains("startup timing: packet 3 cycle 2340, elapsed 120 ns, CPU 8 ns, runnable wait 44 ns, timeslices 1"));
+    }
+
+    #[test]
+    fn one_sided_prefix_is_clipped_to_the_first_read_and_never_resumes() {
+        let mut trace = Trace::new();
+        for (n, start, frames, mask) in [
+            (0, 0, 50, 1), // outside the first read
+            (1, 52, 256, 2),
+            (2, 308, 32, 2),
+            (3, 340, 32, 0),
+            (4, 372, 512, 2),
+        ] {
+            trace.observe(n, start, frames, mask, n, || None);
+            trace.accept(n);
+        }
+        let mut input = TimelineBuffer::default();
+        input.push(100, &[[1., 0.]; 240]);
+        input.push(340, &[[1., 1.]; 32]);
+        input.push(372, &[[1., 0.]; 208]);
+        let mut pcm = [[0.; 2]; FRAMES];
+        let coverage = input.read_coverage(100, &mut pcm);
+        trace.read(100, &pcm, &coverage);
+        assert_eq!(trace.silent_prefix(), Some(("right", 240)));
+        trace.tail[1].first -= 1;
+        assert_eq!(trace.silent_prefix(), None);
+        trace.tail[1].first += 2;
+        assert_eq!(trace.silent_prefix(), None);
+        trace.tail[1].first -= 1;
+        trace.read.as_mut().unwrap().signal[1] = Some(239);
+        assert_eq!(trace.silent_prefix(), None);
+    }
+
+    #[test]
+    fn require_complete_one_sided_delivery_and_confirmed_opposite_signal() {
+        let mut trace = Trace::new();
+        assert_eq!(trace.silent_prefix(), None);
+        trace.observe(0, 0, FRAMES, 1, 0, || None);
+        trace.accept(0);
+        let mut input = TimelineBuffer::default();
+        input.push(0, &[[0., 1.]; FRAMES]);
+        let mut pcm = [[0.; 2]; FRAMES];
+        let coverage = input.read_coverage(0, &mut pcm);
+        trace.read(0, &pcm, &coverage);
+        assert_eq!(trace.silent_prefix(), Some(("left", FRAMES)));
+        trace.omitted = 1;
+        assert_eq!(trace.silent_prefix(), None);
+        trace.omitted = 0;
+        trace.read.as_mut().unwrap().missing = 1;
+        assert_eq!(trace.silent_prefix(), None);
+        trace.read.as_mut().unwrap().missing = 0;
+        trace.first.as_mut().unwrap().channels = 3;
+        assert_eq!(trace.silent_prefix(), None);
+        trace.first.as_mut().unwrap().channels = 1;
+        trace.read.as_mut().unwrap().signal[1] = None;
+        assert_eq!(trace.silent_prefix(), None);
     }
 
     #[test]

@@ -725,6 +725,42 @@ def check_delayed_start(row, mic):
             raise ValueError(f"{mode} decoding did not isolate the delayed microphone port")
 
 
+def check_startup_advice(text, tracks):
+    """Derive the expected prefix frame by frame, independently of CLI interval clipping."""
+    from recording_content import SHORT
+
+    lines = [line for line in text.splitlines() if " started with zeros on the " in line]
+    expected = []
+    for name, label in (("system", "System audio"), ("microphone", "Microphone")):
+        track = tracks[name]
+        if track["missing"] or track["ambiguous"] or track["absent"]:
+            continue
+        order = [0] * SHORT
+        masks = [0] * SHORT
+        seen = set()
+        for seq, start, frames, mask in track["packets"]:
+            for i in range(max(start, 0), min(SHORT, start+frames)):
+                if i in seen:
+                    raise ValueError("ambiguous startup advice reference")
+                seen.add(i)
+                masks[i], order[i] = mask, seq
+        if len(seen) != SHORT or order != sorted(order) or masks[0] not in (1, 2):
+            continue
+        length = next((i for i, mask in enumerate(masks) if mask != masks[0]), SHORT)
+        quiet = masks[0]-1
+        muted, peer = track["onsets"][quiet], track["onsets"][1-quiet]
+        if peer is None or peer >= length or (muted is not None and muted < length):
+            continue
+        side = ("left", "right")[quiet]
+        expected.append(
+            f"{label} started with zeros on the {side} channel for the first {length} frames of the initial "
+            "480-frame block. Accepted packet positions and pre-gain readings agree. "
+            "If you expected stereo, check both input links before recording.")
+    if lines != expected:
+        raise ValueError("incorrect startup channel advice")
+    return len(lines)
+
+
 def startup_report(text, row):
     from audio_gaps import mix_losses
     from recording_content import SHORT
@@ -2084,6 +2120,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 retry=not standalone, history=row.get("tail_history", False), edited=edited, shared=shared)
             if shared is not None:
                 row["startup"] = startup_report(text, row)
+                row["startup_advice"] = check_startup_advice(text, row["startup"])
             if standalone and edited:
                 from retry_edits import verify_report
                 row["presented"] = verify_report(text, row["standalone"]["edits"])
