@@ -1,7 +1,7 @@
 """Controls for the startup graph-clock and retry trace comparison."""
 import unittest
 
-from pipewire_pin_retry import NODES, compare, compare_mix
+from pipewire_pin_retry import NODES, compare, compare_mix, cut_profile
 
 
 class Startup(unittest.TestCase):
@@ -18,6 +18,30 @@ class Startup(unittest.TestCase):
 
     def measure(self):
         return compare(self.records, [self.packets]*2, (1440, 1440), self.graph)
+
+    def test_cut_profile_separates_xruns_gaps_and_scheduler_wait(self):
+        first = (0, 1000, (100, 200, 3))
+        last = (30_000_000, 30_000_100, (2100, 8200, 15))
+        row = "BEFORE 480 1440 4 3 2 0 130 120 100"
+
+        def profile(text=row, finish=last):
+            return cut_profile(self.records, self.graph, first, finish, text)
+
+        # Exclude the graph tick at 1440 and the later xrun it reports.
+        self.assertEqual(profile(), "mix=960 packets=4/3 jumps=2/0 missing=130/120/100 "
+                         "cycles=2 xruns=0/1 wall_us=29999 cpu_us=2 wait_us=8 slices=12")
+        for invalid in (row.replace("1440", "1439"), row.replace(" 2 0 ", " 4 0 "),
+                        row.replace("120 100", "80 100"), row.replace("130", "960"),
+                        row + "\n" + row):
+            with self.assertRaises(ValueError):
+                profile(invalid)
+        with self.assertRaisesRegex(ValueError, "outside"):
+            profile(finish=(28_000_000, *last[1:]))
+        with self.assertRaisesRegex(ValueError, "thread sample"):
+            profile(finish=(*last[:2], (2100, 0, 15)))
+        self.graph[NODES[1]] = (50, 55)
+        with self.assertRaisesRegex(ValueError, "follower changed"):
+            profile()
 
     def test_only_the_gap_edge_and_its_own_follower(self):
         result = self.measure()

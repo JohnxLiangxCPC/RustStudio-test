@@ -112,8 +112,11 @@ def cut_profile(records, graph, first, last, output):
     """Keep mixed frames, packet discontinuities and xrun deltas separate."""
     row, = [line for line in output.splitlines() if line.startswith("BEFORE ")]
     start, end, system, mic, sg, mg, sm, mm, both = map(int, row.split()[1:])
-    if start >= end or (end-start) % 480 or min(system, mic) < 2:
+    if start < 0 or start >= end or (end-start) % 480 or min(system, mic) < 2:
         raise ValueError("empty mix or capture")
+    if (not 0 <= sg < system or not 0 <= mg < mic or not 0 <= both <= min(sm, mm)
+            or sm + mm - both > end-start):
+        raise ValueError("invalid gap counts")
     for item in records:
         if (item.get("type") == "follower" and item["name"] in NODES
                 and item["id"] != graph[item["name"]][0]):
