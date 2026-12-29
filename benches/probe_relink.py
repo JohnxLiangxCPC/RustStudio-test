@@ -625,6 +625,10 @@ def trial(binary, row):
                           env=env, cwd=root, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         stack.callback(stop, daemon)
         wait_for(daemon, (root / REMOTE).is_socket)
+        if row.get("stall") == "pressure":
+            from probe_pressure import prepare
+            row["stage"] = "prepare-pressure"
+            load = prepare(row, stack, root)
         mic = "tone-mic:capture"
         if pulses:
             row["stage"] = "markers"
@@ -677,16 +681,12 @@ def trial(binary, row):
                         raise ValueError("capture latency request missing on a pinned input")
             return cli, nodes
 
-        if row.get("stall") == "pressure":
-            from probe_pressure import prepare
-            row["stage"] = "prepare-pressure"
-            load = prepare(row, stack, root)
         started = time.monotonic_ns()
         cli, initial = open_probe("markers" if pulses else "tone-mic")
         event = row.get("event")
         source_lost = event in ("hide", "hide-unlinked", "remove")
         late = event in ("remove", "hide-unlinked")
-        if pulse_period:
+        if pulse_period and "stall" not in row:
             from probe_drivers import verify
             row["stage"] = "pulse-period"
             time.sleep(.3)
@@ -1024,6 +1024,8 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
+    mode.add_argument("--pulse-pressure", action="store_true",
+                      help="compare pinned pulse timing before and under shared-CPU encoding load")
     mode.add_argument("--pulse-paths", action="store_true",
                       help="compare the monitor path with two direct links from one marker source")
     mode.add_argument("--pulse-periods", action="store_true",
@@ -1088,6 +1090,13 @@ if __name__ == "__main__":
                 for trace in (False, True)
                 for fault, cut in (("mask", "system"), ("mask", "microphone"),
                                    ("replace", "microphone"), ("hide", "microphone"))]
+    elif args.pulse_pressure:
+        # Match each frame request at normal priority, then reverse the
+        # run order on the other logical CPU. Never change the daemon.
+        block = [(frames, mode) for frames in (960, 1024, 2048) for mode in ("idle", "shared")]
+        rows = [dict(event="pulses", fixed=True, cut=None, trace_fixed=True, capture_frames=frames,
+                     stall="pressure", mode=mode, worker_nice=0, attempt=i)
+                for i, (frames, mode) in enumerate(block + block[::-1], 1)]
     elif args.pulse_paths:
         rows = [dict(event="pulses", fixed=True, cut=None, trace_fixed=True, capture_frames=frames,
                      pulse_path=path)

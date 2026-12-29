@@ -1,7 +1,7 @@
-name: Check signed pulse age summaries with real mix blocks
+name: Compare calibrated pulse timing and CPU scheduling under encoder load
 on:
   push:
-    branches: [probe/linux-pulse-age-report-20261229]
+    branches: [probe/linux-pulse-scheduling-20261229]
 permissions:
   contents: read
 env:
@@ -40,8 +40,8 @@ jobs:
             -v "$PWD/benches:/bench:ro" \
             debian:trixie-slim sh -ec '
               apt-get update -qq
-              apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /cli --pulse-paths
+              apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
+              python3 -B /bench/probe_relink.py /cli --pulse-pressure
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1
@@ -50,23 +50,25 @@ jobs:
           import json, sys
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
-          for r in rows:
-              summary = {k:r.get(k) for k in ("stage","reason","capture_frames","pulse_path","drivers","offsets","seconds","mix_age_ns","age_summary")}
-              print("::notice::TIMING " + json.dumps(summary,separators=(",",":")))
-          assert len(rows) == 6 and all(r["stage"] == "complete" for r in rows)
-          assert {(r["capture_frames"],r["pulse_path"]) for r in rows} == {
-              (n, path) for n in (960,1024,2048) for path in ("monitor","direct")}
-          for row in rows:
-              summary = row["age_summary"]
-              assert (summary["available"],summary["unavailable"]) == (3,0)
-              for index, channel in enumerate(("system","microphone")):
-                  lo,mid,hi = sorted(pair[index] for pair in row["mix_age_ns"])
-                  assert summary[channel] == dict(min=lo,p50=mid,p95=hi,max=hi)
-          for a, b in zip(rows[::2], rows[1::2]):
+          def summary(r):
+              data = {k:r.get(k) for k in ("attempt","mode","capture_frames","stage","reason","worker","encoded_frames","offsets","seconds","mix_age_ns","shared_frames")}
+              for k in ("system","microphone"):
+                  track = r.get(k,{})
+                  profile = track.get("profile",{})
+                  data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps")]
+              return data
+          for i in range(0,len(rows),2):
+              print("::notice::LOAD " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
+          assert len(rows)==12 and all(r["stage"]=="complete" for r in rows)
+          for a,b in zip(rows[::2],rows[1::2]):
               assert a["capture_frames"] == b["capture_frames"]
-              assert a["drivers"]["system"]["quanta"] == b["drivers"]["system"]["quanta"]
-              direct = a if a["pulse_path"] == "direct" else b
-              assert direct["offsets"] == [0,0,0]
-              assert all(x == y for x,y in direct["mix_age_ns"])
+              assert {a["mode"],b["mode"]} == {"idle","shared"}
+              assert a["system"]["profile"]["quanta"] == b["system"]["profile"]["quanta"]
+              for r in (a,b):
+                  assert r["age_summary"]["available"]==3
+                  assert r["worker"]["slices"]>0
+                  assert r["system"]["profile"]["quanta"]==r["microphone"]["profile"]["quanta"]
+                  if r["mode"]=="shared":
+                      assert r["encoded_frames"]>0
           PY
           exit "$result"
