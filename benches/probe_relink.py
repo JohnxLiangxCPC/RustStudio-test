@@ -774,6 +774,11 @@ def trial(binary, row):
             from probe_pressure import prepare
             row["stage"] = "prepare-pressure"
             load = prepare(row, stack, root)
+        if row.get("stall") == "series":
+            from cut_pressure import Load
+            load = Load(stack, row["slot"], row["shared_cpu"], row["pressure_quantum"])
+            epoch = time.monotonic_ns()
+            env["RUSTSTUDIO_MIX_EPOCH_NS"] = str(epoch)
         mic = "tone-mic:capture"
         if pulses:
             row["stage"] = "markers"
@@ -875,6 +880,14 @@ def trial(binary, row):
                 for name, node in zip(INPUTS, NODES, strict=True):
                     row["drivers"][name]["phases"] = switch_summary(
                         observed[name], node, windows, row["switch"])
+        elif row.get("stall") == "series":
+            from probe_schedule import observe
+            row["stage"] = "observe-seconds"
+            before = snapshot()
+            samples = observe(cli, load, seconds)
+            row["load"] = load.summary
+            if graph() != initial or snapshot().get("Dummy-Driver") != before["Dummy-Driver"]:
+                raise ValueError("changed source or driver during timed probe")
         elif row.get("stall") == "pressure":
             from probe_pressure import measure
             row["stage"] = "pressure"
@@ -1062,6 +1075,13 @@ def trial(binary, row):
             if cli.returncode or row["elapsed_ns"] < seconds * 1_000_000_000:
                 raise ValueError("incomplete timed probe")
             row.update(summarize(output, seconds))
+            if row.get("stall") == "series":
+                from probe_schedule import match
+                profile.send_signal(signal.SIGINT)
+                if profile.wait(timeout=3):
+                    raise RuntimeError("series profiler exit")
+                raw.seek(0)
+                match(output, epoch, row, samples, json.load(raw), before)
             if "separate" in row:
                 from probe_drivers import packet_sizes
                 packet_sizes(output, row)
