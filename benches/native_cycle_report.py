@@ -98,8 +98,9 @@ def wake_summary(rows):
     for row in rows:
         item = dict(number=row["number"], fps=row["fps"], period=row["period"], nice=row["nice"])
         result.append(item)
-        if "reference_ms" in row:
-            item["reference_ms"] = row["reference_ms"]
+        for field in ("reference_ms", "driver_mode", "secondary_period"):
+            if field in row:
+                item[field] = row[field]
         if "error" in row:
             item["error"] = row["error"]
             continue

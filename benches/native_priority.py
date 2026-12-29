@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 
 from audio_gaps import mix_losses
+from native_capture import period_for
 
 
 TRACKS = ("system", "microphone")
@@ -42,14 +43,28 @@ def references(fps):
             for i, (q, ms) in enumerate(order, 1)]
 
 
-def driver_cases(fps):
+def driver_cases(fps, *, periods=False):
     if fps not in (30, 60):
         raise ValueError("unsupported frame rate")
     # Repeat each role in both orders, reversing the role order at 60 fps.
     roles = ("microphone", "system") if fps == 30 else ("system", "microphone")
+    if periods:
+        order = [(role, q) for role in roles for q in (128, 512, 512, 128)]
+        return [dict(number=i, fps=fps, period=128, nice=0, driver_mode=role, secondary_period=q)
+                for i, (role, q) in enumerate(order, 1)]
     order = [mode for role in roles for mode in ("shared", role, role, "shared")]
     return [dict(number=i, fps=fps, period=128, nice=0, driver_mode=mode)
             for i, mode in enumerate(order, 1)]
+
+
+def set_periods(template, row):
+    """Use identical per-node controls on the equal and mixed pairs."""
+    for name, node in zip(TRACKS, ("test-output", "tone-mic"), strict=True):
+        marker = f"node.name = {node} "
+        if template.count(marker) != 1:
+            raise ValueError("ambiguous audio fixture")
+        template = template.replace(marker, marker + f"node.force-quantum = {period_for(row, name)} ")
+    return template
 
 
 def overlap(traces, shared, timing, fps):
@@ -119,7 +134,8 @@ def compact(row):
             or take["segments"] != 3 or take["windows"] != 200):
         raise ValueError("incomplete or mismatched recording")
     for name in TRACKS:
-        if outer[name]["quanta"] != [row["period"]] or schedule[name]["quanta"] != [row["period"]]:
+        expected = [period_for(row, name)]
+        if outer[name]["quanta"] != expected or schedule[name]["quanta"] != expected:
             raise ValueError("unexpected driver period")
     result = {k: row[k] for k in ("number", "fps", "nice", "period", "stage", "system", "microphone", "both",
                                    "repeats", "over", "peak_ms")}
@@ -141,6 +157,8 @@ def compact(row):
                   over_budget=timing["over_budget"], residence=timing["residence"],
                   p95_ms=timing["p95_upper_ms"], work_ms=timing["windows"]["peak_ms"],
                   encoder_wait_ns=timing["runqueue_wait_ns"]["peak_window"], peak_work=native["peak_work"])
+    if "secondary_period" in row:
+        result["secondary_period"] = row["secondary_period"]
     if "driver_mode" in row:
         result.update(driver_mode=row["driver_mode"], driver_roles=row["driver_roles"],
                       driver_steps=[outer[k]["step_frames"] for k in TRACKS],
@@ -159,6 +177,8 @@ def main():
     parser.add_argument("portal", type=Path)
     parser.add_argument("--fps", type=int, choices=(30, 60), required=True)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--compare-periods", action="store_true",
+                       help="compare equal and mixed periods on separate audio drivers")
     modes.add_argument("--compare-drivers", action="store_true",
                        help="compare shared and split audio drivers at 128 frames and nice 0")
     modes.add_argument("--pause-reference", action="store_true",
@@ -166,8 +186,11 @@ def main():
     args = parser.parse_args()
     cli, portal = (p.resolve(strict=True) for p in (args.cli, args.portal))
     failed = False
-    schedule = driver_cases if args.compare_drivers else references if args.pause_reference else cases
-    for plan in schedule(args.fps):
+    if args.compare_drivers or args.compare_periods:
+        plans = driver_cases(args.fps, periods=args.compare_periods)
+    else:
+        plans = references(args.fps) if args.pause_reference else cases(args.fps)
+    for plan in plans:
         row = dict(plan, stage="start", worker_nice=0)
         try:
             trial(cli, portal, args.fps, row, profile=True, standalone=True,

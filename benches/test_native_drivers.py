@@ -7,15 +7,18 @@ from probe_pressure import joint_loss
 from test_native_references import reference
 
 
-def samples(fps):
+def samples(fps, *, periods=False):
     rows = []
-    for plan in driver_cases(fps):
+    for plan in driver_cases(fps, periods=periods):
         row = reference(dict(plan, reference_ms=0))
         del row["reference_ms"], row["pause"]
         roles = [int(plan["driver_mode"] == k) for k in ("system", "microphone")]
         row.update(driver_roles=roles, irregular=[0, 0], driver_steps=[128, 128],
                    dispatch=dict(system=[], microphone=[]))
         row["capture_wait_ns"] += 11 if sum(roles) else 0
+        if periods:
+            row["driver_steps"][roles.index(1)] = plan["secondary_period"]
+            row["capture_wait_ns"] += plan["secondary_period"]
         rows.append(row)
     return rows
 
@@ -60,3 +63,47 @@ class DriverRecording(unittest.TestCase):
         self.assertEqual(joint_loss({0}, links)["paired"], 1)
         result = joint_loss({0}, links, same_driver=False)
         self.assertEqual((result["paired"], result["different_cycles"], result["groups"]), (0, 1, []))
+
+    def test_each_driver_keeps_its_own_period(self):
+        for fps in (30, 60):
+            rows = samples(fps, periods=True)
+            pairs = compare_drivers(rows, fps, periods=True)
+            self.assertEqual([p["equal"] for p in pairs], [1, 4, 5, 8])
+            self.assertEqual([p["mixed"] for p in pairs], [2, 3, 6, 7])
+            self.assertEqual([p["mixed_minus_equal"]["capture_wait_ns"] for p in pairs], [384]*4)
+            with self.assertRaises(ValueError):
+                compare_drivers(rows, fps)
+            rows[1]["driver_steps"].reverse()
+            with self.assertRaisesRegex(ValueError, "assignment or period"):
+                compare_drivers(rows, fps, periods=True)
+
+    def test_disallow_invalid_secondary_period_before_starting(self):
+        for mode, q in (("shared", 512), ("system", 512.0), ("microphone", 256)):
+            with self.assertRaisesRegex(ValueError, "secondary driver period"):
+                trial(None, None, 30, dict(driver_mode=mode, secondary_period=q, worker_nice=0),
+                      native_priority=(0, 128), profile=True, standalone=True)
+
+    def test_packet_alignment_uses_secondary_period(self):
+        from native_capture import reconcile
+        from test_native_capture import example
+        row = dict(example(), driver_mode="microphone", secondary_period=512)
+        gap = row["capture"]["microphone"][0]
+        gap.update(aligned=True, prior_frames=512)
+        reconcile(row)
+        gap["prior_frames"] = 128
+        with self.assertRaisesRegex(ValueError, "packet evidence"):
+            reconcile(row)
+
+    def test_signal_interval_uses_the_returning_tracks_clock(self):
+        from native_signals import signal_summary
+        row = dict(period=128, secondary_period=512, driver_mode="system",
+                   dispatch=dict(system=[dict(poll=None)]),
+                   capture=dict(system=[dict(index=0, status="unique", aligned=True)]))
+        signal = dict(observed=1, start_ns=0, end_ns=10666667, signal_ns=100, wake_ns=None)
+        pair = dict(gap=0, returned=1, preceding=None, returning=signal)
+        row["cycles"] = dict(system=dict(signals=[pair], cycles=3, events=[]))
+        entry, = signal_summary(row, "system")
+        self.assertEqual(entry["returning"]["cycle"], 1)
+        row["driver_mode"] = "microphone"
+        with self.assertRaisesRegex(ValueError, "signal interval"):
+            signal_summary(row, "system")

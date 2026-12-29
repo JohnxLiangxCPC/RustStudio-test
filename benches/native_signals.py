@@ -1,5 +1,5 @@
 """Compare adjacent PipeWire signals to a packet's final event wait."""
-from native_capture import count
+from native_capture import count, period_for
 from native_polls import partition
 from pipewire_cycles import cycle_reference_ns, ticks, wait_position
 
@@ -75,7 +75,7 @@ def signal_summary(row, name):
         partition(poll)
         result = dict(gap=gap, returned=end)
         for label, cycle in (("preceding", end-1), ("returning", end)):
-            item = result[label] = compare(pair[label], cycle, end, row["period"], poll)
+            item = result[label] = compare(pair[label], cycle, end, period_for(row, name), poll)
             if item is not None and cycle+1 >= track["cycles"]:
                 raise ValueError("missing closing cycle")
         if (pair["preceding"] and pair["returning"]

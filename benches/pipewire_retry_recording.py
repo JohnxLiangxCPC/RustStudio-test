@@ -1457,6 +1457,9 @@ def restore_links(routes, row, connect):
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
           cut="microphone", observer=None, native_priority=None):
     separate = row.get("driver_mode", "shared")
+    if "secondary_period" in row and (separate == "shared" or type(row["secondary_period"]) is not int
+                                      or row["secondary_period"] not in (128, 512)):
+        raise ValueError("invalid secondary driver period")
     if "driver_mode" in row and (separate not in ("shared", "system", "microphone")
                                  or native_priority != (0, 128) or "reference_ms" in row):
         raise ValueError("invalid recording driver comparison")
@@ -1480,6 +1483,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             marker = "{ name = libpipewire-module-metadata }"
             from probe_drivers import configure
             template = configure(config.read_text(), separate)
+            if "secondary_period" in row:
+                from native_priority import set_periods
+                template = set_periods(template, row)
             config = root / "profile.conf"
             config.write_text(template.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
 
@@ -1515,7 +1521,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["encoder_cpu"] = cpus[1] if encoder else None
         row["stage"] = "servers"
         audio = server(config, root, REMOTE)
-        if row.get("fixed_quantum") or native_priority is not None:
+        if row.get("fixed_quantum") or (native_priority is not None and "secondary_period" not in row):
             quantum = period if native_priority is not None else 512
             run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(quantum))
         video = server(VIDEO, root / "video", "pipewire-0")

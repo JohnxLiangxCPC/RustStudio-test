@@ -3,6 +3,12 @@
 TRACKS = ("system", "microphone")
 
 
+def period_for(row, name):
+    if "secondary_period" in row and row["driver_mode"] == name:
+        return row["secondary_period"]
+    return row["period"]
+
+
 def describe(traces, edges):
     from probe_pressure import locate_gap
 
@@ -55,7 +61,7 @@ def reconcile(row):
                     or offset + right - left > length or (wait is not None and not count(wait))
                     or (delta is not None and (not count(delta) or delta > total))
                     or (aligned is not None and type(aligned) is not bool)
-                    or (aligned is True and prior != row["period"])):
+                    or (aligned is True and prior != period_for(row, name))):
                 raise ValueError("invalid packet evidence")
             long = None if wait is None else wait * 48000 >= prior * 1_000_000_000
             key = (left - offset, length, prior, wait, delta, aligned)
