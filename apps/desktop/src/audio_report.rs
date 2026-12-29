@@ -243,6 +243,7 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
         return Some(report);
     };
     for (name, input) in ["System audio", "Microphone"].into_iter().zip(&inputs) {
+        append_before_gap(&mut report, name, input.before_gap_zeros);
         append_timing(&mut report, name, input);
     }
     append_activity(&mut report, &inputs);
@@ -324,6 +325,21 @@ fn append_input(
     append_timing(report, name, input);
 }
 
+fn append_before_gap(report: &mut String, name: &str, zeros: Option<[u16; 2]>) {
+    let Some([left, right]) = zeros else { return };
+    let _ = write!(
+        report,
+        "\nBefore final gap  ·  {name}  ·  left {left}, right {right} consecutive zero frames (48 kHz, capped at 2400, before volume)"
+    );
+    if left.abs_diff(right) >= 480 {
+        let side = if left > right { "Left" } else { "Right" };
+        let _ = write!(
+            report,
+            "\n{side} channel was silent longer. Check {name} routing if unexpected."
+        );
+    }
+}
+
 fn append_timing(report: &mut String, name: &str, input: &studio_recorder::InputDiagnostics) {
     if let Some(timing) = input.timing {
         write!(
@@ -403,6 +419,20 @@ mod tests {
             assert_eq!(report.contains(saved), range.is_some());
             assert_eq!(report.contains(cutoff), deadline.is_some());
         }
+    }
+
+    #[test]
+    fn pre_gap_channel_hint_needs_at_least_ten_ms_difference() {
+        let mut report = String::new();
+        append_before_gap(&mut report, "System audio", None);
+        assert!(report.is_empty());
+        append_before_gap(&mut report, "System audio", Some([2400, 1921]));
+        assert!(report.contains("left 2400, right 1921"));
+        assert!(!report.contains("routing"));
+        append_before_gap(&mut report, "Microphone", Some([0, 480]));
+        assert!(report.contains("Right channel was silent longer. Check Microphone routing"));
+        append_before_gap(&mut report, "System audio", Some([481, 1]));
+        assert!(report.contains("Left channel was silent longer. Check System audio routing"));
     }
 
     #[test]

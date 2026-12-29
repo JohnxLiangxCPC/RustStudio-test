@@ -112,6 +112,8 @@ pub struct InputActivity {
 /// One endpoint at capture completion. No PCM or device identity.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct InputDiagnostics {
+    /// Exact zero frames per corrected channel before the final ongoing gap.
+    pub before_gap_zeros: Option<[u16; 2]>,
     pub activity: InputActivity,
     pub timing: Option<InputTiming>,
     pub gaps: studio_core::audio::GapBreakdown,
@@ -1242,6 +1244,7 @@ impl Control {
             let gaps = input.gaps();
             InputDiagnostics {
                 activity: activity[i],
+                before_gap_zeros: input.before_gap_zeros(),
                 timing: timing.map(|pair| pair[i]),
                 gaps: studio_core::audio::GapBreakdown {
                     expired: gaps.expired,
