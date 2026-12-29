@@ -16,6 +16,62 @@ ROUTES = {"system": ("test-output:monitor", "ruststudio-system:input"),
           "microphone": ("tone-mic:capture", "ruststudio-mic:input")}
 
 
+def check_return_channels(output, diagnostics, row):
+    """Match one raw gap to the first packet received during a staggered return."""
+    phrase = "longest confirmed one-sided return after a traced gap"
+    durations = [s for s in diagnostics.splitlines() if phrase in s]
+    if phrase in output or (durations and not (row.get("trace_fixed") and row["cut"])):
+        raise ValueError("unexpected return duration")
+    prefix = "had all-zero channels in the first packet after a timestamp gap"
+    lines = [s for s in diagnostics.splitlines() if prefix in s]
+    if prefix in output:
+        raise ValueError("channel return advice on stdout")
+    if not row.get("trace_fixed") or not row["cut"]:
+        if lines:
+            raise ValueError("unexpected channel return advice")
+        return
+    source = row["cut"]
+    label = "System audio" if source == "system" else "Microphone"
+    (index, packet), = re.findall(rf"^{source} gap native: (\d+) packet (\d+) driver ", output, re.M)
+    clock, = re.findall(rf"^{source} gap late: {index} packet {packet} prior .*?, next (accepted|rejected) ",
+                        output, re.M)
+    if clock != "accepted":
+        raise ValueError("expected the first return packet to pass the clock check")
+    mask = 2 if row["first_port"] == "FL" else 1
+    expected = (f"{label} {prefix}. Retained traces show left only {int(mask == 1)}, "
+                f"right only {int(mask == 2)}, both channels 0. First match at gap {index}. "
+                "Input clock decisions for these packets were 1 accepted, 0 rejected and 0 unknown. "
+                "If unexpected, check the input links for each channel.")
+    seq, = re.findall(rf"^{source} zero cycles: (\d+) packet {packet} cycle ", output, re.M)
+    (start, length, channels), = re.findall(
+        rf"^{source} zero packet: {seq} starts (-?\d+) for (\d+) frames, channels ([123])"
+        r"(?:, clock accepted)?$", output, re.M)
+    start, length, channels = map(int, (start, length, channels))
+    if (lines != [expected] or channels != mask or length <= 0 or row[source]["jumps"] != 1
+            or start != 144000-row["continuous_tail"]):
+        raise ValueError("silent channel did not match the first return packet")
+    retained, = re.findall(rf"^{source} zero packets: (\d+) retained, 0 omitted$", output, re.M)
+    packets = re.findall(rf"^{source} zero packet: (\d+) starts (-?\d+) for (\d+) frames, channels ([123])"
+                         r"(?:, clock (?:accepted|rejected))?$", output, re.M)
+    neighbors = re.findall(rf"^{source} zero cycles: (\d+) packet (\d+) cycle \d+, .*?, next \d+ offset 0$",
+                           output, re.M)
+    if not len(packets) == len(neighbors) == int(retained):
+        raise ValueError("incomplete one-sided trace")
+    frames = 0
+    for i, (entry, edge) in enumerate(zip(packets, neighbors, strict=True)):
+        position, offset, size, side = map(int, entry)
+        if (tuple(map(int, edge)) != (i, int(packet)+i) or position != i or offset != start+frames
+                or not size or side != mask):
+            raise ValueError("unexpected one-sided packet")
+        frames += size
+    side = "left" if mask == 1 else "right"
+    expected = (f"{label} {phrase} measured {frames} all-zero frames on the {side} channel "
+                f"(gap {index}, packet count {retained}). The next raw packet had nonzero samples on both channels.")
+    if durations != [expected]:
+        raise ValueError("wrong one-sided duration")
+    row.update(zero_channels=channels, return_clock=clock, return_frames=frames, return_packets=int(retained))
+
+
 def check_channels(output, diagnostics, row):
     phrase = "signal in complete 10 ms blocks"
     if phrase in output:
@@ -603,6 +659,19 @@ def trial(binary, row):
                 run("pw-link", *ports)
             if graph() != initial:
                 raise ValueError("source changed during channel trial")
+        elif event == "return-channel" and row["cut"]:
+            row["stage"] = "return-channel"
+            time.sleep(.85)
+            route = ROUTES[row["cut"]]
+            link(*route, "-d")
+            time.sleep(.12)
+            first = row["first_port"]
+            for side in (first, "FR" if first == "FL" else "FL"):
+                if side != first:
+                    time.sleep(.06)
+                run("pw-link", *(port + "_" + side for port in route))
+            if graph() != initial:
+                raise ValueError("changed graph after channel return")
         elif event == "dual-repeat":
             row["stage"] = "dual-repeat"
             first = ROUTES[row["first"]]
@@ -804,6 +873,8 @@ def trial(binary, row):
         if event == "channels":
             check_channels(output, diagnostics, row)
         check(output, diagnostics, row)
+        if event == "return-channel":
+            check_return_channels(output, diagnostics, row)
         if "stall" in row:
             from stall_profile import compare
             row["stage"] = "profile"
@@ -828,6 +899,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--channels", action="store_true")
+    mode.add_argument("--return-channels", action="store_true", help="restore one port before its sibling")
     mode.add_argument("--clock-groups", action="store_true")
     mode.add_argument("--clock-periods", action="store_true")
     mode.add_argument("--clock-switch", action="store_true")
@@ -890,6 +962,10 @@ if __name__ == "__main__":
         rows = [dict(cut=None)]
         rows.extend(dict(event="repeat", cut=route, holds=holds)
                     for holds in ((160, 25), (25, 160), (280, None)) for route in ROUTES)
+    elif args.return_channels:
+        rows = [dict(event="return-channel", cut=None, fixed=True, trace_fixed=True)]
+        rows.extend(dict(event="return-channel", cut=source, first_port=side, fixed=True, trace_fixed=trace)
+                    for source in ROUTES for side in ("FL", "FR") for trace in (False, True))
     elif args.channels:
         rows = [dict(event="channels", fixed=True, cut=None)]
         rows.extend(dict(event="channels", fixed=True, cut=None, route=route, side=side, hold_ms=hold)
@@ -914,7 +990,7 @@ if __name__ == "__main__":
         except (ValueError, RuntimeError, sp.SubprocessError, KeyError) as error:
             row["error"] = type(error).__name__
             if (row["stage"] == "profile" or "seconds" in row or
-                    row.get("event") == "dual-repeat") and isinstance(error, ValueError):
+                    row.get("event") in ("dual-repeat", "return-channel")) and isinstance(error, ValueError):
                 row["reason"] = str(error)[:80]
             failures += 1
         finally:

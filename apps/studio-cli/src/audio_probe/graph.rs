@@ -337,6 +337,14 @@ struct Gap {
     timestamp: u64,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct SilentReturn {
+    pub gap: usize,
+    pub side: &'static str,
+    pub packets: u64,
+    pub frames: u64,
+}
+
 impl Stats {
     pub(super) fn snapshot(&self) -> crate::GraphGaps {
         crate::GraphGaps {
@@ -370,6 +378,49 @@ impl Stats {
                 let accepted = gap.late.map(|[_, next]| next.accepted);
                 Some((i, packet.channels, accepted))
             })
+    }
+
+    /// A missing zero entry only establishes a two-sided successor when
+    /// the zero trace is complete. Match by delivery order across resets.
+    pub(super) fn longest_silent_return(&self) -> Option<SilentReturn> {
+        if self.zero_packets.omitted != 0 {
+            return None;
+        }
+        let mut best: Option<SilentReturn> = None;
+        let mut zeros = self.zero_packets.iter().peekable();
+        for (gap, interval) in self.trace.as_ref()?.iter().enumerate() {
+            while zeros.next_if(|p| p.sequence < interval.packet).is_some() {}
+            let Some(first) = zeros.next_if(|p| p.sequence == interval.packet) else {
+                continue;
+            };
+            let side = match first.channels {
+                1 => "left",
+                2 => "right",
+                _ => continue,
+            };
+            let mut last = first;
+            let mut frames = first.frames as u64;
+            while let Some((_, 0)) = last.next {
+                let next = last.sequence.checked_add(1)?;
+                let Some(packet) = zeros.next_if(|p| p.sequence == next) else {
+                    if best.as_ref().is_none_or(|b| frames > b.frames) {
+                        best = Some(SilentReturn {
+                            gap,
+                            side,
+                            packets: next - first.sequence,
+                            frames,
+                        });
+                    }
+                    break;
+                };
+                if packet.channels != first.channels {
+                    break;
+                }
+                frames = frames.checked_add(packet.frames as u64)?;
+                last = packet;
+            }
+        }
+        best
     }
 
     pub(super) fn late_snapshot(&self, buffer: &ClockedInput) -> Option<LateFrames> {
@@ -1319,6 +1370,67 @@ mod tests {
             .map(|p| (p.first, p.frames, p.channels))
             .collect();
         assert_eq!(packets, [(5, 2, 1), (7, 1, 2), (8, 512, 3)]);
+    }
+
+    #[test]
+    fn longest_silent_return_uses_frames_and_a_confirmed_successor() {
+        let mut stats = Stats::default();
+        assert_eq!(stats.longest_silent_return(), None);
+        stats.enable_trace();
+        let stereo = [1.0, 1.0];
+        let left = [0.0, 1.0];
+        let right = [1.0, 0.0];
+        for (cycle, (first, frame, length)) in [
+            (0, stereo, 1),
+            (10, left, 1),
+            (11, left, 1),
+            (12, stereo, 1),
+            (0, stereo, 1),
+            (10, right, 3),
+            (13, stereo, 1),
+            (20, left, 3),
+            (23, stereo, 1),
+            (30, right, 9),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            trace(&mut stats, cycle as u64, first, &vec![frame; length]);
+            stats.observe(time(cycle as u64, cycle as u64), first, length as u64);
+        }
+        assert_eq!(
+            stats.longest_silent_return(),
+            Some(SilentReturn {
+                gap: 1,
+                side: "right",
+                packets: 1,
+                frames: 3,
+            })
+        );
+        stats.zero_packets.omitted = 1;
+        assert_eq!(stats.longest_silent_return(), None);
+    }
+
+    #[test]
+    fn silent_return_requires_same_side_until_both_channels_resume() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for (cycle, first, frame) in [
+            (0, 0, [1.0, 1.0]),
+            (1, 5, [0.0, 1.0]),
+            (2, 6, [1.0, 0.0]),
+            (3, 7, [1.0, 1.0]),
+            (4, 10, [0.0, 0.0]),
+            (5, 11, [1.0, 1.0]),
+            (6, 14, [1.0, 0.0]),
+            (7, 0, [1.0, 1.0]),
+            (8, 20, [0.0, 1.0]),
+            (9, 25, [1.0, 1.0]),
+        ] {
+            trace(&mut stats, cycle, first, &[frame]);
+            stats.observe(time(cycle, cycle), first, 1);
+        }
+        assert_eq!(stats.longest_silent_return(), None);
     }
 
     #[test]

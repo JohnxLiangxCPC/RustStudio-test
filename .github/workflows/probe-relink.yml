@@ -1,7 +1,7 @@
-name: Verify independent and joint PipeWire loss totals
+name: Verify post-gap one-sided PCM duration with private PipeWire sources
 on:
   push:
-    branches: [probe/linux-many-input-gaps-20261229]
+    branches: [ci/linux-one-sided-return-20261229]
 permissions:
   contents: read
 env:
@@ -23,10 +23,10 @@ jobs:
       - name: Check interval validation
         run: cd benches && python3 -B -m unittest test_probe_relink
       - name: Check audio probe diagnostics
-        run: python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib audio_probe::advice
+        run: python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib audio_probe
       - name: Build CLI
         run: python3 .github/cargo-check.py build --locked -p studio-cli --features linux-pipewire --bin studio-cli
-      - name: Compare repeated and nested interruptions
+      - name: Check both orders of stereo port recovery
         shell: bash
         run: |
           docker run --rm \
@@ -35,9 +35,9 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /cli --dual-repeat
+              python3 -B /bench/probe_relink.py /cli --return-channels
             ' 2>"$RUNNER_TEMP/errors" | tee "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               exit 1
             }
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/results")" -eq 4
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/results")" -eq 9

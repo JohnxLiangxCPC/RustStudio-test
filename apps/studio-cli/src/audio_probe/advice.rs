@@ -276,6 +276,13 @@ pub(super) fn write(
         let gap = &gaps[index];
         let input = &stats[index];
         silent_returns(out, name, input.dispatch.graph.silent_returns())?;
+        if let Some(run) = input.dispatch.graph.longest_silent_return() {
+            writeln!(
+                out,
+                "{name} longest confirmed one-sided return after a traced gap measured {} all-zero frames on the {} channel (gap {}, packet count {}). The next raw packet had nonzero samples on both channels.",
+                run.frames, run.side, run.gap, run.packets
+            )?;
+        }
         if gap.expired > 0 {
             writeln!(
                 out,
