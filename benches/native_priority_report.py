@@ -1,0 +1,110 @@
+"""Reconcile the full two-second mix with each native encoder's peak 12-picture window."""
+import argparse
+import json
+import math
+from pathlib import Path
+
+from native_priority import cases
+
+
+def counters(*values):
+    if any(type(n) is not int or n < 0 for n in values):
+        raise ValueError("invalid native recording counter")
+
+
+def losses(section, length):
+    system, mic, both, union = (section[k] for k in ("system", "microphone", "both", "any_missing"))
+    counters(system, mic, both, union)
+    if both > min(system, mic) or system + mic - both != union or union > length:
+        raise ValueError("impossible input loss")
+    # Disjoint counts allow a separate check of the complement.
+    return system - both, mic - both, both, length - union
+
+
+def validate(row):
+    fps = row["fps"]
+    frames = fps * 2
+    w = row["peak_work"]
+    step = 48000 // fps
+    counters(row["verified_pictures"], row["repeats"], row["over"], row["over_budget"],
+             row["capture_wait_ns"], row["measured_ns"], w["first"], w["last"], w["start"], w["end"])
+    if (row["stage"] != "complete" or row["verified_pictures"] != frames + fps // 30
+            or row["repeats"] >= frames or max(row["over"], row["over_budget"]) > frames
+            or not row["measured_ns"] or len(row["xruns"]) != 2):
+        raise ValueError("invalid recording duration or timing counts")
+    counters(*row["xruns"])
+    if row["encoder_wait_ns"] is not None:
+        counters(row["encoder_wait_ns"])
+    if (w["last"] != w["first"] + 11 or w["last"] >= frames
+            or w["start"] != w["first"] * step or w["end"] != (w["last"] + 1) * step):
+        raise ValueError("incorrect presentation interval")
+    full = losses(row, 96000)
+    subset = losses(w, w["end"] - w["start"])
+    if any(n > total for n, total in zip(subset, full, strict=True)):
+        raise ValueError("peak work losses contradict the rest of the take")
+    for mode in ("continuous", "independent"):
+        channels = row["weak"][mode]
+        if len(channels) != 2 or any(len(pair) != 2 for pair in channels):
+            raise ValueError("incomplete stereo window counts")
+        for pair in channels:
+            counters(*pair)
+            if max(pair) > 200:
+                raise ValueError("too many weak windows")
+    residence = row["residence"]
+    counters(residence["index"], residence["over_100_ms"])
+    peak, queue, work = (residence[key] for key in ("peak_ms", "queue_ms", "work_ms"))
+    p95 = row["p95_ms"]["residence"]
+    if (any(type(x) not in (int, float) or not math.isfinite(x) or x < 0
+            for x in (peak, queue, work, p95, row["peak_ms"], row["work_ms"]))
+            or residence["index"] >= frames or residence["over_100_ms"] > frames
+            or abs(peak - queue - work) > .0011 or p95 > peak + .0011
+            or (residence["over_100_ms"] == 0 and peak > 100)
+            or (residence["over_100_ms"] and peak < 100)):
+        raise ValueError("inconsistent encoder residence")
+
+
+def compare(rows, fps):
+    """A failed take stays with its original partner and never supplies zeroes."""
+    result = []
+    planned = cases(fps)
+    for row, expected in zip(rows, planned, strict=True):
+        if any(type(row[k]) is not int or row[k] != value for k, value in expected.items()):
+            raise ValueError("unexpected native priority trial order")
+        if "error" in row:
+            if (not isinstance(row["error"], str) or not row["error"].isidentifier()
+                    or set(row) != expected.keys() | {"stage", "error", "reason"}):
+                raise ValueError("contradictory failed recording")
+        else:
+            validate(row)
+    for first, second in zip(rows[::2], rows[1::2], strict=True):
+        pair = dict(period=first["period"], numbers=[first["number"], second["number"]])
+        result.append(pair)
+        failures = [r["number"] for r in (first, second) if "error" in r]
+        if failures:
+            pair["failed"] = failures
+            continue
+        base, low = sorted((first, second), key=lambda r: r["nice"])
+        delta = {key: low[key] - base[key] for key in ("any_missing", "over_budget", "over", "repeats")}
+        delta["xruns"] = [a-b for a, b in zip(low["xruns"], base["xruns"], strict=True)]
+        delta["p95_residence_ms"] = round(low["p95_ms"]["residence"] - base["p95_ms"]["residence"], 3)
+        delta["peak_work_missing"] = low["peak_work"]["any_missing"] - base["peak_work"]["any_missing"]
+        pair["nice5_minus_0"] = delta
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path", type=Path)
+    parser.add_argument("--fps", type=int, choices=(30, 60), required=True)
+    args = parser.parse_args()
+    try:
+        with args.path.open() as stream:
+            result = compare([json.loads(line) for line in stream], args.fps)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        parser.error(str(error))
+    print(json.dumps(result, separators=(",", ":")))
+    return int(any("failed" in p for p in result))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
