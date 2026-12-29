@@ -42,6 +42,7 @@ jobs:
       - name: Match both link commands to one-sided and stereo cycles
         shell: bash
         run: |
+          failed=0
           docker run --rm \
             -v "$RUNNER_TEMP/observe:/observe:ro" \
             -v "$PWD/target/release/studio-cli:/cli:ro" \
@@ -57,19 +58,21 @@ jobs:
                 python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut both --channel-delay-ms 32 --link-observer /observe $mode || result=1
               done
               exit "$result"
-            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
-              grep '^::notice::RECORD ' "$RUNNER_TEMP/results" | grep -v '"stage":"complete"' | head -5 | cut -c1-750 || true
-              tail -5 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-              exit 1
-            }
+            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           python3 - "$RUNNER_TEMP/results" <<'PY'
           import json, sys
           prefix = "::notice::RECORD "
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
-          assert len(rows) == 8 and all(r["stage"] == "complete" for r in rows)
-          assert len({(r["fps"], r["mic_first"], r["right_first"]) for r in rows}) == 8
           for r in rows:
+              if r["stage"] != "complete":
+                  key = "system" if r["mic_first"] else "microphone"
+                  pair = r.get("schedule", {}).get("pairs", {}).get(key, {})
+                  first = {k:r.get(k) for k in ("fps","stage","right_first","error","reason")}
+                  first.update(source=key, active=r.get("active",{}).get(key), payload=pair.get("payload"),
+                               ports=pair.get("ports"), edges=r.get("standalone",{}).get("edges"))
+                  print("::notice::MISS " + json.dumps(first, separators=(",", ":")))
+                  continue
               a = r["staggered"]
               key = a["source"]
               pair = r["schedule"]["pairs"][key]
@@ -78,4 +81,7 @@ jobs:
                              active=r["active"][key], gap_xruns=pair["xruns"], gap=r["input"][key]["frames"], bounds=pair["boundaries"],
                              mixed=r["gaps"][key]["length"], wait=r["channel_delay_ns"])
               print("::notice::ACTIVE " + json.dumps(summary, separators=(",", ":")))
+          assert len(rows) == 8 and all(r["stage"] == "complete" for r in rows)
+          assert len({(r["fps"], r["mic_first"], r["right_first"]) for r in rows}) == 8
           PY
+          exit "$failed"
