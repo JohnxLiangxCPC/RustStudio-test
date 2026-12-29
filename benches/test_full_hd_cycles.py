@@ -45,6 +45,15 @@ class CycleLoss(unittest.TestCase):
         with self.assertRaises(ValueError):
             observe(count=2)
 
+    def test_shared_frames_count_only_the_mixer_intersection(self):
+        trace = LOG.replace("2000/2000 aligned frames, missing 0", "1960/2000 aligned frames, missing 40")
+        trace = trace.replace("Both inputs missing: 0", "Both inputs missing: 40").replace(
+            "system mix losses: 0 spans", "system mix losses: 1 spans\nsystem mix loss: 500 for 40 frames, unseen")
+        gap, = observe(trace)["gaps"]
+        self.assertNotIn("shared", gap)
+        self.assertEqual(gap["shared_frames"], 40)
+        self.assertEqual(observe()["gaps"][0]["shared_frames"], 0)
+
     def test_unpaired_rise_has_no_single_cycle_or_wake(self):
         mic = observe(absent=True)
         self.assertEqual(mic["rises"][0], dict(first=1, last=3, delta=1))

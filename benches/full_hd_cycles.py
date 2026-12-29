@@ -70,6 +70,10 @@ def summarize(text, records, worker, lower, upper, expected_frames, driver, *, p
                              wake_ns=sample["wake_ns"])
             rises.append(event)
         for gap, span in zip(gaps, timeline["spans"], strict=True):
+            # pressure_edges was given no shared-frame set. Count only
+            # unique intersections from the bounded mixer ranges below.
+            del gap["shared"]
+            gap["shared_frames"] = 0
             if span:
                 gap["before"], gap["returning"] = (base+i for i in span)
         tracks[name] = dict(gaps=gaps, xruns=total, worker_xruns=bounds["worker"]["xruns"],
@@ -84,6 +88,9 @@ def summarize(text, records, worker, lower, upper, expected_frames, driver, *, p
         spans = intervals[name]
         for part in mix["ranges"]:
             if name in part:
+                owners = part[name]["gaps"]
+                if len(owners) == 1 and all(track in part for track in TRACKS):
+                    data["gaps"][owners[0]]["shared_frames"] += part["frames"]
                 data["losses"].extend(split_loss(part, name, data["gaps"], spans, cycles, node, base))
         if sum(r["frames"] for r in data["losses"]) != mix[name+"_only"] + mix["shared"]:
             raise ValueError("incomplete mixer attribution")

@@ -1,7 +1,7 @@
-name: Compare recorder pause boundaries with Full HD capture loss
+name: Report shared positions and complete per-cycle trace slices
 on:
   push:
-    branches: [probe/hd-cycles-pause-20261229]
+    branches: [probe/hd-cycles-count-shared-20261229]
 permissions:
   contents: read
 env:
@@ -9,6 +9,10 @@ env:
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
   retry:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [loaded, pause]
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -41,7 +45,7 @@ jobs:
         shell: bash
         run: |
           failed=0
-          docker run --rm \
+          docker run --rm -e MODE=${{ matrix.mode }} \
             -v "$RUNNER_TEMP/pattern:/pattern:ro" \
             -v "$PWD/target/release/studio-cli:/cli:ro" \
             -v "$PWD/target/release/examples/test_portal:/portal:ro" \
@@ -52,12 +56,26 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
+              opts="--trace-cycles --extra-encoder"
+              if test "$MODE" = pause; then opts="--reference-pause"; fi
               for q in 128 256; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum "$q" --reference-pause || result=1
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum "$q" $opts || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          grep '^{' "$RUNNER_TEMP/results" | jq -cs 'to_entries[] | (.key+1) as $run | .value | {run:$run,quantum,stage,failure,external,capture,worker,cycles}' | sed 's/^/::notice::HDTRACE /' || failed=1
+          python3 - "$RUNNER_TEMP/results" <<'PYTHON'
+          import json, sys
+          with open(sys.argv[1]) as rows:
+              for line in rows:
+                  if not line.startswith("{"):
+                      continue
+                  row = json.loads(line)
+                  report = {k:row[k] for k in ("quantum","extra_encoder","stage","failure","external","capture","worker","cycles") if k in row}
+                  body = json.dumps(report, separators=(",",":"))
+                  parts = [body[i:i+3000] for i in range(0,len(body),3000)]
+                  for i, part in enumerate(parts):
+                      print(f"::notice::CLOCK {row['quantum']} {i}/{len(parts)} {part}")
+          PYTHON
           test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
