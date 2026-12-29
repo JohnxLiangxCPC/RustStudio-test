@@ -1,5 +1,7 @@
 //! Shared software playout for recording and diagnostics. Only run after the portal has selected video.
 mod lag;
+#[cfg(all(test, feature = "linux-codecs"))]
+mod queue_history;
 mod timing;
 use crate::{
     audio_probe::{AudioReport, Inputs, InterruptedDispatch},

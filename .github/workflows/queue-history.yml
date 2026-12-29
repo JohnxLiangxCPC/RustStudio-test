@@ -1,0 +1,27 @@
+name: Video startup and bounded encoder pressure
+on:
+  push:
+    branches: [probe/video-queue-20261229]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+jobs:
+  history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Linux headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Test pressure at the video clock
+        shell: bash
+        run: |
+          python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-codecs,linux-pipewire linux_av::queue_history -- --nocapture --test-threads=1 | tee "$RUNNER_TEMP/trials"
+          grep -o 'queue-trial .*' "$RUNNER_TEMP/trials" | paste -d '|' - - - | sed 's/^/::notice::/'
+          test "$(grep -c 'queue-trial fps=' "$RUNNER_TEMP/trials")" -eq 18
