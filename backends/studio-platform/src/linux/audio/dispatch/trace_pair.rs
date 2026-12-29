@@ -1,4 +1,5 @@
 //! Private, generated stereo only. Run through benches/worker_trace_pair.py.
+mod deadline;
 mod mix;
 use super::{AudioLatency, DispatchSample, DualInput, Endpoint};
 use std::time::{Duration, Instant};
@@ -119,6 +120,7 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
         Some("skip-microphone") => Some(1),
         _ => panic!("unexpected mix control"),
     };
+    let control = mix_mode.as_deref() == Some("idle");
     let mut mixer = mix_mode.map(|_| mix::Mix::default());
     let mut input = DualInput::open_with_latency(None, AudioLatency::Frames960)?;
     let mut ready = [false; 2];
@@ -196,7 +198,7 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
         assert_eq!(t.measured > 0, traced);
     }
     if let Some(mixer) = mixer {
-        mixer.report();
+        mixer.report(control);
     }
     Ok(())
 }

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from worker_trace_pair import (NODES, Step, cadence, counters, frame_count, match_edges,
-                               parse_audio, parse_mix, placement, read_steps, tick_index, verify_mix)
+                               parse_audio, parse_deadlines, parse_mix, placement, read_steps, tick_index, verify_mix)
 
 
 def cycle(index, runs):
@@ -113,3 +113,16 @@ class WorkerTracePair(unittest.TestCase):
                     "mix 480 0 0 0 0 0", "mix 481 0 0 0 0 -"):
             with self.assertRaises(ValueError):
                 parse_mix(bad)
+
+    def test_replay_checks_late_frames_separately_from_gaps(self):
+        rows = "deadline 30 0 0 0 0 0 0\ndeadline 60 0 0 0 0 0 0\n"
+        held = "deadline 30 1 0 512 0 0 512\ndeadline 60 1 0 992 0 0 992\n"
+        self.assertEqual(parse_deadlines(rows + held, "idle")["30-held"]["late_microphone"], 512)
+        for bad in (rows, rows + held * 2, rows + held.replace("0 0 512", "0 0 511"),
+                    rows + held.replace("0 0 992", "0 0 993")):
+            with self.assertRaises(ValueError):
+                parse_deadlines(bad, "idle")
+        gaps = rows.replace("0 0 0 0 0 0", "0 480 480 480 0 0")
+        self.assertEqual(parse_deadlines(gaps, "pause")["60"]["both"], 480)
+        with self.assertRaises(ValueError):
+            parse_deadlines(gaps.replace("480 0 0", "481 0 0"), "pause")

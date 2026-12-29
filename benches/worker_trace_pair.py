@@ -291,6 +291,34 @@ def parse_mix(text):
                 skipped=skipped, recovery=recovery)
 
 
+def parse_deadlines(text, mode):
+    records = {}
+    for line in text.splitlines():
+        if not line.startswith("deadline "):
+            continue
+        fps, hold, system, mic, both, late_system, late_mic = map(int, line.split()[1:])
+        key = f"{fps}-held" if hold else str(fps)
+        if (hold not in (0, 1) or key in records or not 0 <= both <= min(system, mic)
+                or system + mic - both > 120000 or not 0 <= late_system <= system
+                or not 0 <= late_mic <= mic):
+            raise ValueError("invalid playout deadline coverage")
+        records[key] = dict(system=system, microphone=mic, both=both,
+                            late_system=late_system, late_microphone=late_mic)
+    expected = {"30", "60"}
+    if mode == "idle":
+        expected.update(("30-held", "60-held"))
+    if set(records) != expected:
+        raise ValueError("incomplete playout comparison")
+    if mode == "idle":
+        for fps in ("30", "60"):
+            normal, held = records[fps], records[fps + "-held"]
+            extra = held["microphone"] - normal["microphone"]
+            if (held["system"] != normal["system"] or held["late_system"] != normal["late_system"]
+                    or extra <= 0 or held["late_microphone"] - normal["late_microphone"] != extra):
+                raise ValueError("held microphone packets were not accounted for as late")
+    return records
+
+
 def verify_mix(mix, mode):
     skipped = mix["skipped"]
     if mode in ("skip-system", "skip-microphone"):
@@ -403,6 +431,7 @@ def measure(binary, row, *, mix_check=False):
             row["stage"] = "mix"
             row["mix"] = parse_mix(text)
             verify_mix(row["mix"], row["mode"])
+            row["deadlines"] = parse_deadlines(text, row["mode"])
         row["stage"] = "complete"
 
 

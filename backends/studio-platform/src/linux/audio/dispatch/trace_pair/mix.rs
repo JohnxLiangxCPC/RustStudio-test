@@ -1,4 +1,5 @@
 //! Private, delivery-driven mix. Never send the generated PCM to the observer.
+use super::deadline::{self, Delivery};
 use std::num::NonZeroU32;
 use studio_core::audio::{ClockedInput, FRAMES, SharedGaps, Source, limit};
 use studio_media::{
@@ -9,6 +10,7 @@ use studio_media::{
 #[derive(Default)]
 pub(super) struct Mix {
     inputs: [ClockedInput; 2],
+    tracks: [Vec<Delivery>; 2],
     sources: [Source; 2],
     starts: [Option<u64>; 2],
     next: Option<u64>,
@@ -34,6 +36,12 @@ impl Mix {
             self.skipped += samples.len() as u64;
             return;
         }
+        self.tracks[input].push(Delivery {
+            at: std::time::Instant::now(),
+            first,
+            len: samples.len(),
+            reset: discontinuity,
+        });
         self.inputs[input]
             .push(first, samples, discontinuity)
             .expect("generated packet");
@@ -89,7 +97,8 @@ impl Mix {
         self.next = Some(first);
     }
 
-    pub(super) fn report(&self) {
+    pub(super) fn report(&self, control: bool) {
+        deadline::report(&self.tracks, control);
         assert!(self.frames > 96000 && self.audible == [true; 2] && self.nonzero);
         let recovery = self.shared.recovery().and_then(|r| r.both);
         println!(

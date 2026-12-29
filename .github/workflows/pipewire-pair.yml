@@ -1,7 +1,7 @@
-name: PipeWire corrected mixer coverage
+name: PipeWire playout deadline replay
 on:
   push:
-    branches: [probe/pipewire-mix-20261229]
+    branches: [probe/pipewire-deadline-20261229]
 
 permissions:
   contents: read
