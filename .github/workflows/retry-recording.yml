@@ -1,7 +1,7 @@
 name: Cross-check pressure windows, scheduling delays and xrun counts in PipeWire profiles
 on:
   push:
-    branches: [probe/live-pressure-windows-20261229]
+    branches: [probe/live-pressure-pairs-20261229]
 permissions:
   contents: read
 env:
@@ -61,8 +61,8 @@ jobs:
                       return None if not track else [track["match"],track["xrun"],track["wait"]]
                   window = record["window"]
                   window["groups"] = [[g["frames"],key(g["system"]),key(g["microphone"])] for g in window["groups"]]
-          for i in range(len(rows)):
-              print("::notice::PULSE " + json.dumps(brief[i:i+1],separators=(",",":")))
+          for i in range(0,len(rows),2):
+              print("::notice::PULSE " + json.dumps(brief[i:i+2],separators=(",",":")))
           assert len(rows)==12 and all(r["stage"]=="complete" and r["window"] for r in rows)
           for group in (rows[:6],rows[6:]):
               assert {(r["capture_frames"],r["worker_nice"]) for r in group} == {
