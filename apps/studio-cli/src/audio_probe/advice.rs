@@ -232,11 +232,17 @@ pub(super) fn combined_loss(
 fn silent_returns(
     out: &mut impl Write,
     name: &str,
-    matches: impl Iterator<Item = (usize, u8)>,
+    matches: impl Iterator<Item = (usize, u8, Option<bool>)>,
 ) -> io::Result<()> {
     let mut counts = [0; 3];
+    let (mut accepted, mut rejected, mut unknown) = (0, 0, 0);
     let mut first = None;
-    for (index, channels) in matches {
+    for (index, channels, clock) in matches {
+        match clock {
+            Some(true) => accepted += 1,
+            Some(false) => rejected += 1,
+            None => unknown += 1,
+        }
         counts[usize::from(channels) - 1] += 1;
         first.get_or_insert(index);
     }
@@ -244,7 +250,7 @@ fn silent_returns(
         let [left, right, both] = counts;
         writeln!(
             out,
-            "{name} had all-zero channels in the first packet after a timestamp gap. Retained traces show left only {left}, right only {right}, both channels {both}. First match at gap {index}. If unexpected, check the input links for each channel."
+            "{name} had all-zero channels in the first packet after a timestamp gap. Retained traces show left only {left}, right only {right}, both channels {both}. First match at gap {index}. Input clock decisions for these packets were {accepted} accepted, {rejected} rejected and {unknown} unknown. If unexpected, check the input links for each channel."
         )?;
     }
     Ok(())
@@ -348,11 +354,25 @@ mod tests {
         let mut out = Vec::new();
         silent_returns(&mut out, "Microphone", std::iter::empty()).unwrap();
         assert!(out.is_empty());
-        let matches = [(2, 2), (4, 1), (5, 2), (6, 3)];
+        let matches = [
+            (2, 2, Some(true)),
+            (4, 1, Some(false)),
+            (5, 2, None),
+            (6, 3, Some(true)),
+        ];
         silent_returns(&mut out, "Microphone", matches.into_iter()).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("left only 1, right only 2, both channels 1"));
         assert!(text.contains("First match at gap 2."));
+        assert!(text.contains("2 accepted, 1 rejected and 1 unknown"));
+    }
+
+    #[test]
+    fn unavailable_clock_does_not_confirm_a_silent_return() {
+        let mut out = Vec::new();
+        silent_returns(&mut out, "System audio", std::iter::once((0, 3, None))).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("0 accepted, 0 rejected and 1 unknown"));
     }
 
     fn input(length: usize, jump: u64) -> EndpointStats {

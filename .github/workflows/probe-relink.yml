@@ -1,7 +1,7 @@
 name: Verify independent and joint PipeWire loss totals
 on:
   push:
-    branches: [ci/linux-traced-silent-return-20261229]
+    branches: [ci/pipewire-silent-packet-clock-20261229]
 permissions:
   contents: read
 env:

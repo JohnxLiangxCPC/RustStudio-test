@@ -28,19 +28,25 @@ def check_return_channels(output, diagnostics, row):
         return
     source = row["cut"]
     label = "System audio" if source == "system" else "Microphone"
-    index, packet = re.findall(rf"^{source} gap native: (\d+) packet (\d+) driver ", output, re.M)[0]
+    (index, packet), = re.findall(rf"^{source} gap native: (\d+) packet (\d+) driver ", output, re.M)
+    clock, = re.findall(rf"^{source} gap late: {index} packet {packet} prior .*?, next (accepted|rejected) ",
+                        output, re.M)
+    if clock != "accepted":
+        raise ValueError("expected the first return packet to pass the clock check")
     mask = 2 if row["first_port"] == "FL" else 1
     expected = (f"{label} {prefix}. Retained traces show left only {int(mask == 1)}, "
                 f"right only {int(mask == 2)}, both channels 0. First match at gap {index}. "
+                "Input clock decisions for these packets were 1 accepted, 0 rejected and 0 unknown. "
                 "If unexpected, check the input links for each channel.")
     seq, = re.findall(rf"^{source} zero cycles: (\d+) packet {packet} cycle ", output, re.M)
-    start, length, channels = map(int, re.findall(
+    (start, length, channels), = re.findall(
         rf"^{source} zero packet: {seq} starts (-?\d+) for (\d+) frames, channels ([123])"
-        r"(?:, clock (?:accepted|rejected))?$", output, re.M)[0])
+        r"(?:, clock accepted)?$", output, re.M)
+    start, length, channels = map(int, (start, length, channels))
     if (lines != [expected] or channels != mask or length <= 0 or row[source]["jumps"] != 1
             or start != 144000-row["continuous_tail"]):
         raise ValueError("silent channel did not match the first return packet")
-    row["zero_channels"] = channels
+    row.update(zero_channels=channels, return_clock=clock)
 
 
 def check_channels(output, diagnostics, row):
