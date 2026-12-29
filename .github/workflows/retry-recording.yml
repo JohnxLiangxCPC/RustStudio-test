@@ -1,7 +1,7 @@
 name: Check recovered Linux MP4 with synthetic PipeWire inputs
 on:
   push:
-    branches: [probe/linux-retry-recording-20261229]
+    branches: [probe/linux-retry-stereo-20261229]
 permissions:
   contents: read
 env:
@@ -26,8 +26,8 @@ jobs:
       - name: Install Linux development libraries
         timeout-minutes: 4
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Build recorder and test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
@@ -44,7 +44,7 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              python3 -B /project/benches/pipewire_retry_recording.py /cli /portal
+              python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --relink
             ' 2> "$RUNNER_TEMP/errors" | tee "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               exit 1

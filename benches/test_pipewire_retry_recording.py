@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from pipewire_retry_recording import inventory, retry_report
+from pipewire_retry_recording import align, dropout, inventory, retry_report
 
 
 def output(fps):
@@ -48,6 +48,37 @@ class Retry(unittest.TestCase):
             (root / "00004.mp4").touch()
             with self.assertRaises(ValueError):
                 inventory(root, True)
+
+
+class Relink(unittest.TestCase):
+    def setUp(self):
+        self.gap = dict(start=44800, length=5760)
+        self.audio = dict(windows=200)
+        for mode in ("independent", "continuous"):
+            self.audio[mode] = dict(system=dict(left=[], right=[]),
+                                    microphone=dict(left=list(range(93,106)), right=list(range(93,106))))
+
+    def test_exclude_partial_edges_and_find_first_five_strong_windows(self):
+        self.audio["independent"]["system"]["left"] = [109]
+        result = align(self.audio, self.gap)
+        self.assertTrue(result["crosses_cut"])
+        self.assertEqual(result["inside"], 11)
+        self.assertEqual(result["continuous"]["recovered_after"], 320)
+        self.assertEqual(result["independent"]["recovered_after"], 2240)
+
+    def test_wrong_speaker_and_stale_counts_are_detected(self):
+        self.audio["continuous"]["microphone"]["right"] = []
+        with self.assertRaises(ValueError):
+            align(self.audio, self.gap)
+        text = """Retry after 60 submitted frames
+microphone: 90240/96000 aligned frames, missing 5760, longest 5760 frames
+microphone gap offsets: widest input 44800, longest missing 44800 frames from mix start
+microphone missing frames: expired 0, holes 3360, underrun 2400
+microphone late after underrun: 60 frames, behind cursor"""
+        report = dict(microphone=5760, remaining=2)
+        self.assertEqual(dropout(text, report)["late"], 60)
+        with self.assertRaises(ValueError):
+            dropout(text.replace("60 frames, behind", "2401 frames, behind"), report)
 
 
 if __name__ == "__main__":

@@ -34,7 +34,48 @@ def snapshot(folder):
     return {p.name: hashlib.sha256(p.read_bytes()).digest() for p in folder.iterdir()}
 
 
-def inspect(folder, fps, submitted, *, interrupted=False):
+def dropout(text, report):
+    """Find the longest buffered or deadline loss on the replacement take."""
+    after = text.partition("Retry after ")[2]
+    length, = re.findall(r"^microphone: .* longest (\d+) frames$", after, re.M)
+    start, = re.findall(r"^microphone gap offsets: .* longest missing (\d+) frames from mix start$", after, re.M)
+    expired, holes, underrun = map(int, re.findall(
+        r"^microphone missing frames: expired (\d+), holes (\d+), underrun (\d+)$", after, re.M)[0])
+    late, = re.findall(r"^microphone late after underrun: (\d+) frames,", after, re.M)
+    start, length, late = map(int, (start, length, late))
+    if (expired+holes+underrun != report["microphone"] or late > underrun
+            or not 4800 <= length <= report["microphone"]
+            or start < 4800 or start+length > report["remaining"]*48000-4800):
+        raise ValueError("invalid microphone outage or insufficient surrounding audio")
+    return dict(start=start, length=length, expired=expired, holes=holes, underrun=underrun, late=late)
+
+
+def align(audio, gap):
+    """Use only full 10 ms windows and compare each decoder and speaker separately."""
+    first = (gap["start"] + 479) // 480
+    end = gap["start"] + gap["length"]
+    inside = set(range(first, end // 480))
+    resume = (end + 479) // 480
+    if len(inside) < 8 or resume+5 > audio["windows"]:
+        raise ValueError("too few complete windows")
+    result = dict(inside=len(inside), crosses_cut=gap["start"] < 48000-1600 < end)
+    for mode in ("independent", "continuous"):
+        mic = [set(audio[mode]["microphone"][side]) for side in ("left", "right")]
+        playback = [set(audio[mode]["system"][side]) for side in ("left", "right")]
+        weak = [len(side & inside) for side in mic]
+        strong = [len(inside - side) for side in playback]
+        if min(*weak, *strong) < len(inside)-1:
+            raise ValueError("decoded tones disagree with the microphone gap")
+        absent = set.union(*mic, *playback)
+        recovered = next((i for i in range(resume, audio["windows"]-4)
+                          if absent.isdisjoint(range(i, i+5))), None)
+        if recovered is None:
+            raise ValueError("no 50 ms of stereo recovery")
+        result[mode] = dict(mic_weak=weak, system_strong=strong, recovered_after=recovered*480-end)
+    return result
+
+
+def inspect(folder, fps, submitted, *, interrupted=False, gap=None):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -73,7 +114,10 @@ def inspect(folder, fps, submitted, *, interrupted=False):
         for indices in pair.values():
             if sum(n < 50 for n in indices) >= 25 or (not interrupted and len(indices)*2 >= audio["windows"]):
                 raise ValueError("expected both tones on each speaker")
-    return dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
+    result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
+    if gap is not None:
+        result["relink"] = align(audio, gap)
+    return result
 
 
 def retry_report(text, fps):
@@ -127,7 +171,7 @@ def retry_report(text, fps):
     return result
 
 
-def trial(cli, portal, fps, row):
+def trial(cli, portal, fps, row, *, relink=False):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (root / "video").mkdir(mode=0o700)
@@ -214,6 +258,16 @@ def trial(cli, portal, fps, row):
             link("tone-mic:capture", "ruststudio-mic:input", "-d")
             row["stage"] = "retry"
             connect(serial)
+            if relink:
+                row["stage"] = "relink"
+                time.sleep(.92)
+                link("tone-mic:capture", "ruststudio-mic:input", "-d")
+                start = time.monotonic_ns()
+                time.sleep(.12)
+                row["hold_ns"] = time.monotonic_ns() - start
+                link("tone-mic:capture", "ruststudio-mic:input")
+                if nodes(audio)["tone-mic"] != mic:
+                    raise ValueError("microphone replaced during relink")
             row["stage"] = "finish"
             if proc.wait(timeout=20):
                 raise RuntimeError("recorder failed")
@@ -223,10 +277,12 @@ def trial(cli, portal, fps, row):
             text = log.read()
             row["stage"] = "report"
             row.update(retry_report(text, fps))
+            if relink:
+                row["gap"] = dropout(text, row)
             row["stage"] = "decode-first"
             row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True)
             row["stage"] = "decode-retry"
-            row["retry"] = inspect(root / "recovered", fps, row["remaining"] * fps)
+            row["retry"] = inspect(root / "recovered", fps, row["remaining"] * fps, gap=row.get("gap"))
             row["stage"] = "complete"
         except Exception:
             log.seek(0)
@@ -239,12 +295,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("portal", type=Path)
+    parser.add_argument("--relink", action="store_true", help="disconnect the retry microphone for 120 ms")
     args = parser.parse_args()
     failures = 0
     for fps in (30, 60):
         row = dict(fps=fps, stage="start")
         try:
-            trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row)
+            trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row, relink=args.relink)
         except Exception as error:
             row.update(error=type(error).__name__, reason=str(error)[:200])
             failures += 1
