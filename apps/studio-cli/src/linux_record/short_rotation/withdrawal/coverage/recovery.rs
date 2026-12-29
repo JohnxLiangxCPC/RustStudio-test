@@ -73,30 +73,26 @@ impl Capture {
             assert!(observed.is_none());
             return;
         }
-        let line = observed.expect("missing full-mix interruption summary");
-        assert!(line.contains(&format!(
-            "{} started, {} recovered for at least 10 ms, {} unconfirmed",
+        let mut line = format!(
+            "Full mix interruptions (may include unsaved audio)  ·  {} started, {} recovered for at least 10 ms, {} unconfirmed",
             expected.episodes,
             expected.complete,
             expected.episodes - expected.complete
-        )));
+        );
         if expected.complete > 0 {
-            assert!(line.contains(&format!(
-                "{} frames total, {} longest",
+            line.push_str(&format!(
+                "  ·  Wait to first stable input at 48 kHz: {} frames total, {} longest",
                 expected.total_wait, expected.longest
-            )));
-        } else {
-            assert!(!line.contains("longest"));
+            ));
         }
         let lost = self.missing.iter().filter(|&&mask| mask != 0).count();
         if expected.complete == expected.episodes && expected.total_wait > lost {
-            assert!(line.ends_with(&format!(
-                "{} frames of shorter returns included",
+            line.push_str(&format!(
+                "  ·  {} frames of shorter returns included",
                 expected.total_wait - lost
-            )));
-        } else {
-            assert!(!line.contains("shorter returns"));
+            ));
         }
+        assert_eq!(observed, Some(line));
     }
 
     pub(in super::super) fn recovery(
