@@ -5,7 +5,7 @@ use std::{
 };
 use studio_core::flv::Flv;
 use studio_core::{
-    recording::{Recording, RecordingConfig, RecordingProgress, RecordingSession},
+    recording::{Recording, RecordingConfig, RecordingMode, RecordingProgress, RecordingSession},
     router::{Delivery, Router},
 };
 use studio_media::{
@@ -684,7 +684,7 @@ fn segmented_aac_edits_decode_continuously_and_survive_interruption() {
             .join(if interrupted { "broken" } else { "complete" });
         let mut reader = mp4::read_mp4(File::open(&source).unwrap()).unwrap();
         let mut job =
-            RecordingSession::with_aac_edits(&out, Default::default(), 2112, NonZeroU32::MIN)
+            RecordingSession::with_aac_edits(&out, RecordingMode::Hd30, 2112, NonZeroU32::MIN)
                 .unwrap();
         let progress = job.progress();
         let video = &reader.tracks()[&1];
