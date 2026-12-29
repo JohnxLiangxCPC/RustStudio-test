@@ -108,6 +108,16 @@ class RetrySchedule(unittest.TestCase):
         with self.assertRaises(ValueError):
             tone_overlap(audio, 960, 2000)
 
+    def test_preceding_weak_windows_keep_channel_and_exact_end_distance(self):
+        weak = dict(system=dict(left=[], right=[1]), microphone=dict(left=[0, 2, 3], right=[3]))
+        audio = dict(windows=5, independent=weak, continuous=deepcopy(weak))
+        exact = tone_overlap(audio, 1440, 2400)
+        self.assertEqual(exact["preceding_frames"], dict(microphone_left=[960, 0], system_right=[480]))
+        self.assertEqual(exact["weak"]["microphone"]["left"], [2, 0, 1])
+        crossing = tone_overlap(audio, 1439, 2400)
+        self.assertEqual(crossing["preceding_frames"], dict(microphone_left=[959], system_right=[479]))
+        self.assertEqual(crossing["weak"]["microphone"]["left"], [1, 1, 1])
+
     def test_clipboard_and_terminal_mixer_coverage_must_agree(self):
         a = "Lite first failure: interrupted\n" + report(76800, 33600)
         b = "Lite second failure: interrupted\n" + report(81600, 38400)

@@ -68,6 +68,7 @@ def tone_overlap(audio, start, saved):
     if not 0 <= start < saved or audio["windows"] != saved // 480:
         raise ValueError("terminal microphone gap must reach the published file")
     out = {}
+    preceding = {}
     for key in ("system", "microphone"):
         out[key] = {}
         for channel in ("left", "right"):
@@ -75,10 +76,15 @@ def tone_overlap(audio, start, saved):
             if (weak != audio["continuous"][key][channel] or weak != sorted(set(weak))
                     or any(type(i) is not int or not 0 <= i < audio["windows"] for i in weak)):
                 raise ValueError("inconsistent single-file weak windows")
-            before = sum((i+1)*480 <= start for i in weak)
+            # The end of a complete pre-gap window can coincide with
+            # the first missing frame. Zero distance is a valid observation.
+            ends = [start-(i+1)*480 for i in weak if (i+1)*480 <= start]
+            if ends:
+                preceding[key+"_"+channel] = ends
+            before = len(ends)
             inside = sum(i*480 >= start for i in weak)
             out[key][channel] = [before, len(weak)-before-inside, inside]
-    return dict(weak=out, full_gap_windows=max(0, audio["windows"]-(start+479)//480))
+    return dict(weak=out, preceding_frames=preceding, full_gap_windows=max(0, audio["windows"]-(start+479)//480))
 
 
 def read_attempts(text):
@@ -134,14 +140,20 @@ def main():
     parser.add_argument("--reverse", action="store_true", help="exchange the two disconnection delays")
     parser.add_argument("--low-priority", choices=(1, 2), type=int,
                         help="lower only this attempt's private capture thread to nice 19")
+    parser.add_argument("--first-channel", choices=("FL", "FR"), default="FL",
+                        help="disconnect this microphone channel first on both attempts")
+    parser.add_argument("--channel-gap-ms", type=int, choices=(0, 42), default=0,
+                        help="pause between channel commands to expose a one-sided interval")
     args = parser.parse_args()
     delays = (680, 550) if args.reverse else (550, 680)
-    row = dict(low_priority=args.low_priority)
+    row = dict(low_priority=args.low_priority, first_channel=args.first_channel,
+               channel_gap_ms=args.channel_gap_ms)
     trial(args.desktop_test.resolve(strict=True), args.portal.resolve(strict=True), 30, row,
           profile=True, lite_delays=delays)
     for index, (delay, attempt) in enumerate(zip(delays, row["attempts"], strict=True), 1):
         nice = 19 if args.low_priority == index else 0
-        data = dict(attempt=index, delay_ms=delay, nice=nice, **attempt)
+        data = dict(attempt=index, delay_ms=delay, nice=nice, first=args.first_channel,
+                    channel_gap_ms=args.channel_gap_ms, **attempt)
         print("::notice::LITE " + json.dumps(data, separators=(",", ":")))
 
 

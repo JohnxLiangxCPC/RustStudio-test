@@ -1,7 +1,7 @@
-name: Profile each capture priority on both Lite attempts
+name: Verify microphone channel order and capture scheduling through Lite retries
 on:
   push:
-    branches: [probe/lite-retry-priority-20261229]
+    branches: [probe/lite-mic-cut-order-20261229]
 permissions:
   contents: read
 env:
@@ -70,9 +70,22 @@ jobs:
               check_pair --low-priority 2 --reverse
               check_pair --low-priority 1
               check_pair --reverse
+              check_pair --first-channel FL --channel-gap-ms 42
+              check_pair --first-channel FR --channel-gap-ms 42
               exit "$failed"
-            ' 2>&1 | tee "$RUNNER_TEMP/lite.log" || {
+            ' 2>&1 | sed 's/^::notice::LITE /LITE /' | tee "$RUNNER_TEMP/lite.log" || {
               grep -E '(^ {2}File "/project|^[A-Za-z]+Error|^E: |^docker:|^ModuleNotFoundError)' "$RUNNER_TEMP/lite.log" | sed -E 's@/tmp/[^ ]+@<temp>@g;s/^/::error::/' | cut -c1-200
               exit 1
             }
-          test "$(grep -c '^::notice::LITE ' "$RUNNER_TEMP/lite.log")" -eq 12
+          python3 - "$RUNNER_TEMP/lite.log" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              rows = [json.loads(line[5:]) for line in f if line.startswith("LITE ")]
+          for i in range(0,len(rows),2):
+              print("::notice::PAIR "+json.dumps(rows[i:i+2],separators=(",",":")))
+          assert len(rows)==16 and [r["attempt"] for r in rows]==[1,2]*8
+          assert [r["nice"] for r in rows]==[0,0,19,0,0,19,0,19,19,0,0,0,0,0,0,0]
+          assert [r["delay_ms"] for r in rows]==[550,680,680,550]*3+[550,680]*2
+          assert [r["first"] for r in rows]==["FL"]*14+["FR"]*2
+          assert [r["channel_gap_ms"] for r in rows]==[0]*12+[42]*4
+          PY

@@ -1966,7 +1966,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         points = [sample(handle)]
                         time.sleep(delay/1000)
                         points.append(sample(handle))
-                        link(*ROUTES["microphone"], "-d")
+                        source, target = ROUTES["microphone"]
+                        sides = ("FR", "FL") if row["first_channel"] == "FR" else ("FL", "FR")
+                        for index, side in enumerate(sides):
+                            if index and row["channel_gap_ms"]:
+                                time.sleep(row["channel_gap_ms"]/1000)
+                            run(audio, "pw-link", "-d", source+"_"+side, target+"_"+side)
                         points.append(sample(handle))
                         time.sleep(.65)
                         points.append(sample(handle))
