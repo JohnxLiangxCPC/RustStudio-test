@@ -39,7 +39,7 @@ def check_samples(scheduler, clock):
         raise ValueError("inconsistent worker clock bounds")
 
 
-def collect(text, edges):
+def collect(text, edges, *, include_earlier=False):
     traces = {}
     for name in TRACKS:
         raw = edges[name]
@@ -53,14 +53,16 @@ def collect(text, edges):
                             rf"prior producer {NUMBER} ns consumer {NUMBER} ns, next held {NUMBER} ns "
                             rf"producer {NUMBER} ns consumer {NUMBER} ns",
                             ("producer", "consumer", "held", "sent", "received"), len(raw))
-        polls = collect_polls(text, name, raw, buffers, handoffs)
+        polls = collect_polls(text, name, raw, buffers, handoffs, include_earlier=include_earlier)
         traces[name] = []
-        for edge, sched, cpu, poll in zip(raw, scheduler, clock, polls, strict=True):
+        for edge, sched, cpu, (poll, earlier) in zip(raw, scheduler, clock, polls, strict=True):
             check_samples(sched, cpu)
             if (sched and sched["wait_ns"]) != edge["wait_ns"]:
                 raise ValueError("worker wait changed between observations")
             traces[name].append(dict(start=edge["start"], frames=edge["frames"], prior_frames=edge["prior_frames"],
                                      scheduler=sched, clock=cpu, poll=poll))
+            if include_earlier:
+                traces[name][-1]["earlier"] = earlier
     return traces
 
 

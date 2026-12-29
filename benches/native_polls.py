@@ -1,9 +1,9 @@
 """Connect each capture worker interval to the poll which delivered the next packet."""
 from native_capture import count
-from pipewire_cycles import native_poll_timing, poll_wall_parts
+from pipewire_cycles import earlier_polls, native_poll_timing, poll_wall_parts
 
 
-def collect_polls(text, name, edges, buffers, handoffs):
+def collect_polls(text, name, edges, buffers, handoffs, *, include_earlier):
     lines = [line for line in text.splitlines() if line.startswith(f"{name} gap poll:")]
     results = []
     for i, (edge, buf, send, line) in enumerate(zip(edges, buffers, handoffs, lines, strict=True)):
@@ -14,7 +14,7 @@ def collect_polls(text, name, edges, buffers, handoffs):
         elapsed = buf["after"] - send["producer"]
         poll = native_poll_timing(line, name, i, elapsed, previous_frames=buf["frames"])
         if poll is None:
-            results.append(None)
+            results.append((None, None))
             continue
         work = poll.get("intervening_work")
         sample = {k: poll.get(k) for k in ("intervening_polls", "intervening_ns", "before_final_poll_ns",
@@ -25,7 +25,11 @@ def collect_polls(text, name, edges, buffers, handoffs):
             sample["callback_cycle_ns"] = poll["callback_cycle_ns"]
         if "spa_phases" in poll:
             sample["spa_phases"] = poll["spa_phases"]
-        results.append(sample)
+        # Preserve the archive format of the dispatch-only captures.
+        earlier = earlier_polls(poll) if include_earlier else None
+        if earlier and "callback" in earlier:
+            earlier["callback"]["before_first_ns"] = work["before_callback_ns"]
+        results.append((sample, earlier))
     return results
 
 

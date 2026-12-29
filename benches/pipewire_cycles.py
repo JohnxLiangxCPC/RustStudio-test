@@ -180,6 +180,65 @@ def native_poll_timing(line, name, index, elapsed, *, previous_frames=None, labe
     return result
 
 
+POLL_CPU_FIELDS = {"callback_poll_cpu_ns", "timeout_cpu_ns"}
+POLL_SPLIT_FIELDS = POLL_CPU_FIELDS | {"callback_poll_ns", "timeout_ns", "before_callback_ns"}
+
+
+def validate_intervening_work(poll):
+    work = poll.get("intervening_work")
+    required = {"with_callback", "timeouts", "cpu_ns"}
+    count, elapsed = poll.get("intervening_polls"), poll.get("intervening_ns")
+    if (type(count) is not int or not 0 <= count < 2**64 or type(elapsed) is not int or not 0 <= elapsed < 2**64
+            or not isinstance(work, dict) or set(work) not in (
+                required, required | POLL_CPU_FIELDS, required | POLL_SPLIT_FIELDS,
+                required | POLL_SPLIT_FIELDS | {"interrupted"})
+            or any(type(v) is not int or not 0 <= v < 2**64 for v in work.values())
+            or work["with_callback"] + work["timeouts"] + work.get("interrupted", 0) > count
+            or work["cpu_ns"] > elapsed):
+        raise ValueError("invalid intervening poll work")
+    if "callback_poll_cpu_ns" in work:
+        callback, timeout = work["callback_poll_cpu_ns"], work["timeout_cpu_ns"]
+        other = count - work["with_callback"] - work["timeouts"]
+        remaining = work["cpu_ns"] - callback - timeout
+        if (remaining < 0 or (not other and remaining) or (not work["with_callback"] and callback)
+                or (not work["timeouts"] and timeout)):
+            raise ValueError("inconsistent intervening CPU split")
+        if "callback_poll_ns" in work:
+            callbacks_ns, timeouts_ns = work["callback_poll_ns"], work["timeout_ns"]
+            other_ns = elapsed - callbacks_ns - timeouts_ns
+            if (callback > callbacks_ns or timeout > timeouts_ns or remaining > other_ns
+                    or work["before_callback_ns"] > callbacks_ns or not other and other_ns
+                    or not work["with_callback"] and callbacks_ns or not work["timeouts"] and timeouts_ns):
+                raise ValueError("inconsistent intervening elapsed split")
+
+
+def earlier_polls(poll):
+    """Keep an earlier callback poll distinct from a timeout or another return."""
+    work = poll.get("intervening_work")
+    if work is None:
+        return None
+    validate_intervening_work(poll)
+    if "callback_poll_ns" not in work:
+        return None
+    counts = dict(callback=work["with_callback"], timeout=work["timeouts"])
+    walls = dict(callback=work["callback_poll_ns"], timeout=work["timeout_ns"])
+    costs = dict(callback=work["callback_poll_cpu_ns"], timeout=work["timeout_cpu_ns"])
+    counts["other"] = poll["intervening_polls"] - sum(counts.values())
+    walls["other"] = poll["intervening_ns"] - sum(walls.values())
+    costs["other"] = work["cpu_ns"] - sum(costs.values())
+    result = {}
+    for kind, count in counts.items():
+        if not count:
+            continue
+        row = dict(count=count, wall_ns=walls[kind], cpu_ns=costs[kind])
+        if kind == "other":
+            # EINTR is a subset of the unclassified returns. The elapsed
+            # split is only for the group, not for each individual return.
+            row["interrupted"] = work.get("interrupted")
+        result[kind] = row
+    return result
+
+
 def poll_wall_parts(poll):
     """Split time after dispatch up to the next dequeue, without counting CPU time twice."""
     before, until = poll["before_final_poll_ns"], poll["until_dequeue_ns"]

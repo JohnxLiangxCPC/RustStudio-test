@@ -60,6 +60,31 @@ class CycleLoss(unittest.TestCase):
         with self.assertRaises(ValueError):
             observe(LOG.replace("worker: 0", "worker: 1"))
 
+    def test_earlier_poll_costs_partition_only_intervening_time(self):
+        from test_native_dispatch import POLL
+        text = LOG.replace("microphone gap poll: 0 unavailable", POLL.replace(
+            "system", "microphone").replace("before final poll 60", "before final poll 24999899"))
+        data = observe(text)["gaps"][0]["dispatch"]
+        self.assertEqual(data["earlier"], dict(
+            callback=dict(count=1, wall_ns=20, cpu_ns=5, before_first_ns=15),
+            timeout=dict(count=1, wall_ns=26, cpu_ns=6),
+            other=dict(count=1, wall_ns=5, cpu_ns=0, interrupted=1)))
+        self.assertEqual(data["poll_ns"]["intervening"], 51)
+        self.assertEqual(data["poll_ns"]["wait"], 71)
+        for old, new in (("20 ns (before", "26 ns (before"), ("15 ns)", "21 ns)"),
+                         ("11 ns CPU", "10 ns CPU"), ("interrupted 1", "interrupted 2")):
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                observe(text.replace(old, new))
+
+    def test_earlier_poll_missing_measurement_and_empty_group(self):
+        self.assertIsNone(observe()["gaps"][0]["dispatch"]["earlier"])
+        text = LOG.replace("poll: 0 unavailable", (
+            "poll: 0 0 intervening, before final poll 99 ns, until dequeue 24999900 ns, "
+            "intervening time 0 ns, intervening work 0 callbacks 0 timeouts 0 ns CPU "
+            "(callback polls 0 ns, timeout polls 0 ns), elapsed callback polls 0 ns "
+            "(before first 0 ns), timeout polls 0 ns, interrupted 0, first callback unavailable"))
+        self.assertEqual(observe(text)["gaps"][0]["dispatch"]["earlier"], {})
+
     def test_event_wait_and_signals_use_common_cycle_origin(self):
         text = LOG.replace("poll: 0 unavailable", (
             "poll: 0 0 intervening, before final poll 99 ns, until dequeue 24999900 ns, "

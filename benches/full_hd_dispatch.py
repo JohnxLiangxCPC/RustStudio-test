@@ -9,7 +9,7 @@ def timing(row):
     """Do not subtract cumulative runnable time from the thread clock bounds."""
     clock, poll, scheduler = row["clock"], row["poll"], row["scheduler"]
     result = dict(cpu_ns=None, off_cpu_ns=None, waited_period=None,
-                  poll_ns=partition(poll), phase_cpu_ns=None)
+                  poll_ns=partition(poll), earlier=row["earlier"], phase_cpu_ns=None)
     if clock is not None:
         result["cpu_ns"] = clock["cpu_ns"]
         result["off_cpu_ns"] = [max(0, clock[key] - clock["cpu_ns"]) for key in ("lower_ns", "upper_ns")]
@@ -26,7 +26,7 @@ def timing(row):
 def attach(text, tracks, clocks, intervals, shared):
     """Compare the last skipped and returning cycle signals with the final poll."""
     edges = {name: tracks[name]["gaps"] for name in ("system", "microphone")}
-    observations = collect(text, edges)
+    observations = collect(text, edges, include_earlier=True)
     for name, node in zip(edges, NODES, strict=True):
         gaps, rows = edges[name], observations[name]
         for gap, row in zip(gaps, rows, strict=True):
