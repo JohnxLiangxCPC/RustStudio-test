@@ -1,4 +1,4 @@
-"""Join exact CLI gap edges to profiler counters and shared mixer loss in a 3 s trial."""
+"""Join exact CLI gap edges to profiler counters and shared mixer loss in short trials."""
 
 from collections import Counter
 import re
@@ -6,7 +6,7 @@ import re
 from worker_trace_pair import ProfileBreak, counters
 
 
-def shared_frames(text):
+def shared_frames(text, limit=144000):
     count, = re.findall(r"^Shared mix trace: (\d+) intervals, 0 omitted$", text, re.M)
     frames, = re.findall(r"^Both inputs missing: (\d+) stereo frames$", text, re.M)
     spans = re.findall(r"^Shared mix gap: (\d+) starts (\d+) for (\d+) frames$", text, re.M)
@@ -14,7 +14,7 @@ def shared_frames(text):
     end = -1
     for index, span in enumerate(spans):
         number, first, length = map(int, span)
-        if number != index or length == 0 or first <= end or first + length > 144000:
+        if number != index or length == 0 or first <= end or first + length > limit:
             raise ValueError("invalid shared mix range")
         end = first + length
         mixed.update(range(first, end))
@@ -23,7 +23,7 @@ def shared_frames(text):
     return mixed
 
 
-def local_edges(text, name, jumps, ticks, mixed):
+def local_edges(text, name, jumps, ticks, mixed, limit=144000):
     positions = re.findall(rf"^{name} gap position: (\d+) starts (-?\d+) for (\d+) frames$", text, re.M)
     cycles = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing (\d+) input frames$", text, re.M)
     dispatch = re.findall(rf"^{name} gap dispatch: (\d+) (.+)$", text, re.M)
@@ -46,7 +46,7 @@ def local_edges(text, name, jumps, ticks, mixed):
         delta = None if before >= after or a is None or b is None else b - a
         if delta is not None and delta < 0:
             raise ValueError("xrun counter reset")
-        for pos in range(max(start, 0), min(start + frames, 144000)):
+        for pos in range(max(start, 0), min(start + frames, limit)):
             if pos in mixed:
                 owners[pos] = None if pos in owners else i
         edges.append(dict(start=start, frames=frames, xrun_delta=delta, wait_ns=wait))

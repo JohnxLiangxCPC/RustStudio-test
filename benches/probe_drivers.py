@@ -261,3 +261,35 @@ def check_packet_order(output, row, observed):
             raise ValueError("packet size trace differs from raw length")
         if pairs != expected or [c["duration"] for c in edges] != [b for _, b in expected]:
             raise ValueError("unexpected packet or clock period order")
+
+
+def join_switch_gaps(output, row, observed):
+    """Use each stream's own clock, keeping absent and ambiguous counters unknown."""
+    from stall_profile import local_edges, shared_frames
+    mixed = shared_frames(output, row["expected"])
+    for name, node in zip(INPUTS, NODES, strict=True):
+        track = row[name]
+        ticks = {}
+        for sample in observed[name]:
+            tick = (sample["stamp"] * 48000 + 500_000_000) // 1_000_000_000
+            ticks[tick] = None if tick in ticks else sample["inputs"].get(node)
+        edges, counts = local_edges(output, name, track["jumps"], ticks, mixed, row["expected"])
+        packets = re.findall(rf"^{name} gap native: (\d+) packet (\d+) driver ", output, re.M)
+        changes = {entry["packet"]: entry for entry in track["boundaries"]}
+        previous = 0
+        for i, (edge, pair) in enumerate(zip(edges, packets, strict=True)):
+            index, packet = map(int, pair)
+            if i != index or not previous < packet < track["packets"]:
+                raise ValueError("invalid gap packet order")
+            previous = packet
+            edge["packet"] = packet
+            boundary = changes.pop(packet, None)
+            edge["changed"] = boundary is not None
+            if boundary and (boundary["start"] != edge["start"] + edge["frames"]
+                             or boundary["offset"] != edge["frames"]
+                             or boundary["wait_ns"] != edge["wait_ns"]):
+                raise ValueError("gap and size change traces disagree")
+        # TIMESTAMP_TOLERANCE is two milliseconds at 48 kHz.
+        if any(change["offset"] > 96 for change in changes.values()):
+            raise ValueError("missing gap at size change")
+        track.update(edges=edges, shared_by_xrun=counts)

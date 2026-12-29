@@ -1,7 +1,7 @@
 name: Verify live PipeWire period transitions without reconnecting
 on:
   push:
-    branches: [ci/pipewire-quantum-order-20261229]
+    branches: [probe/pipewire-quantum-gaps-20261229]
 permissions:
   contents: read
 env:
@@ -24,6 +24,8 @@ jobs:
         run: python3 -B -m unittest discover -s benches -p test_probe_continuity.py
       - name: Validate profiler cycle matching
         run: python3 -B -m unittest discover -s benches -p test_probe_drivers.py
+      - name: Check shared gap matching
+        run: python3 -B -m unittest discover -s benches -p test_probe_relink.py
       - name: Build Linux probe
         run: python3 .github/cargo-check.py build --release --locked -p studio-cli --bin studio-cli --features linux-pipewire
       - name: Compare stream assignments and scheduling
@@ -34,6 +36,7 @@ jobs:
             -v "$PWD/benches/pipewire-audio.conf:/bench/pipewire-audio.conf:ro" \
             -v "$PWD/benches/worker_trace_pair.py:/bench/worker_trace_pair.py:ro" \
             -v "$PWD/benches/probe_drivers.py:/bench/probe_drivers.py:ro" \
+            -v "$PWD/benches/stall_profile.py:/bench/stall_profile.py:ro" \
             -v "$PWD/benches/probe_continuity.py:/bench/probe_continuity.py:ro" \
             -v "$PWD/benches/probe_relink.py:/bench/probe_relink.py:ro" \
             debian:trixie-slim sh -ec '

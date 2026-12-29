@@ -128,3 +128,29 @@ class SwitchTests(unittest.TestCase):
         row["switch"] = (512, 256, 512)
         with self.assertRaisesRegex(ValueError, "order"):
             check_packet_order(text, row, observed)
+
+    def test_own_driver_edges_and_second_half_mix(self):
+        from probe_drivers import join_switch_gaps
+        text = "Shared mix trace: 1 intervals, 0 omitted\nBoth inputs missing: 256 stereo frames\n"
+        text += "Shared mix gap: 0 starts 192000 for 256 frames\n"
+        row = dict(expected=288000)
+        observed = {}
+        for i, key in enumerate(("system", "microphone")):
+            text += (f"{key} gap position: 0 starts 192000 for 256 frames\n"
+                     f"{key} gap cycles: 10 to 20, missing 256 input frames\n"
+                     f"{key} gap native: 0 packet 25 driver 768, available 0 to 0\n"
+                     f"{key} gap dispatch: 0 unavailable\n")
+            boundary = dict(packet=25, start=192256, offset=256, wait_ns=None)
+            row[key] = dict(packets=40, jumps=1, boundaries=[boundary] if i else [])
+            observed[key] = [dict(stamp=208333, inputs={NODES[i]: 7}),
+                             dict(stamp=416667, inputs={NODES[i]: 7+i})]
+        join_switch_gaps(text, row, observed)
+        self.assertEqual(row["system"]["shared_by_xrun"]["flat"], 256)
+        self.assertFalse(row["system"]["edges"][0]["changed"])
+        self.assertEqual(row["microphone"]["shared_by_xrun"]["rise"], 256)
+        observed["microphone"][1]["inputs"].clear()
+        join_switch_gaps(text, row, observed)
+        self.assertEqual(row["microphone"]["shared_by_xrun"]["unknown"], 256)
+        row["microphone"]["boundaries"][0]["offset"] = 255
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            join_switch_gaps(text, row, observed)

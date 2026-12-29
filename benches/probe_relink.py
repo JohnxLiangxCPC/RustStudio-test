@@ -552,9 +552,10 @@ def trial(binary, row):
                 from probe_drivers import packet_sizes
                 packet_sizes(output, row)
                 if "switch" in row:
-                    from probe_drivers import check_packet_order, check_switch_packets
+                    from probe_drivers import check_packet_order, check_switch_packets, join_switch_gaps
                     check_switch_packets(row)
                     check_packet_order(output, row, observed)
+                    join_switch_gaps(output, row, observed)
             row["stage"] = "complete"
             return
         if row.get("fault"):
