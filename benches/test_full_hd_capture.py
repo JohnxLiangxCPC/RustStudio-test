@@ -46,9 +46,13 @@ class MinuteTests(unittest.TestCase):
     def test_mixer_union_counts_each_frame_once(self, timing, worker):
         timing.return_value = dict(system=128, microphone=256, both=64, repeats=3, peak_ms=8, over=0)
         text = ("PipeWire 1080p30: 1800 output frames, 3 repeated, 1 capture queue drops,\n"
-                "PipeWire source: 1920x1080 RGB, 1801 conversions")
+                "PipeWire source: 1920x1080 VideoFormat::RGB, 1801 conversions in 60045.000 ms")
         self.assertEqual(hd.recording(text)["missing"], 320)
         with self.assertRaises(ValueError):
             hd.recording(text.replace("1800", "1799"))
         with self.assertRaises(ValueError):
             hd.recording(text.replace("1920x1080", "1280x720"))
+        with self.assertRaises(ValueError):
+            hd.recording(text.replace("VideoFormat::RGB", "VideoFormat::RGBA"))
+        with self.assertRaises(ValueError):
+            hd.recording(text.replace("VideoFormat::RGB", "RGB"))

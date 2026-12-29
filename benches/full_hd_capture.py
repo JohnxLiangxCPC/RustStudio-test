@@ -69,7 +69,7 @@ def recording(text):
     report, = re.findall(r"^PipeWire 1080p30: (\d+) output frames, (\d+) repeated, "
                          r"(\d+) capture queue drops,", text, re.M)
     frames, repeats, drops = map(int, report)
-    count, = re.findall(r"^PipeWire source: 1920x1080 \w+, (\d+) conversions", text, re.M)
+    count, = re.findall(r"^PipeWire source: 1920x1080 VideoFormat::RGB, (\d+) conversions", text, re.M)
     missing = timing["system"] + timing["microphone"] - timing["both"]
     if (not int(count) or frames != FPS*SECONDS or repeats != timing["repeats"]
             or not 0 <= missing <= SECONDS*RATE):

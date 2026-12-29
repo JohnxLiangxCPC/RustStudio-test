@@ -1,7 +1,7 @@
-name: Exercise the Ubuntu source at a 128-frame audio period
+name: Check Full HD RGB at two audio periods
 on:
   push:
-    branches: [probe/full-hd-unpinned-128-20261229]
+    branches: [probe/full-hd-rgb-pair-20261229]
 permissions:
   contents: read
 env:
@@ -52,8 +52,10 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 128 || result=1
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 128 --extra-encoder || result=1
+              for q in 256 128; do
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum "$q" || result=1
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum "$q" --extra-encoder || result=1
+              done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::FULLHD /' || failed=1
