@@ -1,0 +1,104 @@
+"""Regression tests for the isolated two-interruption Lite benchmark."""
+from copy import deepcopy
+import unittest
+
+from lite_retry_schedule import pair_schedules, read_attempts, tone_overlap
+
+
+def observation(base, serial, wait):
+    # Reuse the two numeric node IDs, as a new client on the same server may do.
+    graph = {"Dummy-Driver": (1, 11), "ruststudio-system": (2, serial), "ruststudio-mic": (3, serial+1)}
+    points = [(base+t, base+t+1, (i*10, wait*i, i)) for i, t in enumerate((0, 50, 70, 120))]
+    return graph, points
+
+
+def profile(base, initial):
+    for i in range(12):
+        yield dict(type="info", count=i)
+        yield dict(type="clock", nsec=base+5+i*10, rate="1/48000", duration=480, id=1)
+        yield dict(type="driver", id=1)
+        yield dict(type="follower", name="ruststudio-system", id=2, xrun_count=initial+int(i >= 5))
+        if i < 6 or i in (8, 10, 11):
+            yield dict(type="follower", name="ruststudio-mic", id=3,
+                       xrun_count=initial+int(i >= 3)+2*int(i >= 8))
+
+
+def report(total, start):
+    length = total-start
+    return (f"Lite copied Published mix (48000 Hz, end excluded): 0..46400 of {total} stereo frames, "
+            f"{total-46400} after the published range\n"
+            "Interrupted mix (48 kHz, before volume). May include unsaved audio.\n"
+            f"Microphone missing {length} frames ({length//48} ms), longest {length//48} ms "
+            f"at 00:00:00.{start//48:03}\n"
+            f"Interrupted input coverage: {total} mixed, 0 preroll, {length} incomplete, "
+            f"longest {length} from {start} at 48000 Hz\n"
+            f"Missing through end of mix  ·  System audio 0 frames (0 ms), microphone {length} frames "
+            f"({length//48} ms)\n")
+
+
+class RetrySchedule(unittest.TestCase):
+    def setUp(self):
+        self.observations = [observation(0, 51, 7), observation(200, 57, 2)]
+        self.data = [*profile(0, 45), *profile(200, 0)]
+
+    def test_fresh_counters_and_unobserved_edges(self):
+        first, second = pair_schedules(self.data, self.observations)
+        self.assertEqual([s["worker"]["connected"]["wait_ns"] for s in (first, second)], [7, 2])
+        for take in (first, second):
+            mic = take["microphone"]
+            self.assertEqual(mic["xruns"], 3)
+            self.assertEqual(mic["phases"]["connected"]["xruns"], 1)
+            self.assertIsNone(mic["phases"]["disconnect"]["xruns"])
+            self.assertEqual(mic["phases"]["disconnected"], dict(visible=3, absent=2, edges=1, xruns=0))
+            self.assertEqual(mic["unassigned"], 2)
+            self.assertEqual(take["system"]["unassigned"], 1)
+
+    def test_missing_follower_is_not_a_zero(self):
+        data = [r for r in self.data if not (r.get("id") == 3 and r["xrun_count"] == 48)]
+        first, _ = pair_schedules(data, self.observations)
+        gone = first["microphone"]["phases"]["disconnected"]
+        self.assertEqual(gone, dict(visible=0, absent=5, edges=0, xruns=None))
+
+    def test_wrong_graph_stale_node_or_overlapping_worker_windows(self):
+        for name in self.observations[0][0]:
+            pair = deepcopy(self.observations)
+            pair[1][0][name] = (1, 99) if name == "Dummy-Driver" else pair[0][0][name]
+            with self.assertRaises(ValueError):
+                pair_schedules(self.data, pair)
+        with self.assertRaises(ValueError):
+            pair_schedules(self.data, self.observations[::-1])
+
+    def test_reject_counter_regression_or_incomplete_playback(self):
+        altered = deepcopy(self.data)
+        altered[9]["xrun_count"] = 1
+        with self.assertRaises(ValueError):
+            pair_schedules(altered, self.observations)
+        with self.assertRaises(ValueError):
+            pair_schedules(self.data[:3]+self.data[4:], self.observations)
+        pair = deepcopy(self.observations)
+        pair[0][1][-1] = (120, 121, (0, 0, 0))
+        with self.assertRaises(ValueError):
+            pair_schedules(self.data, pair)
+
+    def test_decoded_window_intersection_ignores_incomplete_tail(self):
+        channel = dict(left=[0, 2, 3], right=[2, 3])
+        audio = dict(windows=4, independent=dict(system=dict(left=[], right=[]), microphone=channel))
+        audio["continuous"] = deepcopy(audio["independent"])
+        self.assertEqual(tone_overlap(audio, 1050, 2000)["weak"]["microphone"],
+                         dict(left=[1, 1, 1], right=[0, 1, 1]))
+        self.assertEqual(tone_overlap(audio, 960, 2000)["weak"]["microphone"]["left"], [1, 0, 2])
+        self.assertEqual(tone_overlap(audio, 1940, 2000)["full_gap_windows"], 0)
+        channel["left"].append(4)
+        with self.assertRaises(ValueError):
+            tone_overlap(audio, 960, 2000)
+
+    def test_clipboard_and_terminal_mixer_coverage_must_agree(self):
+        a = "Lite first failure: interrupted\n" + report(76800, 33600)
+        b = "Lite second failure: interrupted\n" + report(81600, 38400)
+        marker = "Lite finished first attempt.\n"
+        pair = read_attempts(a+marker+b)
+        self.assertEqual([s["saved_gap"] for s in pair], [12800, 8000])
+        for bad in (a+b, a+marker+marker+b, b+marker+a, a+marker+b.replace("35200", "30400"),
+                    a+marker+b.replace("81600 stereo", "76800 stereo")):
+            with self.assertRaises(ValueError):
+                read_attempts(bad)

@@ -1,7 +1,7 @@
-name: Compare capture scheduling and terminal loss across two Lite interruptions
+name: Verify per-attempt scheduler and decoded tone accounting
 on:
   push:
-    branches: [probe/lite-retry-schedule-20261229]
+    branches: [probe/lite-retry-schedule-tests-20261229]
 permissions:
   contents: read
 env:
@@ -15,46 +15,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Install Linux development libraries
-        timeout-minutes: 4
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Locate the exact desktop unit test executable reported by Cargo
+      - name: Verify scheduler and audio window evidence without native devices
         shell: bash
         run: |
-          set -eo pipefail
-          cargo test --locked --release -p desktop --bin desktop --features linux-recording --no-run --message-format=json |
-            tee "$RUNNER_TEMP/desktop.jsonl" |
-            jq -r 'select(.reason=="compiler-artifact" and .target.name=="desktop" and .executable!=null) | .executable' > "$RUNNER_TEMP/binary" || {
-                jq -r 'select(.reason=="compiler-message" and .message.level=="error") | "::error::"+.message.message' "$RUNNER_TEMP/desktop.jsonl"
-                exit 1
-            }
-          jq -r 'select(.reason=="compiler-artifact" and .executable!=null) | "::notice::Built \(.target.name) kind=\(.target.kind) test=\(.profile.test)"' "$RUNNER_TEMP/desktop.jsonl"
-          while read -r exe; do
-            if test -x "$exe" && "$exe" --list --exact lite_session | grep -F "lite_session: test"; then
-              echo "$exe" > "$RUNNER_TEMP/lite-binary"
-            fi
-          done < "$RUNNER_TEMP/binary"
-          test -s "$RUNNER_TEMP/lite-binary" || { echo "::error::No desktop executable listed lite_session"; exit 1; }
-      - name: Compile the test portal
-        run: python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check both clipboard actions and decode both first files
-        shell: bash
-        run: |
-          docker run --rm \
-            -v "$(cat "$RUNNER_TEMP/lite-binary"):/cli:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends fonts-dejavu-core libfontconfig1 libxkbcommon0 libx11-6 libxcb1 libwayland-client0 libgl1 python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              python3 -B /project/benches/lite_retry_schedule.py /cli /portal
-              python3 -B /project/benches/lite_retry_schedule.py /cli /portal --reverse
-            ' 2>&1 | tee "$RUNNER_TEMP/lite.log" || {
-              grep -E '(^ {2}File "/project|^[A-Za-z]+Error|^E: |^docker:|^ModuleNotFoundError)' "$RUNNER_TEMP/lite.log" | sed -E 's@/tmp/[^ ]+@<temp>@g;s/^/::error::/' | cut -c1-200
-              exit 1
-            }
-          test "$(grep -c '^::notice::LITE ' "$RUNNER_TEMP/lite.log")" -eq 4
+          cd benches
+          python3 -B -m unittest test_lite_retry_schedule 2>&1 | tee "$RUNNER_TEMP/result" || {
+            tail -30 "$RUNNER_TEMP/result" | sed 's/^/::error::/'
+            exit 1
+          }
+          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
