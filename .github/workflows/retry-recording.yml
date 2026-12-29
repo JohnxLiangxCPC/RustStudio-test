@@ -1,7 +1,7 @@
-name: Verify optimized sample scans with paired sustained and restored inputs
+name: Measure paired Lite capture scheduling under controlled encoder placement
 on:
   push:
-    branches: [ci/lite-silent-tail-and-window-20261229]
+    branches: [probe/lite-retry-load-20261229]
 permissions:
   contents: read
 env:
@@ -64,15 +64,17 @@ jobs:
                 python3 -B /project/benches/lite_retry_schedule.py /cli /portal "$@" || failed=1
               }
               failed=0
-              for hold in 1 2; do
-                for low in 1 2; do
-                  for side in FL FR; do
-                    check_pair --temporary-cut "$side" --sustain-on "$hold" --low-priority "$low"
-                    check_pair --temporary-cut "$side" --sustain-on "$hold" --low-priority "$low" --reverse
+              for low in 1 2; do
+                for order in forward reverse; do
+                  opt=""
+                  if test "$order" = reverse; then opt=--reverse; fi
+                  for pair in 1 2 3 4 5 6; do
+                    echo "Pair $pair low $low order $order"
+                    check_pair --pressure-pair "$pair" --low-priority "$low" $opt
                   done
                 done
               done
-              exit "$failed"
+              echo "PAIRS_FAILED=$failed"
             ' 2>&1 | sed 's/^::notice::LITE /LITE /' | tee "$RUNNER_TEMP/lite.log" || {
               grep -E '(^ {2}File "/project|^[A-Za-z]+Error|^E: |^docker:|^ModuleNotFoundError)' "$RUNNER_TEMP/lite.log" | sed -E 's@/tmp/[^ ]+@<temp>@g;s/^/::error::/' | cut -c1-200
               exit 1
@@ -84,21 +86,28 @@ jobs:
           from itertools import product
           def metrics(row):
               trace = row["schedule"]
-              worker = trace["worker"]["single"]
-              mic = trace["microphone"]["phases"]
+              worker = trace["worker"]["connected"]
+              inputs = [trace[k] for k in ("system","microphone")]
               return dict(attempt=row["attempt"], nice=row["nice"], delay=row["delay_ms"],
-                          recovery=row["recovery"], status=row["return_status"], terminal=row["gap_start"],
-                          loss=[row["system_loss"],row["other_mic_loss"]], zeros=row["zero_frames"],
-                          wait=worker["wait_ns"],elapsed=worker["elapsed_ns"],cpu=worker["cpu_ns"],
-                          xruns=[trace[k]["xruns"] for k in ("system","microphone")],
-                          skips=trace["microphone"]["skipped_cycles"], edges=mic["single"]["edges"],
-                          absent=mic["disconnected"]["absent"])
-          for i in range(0,len(rows),4):
-              print("::notice::TAKES "+json.dumps([metrics(r) for r in rows[i:i+4]],separators=(",",":")))
-          assert len(rows)==32 and [r["attempt"] for r in rows]==[1,2]*16
-          cells = {(r["attempt"], r["nice"], r["delay_ms"], r["return_status"], r["recovery"]["side"]) for r in rows}
-          assert cells==set(product((1,2),(0,19),(550,680),("confirmed","unconfirmed"),("left","right")))
+                          pressure=row["pressure"], terminal=row["gap_start"], saved_gap=row["saved_gap"],
+                          loss=[row["system_loss"],row["other_mic_loss"]], weak=row["weak"],
+                          worker=worker, total_xruns=[x["xruns"] for x in inputs],
+                          connected=[x["phases"]["connected"] for x in inputs],
+                          skips=inputs[0]["skipped_cycles"], irregular=inputs[0]["irregular"],
+                          absent=inputs[1]["phases"]["disconnected"]["absent"])
+          for i in range(0,len(rows),2):
+              print("::notice::PAIR "+json.dumps([metrics(r) for r in rows[i:i+2]],separators=(",",":")))
+          if len(rows)!=48:
+              print("::error::Only "+str(len(rows))+" of 48 takes measured")
+              with open(sys.argv[1]) as f:
+                  for line in f:
+                      if line.startswith(("ValueError:", "RuntimeError:", "TimeoutError:", "AssertionError:")):
+                          print("::error::"+line.split("/tmp/")[0][:140])
+              sys.exit(1)
+          cells = {(r["attempt"], r["nice"], r["delay_ms"], r["pressure"]["pair"]) for r in rows}
+          assert cells==set(product((1,2),(0,19),(550,680),range(1,7)))
           for a,b in zip(rows[::2],rows[1::2]):
-              assert a["return_status"] != b["return_status"] and a["recovery"]["side"]==b["recovery"]["side"]
+              assert a["pressure"]["pair"] == b["pressure"]["pair"] and a["pressure"]["capture_cpu"] == b["pressure"]["capture_cpu"]
               assert a["nice"] != b["nice"] and a["delay_ms"] != b["delay_ms"]
           PY
+          grep -qx PAIRS_FAILED=0 "$RUNNER_TEMP/lite.log"

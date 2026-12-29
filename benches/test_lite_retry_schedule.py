@@ -3,7 +3,8 @@ from copy import deepcopy
 import unittest
 
 from lite_retry_schedule import (capture_phases, channel_recovery, check_relink, compare_zero_tail,
-                                 copied_return, match_return, pair_schedules, read_attempts, tone_overlap)
+                                 copied_return, match_return, pair_schedules, pressure_case, pressure_report,
+                                 read_attempts, tone_overlap)
 
 
 def observation(base, serial, wait):
@@ -141,6 +142,28 @@ class RetrySchedule(unittest.TestCase):
         self.assertEqual(list(trace["worker"]), ["connected", "unlink", "single", "disconnect", "disconnected"])
         self.assertEqual(trace["microphone"]["phases"]["single"]["visible"], 4)
         self.assertEqual(trace["microphone"]["phases"]["single"]["xruns"], 1)
+
+    def test_pressure_pairs_reverse_on_the_second_cpu(self):
+        from worker_trace_pair import placement
+        rows = [pressure_case(i) for i in range(1, 7)]
+        self.assertEqual([r["mode"] for r in rows], ["idle", "separate", "shared", "shared", "separate", "idle"])
+        self.assertEqual([placement({4, 9}, "shared" if r["mode"] == "idle" else r["mode"], r["attempt"])
+                          for r in rows], [(4, 4), (4, 9), (4, 4), (9, 9), (9, 4), (9, 9)])
+        for pair in (0, 7):
+            with self.assertRaises(ValueError):
+                pressure_case(pair)
+
+    def test_pressure_checks_both_takes_and_cpu_relationship(self):
+        row = dict(mode="shared", capture_cpu=2, encoder_cpu=2, connected_frames=[9, 17])
+        self.assertEqual([pressure_report(row, i)["frames"] for i in (1, 2)], [9, 17])
+        self.assertEqual(pressure_report(dict(row, mode="separate", encoder_cpu=4), 1)["encoder_cpu"], 4)
+        idle = dict(row, mode="idle", encoder_cpu=None, connected_frames=[None, None])
+        self.assertIsNone(pressure_report(idle, 1)["frames"])
+        for bad in (dict(row, mode="separate"), dict(row, encoder_cpu=4), dict(row, encoder_cpu=None),
+                    dict(row, connected_frames=[0, 10]), dict(row, connected_frames=[10, 0]),
+                    dict(row, connected_frames=[10]), dict(idle, connected_frames=[0, 0]), dict(idle, encoder_cpu=2)):
+            with self.assertRaises(ValueError):
+                pressure_report(bad, 1)
 
     def test_fresh_counters_and_unobserved_edges(self):
         first, second = pair_schedules(self.data, self.observations)

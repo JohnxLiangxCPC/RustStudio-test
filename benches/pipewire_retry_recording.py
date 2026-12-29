@@ -1963,8 +1963,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     attempts.append(folder)
                     nice = 19 if row.get("low_priority") == attempt else 0
                     capture_priority(task, nice, apply=True)
+                    if pressure:
+                        pressure_placement(task, load, apply=True)
                     with task.open("rb", buffering=0) as handle:
                         points = [sample(handle)]
+                        if pressure and encoder:
+                            first_count = frame_count(progress)
                         source, target = ROUTES["microphone"]
                         sustained = row.get("sustain_on") == attempt
                         if temporary := row.get("temporary_cut"):
@@ -2004,6 +2008,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                             until(points[0][1], delay)
                         else:
                             time.sleep(delay/1000)
+                        if pressure:
+                            frames = frame_count(progress) - first_count if encoder else None
+                            if encoder and frames <= 0:
+                                raise ValueError("no external encoder progress before Lite disconnect")
+                            row.setdefault("connected_frames", []).append(frames)
                         points.append(sample(handle))
                         sides = ("FR", "FL") if row["first_channel"] == "FR" else ("FL", "FR")
                         if sustained:
@@ -2016,6 +2025,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         time.sleep(.65)
                         points.append(sample(handle))
                     capture_priority(task, nice)
+                    if pressure:
+                        pressure_placement(task, load)
                     observations.append((graph, points))
                 if proc.wait(timeout=12) or snapshot(attempts[0]) != preserved:
                     raise ValueError("Lite retry failed or changed the first files")

@@ -253,6 +253,33 @@ def summarize(records, observations, folders, text):
     return attempts
 
 
+def pressure_case(pair):
+    """Mirror the three placements on the second CPU. Vary nice within each pair."""
+    from pipewire_retry_recording import recording_pressure
+    if not 1 <= pair <= 6:
+        raise ValueError("expected one of six Lite pressure pairs")
+    # The CLI benchmark also has two shared/nice-19 rows. Lite already
+    # compares worker priorities in successive takes using --low-priority.
+    case = recording_pressure(pair if pair <= 3 else pair+2)
+    return dict(mode=case["mode"], attempt=case["attempt"])
+
+
+def pressure_report(row, index):
+    mode = row["mode"]
+    capture, external = row["capture_cpu"], row["encoder_cpu"]
+    progress = row["connected_frames"]
+    if (len(progress) != 2 or type(capture) is not int or capture < 0
+            or mode not in ("idle", "shared", "separate")):
+        raise ValueError("invalid Lite pressure pair")
+    if mode == "idle":
+        if external is not None or progress != [None, None]:
+            raise ValueError("unexpected encoder on idle control")
+    elif (type(external) is not int or external < 0 or (capture == external) != (mode == "shared")
+          or any(type(n) is not int or n <= 0 for n in progress)):
+        raise ValueError("encoder placement or progress mismatch")
+    return dict(mode=mode, capture_cpu=capture, encoder_cpu=external, frames=progress[index-1])
+
+
 def main():
     from pipewire_retry_recording import trial
 
@@ -270,7 +297,11 @@ def main():
                         help="unlink this microphone side for 120 ms and restore it before terminal loss")
     parser.add_argument("--sustain-on", choices=(1, 2), type=int,
                         help="keep the selected side unlinked on this attempt only")
+    parser.add_argument("--pressure-pair", type=int, choices=range(1, 7),
+                        help="pin capture and compare idle, separate and shared encoder CPUs in both orders")
     args = parser.parse_args()
+    if args.pressure_pair and (args.temporary_cut or args.channel_gap_ms):
+        parser.error("pressure pairs require both sides connected until the terminal cut")
     if args.sustain_on and not args.temporary_cut:
         parser.error("--sustain-on needs a side selected by --temporary-cut")
     if args.temporary_cut and args.channel_gap_ms:
@@ -278,6 +309,8 @@ def main():
     delays = (680, 550) if args.reverse else (550, 680)
     row = dict(low_priority=args.low_priority, first_channel=args.first_channel, sustain_on=args.sustain_on,
                channel_gap_ms=args.channel_gap_ms, temporary_cut=args.temporary_cut)
+    if args.pressure_pair:
+        row.update(pressure_case(args.pressure_pair))
     trial(args.desktop_test.resolve(strict=True), args.portal.resolve(strict=True), 30, row,
           profile=True, lite_delays=delays)
     for index, (delay, attempt) in enumerate(zip(delays, row["attempts"], strict=True), 1):
@@ -292,6 +325,8 @@ def main():
         first = args.temporary_cut if args.sustain_on == index else args.first_channel
         data = dict(attempt=index, delay_ms=delay, nice=nice, first=first,
                     channel_gap_ms=args.channel_gap_ms, **attempt)
+        if args.pressure_pair:
+            data["pressure"] = dict(pair=args.pressure_pair, **pressure_report(row, index))
         print("::notice::LITE " + json.dumps(data, separators=(",", ":")))
 
 
