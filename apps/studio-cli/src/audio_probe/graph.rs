@@ -699,7 +699,11 @@ impl Stats {
         let right = samples.iter().all(|frame| frame[1] == 0.0);
         let channels = u8::from(left) | (u8::from(right) << 1);
         if let Some(startup) = &mut self.startup {
-            startup.observe(self.packets, first, samples.len(), channels);
+            startup.observe(self.packets, first, samples.len(), channels, cycle, || {
+                self.previous
+                    .as_ref()
+                    .and_then(|prior| current.scheduler_since(prior))
+            });
         }
         let prior_nonzero = std::mem::replace(&mut self.previous_nonzero, !left && !right);
         if !left && !right {

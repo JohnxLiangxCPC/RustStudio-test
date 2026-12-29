@@ -1,4 +1,5 @@
 //! Relate raw arrivals to the first actual read without retaining PCM.
+use super::{DispatchTiming, write_scheduler};
 use std::collections::VecDeque;
 use std::io::{Result, Write};
 use studio_core::audio::{BlockCoverage, MixBlock};
@@ -10,6 +11,9 @@ struct Packet {
     first: u64,
     frames: usize,
     channels: u8,
+    cycle: u64,
+    // Always measured from the preceding raw delivery, including rejections.
+    timing: Option<DispatchTiming>,
 }
 
 struct Read {
@@ -38,13 +42,23 @@ impl Trace {
         }
     }
 
-    pub(super) fn observe(&mut self, sequence: u64, first: u64, frames: usize, channels: u8) {
+    pub(super) fn observe(
+        &mut self,
+        sequence: u64,
+        first: u64,
+        frames: usize,
+        channels: u8,
+        cycle: u64,
+        timing: impl FnOnce() -> Option<DispatchTiming>,
+    ) {
         if self.read.is_none() {
             self.pending = Some(Packet {
                 sequence,
                 first,
                 frames,
                 channels,
+                cycle,
+                timing: timing(),
             });
         }
     }
@@ -122,6 +136,12 @@ impl Trace {
                 packet.frames,
                 packet.channels
             )?;
+            write!(
+                out,
+                "{name} startup timing: packet {} cycle {}, ",
+                packet.sequence, packet.cycle
+            )?;
+            write_scheduler(out, packet.timing)?;
         }
         Ok(())
     }
@@ -141,10 +161,10 @@ mod tests {
     #[test]
     fn first_read_separates_partial_coverage_silence_and_each_onset() {
         let mut trace = Trace::new();
-        trace.observe(0, 98, 4, 1);
+        trace.observe(0, 98, 4, 1, 70, || None);
         trace.accept(0);
-        trace.observe(1, 99, 3, 2); // rejected
-        trace.observe(2, 102, 7, 0);
+        trace.observe(1, 99, 3, 2, 74, || None); // rejected
+        trace.observe(2, 102, 7, 0, 77, || None);
         trace.accept(2);
         assert!(report(&trace).is_empty());
         let mut buffer = TimelineBuffer::default();
@@ -152,7 +172,7 @@ mod tests {
         let mut pcm = [[0.; 2]; FRAMES];
         let coverage = buffer.read_coverage(100, &mut pcm);
         trace.read(100, &pcm, &coverage);
-        trace.observe(3, 108, 1, 3);
+        trace.observe(3, 108, 1, 3, 84, || panic!("sample after first read"));
         trace.accept(3);
         trace.read(580, &pcm, &coverage);
         assert_eq!(
@@ -161,9 +181,37 @@ mod tests {
                 "mic first read: starts 0, pre-gain zeros neither 1, left 1, right 1, both 1, missing 476, first nonzero offsets 4 and 2\n",
                 "mic startup accepted: 2 retained, 0 omitted\n",
                 "mic startup packet: 0 starts -2 for 4 frames, zero channels 1\n",
-                "mic startup packet: 2 starts 2 for 7 frames, zero channels 0\n"
+                "mic startup timing: packet 0 cycle 70, unavailable\n",
+                "mic startup packet: 2 starts 2 for 7 frames, zero channels 0\n",
+                "mic startup timing: packet 2 cycle 77, unavailable\n"
             )
         );
+    }
+
+    #[test]
+    fn retain_dispatch_timing_by_sequence_even_when_positions_repeat() {
+        let mut trace = Trace::new();
+        for (sequence, wait) in [(0, None), (1, Some(87)), (2, Some(0)), (3, Some(44))] {
+            trace.observe(sequence, 100, 480, 1, 900 + 480 * sequence, || {
+                wait.map(|runnable_wait_ns| DispatchTiming {
+                    elapsed: std::time::Duration::from_nanos(120),
+                    runtime_ns: 8,
+                    runnable_wait_ns,
+                    timeslices: 1,
+                })
+            });
+            if sequence != 1 {
+                trace.accept(sequence);
+            }
+        }
+        let mut pcm = [[0.; 2]; FRAMES];
+        let coverage = TimelineBuffer::default().read_coverage(100, &mut pcm);
+        trace.read(100, &pcm, &coverage);
+        let text = report(&trace);
+        assert!(text.contains("startup timing: packet 0 cycle 900, unavailable"));
+        assert!(!text.contains("startup timing: packet 1 "));
+        assert!(text.contains("startup timing: packet 2 cycle 1860, elapsed 120 ns, CPU 8 ns, runnable wait 0 ns, timeslices 1"));
+        assert!(text.contains("startup timing: packet 3 cycle 2340, elapsed 120 ns, CPU 8 ns, runnable wait 44 ns, timeslices 1"));
     }
 
     #[test]
@@ -171,7 +219,7 @@ mod tests {
         let mut trace = Trace::new();
         let capacity = trace.tail.capacity();
         for n in 0..20 {
-            trace.observe(n, 100, 512, 3);
+            trace.observe(n, 100, 512, 3, n * 512, || None);
             trace.accept(n);
         }
         let mut pcm = [[0.; 2]; FRAMES];
