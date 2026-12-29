@@ -657,7 +657,10 @@ def trial(binary, row):
             nodes = wait_for(cli, graph)
             for name in NODES:
                 run("pw-cli", "set-param", str(nodes[name][0]), "PortConfig", PORTS)
-            link(*ROUTES["system"])
+            # Keep the marker player and playback sink running in both arms.
+            direct = row.get("pulse_path") == "direct"
+            system_source = source if direct else "test-output"
+            link(mic if direct else ROUTES["system"][0], ROUTES["system"][1])
             link(mic if pulses else source + ":capture", ROUTES["microphone"][1])
 
             def active():
@@ -665,7 +668,7 @@ def trial(binary, row):
                          if v["type"] == "PipeWire:Interface:Link" and v["info"]["state"] == "active"]
                 return all(sum(edge["output-node-id"] == nodes[name][0] and
                                edge["input-node-id"] == nodes[target][0] for edge in links) == 2
-                           for name, target in zip(("test-output", source), NODES, strict=True))
+                           for name, target in zip((system_source, source), NODES, strict=True))
 
             wait_for(cli, active)
             if "capture_frames" in row:
@@ -1025,6 +1028,8 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
+    mode.add_argument("--pulse-paths", action="store_true",
+                      help="compare the monitor path with two direct links from one marker source")
     mode.add_argument("--pulse-periods", action="store_true",
                       help="compare calibrated pulse pairs at three pinned capture requests")
     mode.add_argument("--identity-periods", action="store_true",
@@ -1087,6 +1092,11 @@ if __name__ == "__main__":
                 for trace in (False, True)
                 for fault, cut in (("mask", "system"), ("mask", "microphone"),
                                    ("replace", "microphone"), ("hide", "microphone"))]
+    elif args.pulse_paths:
+        rows = [dict(event="pulses", fixed=True, cut=None, trace_fixed=True, capture_frames=frames,
+                     pulse_path=path)
+                for frames in (960, 1024, 2048)
+                for path in (("direct", "monitor") if frames == 1024 else ("monitor", "direct"))]
     elif args.pulse_periods:
         rows = [dict(event="pulses", fixed=True, cut=None, trace_fixed=trace, capture_frames=frames)
                 for trace in (False, True) for frames in ((2048, 1024, 960) if trace else (960, 1024, 2048))]
