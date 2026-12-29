@@ -219,3 +219,37 @@ system gap dispatch: 0 elapsed 20000000 ns, CPU 100 ns, runnable wait 18000000 n
         group = pressure_totals(self.read()[0])["rise"]
         self.assertEqual((group["unaligned"], group["visible_declared"]), (480, 0))
         self.assertEqual(pressure_totals([]), {})
+
+
+class CounterTimeline(unittest.TestCase):
+    def timeline(self, values, pairs, total, *, skip=False):
+        from probe_pressure import counter_timeline
+
+        cycles = [dict(stamp=(i + int(skip and i > 0))*10_000_000, duration=480,
+                       inputs={} if n is None else {"mic": n}) for i, n in enumerate(values)]
+        edges = [dict(window="unmatched" if left < 0 else "matched") for left, _ in pairs]
+        return counter_timeline(cycles, "mic", pairs, edges, total)
+
+    def test_assign_each_rise_once_and_keep_overlaps(self):
+        result = self.timeline([8, 9, 11, 11, 14, 15],
+                               [(480, 960), (960, 1920), (1440, 1920), (-480, 0)], 7)
+        self.assertEqual(result["spans"], [[1, 2], [2, 4], [3, 4], None])
+        self.assertEqual(result["changes"], [
+            dict(start=0, end=1, frames=480, delta=1, gaps=[]),
+            dict(start=1, end=2, frames=480, delta=2, gaps=[0]),
+            dict(start=3, end=4, frames=480, delta=3, gaps=[1, 2]),
+            dict(start=4, end=5, frames=480, delta=1, gaps=[])])
+
+    def test_absence_and_clock_skip_keep_unassigned_increments(self):
+        missing = self.timeline([4, None, 10, 11], [(0, 1440)], 7)
+        self.assertEqual(missing["changes"][0], dict(start=0, end=2, frames=960, delta=6, gaps=None))
+        self.assertEqual(missing["changes"][1]["gaps"], [0])
+        skipped = self.timeline([1, 3], [], 2, skip=True)
+        self.assertIsNone(skipped["changes"][0]["gaps"])
+        self.assertEqual(self.timeline([None, 9, 9, None], [], 0)["changes"], [])
+
+    def test_reject_changed_totals_resets_and_impossible_endpoints(self):
+        for values, pairs, total in [([1, 2], [], 3), ([4, None, 1], [], 0),
+                                     ([1, 2], [(0, 960)], 1), ([1, 2], [(480, 0)], 1)]:
+            with self.assertRaises(ValueError):
+                self.timeline(values, pairs, total)

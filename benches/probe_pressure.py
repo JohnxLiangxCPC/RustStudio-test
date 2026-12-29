@@ -243,8 +243,51 @@ def compare_windows(inner, outer):
     return extra
 
 
+def counter_timeline(cycles, follower, pairs, edges, total):
+    """Locate observed increases on the driver clock, never on the mixer clock."""
+    index = {ticks(c["stamp"]): i for i, c in enumerate(cycles)}
+    if len(index) != len(cycles):
+        raise ValueError("ambiguous counter clock")
+    # Each pair covers transitions (left, right], including the first delivered
+    # packet after the gap. Do not charge the shared endpoint to a second gap.
+    spans = []
+    for pair, edge in zip(pairs, edges, strict=True):
+        left, right = (index.get(int(t)) for t in pair)
+        if edge["window"] == "unmatched":
+            spans.append(None)
+        elif left is None or right is None or left >= right:
+            raise ValueError("invalid matched counter interval")
+        else:
+            spans.append([left, right])
+
+    changes = []
+    previous = None
+    for i, c in enumerate(cycles):
+        value = c["inputs"].get(follower)
+        if value is None:
+            continue
+        if previous is not None:
+            j, old = previous
+            if value < old:
+                raise ValueError("counter reset inside profile")
+            if value > old:
+                step = ticks(c["stamp"]) - ticks(cycles[j]["stamp"])
+                adjacent = i == j+1 and step == cycles[j]["duration"]
+                # A rise across missing observations has a known magnitude
+                # but no unique cycle. Preserve both bounds without attribution.
+                owners = ([k for k, span in enumerate(spans) if span and span[0] < i <= span[1]]
+                          if adjacent else None)
+                changes.append(dict(start=j, end=i, frames=step, delta=value-old, gaps=owners))
+        previous = i, value
+    if sum(change["delta"] for change in changes) != total:
+        raise ValueError("inconsistent profile xrun total")
+    return dict(spans=spans, changes=changes)
+
+
 def extended_pressure(output, row, records, start, end, nodes, mixed, *, edge_output=None):
     """Re-read the same profile from process launch through exit, without extrapolation."""
+    from pipewire_cycles import NODES
+
     options = dict(separate="shared", switch=True)
     cycles = verify(records, start, end, nodes, options)
     extended = dict(span_ns=end-start, profiles=options["drivers"])
@@ -256,6 +299,8 @@ def extended_pressure(output, row, records, start, end, nodes, mixed, *, edge_ou
         points = {k: dict(missing=v["missing"]) for k, v in row.get("boundaries", {}).get(name, {}).items()}
         edges, _ = pressure_edges(output, name, track, observations, mixed, boundaries=points, links=links)
         extended[name] = compare_windows(track["edges"], edges)
+        extended[name]["counter_timeline"] = counter_timeline(
+            observations, NODES[name], links[name][1], edges, options["drivers"][name]["xruns"])
         if edge_output is not None:
             edge_output[name] = edges
         if points:

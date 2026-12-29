@@ -1,7 +1,7 @@
-name: Validate the longest delayed dispatch in paused recording reports
+name: Trace PipeWire xrun increments during controlled recording pauses
 on:
   push:
-    branches: [probe/paused-dispatch-interval-20261229]
+    branches: [probe/recording-xrun-steps-20261229]
 permissions:
   contents: read
 env:
@@ -18,6 +18,11 @@ jobs:
       - name: Verify interrupted file and retry deadline accounting
         shell: bash
         run: |
+          python3 -B -m unittest discover -s benches -p 'test_probe_pressure.py' 2>&1 | tee "$RUNNER_TEMP/pressure" || {
+            tail -10 "$RUNNER_TEMP/pressure" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          grep '^Ran ' "$RUNNER_TEMP/pressure" | sed 's/^/::notice::/'
           python3 -B benches/test_pipewire_retry_recording.py 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
@@ -78,6 +83,25 @@ jobs:
                       brief[name+"_detail"] = [sum(sched[name]["xruns"]), track["jumps"],track["expired"],track["holes"],track["underrun"],track.get("refresh",{}).get("covered",0)]
               if outer := sched.get("extended"):
                   brief["outer"] = outer["shared_scheduling"]
+                  brief["counters"] = []
+                  for name in ("system","microphone"):
+                      timeline = outer[name]["counter_timeline"]
+                      profile = outer["profiles"][name]
+                      spans = timeline["spans"]
+                      changes = timeline["changes"]
+                      assert len(spans)==report[name]["jumps"]
+                      assert sum(c["delta"] for c in changes)==profile["xruns"]
+                      for c in changes:
+                          assert 0<=c["start"]<c["end"]<profile["cycles"]
+                          assert c["delta"]>0 and c["frames"]>0
+                          if c["gaps"] is not None:
+                              assert c["end"]==c["start"]+1 and c["frames"] in profile["quanta"]
+                              assert c["gaps"]==[i for i,span in enumerate(spans) if span and span[0]<=c["start"]<span[1]]
+                      for i,edge in enumerate(report[name]["edges"]):
+                          if edge["xrun_delta"] is not None and edge["window"]=="matched":
+                              a,b=spans[i]
+                              assert sum(c["delta"] for c in changes if a<=c["start"]<c["end"]<=b)==edge["xrun_delta"]
+                      brief["counters"].append([profile["cycles"],spans,[[c[k] for k in ("start","end","frames","delta","gaps")] for c in changes]])
                   single = outer["unilateral"]
                   for name in ("system","microphone"):
                       brief[name+"_only"] = single[name][:5]
@@ -92,8 +116,8 @@ jobs:
                   assert all(w["shared"]+w["system"]+w["microphone"]<=480 for w in single["windows"])
                   brief["drivers"] = [[outer["profiles"][n]["xruns"],outer[n]["new_intervals"],outer[n]["outside"],outer[n]["mismatched"],outer["profiles"][n]["quanta"]] for n in ("system","microphone")]
               summaries.append(brief)
-          for i in range(0,len(summaries),2):
-              print("::notice::WAITREPORT " + json.dumps(summaries[i:i+2],separators=(",",":")))
+          for i in range(len(summaries)):
+              print("::notice::WAITREPORT " + json.dumps(summaries[i:i+1],separators=(",",":")))
           assert [(r["attempt"],r.get("pause_ms",0),r["fps"]) for r in rows] == [(i,p,f) for i,p in ((1,0),(1,55),(1,95),(8,95),(8,55),(8,0)) for f in (30,60)]
           assert all(r["stage"]=="complete" for r in rows)
           assert rows[0]["capture_cpu"] != rows[-1]["capture_cpu"]
