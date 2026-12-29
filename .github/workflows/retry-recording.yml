@@ -1,25 +1,105 @@
-name: Verify offline mixer history with missing packet evidence
+name: Read Rust mixer overflow reports through the standalone profiler
 on:
   push:
-    branches: [probe/offline-mix-overflow-20261229]
+    branches: [probe/roundtrip-mix-overflow-20261229]
 permissions:
   contents: read
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  retry:
+  pair:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 8
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check saved profiler and packet history limits
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          path: collector
+          ref: bd3091254c25baa3ed6eef687ff09e239cf588f1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: apps/studio-cli/src/audio_probe/loss_trace.rs
+      - name: Replay both channels with two different mixer origins
         shell: bash
         run: |
-          python3 -B -m unittest discover -s benches -p 'test_recording_xruns.py' 2>&1 | tee "$RUNNER_TEMP/pressure" || {
-            tail -10 "$RUNNER_TEMP/pressure" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+          mkdir -p crates/studio-core/tests
+          {
+            echo 'mod replay {'
+            cat collector/apps/studio-cli/src/audio_probe/loss_trace.rs
+            cat <<'RS'
+          #[test]
+          fn paired_reports() {
+              for origin in [0u64, 1_000_000] {
+                  let mut out = Vec::new();
+                  for (name, first, size) in [("system", 3usize, 2usize), ("microphone", 0, 5)] {
+                      let mut trace = Trace::new();
+                      let mut buffer = TimelineBuffer::default();
+                      let mut pcm = [[0.; 2]; FRAMES];
+                      let step = FRAMES as u64;
+                      if first > 0 {
+                          buffer.push(origin, &pcm[..first]);
+                      }
+                      trace.read(origin, &buffer.read_coverage(origin, &mut pcm));
+                      for i in 0..=LIMIT {
+                          trace.packet(origin + 2*i as u64, 1);
+                      }
+                      let offset = if first == 0 { 0 } else { 5 };
+                      buffer.push(origin + step + offset, &pcm[..size]);
+                      trace.read(origin + step, &buffer.read_coverage(origin + step, &mut pcm));
+                      assert!(!trace.can_compare_packets(origin));
+                      trace.write_unclassified(&mut out, name, origin).unwrap();
+                  }
+                  std::fs::write(format!("{}/trace-{origin}", std::env::var("RUNNER_TEMP").unwrap()), out).unwrap();
+              }
+          }
+          }
+          RS
+          } > crates/studio-core/tests/mixer_reports.rs
+          set -o pipefail
+          cargo test -p studio-core --test mixer_reports --locked 2>&1 | tee "$RUNNER_TEMP/build" || {
+            tail -14 "$RUNNER_TEMP/build" | cut -c1-160 | sed 's/^/::error::/'
             exit 1
           }
-          grep '^Ran ' "$RUNNER_TEMP/pressure" | sed 's/^/::notice::/'
+          grep 'test result:' "$RUNNER_TEMP/build" | sed 's/^/::notice::/'
+          cmp "$RUNNER_TEMP/trace-0" "$RUNNER_TEMP/trace-1000000"
+      - name: Check every lost position and every candidate
+        shell: bash
+        run: |
+          cd benches
+          python3 -B - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+          from test_recording_xruns import SavedXruns
+          root = Path(os.environ["RUNNER_TEMP"])
+          case = SavedXruns()
+          case.setUp()
+          base = case.trace + """
+          system: 5/960 aligned frames, missing 955
+          microphone: 5/960 aligned frames, missing 955
+          Both inputs missing: 950 stereo frames
+          Longest shared gap: 477 stereo frames from 3 at 48000 Hz
+          Shared mix trace: 2 intervals, 0 omitted
+          Shared mix gap: 0 starts 3 for 477 frames
+          Shared mix gap: 1 starts 487 for 473 frames
+          """
+          (root/"take.log").write_text(base+(root/"trace-0").read_text())
+          (root/"profile.json").write_text(json.dumps(case.records))
+          result = json.loads(subprocess.check_output([sys.executable,"-B","recording_xruns.py",root/"take.log",root/"profile.json"]))
+          mix=result["mix_loss"]
+          assert [mix[k] for k in ("system_only","microphone_only","shared")]==[5,5,950]
+          raw={"system":range(-24,456),"microphone":range(2,482)}
+          positions=set()
+          for span in mix["ranges"]:
+              for i in range(span["start"],span["start"]+span["frames"]):
+                  assert i not in positions
+                  positions.add(i)
+                  for name, missing in [("system",3<=i<485 or i>=487),("microphone",i<480 or i>=485)]:
+                      assert (name in span)==missing
+                      if missing:
+                          assert span[name]==dict(packet="unknown",gaps=[0] if i in raw[name] else [])
+          assert positions==set(range(960))
+          assert result["system"]["gaps"][0]["wait_ns"]==0 and result["microphone"]["gaps"][0]["wait_ns"] is None
+          print("::notice::JOIN checked",len(positions),"positions in",len(mix["ranges"]),"ranges, shared",mix["shared"])
+          PY
