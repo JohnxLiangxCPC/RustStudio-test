@@ -165,7 +165,7 @@ def pulse_source(root, env, stack, run, snapshot):
     ports = run("pw-link", "-o").decode().splitlines()
     source, = ["markers:" + role for role in ("output", "capture")
                if all("markers:" + role + "_" + side in ports for side in ("FL", "FR"))]
-    return source
+    return source, player
 
 
 def check_pulses(output, row):
@@ -294,7 +294,7 @@ def trial(binary, row):
         mic = "tone-mic:capture"
         if pulses:
             row["stage"] = "markers"
-            mic = pulse_source(root, env, stack, run, snapshot)
+            mic, player = pulse_source(root, env, stack, run, snapshot)
         link(mic if pulses else "tone-player:capture", "test-output:playback")
         row["stage"] = "open"
         command = [binary, "probe-audio", "--system-and-mic", "--seconds", "3"]
@@ -328,14 +328,18 @@ def trial(binary, row):
         event = row.get("event")
         source_lost = event in ("hide", "hide-unlinked", "remove")
         late = event in ("remove", "hide-unlinked")
-        if row.get("fault") in ("replace", "hide"):
+        if row.get("fault") in ("replace", "hide", "remove"):
             row["stage"] = row["fault"]
             # Even if the three markers have already arrived, the original
             # source must remain verifiable until probe shutdown.
             time.sleep(2.65)
-            if row["fault"] == "replace":
+            if row["fault"] in ("replace", "remove"):
                 link(mic, ROUTES["microphone"][1], "-d")
-                challenge_route()
+                if row["fault"] == "replace":
+                    challenge_route()
+                else:
+                    stop(player)
+                    wait_for(daemon, lambda: "markers" not in snapshot())
             else:
                 hide_source()
         elif row.get("side"):
@@ -415,6 +419,32 @@ def trial(binary, row):
         if row.get("fault"):
             row["stage"] = "rejection"
             check_rejected(output, diagnostics, row)
+            if row.get("recover"):
+                row["stage"] = "reopen"
+                wait_for(daemon, lambda: not set(NODES).intersection(snapshot()))
+                if row["fault"] == "remove":
+                    mic, player = pulse_source(root, env, stack, run, snapshot)
+                    link(mic, "test-output:playback")
+                fresh, latest = open_probe("markers")
+                if any(initial[n][1] == latest[n][1] for n in NODES):
+                    raise ValueError("old capture node reused")
+                if any(initial[n] != latest[n] for n in ("tone-player", "tone-mic", "test-output")):
+                    raise ValueError("unrelated graph node changed")
+                changed = initial["markers"][1] != latest["markers"][1]
+                if changed != (row["fault"] == "remove"):
+                    raise ValueError("unexpected marker source identity")
+                row["reopened"] = "same-name replacement" if changed else "original"
+                row["stage"] = "recalibration"
+                output, diagnostics = fresh.communicate(timeout=6)
+                if (fresh.returncode or "Keeping the first microphone" not in diagnostics
+                        or "Rejected pulse" in output or "Interrupted pulse" in output):
+                    raise ValueError("fresh calibration did not complete cleanly")
+                result = dict(cut=None, trace_fixed=row["trace_fixed"])
+                check(output, diagnostics, result)
+                check_pulses(output, result)
+                if any(result[route]["jumps"] for route in ROUTES):
+                    raise ValueError("timestamp jump in new probe")
+                row["recovery"] = dict(offsets=result["offsets"], seconds=result["seconds"])
             row["stage"] = "complete"
             return
         if late:
@@ -472,12 +502,17 @@ if __name__ == "__main__":
     mode.add_argument("--repeat", action="store_true")
     mode.add_argument("--pulses", action="store_true")
     mode.add_argument("--reject-pulses", action="store_true")
+    mode.add_argument("--recover-pulses", action="store_true")
     parser.add_argument("--trace-fixed", action="store_true",
                         help="trace gaps on probes that must keep their first microphone")
     args = parser.parse_args()
     if args.trace_fixed and not (args.identity or args.repeat):
         parser.error("--trace-fixed requires --identity or --repeat")
-    if args.reject_pulses:
+    if args.recover_pulses:
+        rows = [dict(event="pulses", fixed=True, cut="microphone", trace_fixed=trace,
+                     hold_ms=300, fault=fault, recover=True)
+                for trace in (False, True) for fault in ("mask", "replace", "hide", "remove")]
+    elif args.reject_pulses:
         rows = [dict(event="pulses", fixed=True, cut=cut, trace_fixed=trace, hold_ms=300, fault=fault)
                 for trace in (False, True)
                 for fault, cut in (("mask", "system"), ("mask", "microphone"),
