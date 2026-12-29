@@ -1,5 +1,5 @@
 //! Focused test fixture for bounded packet and mixer range collectors.
-use std::ops::Range;
+use std::{io, ops::Range};
 use studio_core::audio::BlockCoverage;
 
 const LIMIT: usize = 256;
@@ -71,14 +71,40 @@ impl Trace {
         }
     }
 
-    fn can_compare_packets(&self, origin: u64) -> bool {
-        !self.packets_incomplete
-            && !self.mix_incomplete
+    fn valid_mix_ranges(&self, origin: u64) -> bool {
+        !self.mix_incomplete
             && self.missing.first().is_none_or(|gap| gap.start >= origin)
             && self
                 .missing
                 .windows(2)
                 .all(|pair| pair[1].start >= pair[0].end)
+    }
+
+    fn can_compare_packets(&self, origin: u64) -> bool {
+        !self.packets_incomplete && self.valid_mix_ranges(origin)
+    }
+
+    // Keep the original unavailable marker for packet-aware consumers.
+    // Mixer positions alone cannot tell whether a packet arrived late.
+    fn write_unclassified(
+        &self,
+        out: &mut impl io::Write,
+        name: &str,
+        origin: u64,
+    ) -> io::Result<()> {
+        writeln!(out, "{name} mix losses: unavailable")?;
+        if self.packets_incomplete && self.valid_mix_ranges(origin) {
+            writeln!(out, "{name} mix ranges: {} spans", self.missing.len())?;
+            for gap in &self.missing {
+                writeln!(
+                    out,
+                    "{name} mix range: {} for {} frames",
+                    gap.start - origin,
+                    gap.end - gap.start
+                )?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -131,6 +157,40 @@ fn packet_capacity_keeps_mix_ranges_before_and_after_overflow() {
         &[3..step + 5, step + 7..2 * step]
     );
     assert!(!trace.can_compare_packets(0));
+}
+
+#[test]
+fn report_only_verified_relative_mix_ranges_without_packet_history() {
+    let mut trace = Trace::new();
+    trace.packet(u64::MAX, 1);
+    let mut buffer = TimelineBuffer::default();
+    let mut pcm = [[0.; 2]; FRAMES];
+    let origin = 1_000_000;
+    let mut output = Vec::new();
+    buffer.push(origin, &[[0.; 2]; 7]);
+    trace.read(origin, &buffer.read_coverage(origin, &mut pcm));
+    trace
+        .write_unclassified(&mut output, "microphone", origin)
+        .unwrap();
+    assert_eq!(output,b"microphone mix losses: unavailable\nmicrophone mix ranges: 1 spans\nmicrophone mix range: 7 for 473 frames\n");
+    output.clear();
+    trace
+        .write_unclassified(&mut output, "system", origin + 8)
+        .unwrap();
+    assert_eq!(output, b"system mix losses: unavailable\n");
+    output.clear();
+    trace.read(origin, &buffer.read_coverage(origin, &mut pcm));
+    trace
+        .write_unclassified(&mut output, "system", origin)
+        .unwrap();
+    assert_eq!(output, b"system mix losses: unavailable\n");
+    output.clear();
+    trace.mix_incomplete = true;
+    trace.missing.clear();
+    trace
+        .write_unclassified(&mut output, "system", origin)
+        .unwrap();
+    assert_eq!(output, b"system mix losses: unavailable\n");
 }
 
 #[test]
