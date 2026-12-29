@@ -97,7 +97,7 @@ def schedule(records, graph, points, relink, *, traced=None):
                            quanta=options["drivers"][key]["quanta"],
                            irregular=options["drivers"][key]["other_steps"])
     if traced is not None:
-        result["pair"] = packet_pair(*traced, cycles["microphone"])
+        result["pair"] = packet_pair(*traced, cycles["microphone"], records)
     return result
 
 
@@ -136,7 +136,50 @@ def match_cycles(ticks, before, after):
                 xruns=None if a is None or b is None else b-a)
 
 
-def packet_pair(text, raw, ticks):
+def native_span(text, index, raw):
+    """Only declarations on the first packet after the gap describe skipped audio."""
+    from pipewire_cycles import empty_span, packet_reasons
+
+    line, = re.findall(rf"^microphone gap native: {index} packet (\d+) driver (unknown|\d+), "
+                       r"available (\d+) to (\d+), discontinuity (true|false) to (true|false), "
+                       r"reasons ([a-z_+]+) to ([a-z_+]+), empty ([a-z0-9 -]+)$", text, re.M)
+    packet, step, left, right, marked_a, marked_b, a, b, neutral = line
+    if int(packet) == 0 or (None if step == "unknown" else int(step)) != raw["driver"]:
+        raise ValueError("incorrect native microphone boundary")
+    reasons = [packet_reasons(a, marked_a == "true"), packet_reasons(b, marked_b == "true")]
+    return dict(available=[int(left), int(right)], reasons=reasons,
+                empty=empty_span(neutral, reasons[1], raw["prior"], raw["frames"]))
+
+
+def follower_edges(records, ticks, before, after):
+    """Identify scheduled followers relative to the bordering packets, never by nearest time."""
+    from pipewire_cycles import follower_state, ticks as frame
+
+    selected = {t["stamp"]: t for t in ticks if before <= frame(t["stamp"]) <= after}
+    node = NODES[1]
+    expected = {ns: v["inputs"][node] for ns, v in selected.items() if node in v["inputs"]}
+    current = None
+    result = []
+    for item in records:
+        kind = item.get("type")
+        if kind == "info":
+            current = None
+        elif kind == "clock":
+            current = item["nsec"] if item["nsec"] in selected else None
+        elif current is not None and kind == "follower" and item["name"] == node:
+            if expected.pop(current, None) != item["xrun_count"]:
+                raise ValueError("inconsistent microphone observation")
+            state = follower_state(item)
+            timing = None
+            if state == "ordered":
+                timing = [item["signal"]-current, item["awake"]-item["signal"], item["finish"]-item["awake"]]
+            result.append([frame(current)-before, state, timing])
+    if expected:
+        raise ValueError("missing microphone observation")
+    return result
+
+
+def packet_pair(text, raw, ticks, records):
     from probe_relink import trace_intervals
 
     total, = re.findall(r"^microphone gap trace: (\d+) intervals, 0 omitted$", text, re.M)
@@ -152,7 +195,9 @@ def packet_pair(text, raw, ticks):
             or prior != raw["prior"] or lost != raw["frames"] or after-before != raw["cycle"]):
         raise ValueError("widest gap disagrees with packet pair")
     result = match_cycles(ticks, before, after)
-    result.update(dequeue_ns=dequeue, delivery_ns=delivery)
+    result.update(dequeue_ns=dequeue, delivery_ns=delivery,
+                  native=native_span(text, index, raw),
+                  followers=follower_edges(records, ticks, before, after))
     return result
 
 
@@ -297,7 +342,7 @@ def take_report(after, fps, remaining, submitted=None):
     return result
 
 
-def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False):
+def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (root / "video").mkdir(mode=0o700)
@@ -425,7 +470,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 row["stage"] = "relink"
                 link("tone-mic:capture", "ruststudio-mic:input", "-d")
                 start = time.monotonic_ns()
-                time.sleep(.12)
+                time.sleep(hold_ms / 1000)
                 row["hold_ns"] = time.monotonic_ns() - start
                 link("tone-mic:capture", "ruststudio-mic:input")
             elif profile:
@@ -493,15 +538,22 @@ if __name__ == "__main__":
     parser.add_argument("--profile", action="store_true", help="observe retry xrun and worker counters")
     parser.add_argument("--trace-take", action="store_true",
                         help="trace a separate two-second recording with profiler and brief relink")
+    parser.add_argument("--hold-ms", type=int, choices=(110, 120, 145),
+                        help="disconnect duration for the separate traced recording (default 120)")
     args = parser.parse_args()
+    if args.hold_ms is not None and not args.trace_take:
+        parser.error("--hold-ms requires --trace-take")
     if args.trace_take and (args.profile or args.relink):
         parser.error("--trace-take already includes profiling and relinking")
     failures = 0
     for fps in (30, 60):
         row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take, stage="start")
+        if args.trace_take:
+            row["hold_ms"] = args.hold_ms or 120
         try:
             trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row,
-                  relink=row["relink"], profile=args.profile or args.trace_take, standalone=args.trace_take)
+                  relink=row["relink"], profile=args.profile or args.trace_take, standalone=args.trace_take,
+                  hold_ms=args.hold_ms or 120)
         except Exception as error:
             row.update(error=type(error).__name__, reason=str(error)[:200])
             failures += 1
