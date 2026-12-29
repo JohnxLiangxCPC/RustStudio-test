@@ -324,6 +324,8 @@ def recording_window(text, result, records, graph, points, start, end, shared, *
     if native is not None:
         from native_capture import describe
         from native_cycles import context
+        from native_dispatch import collect
+        native["dispatch"] = collect(text, edges)
         native["capture"] = describe(native["traces"], edges)
         native["cycles"] = context(records, start, end, outer, native["capture"])
     if take is not None:

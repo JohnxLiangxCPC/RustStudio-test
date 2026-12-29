@@ -110,6 +110,9 @@ def validate(row):
     if "capture" in row:
         from native_capture import reconcile
         reconcile(row)
+    if "dispatch" in row:
+        from native_dispatch import summarize
+        summarize(row)
 
 
 def compare_references(rows, fps):

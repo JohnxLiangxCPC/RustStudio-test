@@ -1,0 +1,92 @@
+"""Keep per-gap thread CPU brackets separate from Linux schedstat deltas."""
+import re
+
+from native_capture import TRACKS, count
+
+
+NUMBER = r"([0-9]{1,20})"
+SCHED = rf"elapsed {NUMBER} ns, CPU {NUMBER} ns, runnable wait {NUMBER} ns, timeslices {NUMBER}"
+CPU = rf"CPU {NUMBER} ns in {NUMBER} to {NUMBER} ns"
+
+
+def readings(text, name, label, pattern, keys, length):
+    lines = [line for line in text.splitlines() if line.startswith(f"{name} gap {label}:")]
+    if len(lines) != length:
+        raise ValueError(f"wrong {label} sample count")
+    result = []
+    for i, line in enumerate(lines):
+        prefix = f"{name} gap {label}: {i} "
+        if line == prefix + "unavailable":
+            result.append(None)
+            continue
+        match = re.fullmatch(prefix + pattern, line)
+        if not match:
+            raise ValueError(f"invalid {label} observation")
+        result.append(dict(zip(keys, map(int, match.groups()), strict=True)))
+    return result
+
+
+def check_samples(scheduler, clock):
+    for reading, fields in ((scheduler, {"elapsed_ns", "runtime_ns", "wait_ns", "timeslices"}),
+                            (clock, {"cpu_ns", "lower_ns", "upper_ns"})):
+        if reading is not None and (set(reading) != fields or any(
+                not count(v) or v >= 2**64 for v in reading.values())):
+            raise ValueError("invalid worker counters")
+    if scheduler is not None and not scheduler["elapsed_ns"]:
+        raise ValueError("empty dispatch interval")
+    if clock is not None and (not clock["upper_ns"] or max(clock["cpu_ns"], clock["lower_ns"]) > clock["upper_ns"]):
+        raise ValueError("inconsistent worker clock bounds")
+
+
+def collect(text, edges):
+    traces = {}
+    for name in TRACKS:
+        raw = edges[name]
+        scheduler = readings(text, name, "dispatch", SCHED,
+                             ("elapsed_ns", "runtime_ns", "wait_ns", "timeslices"), len(raw))
+        clock = readings(text, name, "worker", CPU, ("cpu_ns", "lower_ns", "upper_ns"), len(raw))
+        traces[name] = []
+        for edge, sched, cpu in zip(raw, scheduler, clock, strict=True):
+            check_samples(sched, cpu)
+            if (sched and sched["wait_ns"]) != edge["wait_ns"]:
+                raise ValueError("worker wait changed between observations")
+            traces[name].append(dict(start=edge["start"], frames=edge["frames"], prior_frames=edge["prior_frames"],
+                                     scheduler=sched, clock=cpu))
+    return traces
+
+
+def summarize(row):
+    """Count a packet once per input even when its mixer loss has several parts."""
+    if set(row["dispatch"]) != set(TRACKS):
+        raise ValueError("missing dispatch track")
+    result = {}
+    for name in TRACKS:
+        gaps = row["dispatch"][name]
+        if len(gaps) > 64:
+            raise ValueError("too many dispatch samples")
+        items = result[name] = []
+        for i, gap in enumerate(gaps):
+            if (type(gap["start"]) is not int or not all(count(gap[k]) and gap[k] > 0 for k in
+                                                        ("frames", "prior_frames"))):
+                raise ValueError("invalid packet interval")
+            sched, clock = gap["scheduler"], gap["clock"]
+            check_samples(sched, clock)
+            # The thread clock brackets and schedstat sample different instants.
+            # Runnable time may already overlap this non-running interval.
+            bounds = None
+            if clock is not None:
+                bounds = [max(0, clock[k] - clock["cpu_ns"]) for k in ("lower_ns", "upper_ns")]
+            items.append(dict(gap=i, missing=0, cpu_ns=clock and clock["cpu_ns"],
+                              off_cpu_ns=bounds, wait_ns=sched and sched["wait_ns"]))
+        for run in row["capture"][name]:
+            if run["status"] != "unique":
+                continue
+            i = run["index"]
+            if not count(i) or i >= len(gaps):
+                raise ValueError("missing dispatch sample")
+            gap = gaps[i]
+            if (gap["start"] != run["start"] - run["offset"] or gap["frames"] != run["frames"]
+                    or gap["prior_frames"] != run["prior_frames"] or items[i]["wait_ns"] != run["wait_ns"]):
+                raise ValueError("dispatch and mixer traces disagree")
+            items[i]["missing"] += run["end"] - run["start"]
+    return result

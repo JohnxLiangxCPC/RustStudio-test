@@ -100,6 +100,9 @@ def wake_summary(rows):
         if "error" in row:
             item["error"] = row["error"]
             continue
+        if "dispatch" in row:
+            from native_dispatch import summarize
+            item["dispatch"] = summarize(row)
         if "cycles" not in row:
             raise ValueError("recording predates driver wake observations")
         for source in TRACKS:
