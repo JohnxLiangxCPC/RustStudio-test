@@ -3,12 +3,15 @@ import argparse
 from contextlib import ExitStack
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import subprocess as sp
+import struct
 import tempfile
 import time
+import wave
 
 from recording_content import check_boundaries, check_timeline, decode_stereo_frames, probe
 from worker_trace_pair import NODES, PORTS, REMOTE, stop, wait_for
@@ -113,7 +116,7 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None):
     for pair in audio["continuous"].values():
         for indices in pair.values():
             if sum(n < 50 for n in indices) >= 25 or (not interrupted and len(indices)*2 >= audio["windows"]):
-                raise ValueError("expected both tones on each speaker")
+                raise ValueError(f"expected both tones on each speaker, weak windows {weak}")
     result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
     if gap is not None:
         result["relink"] = align(audio, gap)
@@ -175,8 +178,7 @@ def trial(cli, portal, fps, row, *, relink=False):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (root / "video").mkdir(mode=0o700)
-        config = root / "audio.conf"
-        config.write_text((HERE / "pipewire-audio.conf").read_text().replace("440.0", "660.0", 1))
+        config = HERE / "pipewire-audio.conf"
 
         def start(args, env, log=sp.DEVNULL):
             proc = sp.Popen(args, cwd=root, env=env, stdin=sp.DEVNULL, stdout=log, stderr=log)
@@ -207,7 +209,19 @@ def trial(cli, portal, fps, row, *, relink=False):
             for side in ("FL", "FR"):
                 run(audio, "pw-link", *opts, source+"_"+side, target+"_"+side)
 
-        link("tone-player:capture", "test-output:playback")
+        # Some SPA versions keep both audiotestsrc nodes at 440 Hz.
+        # Feed independently generated 660 Hz stereo through the monitor.
+        row["stage"] = "playback"
+        tone = root / "playback.wav"
+        with wave.open(str(tone), "wb") as out:
+            out.setparams((2, 2, 48000, 0, "NONE", ""))
+            period = b"".join(struct.pack("<h", round(4096*math.sin(math.tau*660*n/48000)))*2
+                              for n in range(800))
+            out.writeframes(period * (60*45))
+        player = start(["pw-play", "--target", "0", tone], audio)
+        source = wait_for(player, lambda: nodes(audio).get("pw-play"))
+        run(audio, "pw-cli", "set-param", str(source[0]), "PortConfig", PORTS.replace("Input", "Output"))
+        link("pw-play:output", "test-output:playback")
         folder = root / "first"
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         proc = start(["dbus-run-session", "--", portal, cli, str(pattern), str(SECONDS),
@@ -271,6 +285,8 @@ def trial(cli, portal, fps, row, *, relink=False):
             row["stage"] = "finish"
             if proc.wait(timeout=20):
                 raise RuntimeError("recorder failed")
+            if player.poll() is not None:
+                raise ValueError("playback stopped during recording")
             if snapshot(folder) != preserved or hashlib.sha256(first.read_bytes()).digest() != saved:
                 raise ValueError("published segment changed")
             log.seek(0)
@@ -299,7 +315,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     failures = 0
     for fps in (30, 60):
-        row = dict(fps=fps, stage="start")
+        row = dict(fps=fps, relink=args.relink, stage="start")
         try:
             trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row, relink=args.relink)
         except Exception as error:
