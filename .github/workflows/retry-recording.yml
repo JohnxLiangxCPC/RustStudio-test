@@ -1,7 +1,7 @@
-name: Diagnose rejected pulse reports at both capture priorities
+name: Compare idle, separate and shared encoder placement at fixed capture periods
 on:
   push:
-    branches: [probe/pressure-check-first-20261229]
+    branches: [probe/pressure-cpu-placement-20261229]
 permissions:
   contents: read
 env:
@@ -20,7 +20,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_probe_pressure test_recording_xruns test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/tests" || {
+          python3 -B -m unittest test_probe_pressure_placement test_probe_pressure test_recording_xruns test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/tests" || {
             tail -14 "$RUNNER_TEMP/tests" | cut -c1-170 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -44,7 +44,7 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_pressure_limits.py /cli --observe-rejections
+              python3 -B /bench/probe_pressure_placement.py /cli
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1
@@ -53,23 +53,20 @@ jobs:
           import json, sys
           with open(sys.argv[1]) as f:
               rows = [json.loads(line) for line in f if line.startswith("{")]
-          for i in range(0,len(rows),2):
-              print("::notice::PULSE " + json.dumps(rows[i:i+2],separators=(",",":")))
-          assert len(rows)==12 and all("worker_xruns" in r and "probe_xruns" in r and "error" not in r for r in rows)
-          rejected = [r["attempt"] for r in rows if r["worker_nice"]==0 and r["exit"]==1]
-          print("::notice::NORMAL_REJECTIONS "+str(rejected))
-          assert any(r["worker_nice"]==0 and r["stage"]=="complete" and r["exit"]==0 for r in rows)
+          for i in range(0,len(rows),4):
+              print("::notice::CPU " + json.dumps(rows[i:i+4],separators=(",",":")))
+          assert len(rows)==36 and not any("error" in row for row in rows)
+          expected = {(slot,q,n,m) for slot in (0,1) for q in (128,256,512)
+                      for n in (0,19) for m in ("idle","separate","shared")}
+          assert {(r["worker_slot"],r["pressure_quantum"],r["worker_nice"],r["mode"]) for r in rows} == expected
           for row in rows:
               assert row["calibration"]==("rejected" if row["exit"]==1 else "regular")
-              if row["exit"]==1:
-                  assert "change_frames" not in row.get("window",{})
+              loss = row["missing"]
+              assert row["any_missing"] == loss["system"]+loss["microphone"]-loss["both"]
+              if row["exit"]==1 or row["stage"]=="trace-limit":
+                  assert "peak_change" not in row
               for name,groups in row["xrun_intervals"].items():
-                  assert set(groups)=={"before","entry","worker","exit","after"}
                   assert groups["worker"]["xruns"]==row["worker_xruns"][name]
                   assert sum(g["xruns"] for g in groups.values())==row["probe_xruns"][name]
-                  assert all(0<=g["unpaired"]<=g["xruns"] for g in groups.values())
-          for group in (rows[:6],rows[6:]):
-              assert {(r["pressure_quantum"],r["worker_nice"]) for r in group} == {
-                  (n, nice) for n in (128,256,512) for nice in (0,19)}
           PY
           exit "$result"

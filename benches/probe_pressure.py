@@ -27,8 +27,13 @@ def periods():
 
 def prepare(row, stack, root):
     mode = row["mode"]
-    cpus = placement(os.sched_getaffinity(0), "shared" if mode == "idle" else mode, row["attempt"],
-                     block_size=6 if "capture_frames" in row else 4)
+    allowed = os.sched_getaffinity(0)
+    block = row.get("placement_block_size", 6 if "capture_frames" in row else 4)
+    cpus = placement(allowed, "shared" if mode == "idle" else mode, row["attempt"], block_size=block)
+    if "placement_block_size" in row:
+        pair = sorted(allowed)[:2]
+        row["worker_slot"] = pair.index(cpus[0])
+        row["encoder_slot"] = None if mode == "idle" else pair.index(cpus[1])
     if mode == "idle":
         return cpus, None, None
     progress = stack.enter_context(tempfile.TemporaryFile())
@@ -48,12 +53,20 @@ def measure(cli, row, load):
         proc = Path("/proc") / str(cli.pid)
         path = wait_for(cli, lambda: worker(proc))
         tid = int(Path(path).parent.name)
-        if (tid == cli.pid or os.sched_getaffinity(tid) != os.sched_getaffinity(0)
+        target = row.get("worker_nice", 0)
+        if (target not in (0, 19) or tid == cli.pid or Path(path).parent.parent != proc / "task"
+                or cli.poll() is not None or os.sched_getaffinity(tid) != os.sched_getaffinity(0)
                 or os.getpriority(os.PRIO_PROCESS, tid) != 0 or os.sched_getscheduler(tid) != os.SCHED_OTHER):
             raise ValueError("unexpected idle worker")
         os.sched_setaffinity(tid, {cpus[0]})
+        if target:
+            os.setpriority(os.PRIO_PROCESS, tid, target)
+        if worker(proc) != path or os.getpriority(os.PRIO_PROCESS, tid) != target:
+            raise ValueError("idle capture priority not applied")
     lower, upper, row["worker"] = observe(cli, row, progress, encoder, cpus if encoder else None)
-    if encoder is None and (worker(proc) != path or os.sched_getaffinity(tid) != {cpus[0]}):
+    if encoder is None and (worker(proc) != path or os.sched_getaffinity(tid) != {cpus[0]}
+                            or os.getpriority(os.PRIO_PROCESS, tid) != target
+                            or os.sched_getscheduler(tid) != os.SCHED_OTHER):
         raise ValueError("idle worker changed")
     return lower, upper
 
