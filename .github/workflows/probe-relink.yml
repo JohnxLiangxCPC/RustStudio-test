@@ -1,7 +1,7 @@
-name: Verify PipeWire mix gap overlap on both inputs
+name: Verify independent and joint PipeWire loss totals
 on:
   push:
-    branches: [ci/pipewire-mix-gap-overlap-20261229]
+    branches: [ci/pipewire-distinct-mix-loss-20261229]
 permissions:
   contents: read
 env:
@@ -24,7 +24,7 @@ jobs:
         run: python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib audio_probe::advice
       - name: Build CLI
         run: python3 .github/cargo-check.py build --locked -p studio-cli --features linux-pipewire --bin studio-cli
-      - name: Compare controls, repeated gaps and terminal loss
+      - name: Compare separate, overlapping and nested interruptions
         shell: bash
         run: |
           docker run --rm \
@@ -33,12 +33,9 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              result=0
-              python3 -B /bench/probe_relink.py /cli --tails || result=1
-              python3 -B /bench/probe_relink.py /cli --repeat --trace-fixed || result=1
-              exit "$result"
+              python3 -B /bench/probe_relink.py /cli --dual
             ' 2>"$RUNNER_TEMP/errors" | tee "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               exit 1
             }
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/results")" -eq 16
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/results")" -eq 8

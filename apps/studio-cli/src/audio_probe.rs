@@ -170,6 +170,13 @@ fn run_with(
         );
     }
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    let _ = advice::combined_loss(
+        &mut std::io::stderr().lock(),
+        frames,
+        report.levels.received,
+        report.levels.control.both_missing_frames(),
+    );
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     let _ = advice::write(
         &mut std::io::stderr().lock(),
         studio_platform::linux::audio::AudioLatency::default(),

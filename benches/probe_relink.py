@@ -130,13 +130,50 @@ def check_gap_timing(output, diagnostics, name, label, stats, missing):
         raise ValueError("unexpected timing advice")
 
 
+def check_combined(output, diagnostics, row):
+    """Use the two complete loss ranges to check the distinct frame count."""
+    shared, = re.findall(r"^Both inputs missing: (\d+) stereo frames$", output, re.M)
+    both = int(shared)
+    prefix = "Audio was incomplete in "
+    lines = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
+    if prefix in output:
+        raise ValueError("combined loss leaked onto stdout")
+    lost = [sum(row[k][v] for v in ("expired", "holes", "underrun")) for k in ROUTES]
+    if not min(lost):
+        if lines or both:
+            raise ValueError("unexpected combined loss on one input")
+        return
+    system, mic = lost
+    affected = sum(lost)-both
+    if (both > min(lost) or affected > 144000 or
+            lines != [f"{prefix}{affected} of 144000 stereo frames. Only system audio was missing in "
+                      f"{system-both}, only the microphone in {mic-both}, and both in {both}."]):
+        raise ValueError("combined loss disagrees with audio counters")
+    if row.get("event") == "dual":
+        spans = [row[k]["span"] for k in ROUTES]
+        overlap = max(0, min(b for a, b in spans) - max(a for a, b in spans))
+        if both != overlap or ((row["shape"] == "apart") != (both == 0)):
+            raise ValueError("combined loss disagrees with gap positions")
+        if row["shape"] == "nested" and both != min(lost):
+            raise ValueError("expected one gap inside the other")
+        if row["shape"] == "partial" and both == min(lost):
+            raise ValueError("expected distinct leading and trailing loss")
+        if row["trace_fixed"]:
+            intervals = re.findall(r"^Shared mix gap: 0 starts (\d+) for (\d+) frames$", output, re.M)
+            expected = [(str(max(a for a, b in spans)), str(both))] if both else []
+            if intervals != expected:
+                raise ValueError("joint loss trace disagrees with recorded spans")
+    row["affected"] = [affected, system-both, mic-both, both]
+
+
 def check(output, diagnostics, row):
     expected = []
     tails = []
     if row.get("trace_fixed"):
         if "Keeping the first microphone" not in diagnostics:
             raise ValueError("missing microphone constraint")
-        if "stall" not in row and output.splitlines().count("Shared mix trace: 0 intervals, 0 omitted") != 1:
+        if ("stall" not in row and row.get("event") != "dual"
+                and output.splitlines().count("Shared mix trace: 0 intervals, 0 omitted") != 1):
             raise ValueError("missing or unexpected shared loss trace")
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
         counts, = re.findall(rf"^{name} missing frames: expired (\d+), holes (\d+), underrun (\d+)$",
@@ -179,7 +216,7 @@ def check(output, diagnostics, row):
             expected.append((label, sizes[1], "1024"))
         if "stall" in row:
             continue
-        if row["cut"] == name:
+        if row["cut"] in (name, "both"):
             last = missing
             if row.get("event") == "repeat":
                 last, tail = repeated_gaps(output, row, name, missing, runs, offsets)
@@ -193,17 +230,25 @@ def check(output, diagnostics, row):
                         or offsets[0] != offsets[1] or offsets[0] == "none"
                         or not 0 < missing < 24000):
                     raise ValueError("expected one measured gap on the reconnected input")
-                row["gap_start"] = int(offsets[0])
-                tail = 144000 - row["gap_start"] - missing
-                if row["gap_start"] < 24000 or tail < 48000:
+                first = int(offsets[0])
+                if row["cut"] == "both":
+                    row[name]["span"] = [first, first + missing]
+                else:
+                    row["gap_start"] = first
+                tail = 144000 - first - missing
+                if first < 24000 or tail < 48000:
                     raise ValueError("insufficient coverage around gap")
-            row["continuous_tail"] = tail
+            if row["cut"] == "both":
+                row[name]["continuous_tail"] = tail
+            else:
+                row["continuous_tail"] = tail
             if tail:
                 tails.append(f"{label} last gap lasted {last} frames, followed by {tail} consecutive input frames.")
             else:
                 tails.append(f"{label} last gap lasted {last} frames and continued through the end of the probe.")
         elif missing:
             raise ValueError("unexpected gap on connected input")
+    check_combined(output, diagnostics, row)
     if "stall" in row:
         return
     if ("last gap lasted" in output or
@@ -490,6 +535,28 @@ def trial(binary, row):
                 run("pw-link", *ports)
             if graph() != initial:
                 raise ValueError("source changed during channel trial")
+        elif event == "dual":
+            row["stage"] = "dual"
+            time.sleep(.85)
+            first = ROUTES[row["first"]]
+            second, = (route for route in ROUTES.values() if route != first)
+            link(*first, "-d")
+            time.sleep(.08)
+            if row["shape"] == "apart":
+                link(*first)
+                time.sleep(.18)
+                link(*second, "-d")
+                time.sleep(.10)
+                link(*second)
+            else:
+                link(*second, "-d")
+                time.sleep(.10)
+                a, b = (second, first) if row["shape"] == "nested" else (first, second)
+                link(*a)
+                time.sleep(.08)
+                link(*b)
+            if graph() != initial:
+                raise ValueError("changed graph after dual cut")
         elif event == "repeat":
             started = time.monotonic()
             route = ROUTES[row["cut"]]
@@ -674,6 +741,7 @@ if __name__ == "__main__":
     mode.add_argument("--continuity", type=int, choices=(5, 3600))
     mode.add_argument("--profile-stalls", action="store_true")
     mode.add_argument("--tails", action="store_true")
+    mode.add_argument("--dual", action="store_true", help="overlapping and separate input cuts")
     mode.add_argument("--repeat", action="store_true")
     mode.add_argument("--pulses", action="store_true")
     mode.add_argument("--reject-pulses", action="store_true")
@@ -714,6 +782,11 @@ if __name__ == "__main__":
     elif args.pulses:
         rows = [dict(event="pulses", fixed=True, cut=cut, trace_fixed=trace, hold_ms=120)
                 for trace in (False, True) for cut in (None, "system", "microphone")]
+    elif args.dual:
+        rows = [dict(cut=None), dict(cut="microphone", hold_ms=120)]
+        rows.extend(dict(cut="both", event="dual", first=source, shape=shape,
+                         fixed=True, trace_fixed=source == "microphone")
+                    for shape in ("apart", "partial", "nested") for source in ROUTES)
     elif args.repeat:
         rows = [dict(cut=None)]
         rows.extend(dict(event="repeat", cut=route, holds=holds)

@@ -197,6 +197,36 @@ fn gap_overlap(
     )
 }
 
+/// Count each affected position once, even when both inputs dropped there.
+/// The totals cover the entire completed probe, including terminal loss.
+pub(super) fn combined_loss(
+    out: &mut impl Write,
+    frames: u64,
+    [system, microphone]: [u64; 2],
+    both: u64,
+) -> io::Result<()> {
+    if system >= frames || microphone >= frames {
+        return Ok(());
+    }
+    let Some(separate) = frames.checked_sub(both) else {
+        return Ok(());
+    };
+    let (Some(system_only), Some(mic_only)) = (
+        separate.checked_sub(system),
+        separate.checked_sub(microphone),
+    ) else {
+        return Ok(());
+    };
+    let Some(complete) = system.checked_sub(mic_only) else {
+        return Ok(());
+    };
+    let affected = frames - complete;
+    writeln!(
+        out,
+        "Audio was incomplete in {affected} of {frames} stereo frames. Only system audio was missing in {system_only}, only the microphone in {mic_only}, and both in {both}."
+    )
+}
+
 pub(super) fn write(
     out: &mut impl Write,
     request: AudioLatency,
@@ -303,6 +333,43 @@ mod tests {
         let mut out = Vec::new();
         write(&mut out, request, stats, &gaps, &[LateFrames::default(); 2]).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn combined_loss_counts_each_position_once() {
+        for (received, both, expected) in [
+            ([800, 700], 0, (500, 200, 300)),
+            ([800, 700], 120, (380, 80, 180)),
+            ([800, 700], 200, (300, 0, 100)),
+            ([0, 0], 1000, (1000, 0, 0)),
+        ] {
+            let mut out = Vec::new();
+            combined_loss(&mut out, 1000, received, both).unwrap();
+            let (total, system, mic) = expected;
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                format!(
+                    "Audio was incomplete in {total} of 1000 stereo frames. Only system audio was missing in {system}, only the microphone in {mic}, and both in {both}.\n"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn combined_loss_omits_single_input_and_impossible_counts() {
+        let mut out = Vec::new();
+        for (received, both) in [
+            ([1000, 1000], 0),
+            ([500, 1000], 0),
+            ([1000, 500], 0),
+            ([1001, 500], 0),
+            ([500, 500], 501),
+            ([0, 0], 999),
+            ([0, 0], u64::MAX),
+        ] {
+            combined_loss(&mut out, 1000, received, both).unwrap();
+        }
+        assert!(out.is_empty());
     }
 
     #[test]
