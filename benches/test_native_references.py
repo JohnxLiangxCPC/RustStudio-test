@@ -62,3 +62,29 @@ class ReferenceTests(unittest.TestCase):
         rows[-1] = dict(references(30)[-1], stage="profile", error="ValueError", reason="invalid clock")
         pairs = compare_references(rows, 30)
         self.assertEqual(pairs[1], dict(period=128, control=4, paused=3, failed=[4]))
+
+    def test_wake_comparisons_require_both_controls_and_count_increments_once(self):
+        from native_cycle_report import wake_summary
+        row = reference(references(30)[1])
+        event = row["cycles"]["system"]["events"][0]
+        for wake, after, paired, higher in [(0, [6, 5], 1, 0), (5, [6, 5], 1, 0),
+                                            (6, [6, 5], 1, 1), (6, None, 0, 0)]:
+            event.update(wake_ns=wake, after=after)
+            check_cycles(row)
+            item, = wake_summary([row])
+            self.assertEqual(item["system"]["groups"]["outside"],
+                             dict(changes=1, increments=2, measured=1, paired=paired,
+                                  peak_ns=wake, above_both=higher))
+            self.assertEqual(item["microphone"]["groups"], {})
+
+    def test_failed_and_unobserved_wakes_do_not_supply_zeroes(self):
+        from native_cycle_report import wake_summary
+        row = reference(references(30)[1])
+        row["cycles"]["system"]["events"] = [dict(start=2, end=5, delta=2, relation="unpaired")]
+        check_cycles(row)
+        failed, measured = wake_summary([dict(references(30)[0], error="ValueError"), row])
+        self.assertNotIn("system", failed)
+        self.assertIsNone(measured["system"]["groups"]["unpaired"]["peak_ns"])
+        del row["cycles"]
+        with self.assertRaisesRegex(ValueError, "predates"):
+            wake_summary([row])

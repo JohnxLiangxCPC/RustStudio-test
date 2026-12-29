@@ -180,14 +180,20 @@ def main():
     parser.add_argument("path", type=Path)
     parser.add_argument("--fps", type=int, choices=(30, 60), required=True)
     parser.add_argument("--pause-reference", action="store_true")
+    parser.add_argument("--wakes", action="store_true", help="include per-input wake comparisons on each take")
     args = parser.parse_args()
     try:
         with args.path.open() as stream:
             report = compare_references if args.pause_reference else compare
-            result = report([json.loads(line) for line in stream], args.fps)
+            rows = [json.loads(line) for line in stream]
+        result = report(rows, args.fps)
+        output = result
+        if args.wakes:
+            from native_cycle_report import wake_summary
+            output = dict(pairs=result, wakes=wake_summary(rows))
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
-    print(json.dumps(result, separators=(",", ":")))
+    print(json.dumps(output, separators=(",", ":")))
     return int(any("failed" in p for p in result))
 
 

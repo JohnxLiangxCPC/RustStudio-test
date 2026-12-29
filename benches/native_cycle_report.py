@@ -58,3 +58,39 @@ def check_cycles(row):
             raise ValueError("inconsistent xrun total")
         if len(controls) > measured or any(event["end"] in controls for event in events):
             raise ValueError("control is not a flat observation")
+
+
+def wake_summary(rows):
+    """Summarize validated recordings, retaining failed and zero-increment takes."""
+    result = []
+    for row in rows:
+        item = dict(number=row["number"], fps=row["fps"], period=row["period"], nice=row["nice"])
+        result.append(item)
+        if "reference_ms" in row:
+            item["reference_ms"] = row["reference_ms"]
+        if "error" in row:
+            item["error"] = row["error"]
+            continue
+        if "cycles" not in row:
+            raise ValueError("recording predates driver wake observations")
+        for source in TRACKS:
+            track = row["cycles"][source]
+            groups = {}
+            for event in track["events"]:
+                key = event["relation"]
+                if "mixer_loss" in event:
+                    key += "_loss" if event["mixer_loss"] else "_unconfirmed"
+                group = groups.setdefault(key, dict(changes=0, increments=0, measured=0,
+                                                    peak_ns=None, paired=0, above_both=0))
+                group["changes"] += 1
+                group["increments"] += event["delta"]
+                wake = event.get("wake_ns")
+                if wake is None:
+                    continue
+                group["measured"] += 1
+                group["peak_ns"] = max(group["peak_ns"] or 0, wake)
+                if event["before"] is not None and event["after"] is not None:
+                    group["paired"] += 1
+                    group["above_both"] += wake > max(event["before"][1], event["after"][1])
+            item[source] = dict(missing=row[source], flat=track["flat"], groups=groups)
+    return result

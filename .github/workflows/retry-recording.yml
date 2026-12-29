@@ -1,12 +1,10 @@
-name: Check follower wake attribution with isolated 55 ms recorder pauses
+name: Replay synthetic native wake observations and reference pairs
 on:
   push:
-    branches: [probe/native-pause-wakes-20261229]
+    branches: [probe/replay-native-cycle-wakes-20261229]
 permissions:
   contents: read
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  checks: read
 jobs:
   retry:
     runs-on: ubuntu-24.04
@@ -24,60 +22,43 @@ jobs:
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-      - name: Install Linux development libraries
-        timeout-minutes: 4
+      - name: Read only the synthetic measurements from the two public checks
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Build recorder and test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check eight controls and paused recordings at two periods
+          for job in 162718696866 162719686033; do
+            gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/$job.json"
+          done
+      - name: Reconcile events against each original input and its paired takes
         shell: bash
         run: |
-          failed=0
-          docker run --rm \
-            -v "$PWD/target/release/studio-cli:/cli:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              result=0
-              for rate in 30 60; do
-                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" --pause-reference || result=1
-              done
-              exit "$result"
-            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          if (( failed )); then
-            tail -8 "$RUNNER_TEMP/errors" | cut -c1-200 | while read -r line; do echo "::error::$line"; done
-          fi
-          python3 - "$RUNNER_TEMP/results" <<'PY'
-          import json, sys
-          with open(sys.argv[1]) as f:
-              rows=[json.loads(x) for x in f if x.startswith("{")]
-          for i in range(0,len(rows)):
-              print("::notice::NATIVE " + json.dumps(rows[i:i+1], separators=(",", ":")))
-          sys.path.insert(0, "benches")
-          from native_priority_report import compare_references
-          assert len(rows)==8
-          for fps in (30,60):
-              group=[r for r in rows if r["fps"]==fps]
-              print("::notice::PAIRS " + json.dumps(compare_references(group,fps),separators=(",",":")))
-              assert [r["number"] for r in group]==list(range(1,5))
-              assert all(r["stage"]=="complete" and "error" not in r for r in group)
-              for row in group:
-                  assert "capture" in row
-                  for source,count in zip(("system", "microphone"),row["xruns"],strict=True):
-                      track=row["cycles"][source]
-                      assert sum(e["delta"] for e in track["events"])==count
-                      assert track["flat"]["measured"] <= track["flat"]["observations"] <= track["cycles"]
-                  w=row["peak_work"]
-                  assert w["end"]-w["start"]==12*48000//fps
-                  assert 0<=w["any_missing"]<=row["any_missing"]
-                  assert row["verified_pictures"]==2*fps+fps//30
+          python3 -B - "$RUNNER_TEMP" <<'PY'
+          import json, sys, subprocess
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          for job, n, flags in [(162718696866, 12, []), (162719686033, 4, ["--pause-reference"])]:
+              notes = json.loads((root / f"{job}.json").read_text())
+              rows = [row for note in notes if note["message"].startswith("NATIVE ")
+                      for row in json.loads(note["message"][7:])]
+              for fps in (30, 60):
+                  group = sorted((r for r in rows if r["fps"] == fps), key=lambda r: r["number"])
+                  assert len(group) == n
+                  path = root / "group.jsonl"
+                  path.write_text("".join(json.dumps(r) + "\n" for r in group))
+                  args = [sys.executable, "-B", "benches/native_priority_report.py", "--fps", str(fps), *flags, "--wakes", str(path)]
+                  proc = subprocess.run(args, capture_output=True, text=True)
+                  if proc.returncode not in (0, 1) or not proc.stdout:
+                      print("::error::" + proc.stderr.splitlines()[-1][:200])
+                      sys.exit(1)
+                  data = json.loads(proc.stdout)
+                  assert len(data["pairs"]) == n//2 and len(data["wakes"]) == n
+                  assert proc.returncode == int(any("error" in r for r in group))
+                  totals = []
+                  for k, name in enumerate(("system", "microphone")):
+                      values = [g for r in data["wakes"] if "error" not in r for g in r[name]["groups"].values()]
+                      summary = [sum(v[field] for v in values) for field in ("changes","increments","measured","paired","above_both")]
+                      assert summary[1] == sum(row["xruns"][k] for row in group if "error" not in row)
+                      totals.append(summary)
+                  print(f"::notice::job {job} at {fps} fps, {n} rows, {sum('error' in r for r in group)} rejected, totals {totals}")
           PY
-          exit "$failed"
