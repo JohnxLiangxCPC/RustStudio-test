@@ -55,6 +55,73 @@ class TraceLimits(unittest.TestCase):
             with self.assertRaises(ValueError):
                 trace_limits(bad)
 
+    def pulses(self, runs=65, *, rejected=False):
+        missing = runs * 480
+        rows = [self.report(runs, system=65, mic=2)]
+        for name in ("system", "microphone"):
+            rows.append(f"{name}: {144000-missing}/144000 aligned frames, missing {missing}")
+            rows.append(f"{name} mix losses: unavailable")
+        for i, frames in enumerate((min(missing, 24000), max(0, missing-24000), 0)):
+            if rejected:
+                line = (f"Rejected pulse second {i}: system missing {frames}, markers {int(i>0)}, "
+                        f"microphone missing {frames}, markers 1")
+            else:
+                line = f"Pulse second {i}: system missing {frames}, microphone missing {frames}"
+            rows.append(line + f", both missing {frames}")
+        return "\n".join(rows)
+
+    def test_overflow_keeps_measured_seconds_and_driver_deltas_without_assigning_frames(self):
+        from probe_pressure import require_complete_trace
+
+        records = []
+        nodes = {"Dummy-Driver": (3,), "ruststudio-system": (4,), "ruststudio-mic": (5,)}
+        for i in range(3):
+            records.extend([dict(type="clock", id=3, nsec=10000000*(i+1), rate="1/48000", duration=480),
+                            dict(type="driver", id=3),
+                            dict(type="follower", id=4, name="ruststudio-system", xrun_count=20+2*i),
+                            dict(type="follower", id=5, name="ruststudio-mic", xrun_count=10+3*i)])
+        for rejected in (False, True):
+            row = dict(event="pulses", exit=int(rejected))
+            with self.assertRaisesRegex(ValueError, "omitted gap"):
+                require_complete_trace(self.pulses(rejected=rejected), row, records, 10000000, 30000000, nodes)
+            self.assertEqual(row["stage"], "trace-limit")
+            self.assertEqual([row["aggregate_profiles"][key]["xruns"] for key in ("system", "microphone")], [4, 6])
+            pulse = row["aggregate_pulses"]
+            self.assertEqual(pulse["trace"], "rejected" if rejected else "regular")
+            self.assertEqual(pulse["any_missing"], 31200)
+            self.assertEqual(pulse["retained_shared_by_second"], [24000, 6720, 0])
+            self.assertEqual(pulse["omitted_shared_by_second"], [0, 480, 0])
+            self.assertEqual(pulse["missing_by_second"][1], dict(system=7200, microphone=7200, both=7200))
+            if rejected:
+                self.assertEqual(pulse["markers_by_second"][0], dict(system=0, microphone=1))
+            self.assertFalse({"offsets", "window", "shared_scheduling"} & row.keys())
+
+    def test_one_input_overflow_keeps_complete_shared_counts(self):
+        from probe_pressure import limited_pulse_counts, trace_limits
+
+        text = self.pulses(2)
+        counts = limited_pulse_counts(text, trace_limits(text), 0)
+        self.assertEqual(counts["retained_shared_by_second"], [960, 0, 0])
+        self.assertEqual(counts["omitted_shared_by_second"], [0, 0, 0])
+
+    def test_overflow_does_not_hide_corrupt_counts(self):
+        from probe_pressure import limited_pulse_counts, trace_limits
+
+        text = self.pulses()
+        rejected = self.pulses(rejected=True)
+        # Both variants preserve all totals but change the already observed prefix.
+        earlier = text.replace("missing 24000", "missing 24001").replace("missing 7200", "missing 7199")
+        later = text.replace("missing 24000", "missing 23999").replace("missing 7200", "missing 7201")
+        for bad, code in [(earlier, 0), (later, 0), (text, 1), (rejected, 0),
+                          (text.replace("112800/", "112799/"), 0),
+                          (text.replace(", both missing 0", ""), 0),
+                          (text.replace("Pulse second 1", "Pulse second 2"), 0),
+                          (text.replace("system missing 7200", "system missing 7201"), 0),
+                          (rejected.replace("markers 1", "markers 100"), 1),
+                          (rejected+"\nPulse pair 0: system 24000, microphone 24000", 1)]:
+            with self.subTest(code=code, trace=bad[-240:]), self.assertRaises(ValueError):
+                limited_pulse_counts(bad, trace_limits(bad), code)
+
 
 class ConnectedPressure(unittest.TestCase):
     def test_pinned_request_pairs(self):

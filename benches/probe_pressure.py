@@ -342,6 +342,62 @@ def trace_limits(output, limit=144000):
     return result
 
 
+def limited_pulse_counts(output, limits, exit_code):
+    """Retain measured seconds even when timestamp jumps cannot be assigned to frames."""
+    from audio_gaps import mix_losses, shared_gap, shared_trace
+    from mix_buckets import RATE, loss_buckets, per_second_rows, second_counts
+
+    rejected = exit_code == 1
+    if exit_code not in (0, 1) or re.search(
+            r"^(?:Pulse second|Pulse pair|Pulse mix age|Input pulses)" if rejected else r"^Rejected pulse",
+            output, re.M):
+        raise ValueError("conflicting pulse reports after trace overflow")
+    seconds = 3
+    total = seconds * RATE
+    prefix = "Rejected pulse second" if rejected else "Pulse second"
+    rows, shared = per_second_rows(output, prefix, seconds, markers=rejected)
+    if shared is None:
+        raise ValueError("missing measured intersections after trace overflow")
+    counts = dict(trace="rejected" if rejected else "regular")
+    if rejected:
+        # Independent detections cannot establish an offset between the two inputs.
+        markers = [(left, right) for _, left, _, right in rows]
+        if any(max(pair) > min((RATE+671)//672, (total-i*RATE)//672) for i, pair in enumerate(markers)):
+            raise ValueError("too many detected markers")
+        counts["markers_by_second"] = [dict(system=a, microphone=b) for a, b in markers]
+        rows = [(a, b) for a, _, b, _ in rows]
+
+    names = ("system", "microphone")
+    both = limits["shared"]["frames"]
+    peak = shared_gap(output, both, total)
+    trace = shared_trace(output, both, total, peak)
+    inputs = {}
+    for name in names:
+        missing = limits[name]["missing"]
+        aligned = re.findall(rf"^{name}: (\d+)/(\d+) aligned frames, missing (\d+)(?:,|$)", output, re.M)
+        if len(aligned) != 1 or tuple(map(int, aligned[0])) != (total-missing, total, missing):
+            raise ValueError("pulse pressure totals disagree with aligned frames")
+        inputs[name] = dict(missing=missing)
+    losses = mix_losses(output, inputs, both, total, check_longest=False, shared=peak, allow_unclassified=True)
+    for name in names:
+        if losses:
+            inputs[name]["mix_losses"] = losses[name]
+    result = dict(inputs, mixed_frames=total, both_missing=both, longest_shared_gap=peak)
+    counts["missing_by_second"] = loss_buckets(result, rows, shared)
+    # A prefix can prove a minimum, never zero in the unobserved tail.
+    known = [(gap["start"], gap["start"] + gap["frames"]) for gap in trace["intervals"]]
+    earliest = known[-1][1] + 1 if trace["omitted"] else total
+    retained = second_counts(known, seconds)
+    for i, (visible, measured) in enumerate(zip(retained, shared, strict=True)):
+        possible = max(0, (i+1)*RATE - max(earliest, i*RATE))
+        if not visible <= measured <= visible + possible:
+            raise ValueError("pulse seconds contradict retained shared gaps")
+    counts["retained_shared_by_second"] = retained
+    counts["omitted_shared_by_second"] = [n-v for n, v in zip(shared, retained, strict=True)]
+    counts["any_missing"] = sum(inputs[name]["missing"] for name in names) - both
+    return counts
+
+
 def require_complete_trace(output, row, records, lower, upper, nodes):
     """Preserve aggregate xrun counts but fail before assigning any individual frame."""
     if limits := trace_limits(output):
@@ -349,6 +405,8 @@ def require_complete_trace(output, row, records, lower, upper, nodes):
         options = dict(separate="shared", switch=True)
         verify(records, lower, upper, nodes, options)
         row["aggregate_profiles"] = options["drivers"]
+        if row.get("event") == "pulses":
+            row["aggregate_pulses"] = limited_pulse_counts(output, limits, row["exit"])
         raise ValueError("omitted gap intervals prevent per-frame pressure analysis")
 
 
