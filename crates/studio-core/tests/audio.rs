@@ -225,6 +225,7 @@ fn longest_gap_spans_blocks_but_real_silence_breaks_it() {
             holes: 510,
             underrun: 450,
             current_frames: 450,
+            latest_run: Some((990, 450)),
             longest_frames: 510,
             longest_start: Some(470),
         }
@@ -240,6 +241,7 @@ fn longest_gap_spans_blocks_but_real_silence_breaks_it() {
             holes: 510,
             underrun: 930,
             current_frames: 930,
+            latest_run: Some((990, 930)),
             longest_frames: 930,
             longest_start: Some(990),
         }
@@ -326,6 +328,7 @@ fn unrequested_intervals_and_replayed_blocks_do_not_count_as_dropouts() {
             holes: 0,
             underrun: 1440,
             current_frames: 960,
+            latest_run: Some((960, 960)),
             longest_frames: 960,
             longest_start: Some(960),
         }
