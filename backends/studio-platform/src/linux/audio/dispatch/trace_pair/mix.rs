@@ -1,4 +1,5 @@
 //! Private, delivery-driven mix. Never send the generated PCM to the observer.
+mod aac;
 use super::deadline::{self, Delivery};
 use std::num::NonZeroU32;
 use studio_core::audio::{ClockedInput, FRAMES, SharedGaps, Source, limit};
@@ -22,9 +23,18 @@ pub(super) struct Mix {
     audible: [bool; 2],
     nonzero: bool,
     skipped: u64,
+    generated: Option<Vec<Stereo>>,
 }
 
 impl Mix {
+    pub(super) fn private_trial() -> Self {
+        Self {
+            generated: (std::env::var("RUSTSTUDIO_PRIVATE_MIX_AAC").as_deref() == Ok("1"))
+                .then(|| Vec::with_capacity(4 * SAMPLE_RATE as usize)),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn push(
         &mut self,
         input: usize,
@@ -95,6 +105,9 @@ impl Mix {
             });
             self.both += self.shared.observe(&coverage[0], &coverage[1]).unwrap() as u64;
             limit(&mut mix);
+            if let Some(generated) = &mut self.generated {
+                generated.extend_from_slice(&mix);
+            }
             for (j, sample) in mix.iter().enumerate() {
                 for (channel, value) in sample.iter().enumerate() {
                     let expected = (pcm[0][j][channel] + pcm[1][j][channel]) * 0.5;
@@ -109,6 +122,14 @@ impl Mix {
     }
 
     pub(super) fn report(&self, control: bool) {
+        if let Some(samples) = &self.generated {
+            assert_eq!(samples.len() as u64, self.frames);
+            aac::report(
+                samples,
+                self.next.unwrap() - self.frames,
+                self.shared.longest(),
+            );
+        }
         deadline::report(&self.tracks, control);
         assert!(self.frames > 96000 && self.audible == [true; 2] && self.nonzero);
         // Local observer only. Never publish absolute sample positions.

@@ -124,7 +124,7 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
         _ => panic!("unexpected mix control"),
     };
     let control = mix_mode.as_deref() == Some("idle");
-    let mut mixer = mix_mode.map(|_| mix::Mix::default());
+    let mut mixer = mix_mode.map(|_| mix::Mix::private_trial());
     let mut input = DualInput::open_with_latency(None, AudioLatency::Frames960)?;
     let mut ready = [false; 2];
     let start = Instant::now();

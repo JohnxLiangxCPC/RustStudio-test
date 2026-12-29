@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from worker_trace_pair import (NODES, Step, cadence, counters, frame_count, link_losses, match_edges,
-                               parse_audio, parse_deadlines, parse_lookahead, parse_mix, parse_origin,
+                               parse_audio, parse_deadlines, parse_lookahead, parse_loopback, parse_mix, parse_origin,
                                placement, read_steps, tick_index, verify_mix, wait_edges)
 
 
@@ -43,6 +43,18 @@ class WorkerTracePair(unittest.TestCase):
                              dict(system=16, microphone=0, frames=480, both=0), {})
         self.assertEqual(result["system"]["unmatched"], 16)
         self.assertEqual(result["both_rise"], 0)
+
+    def test_generated_aac_report_matches_mix(self):
+        mix = dict(frames=144000, both=2560)
+        line = "loopback 144000 384 1234 2560 192000 50 189000"
+        self.assertEqual(parse_loopback(line, mix)["rms_millionths"], [192000, 50, 189000])
+        clean = parse_loopback("loopback 144000 384 900 0 0 0 0", dict(mix, both=0))
+        self.assertIsNone(clean["rms_millionths"])
+        for bad in (line.replace("144000", "143999"), line.replace("384", "1024"),
+                    line.replace("1234", "200001"), line.replace("2560", "2561"),
+                    line.replace("2560", "0"), line + "\n" + line):
+            with self.subTest(text=bad), self.assertRaises(ValueError):
+                parse_loopback(bad, mix)
 
     def test_delta_inside_both_reads(self):
         data = cycle(0, (0, 0)) + cycle(1, (3, 1)) + cycle(2, (3, 3)) + cycle(3, (9, 9))

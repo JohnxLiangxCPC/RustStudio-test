@@ -463,6 +463,17 @@ def parse_origin(text, deadlines, lookahead):
                 mic_minus_system_frames=frames, deadlines=normal, lookahead=limits)
 
 
+def parse_loopback(text, mix):
+    row, = re.findall(r"^loopback (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)$", text, re.M)
+    frames, padding, error, gap, before, center, after = map(int, row)
+    if (frames != mix["frames"] or padding >= 1024 or error > 200000
+            or gap > mix["both"] or bool(gap) != bool(mix["both"])
+            or (not gap and (before or center or after))):
+        raise ValueError("inconsistent AAC round trip")
+    return dict(frames=frames, padding=padding, relative_error_ppm=error, gap=gap,
+                rms_millionths=[before, center, after] if before or center or after else None)
+
+
 def verify_mix(mix, mode):
     skipped = mix["skipped"]
     if mode in ("skip-system", "skip-microphone"):
@@ -548,7 +559,7 @@ def measure(binary, row, *, mix_check=False):
         row["stage"] = "sampling"
         lower, upper, row["worker"] = observe(probe, row, progress, encoder, cpus)
         row["stage"] = "delivery"
-        code = probe.wait(timeout=6)
+        code = probe.wait(timeout=12 if env.get("RUSTSTUDIO_PRIVATE_MIX_AAC") == "1" else 6)
         output.seek(0)
         text = output.read()
         row.update(parse_audio(text))
@@ -556,6 +567,10 @@ def measure(binary, row, *, mix_check=False):
         if progress and encoder.poll() is not None:
             raise RuntimeError("encoder exited early")
         if code:
+            if env.get("RUSTSTUDIO_PRIVATE_MIX_AAC") == "1":
+                site = re.search(r"panicked at [^\n]*mix/aac.rs:(\d+):", text)
+                if site:
+                    row["aac_source_line"] = int(site[1])
             raise RuntimeError("probe failed")
         matched = {}
         row["xruns"] = None
@@ -583,6 +598,9 @@ def measure(binary, row, *, mix_check=False):
             row["mix"] = parse_mix(text)
             verify_mix(row["mix"], row["mode"])
             row["links"] = link_losses(text, steps, row["mix"], matched if row["xruns"] else {})
+            if env.get("RUSTSTUDIO_PRIVATE_MIX_AAC") == "1":
+                row["stage"] = "loopback"
+                row["aac"] = parse_loopback(text, row["mix"])
             row["deadlines"] = parse_deadlines(text, row["mode"])
             row["lookahead"] = parse_lookahead(text, row["deadlines"])
             row["origin"] = parse_origin(text, row["deadlines"], row["lookahead"])
