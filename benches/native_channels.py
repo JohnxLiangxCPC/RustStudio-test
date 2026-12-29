@@ -11,7 +11,7 @@ BLOCKS = 350
 PACKETS = (LEAD + BLOCKS * BLOCK + 1023) // 1024
 
 
-def read(path):
+def read(path, *, edited=False):
     def run(*args):
         return sp.check_output(args, timeout=30, stderr=sp.DEVNULL)
 
@@ -25,7 +25,7 @@ def read(path):
     hashes = [pkt["data_hash"] for pkt in probe["packets"]]
     pcm = run("ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path,
               "-map", "0:a:0", "-f", "f32le", "-", "-map", "0:v:0", "-f", "null", "-")
-    if not hashes or len(pcm) != len(hashes) * 1024 * 8:
+    if not hashes or len(pcm) % 8 or (not edited and len(pcm) != len(hashes) * 1024 * 8):
         raise ValueError("unexpected native decoder length")
     return hashes, pcm
 
@@ -65,6 +65,31 @@ def verify(directory, row):
                        extra_weak=sum(weak for _, _, weak in changes))
     if any(not any(edge <= b <= edge + 3 for edge in boundaries) for b, _, _ in changes):
         raise ValueError("unexpected change away from an independent decoder start")
+    # Decode the same recording with per-file edits and three preceding
+    # access units on each continuation. Trim only the end of each segment.
+    row["stage"] = "edited"
+    other = directory.parent / f"edited-{index}"
+    if sorted(p.name for p in other.glob("*.mp4")) != [p.name for p in files]:
+        raise ValueError("edited segment inventory differs")
+    presented = bytearray()
+    row["edited_packets"] = []
+    previous = []
+    for n, (file, (expected, _)) in enumerate(zip(files, pieces, strict=True)):
+        actual, data = read(other / file.name, edited=True)
+        row["edited_packets"].append(len(actual))
+        if actual != previous[-3:] + expected:
+            raise ValueError("edited segment did not retain exactly the previous three AAC packets")
+        previous.extend(expected)
+        frames = min(48000, LEAD + BLOCKS * BLOCK - n * 48000)
+        if not frames <= len(data) // 8 < frames + 1024:
+            raise ValueError("unexpected edited duration")
+        presented.extend(data[:frames * 8])
+    warm = amplitudes(presented[8 * LEAD:], BLOCKS * BLOCK)
+    row["warm_changes"] = sum((a < 100000) != (b < 100000)
+                              for x, y in zip(decoded[2:-2], warm[2:-2], strict=True)
+                              for a, b in zip(x, y, strict=True))
+    if row["warm_changes"]:
+        raise ValueError("decoded activity differs after applying history")
     row["stage"] = "complete"
 
 

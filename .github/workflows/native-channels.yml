@@ -1,7 +1,7 @@
-name: Check native Linux segment and FLV channels
+name: Verify native Linux segment channels with AAC history
 on:
   push:
-    branches: [ci/native-stereo-rotation-20261229]
+    branches: [ci/native-stereo-preroll-20261229]
 permissions:
   contents: read
 env:

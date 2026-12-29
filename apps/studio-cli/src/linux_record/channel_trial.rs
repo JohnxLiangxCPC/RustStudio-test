@@ -55,19 +55,34 @@ fn encode_native_channels() -> io::Result<()> {
     for trial in 0_usize..9 {
         let slot = trial.checked_sub(1).map(|n| n / 2);
         let sustained = trial != 0 && trial.is_multiple_of(2);
-        let path = root.join(trial.to_string());
-        let output = RecordingSession::diagnostic_segmented(&path, NonZeroU32::MIN, mode)?;
-        let mut encoder = Encoder::open_with(output, None)?;
-        let layout = encoder.codecs.layout();
-        for index in 0..FRAMES {
-            let (picture, mut pcm) = crate::test_signal::frame(index, mode);
-            let first = index as usize * pcm.len();
-            for (position, pair) in pcm.iter_mut().enumerate() {
-                *pair = sample(first + position, slot, sustained);
+        for history in [false, true] {
+            let output = if history {
+                // Keep the black video lead, and use AAC history at later cuts.
+                RecordingSession::with_aac_edits(
+                    &root.join(format!("edited-{trial}")),
+                    crate::RecordingProfile::Hd30,
+                    0,
+                    NonZeroU32::MIN,
+                )?
+            } else {
+                RecordingSession::diagnostic_segmented(
+                    &root.join(trial.to_string()),
+                    NonZeroU32::MIN,
+                    mode,
+                )?
+            };
+            let mut encoder = Encoder::open_with(output, None)?;
+            let layout = encoder.codecs.layout();
+            for index in 0..FRAMES {
+                let (picture, mut pcm) = crate::test_signal::frame(index, mode);
+                let first = index as usize * pcm.len();
+                for (position, pair) in pcm.iter_mut().enumerate() {
+                    *pair = sample(first + position, slot, sustained);
+                }
+                encoder.frame(layout, picture, &pcm[..], Duration::ZERO)?;
             }
-            encoder.frame(layout, picture, &pcm[..], Duration::ZERO)?;
+            assert_eq!(encoder.finish(FRAMES)?, 4);
         }
-        assert_eq!(encoder.finish(FRAMES)?, 4);
     }
     Ok(())
 }
