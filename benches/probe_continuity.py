@@ -2,6 +2,42 @@
 import re
 
 
+def interruptions(output, frames, either, spans=None):
+    """Read a continuous probe. Only the last episode can remain unconfirmed."""
+    rows = [line for line in output.splitlines() if line.startswith("Mix interruptions")]
+    if not rows:  # Clean run or a report saved before these counters existed.
+        return None
+    match = re.fullmatch(r"Mix interruptions \(10 ms return\): (\d+) confirmed, (\d+) unconfirmed, "
+                         r"wait (\d+) frames total, (\d+) frames longest", rows[0])
+    if len(rows) != 1 or not match:
+        raise ValueError("invalid mix interruption report")
+    closed, pending, total, longest = map(int, match.groups())
+    # Each confirmation consumes a complete 480-frame window. Shorter
+    # returns between two misses may extend the wait beyond the loss count.
+    if (pending > 1 or not 0 < closed + pending <= either
+            or bool(closed) != bool(longest) or total > closed * longest
+            or total < longest + max(0, closed - 1)
+            or max(either, total + pending) + 480 * closed > frames
+            or not pending and total < either
+            or total > either - pending + 479 * (either - pending - closed)):
+        raise ValueError("inconsistent mix interruption totals")
+    if spans is not None:
+        # Independently group the ordered union of per-input losses.
+        waits = []
+        start = None
+        for i, (a, b) in enumerate(spans):
+            if start is None:
+                start = a
+            end = spans[i + 1][0] if i + 1 < len(spans) else frames
+            if end - b >= 480:
+                waits.append(b - start)
+                start = None
+        if (closed, pending, total, longest) != (len(waits), int(start is not None),
+                                                sum(waits), max(waits, default=0)):
+            raise ValueError("mix interruptions disagree with source intervals")
+    return dict(confirmed=closed, unconfirmed=pending, wait_frames=total, longest_frames=longest)
+
+
 def summarize(output, seconds):
     def numbers(pattern):
         rows = re.findall("^" + pattern, output, re.M)
@@ -44,5 +80,7 @@ def summarize(output, seconds):
         either += missing
     if either > expected:
         raise ValueError("inconsistent intersection")
+    if returns := interruptions(output, expected, either):
+        data["interruptions"] = returns
     data.update(either=either, continuous=either == 0)
     return data

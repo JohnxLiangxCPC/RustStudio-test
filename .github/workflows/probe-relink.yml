@@ -1,7 +1,7 @@
-name: Validate bounded traces before assigning shared losses
+name: Compare mixer return waits with both input timelines
 on:
   push:
-    branches: [probe/linux-bounded-pulse-reads-20261229]
+    branches: [probe/mixer-dual-returns-20261229]
 permissions:
   contents: read
 env:
@@ -24,43 +24,14 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_probe_relink test_probe_pressure test_pulse_age test_stall_reads 2>&1 | tee "$RUNNER_TEMP/tests" || {
+          python3 -B -m unittest test_probe_relink test_probe_continuity 2>&1 | tee "$RUNNER_TEMP/tests" || {
             tail -14 "$RUNNER_TEMP/tests" | cut -c1-170 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Replay both sides of the trace limit
-        shell: bash
-        run: |
-          for n in 63 64 65 72; do
-            log="$RUNNER_TEMP/gaps-$n"
-            REPLAY_GAPS=$n cargo test --locked --lib -p studio-cli --features linux-pipewire replay_shared_gap_limit -- --nocapture > "$log" 2>&1 || {
-              tail -20 "$log" | cut -c1-160 | while read -r line; do echo "::error::$line"; done
-              exit 1
-            }
-            echo "::notice::runs=$n $(grep '^Shared mix trace:' "$log") $(grep '^Both inputs missing:' "$log") $(grep '^Pulse matches unavailable' "$log" || true)"
-          done
-          PYTHONPATH=benches python3 -B - "$RUNNER_TEMP" <<'PY'
-          from pathlib import Path
-          import sys
-          from stall_profile import shared_frames
-          from probe_pressure import trace_limits
-          for n in [63,64,65,72]:
-              report = (Path(sys.argv[1])/f"gaps-{n}").read_text()
-              capped = trace_limits(report)
-              if n <= 64:
-                  assert capped is None and len(shared_frames(report)) == n * 480
-                  assert report.count("pulse matches: 0 intersections")==2
-              else:
-                  assert "pulse matches:" not in report and f"Pulse matches unavailable: {n-64} shared intervals omitted" in report
-                  assert all(capped[k]["omitted"]==n-64 for k in ["shared","system","microphone"])
-                  assert capped["shared"]["omitted_frames"]==(n-64)*480
-                  assert capped["shared"]["frames"]==n*480
-                  print("::notice::Validated",capped)
-          PY
       - name: Build CLI
         run: python3 .github/cargo-check.py build --release --locked -p studio-cli --features linux-pipewire --bin studio-cli
-      - name: Verify both inputs with calibrated pulses
+      - name: Validate repeated cuts on both synthetic inputs
         shell: bash
         run: |
           result=0
@@ -70,8 +41,7 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              export RUSTSTUDIO_TEST_READS=1
-              python3 -B /bench/probe_relink.py /cli --pulse-reads
+              python3 -B /bench/probe_relink.py /cli --dual-repeat
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1
@@ -80,34 +50,11 @@ jobs:
           import json, sys
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
-          def summary(r):
-              data = {k:r.get(k) for k in ("attempt","worker_nice","encoded_frames","hold_ms","held_ns","window_ms","exit","offsets","shared_by_second","capture_frames","stage","reason","shared_frames")}
-              data["trace_limit"] = r.get("trace_limit")
-              data["aggregate_profiles"] = r.get("aggregate_profiles")
-              data["schedule"] = r.get("extended",{}).get("shared_scheduling")
-              data["wait_ns"] = r.get("worker",{}).get("wait_ns")
-              for k in ("system","microphone"):
-                  track = r.get(k,{})
-                  profile = track.get("profile",{})
-                  data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps"),track.get("underrun"),track.get("pre_mix_refresh"),track.get("residual",{}).get("at_read")]
-              return {k:v for k,v in data.items() if v is not None}
-          for i in range(0,len(rows),2):
-              print("::notice::LIMIT " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
-          pressure = rows
-          assert len(rows)==12 and all(r["stage"]=="complete" for r in rows)
-          for group in (pressure[:6], pressure[6:]):
-              assert {(r["capture_frames"],r["worker_nice"]) for r in group} == {
-                  (n, nice) for n in (960,1024,2048) for nice in (0,19)}
           for r in rows:
-              assert r["encoded_frames"]>0 and r["worker"]["slices"]>0
-              assert r["system"]["profile"]["quanta"] == r["microphone"]["profile"]["quanta"]
-              assert sum(r["shared_by_second"])==r["shared_frames"]
+              data = {k:r.get(k) for k in ("first","shape","stage","reason","error","affected","interruptions")}
               for key in ("system","microphone"):
-                  track = r[key]
-                  assert sum(track["residual"]["at_read"].values()) == sum(track["residual"]["at_due"].values()) == track["shared"]["unmatched"]
-              if r["exit"]==1:
-                  assert r["worker_nice"]==19 and len(r["rejected_markers"])==3
-              else:
-                  assert r["exit"]==0 and r["age_summary"]["available"]==3
+                  data[key] = r.get(key,{}).get("spans")
+              print("::notice::RETURNS "+json.dumps(data,separators=(",",":")))
+          assert len(rows)==4 and all(r.get("stage")=="complete" and r.get("interruptions") for r in rows)
           PY
           exit "$result"

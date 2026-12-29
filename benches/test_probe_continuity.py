@@ -1,6 +1,6 @@
 import unittest
 
-from probe_continuity import summarize
+from probe_continuity import interruptions, summarize
 
 
 def report(missing, shared):
@@ -39,3 +39,37 @@ class ContinuityTests(unittest.TestCase):
                      report(0, 0).replace("192000 input", "180000 input")):
             with self.assertRaises(ValueError):
                 summarize(text, 5)
+
+
+def counters(closed, pending, total, longest):
+    return (f"Mix interruptions (10 ms return): {closed} confirmed, {pending} unconfirmed, "
+            f"wait {total} frames total, {longest} frames longest")
+
+
+class InterruptionTests(unittest.TestCase):
+    def test_distinguish_old_reports_and_unconfirmed_returns(self):
+        text = report(1, 1)
+        self.assertNotIn("interruptions", summarize(text, 5))
+        result = summarize(text + "\n" + counters(0, 1, 0, 0), 5)
+        self.assertEqual(result["interruptions"]["unconfirmed"], 1)
+        self.assertFalse(result["continuous"])
+
+    def test_independent_replay_at_exact_window_threshold(self):
+        spans = [(0, 1), (480, 481), (961, 962), (1442, 1443)]
+        text = counters(2, 1, 482, 481)
+        result = interruptions(text, 1922, 4, spans)
+        self.assertEqual(result["wait_frames"], 482)
+        with self.assertRaisesRegex(ValueError, "source intervals"):
+            interruptions(text, 1923, 4, spans)
+        with self.assertRaisesRegex(ValueError, "source intervals"):
+            interruptions(counters(2, 1, 481, 480), 1922, 4, spans)
+
+    def test_reject_impossible_and_ambiguous_reports(self):
+        good = counters(1, 0, 2, 2)
+        for text in [good + "\n" + good, good[:-1], counters(0, 2, 0, 0),
+                     counters(1, 0, 1, 1), counters(1, 0, 482, 482),
+                     counters(2, 0, 2, 2), counters(0, 1, 1, 0)]:
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                interruptions(text, 48000, 2)
+        with self.assertRaises(ValueError):
+            interruptions(good, 481, 2)

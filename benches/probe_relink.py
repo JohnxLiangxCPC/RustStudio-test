@@ -277,6 +277,10 @@ def check_shared_spans(output, row):
     if sum(b-a for a, b in merged) != row["affected"][0]:
         raise ValueError("incorrect distinct loss across repeated cuts")
 
+    from probe_continuity import interruptions
+    if returns := interruptions(output, 144000, row["affected"][0], merged):
+        row["interruptions"] = returns
+
     # Each forced cut lasts at least 80 ms. Use a 50 ms floor to identify
     # the intended pattern only. Include shorter jumps in every trace and total.
     def cuts(name):
