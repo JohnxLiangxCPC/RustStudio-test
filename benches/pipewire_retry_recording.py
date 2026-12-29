@@ -201,6 +201,23 @@ def continuous_audio(text, take, cycles):
     return result
 
 
+def recording_window(text, result, records, graph, points, start, end, shared):
+    """Expand the driver window while keeping schedstat limited to its actual samples."""
+    from probe_pressure import extended_pressure
+
+    if not start <= points[0][0] < points[-1][1] <= end:
+        raise ValueError("driver window does not contain recording samples")
+    inner = result["continuous"]
+    outer = extended_pressure(text, inner, records, start, end, graph, shared)
+    for name in ROUTES:
+        profile = outer["profiles"][name]
+        if profile["xruns"] < sum(result[name]["xruns"]) or profile["cycles"] < result[name]["cycles"]:
+            raise ValueError("missing recording cycles or xrun increments")
+    if outer["shared_scheduling"]["paired"] < inner["shared_scheduling"]["paired"]:
+        raise ValueError("lost previously paired recording gaps")
+    return outer
+
+
 def capture_priority(task, nice, *, apply=False):
     """Change only the identified worker on this trial's disposable PipeWire server."""
     tid = int(task.parent.name)
@@ -1447,6 +1464,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 profiler = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], cwd=root, env=audio,
                                     stdout=raw, stderr=sp.DEVNULL)
                 stack.callback(stop, profiler)
+            if pressure:
+                driver_start = time.monotonic_ns()
             graph = connect(serial)
             if profile:
                 row["stage"] = "schedule"
@@ -1530,6 +1549,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["stage"] = "finish"
             if proc.wait(timeout=20) != int(collision):
                 raise RuntimeError("recorder failed")
+            if pressure:
+                driver_end = time.monotonic_ns()
             if pressure and encoder:
                 if encoder.poll() is not None:
                     raise ValueError("external encoder stopped during recording")
@@ -1598,9 +1619,14 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 trace = (text, row["input"]) if standalone and relink else None
                 continuous = (text, row) if standalone and not relink else None
                 events = (notifications, original_links, restored_links, before_cut) if observer else None
-                row["schedule"] = schedule(json.load(raw), graph, points, relink, traced=trace, cut=cut,
+                records = json.load(raw)
+                row["schedule"] = schedule(records, graph, points, relink, traced=trace, cut=cut,
                                            clients=clients if trace else None, split=split,
                                            link_events=events, continuous=continuous)
+                if pressure:
+                    row["stage"] = "driver-window"
+                    row["schedule"]["extended"] = recording_window(
+                        text, row["schedule"], records, graph, points, driver_start, driver_end, shared)
                 if observer:
                     row["active"] = row["schedule"].pop("active")
                     if row.get("fixed_quantum") and any(row["schedule"][k]["quanta"] != [512] for k in ROUTES):

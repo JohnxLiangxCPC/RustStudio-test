@@ -513,6 +513,34 @@ class Scheduling(unittest.TestCase):
                 self.records.append(dict(type="follower", name="ruststudio-mic", id=9,
                                          xrun_count=i//2))
 
+    def test_recording_expands_driver_counters_without_expanding_worker_samples(self):
+        from pipewire_retry_recording import recording_window
+
+        for r in self.records:
+            if r["type"] == "clock":
+                r["nsec"] *= 10_000_000
+        control = ContinuousRecording()
+        control.setUp()
+        points = [(i*10_000_000, i*10_000_000, (i, i, i)) for i in (0, 1, 2, 3)]
+        result = schedule(self.records, self.graph, points, False, continuous=(control.text, control.take))
+        shared = set(range(960, 992))
+        def expand(start=0):
+            return recording_window(control.text, result, self.records, self.graph, points, start, 80_000_000, shared)
+        outer = expand()
+        self.assertEqual(outer["profiles"]["microphone"]["xruns"], 4)
+        self.assertEqual(result["microphone"]["xruns"], [0, 1, 0])
+        self.assertEqual(outer["shared_scheduling"]["unmatched"], 32)
+        self.assertNotIn("worker", outer)
+        with self.assertRaisesRegex(ValueError, "does not contain"):
+            expand(1)
+        result["microphone"]["xruns"] = [0, 1, 4]
+        with self.assertRaisesRegex(ValueError, "xrun increments"):
+            expand()
+        result["microphone"]["xruns"] = [0, 1, 0]
+        result["continuous"]["shared_scheduling"]["paired"] = 1
+        with self.assertRaisesRegex(ValueError, "previously paired"):
+            expand()
+
     def test_keep_counter_edges_across_absence(self):
         result = schedule(self.records, self.graph, self.points, True)
         self.assertEqual(result["worker"][1], [2, 4, 2, 2])

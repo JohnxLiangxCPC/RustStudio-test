@@ -1,7 +1,7 @@
-name: Compare shared CPU pressure with pinned Linux audio during recording
+name: Match shared recording gaps across both driver observation windows
 on:
   push:
-    branches: [probe/linux-continuous-encoder-load-20261229]
+    branches: [probe/linux-recording-driver-window-20261229]
 permissions:
   contents: read
 env:
@@ -56,6 +56,7 @@ jobs:
           prefix = "::notice::RECORD "
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
+          summaries = []
           for r in rows:
               brief = {k:r.get(k) for k in ("attempt","mode","fps","worker_nice","stage","reason","error","capture_cpu","encoder_cpu","external_frames","system","microphone","both","repeats","peak_ms")}
               take = r.get("standalone",{})
@@ -71,7 +72,12 @@ jobs:
                   for name in ("system","microphone"):
                       track = report[name]
                       brief[name+"_detail"] = [sum(sched[name]["xruns"]), track["jumps"],track["expired"],track["holes"],track["underrun"],track.get("refresh",{}).get("covered",0)]
-              print("::notice::RECPRESSURE " + json.dumps(brief,separators=(",",":")))
+              if outer := sched.get("extended"):
+                  brief["outer"] = outer["shared_scheduling"]
+                  brief["drivers"] = [[outer["profiles"][n]["xruns"],outer[n]["new_intervals"],outer[n]["outside"],outer[n]["mismatched"],outer["profiles"][n]["quanta"]] for n in ("system","microphone")]
+              summaries.append(brief)
+          for i in range(0,len(summaries),2):
+              print("::notice::RECWIDE " + json.dumps(summaries[i:i+2],separators=(",",":")))
           assert [(r["attempt"],r["fps"]) for r in rows] == [(i,f) for i in range(1,9) for f in (30,60)]
           assert all(r["stage"]=="complete" for r in rows)
           assert rows[0]["capture_cpu"] != rows[-1]["capture_cpu"]
@@ -100,6 +106,9 @@ jobs:
               for w in take["weak_positions"]:
                   assert sum(p["frames"] for p in w["files"])==480 and w["shared_frames"]<=r["both"]
               assert sum(x[3] for x in r["schedule"]["worker"]) > 0
+              extended = r["schedule"]["extended"]["shared_scheduling"]
+              assert r["both"] == sum(v for k,v in extended.items() if k!="groups")
+              assert extended["paired"] == sum(g["frames"] for g in extended["groups"])
               assert r["both"] == sum(v for k,v in r["schedule"]["continuous"]["shared_scheduling"].items() if k!="groups")
           PY
           exit "$failed"
