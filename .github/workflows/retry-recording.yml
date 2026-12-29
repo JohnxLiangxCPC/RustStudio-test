@@ -1,7 +1,7 @@
-name: Verify isolated microphone channel recovery on repeated Lite recordings
+name: Compare confirmed stereo in both Lite reports with decoded AAC
 on:
   push:
-    branches: [probe/lite-restore-channel-20261229]
+    branches: [probe/lite-confirm-restored-stereo-20261229]
 permissions:
   contents: read
 env:
@@ -97,7 +97,9 @@ jobs:
           assert [r["nice"] for r in rows]==[0]*4+[0,0,19,0,0,19]*2
           assert [r["delay_ms"] for r in rows]==[550,680,680,550]+[550,680,680,550,550,680]*2
           assert [r["recovery"]["side"] for r in rows[4:]]==["left"]*6+["right"]*6
+          assert all(abs(r["recovery"]["decoded_minus_mix"])<=480 for r in rows[4:])
           for row in rows[:4]:
+              assert row["stereo_return"] is None
               assert "recovery" not in row and not row["system_loss"] and not row["other_mic_loss"]
               assert all(d<2400 for ends in row["preceding_frames"].values() for d in ends)
           PY

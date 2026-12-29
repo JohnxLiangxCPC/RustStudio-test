@@ -149,6 +149,33 @@ def channel_recovery(attempt, port):
                 weak_windows=end-begin, restored_windows=limit-end)
 
 
+def copied_return(part, start):
+    """Read the first sustained stereo interval for this attempt only."""
+    prefix = "Lite copied Both channels after longest one-sided input  ·  Microphone  ·  "
+    rows = [line for line in part.splitlines() if line.startswith(prefix)]
+    if not rows or rows == [prefix+"50 ms not confirmed"]:
+        return None
+    pattern = prefix + r"50 ms from 00:00:00\.(\d{3}) \(mix frame range (\d+)\.\.(\d+)\)"
+    if len(rows) != 1 or not (match := re.fullmatch(pattern, rows[0])):
+        raise ValueError("expected one microphone recovery range")
+    millis, first, end = map(int, match.groups())
+    # The published single-file prefix is shorter than one second.
+    if first % 480 or first != millis*48 or end-first != 2400 or end > start:
+        raise ValueError("invalid stereo recovery range before terminal loss")
+    return first
+
+
+def match_return(attempt, recovery):
+    """A partial boundary block can carry nonzero PCM but a weak decoded tone."""
+    first = attempt["stereo_return"]
+    if first is None:
+        raise ValueError("unconfirmed microphone recovery after temporary unlink")
+    delta = recovery["recovered_at"]-first
+    if abs(delta) > 480:
+        raise ValueError("mixer and decoded stereo recovery differ by more than one window")
+    return dict(recovery, mix_return=first, decoded_minus_mix=delta)
+
+
 def read_attempts(text):
     first, boundary, retry = text.partition("Lite finished first attempt.")
     if (not boundary or boundary in retry or first.count("Lite first failure: ") != 1
@@ -180,6 +207,7 @@ def read_attempt(part):
         raise ValueError("missing or duplicate pre-gap microphone levels")
     left, right = map(int, match.groups())
     return dict(saved=saved, mixed=mixed, tail=tail, gap_start=start, saved_gap=saved-start,
+                stereo_return=copied_return(part, start),
                 zero_frames=dict(left=left, right=right),
                 other_mic_loss=measured["missing"]["Microphone"]-mic,
                 system_loss=measured["missing"].get("System", 0))
@@ -230,7 +258,7 @@ def main():
         if args.temporary_cut:
             if "restored" not in attempt["schedule"]["worker"]:
                 raise ValueError("missing single-channel scheduling phases")
-            attempt["recovery"] = channel_recovery(attempt, args.temporary_cut)
+            attempt["recovery"] = match_return(attempt, channel_recovery(attempt, args.temporary_cut))
         nice = 19 if args.low_priority == index else 0
         data = dict(attempt=index, delay_ms=delay, nice=nice, first=args.first_channel,
                     channel_gap_ms=args.channel_gap_ms, **attempt)

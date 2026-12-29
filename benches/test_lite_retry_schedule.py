@@ -3,7 +3,7 @@ from copy import deepcopy
 import unittest
 
 from lite_retry_schedule import (capture_phases, channel_recovery, check_relink, compare_zero_tail,
-                                 pair_schedules, read_attempts, tone_overlap)
+                                 copied_return, match_return, pair_schedules, read_attempts, tone_overlap)
 
 
 def observation(base, serial, wait):
@@ -43,6 +43,25 @@ class RetrySchedule(unittest.TestCase):
     def setUp(self):
         self.observations = [observation(0, 51, 7), observation(200, 57, 2)]
         self.data = [*profile(0, 45), *profile(200, 0)]
+
+    def test_copied_return_matches_millis_bounds_and_decoded_boundary(self):
+        prefix = "Lite copied Both channels after longest one-sided input  ·  Microphone  ·  "
+        row = prefix+"50 ms from 00:00:00.100 (mix frame range 4800..7200)"
+        self.assertEqual(copied_return(row, 7200), 4800)
+        self.assertIsNone(copied_return(prefix+"50 ms not confirmed", 7200))
+        self.assertIsNone(copied_return(row.replace("Microphone", "System audio"), 7200))
+        for bad in (row+"\n"+row, row.replace(".100", ".101"), row.replace("7200", "7199"),
+                    row.replace("4800..7200", "4848..7248").replace(".100", ".101")):
+            with self.assertRaises(ValueError):
+                copied_return(bad, 8000)
+        with self.assertRaises(ValueError):
+            copied_return(row, 7199)
+        for delta in (-480, 0, 480):
+            matched = match_return(dict(stereo_return=4800), dict(recovered_at=4800+delta))
+            self.assertEqual(matched["decoded_minus_mix"], delta)
+        for first in (None, 3840, 5760):
+            with self.assertRaises(ValueError):
+                match_return(dict(stereo_return=first), dict(recovered_at=4800))
 
     def test_only_the_disconnected_port_may_change(self):
         system = dict(FL=1, FR=2)
