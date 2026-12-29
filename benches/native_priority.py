@@ -42,6 +42,16 @@ def references(fps):
             for i, (q, ms) in enumerate(order, 1)]
 
 
+def driver_cases(fps):
+    if fps not in (30, 60):
+        raise ValueError("unsupported frame rate")
+    # Repeat each role in both orders, reversing the role order at 60 fps.
+    roles = ("microphone", "system") if fps == 30 else ("system", "microphone")
+    order = [mode for role in roles for mode in ("shared", role, role, "shared")]
+    return [dict(number=i, fps=fps, period=128, nice=0, driver_mode=mode)
+            for i, mode in enumerate(order, 1)]
+
+
 def overlap(traces, shared, timing, fps):
     """Encoder indices exclude the black lead. Count half-open mix positions once."""
     step = 48000 // fps
@@ -131,6 +141,10 @@ def compact(row):
                   over_budget=timing["over_budget"], residence=timing["residence"],
                   p95_ms=timing["p95_upper_ms"], work_ms=timing["windows"]["peak_ms"],
                   encoder_wait_ns=timing["runqueue_wait_ns"]["peak_window"], peak_work=native["peak_work"])
+    if "driver_mode" in row:
+        result.update(driver_mode=row["driver_mode"], driver_roles=row["driver_roles"],
+                      driver_steps=[outer[k]["step_frames"] for k in TRACKS],
+                      irregular=[outer[k]["other_steps"] for k in TRACKS])
     if "reference_ms" in row:
         result.update(reference_ms=row["reference_ms"], pause=row.get("pause"))
     return result
@@ -144,12 +158,16 @@ def main():
     parser.add_argument("cli", type=Path)
     parser.add_argument("portal", type=Path)
     parser.add_argument("--fps", type=int, choices=(30, 60), required=True)
-    parser.add_argument("--pause-reference", action="store_true",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--compare-drivers", action="store_true",
+                       help="compare shared and split audio drivers at 128 frames and nice 0")
+    modes.add_argument("--pause-reference", action="store_true",
                         help="separate controls and 55 ms pauses of the isolated recorder at nice 0")
     args = parser.parse_args()
     cli, portal = (p.resolve(strict=True) for p in (args.cli, args.portal))
     failed = False
-    for plan in (references if args.pause_reference else cases)(args.fps):
+    schedule = driver_cases if args.compare_drivers else references if args.pause_reference else cases
+    for plan in schedule(args.fps):
         row = dict(plan, stage="start", worker_nice=0)
         try:
             trial(cli, portal, args.fps, row, profile=True, standalone=True,

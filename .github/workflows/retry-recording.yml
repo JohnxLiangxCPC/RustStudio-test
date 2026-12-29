@@ -1,7 +1,7 @@
-name: Check driver positions at repeated clocks and repeat 60 fps controls
+name: Compare shared and separate capture drivers at 128 frames
 on:
   push:
-    branches: [probe/native-clock-context-20261229]
+    branches: [probe/native-paired-drivers-20261229]
 permissions:
   contents: read
 env:
@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_native_dispatch test_native_references test_native_cycles test_native_capture test_residence_stages test_native_priority test_native_priority_report test_probe_drivers.DriverTests 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_native_drivers test_native_dispatch test_native_references test_native_cycles test_native_capture test_residence_stages test_native_priority test_native_priority_report test_probe_drivers.DriverTests 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -33,7 +33,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Repeat four 60 fps pause references on fresh clocks
+      - name: Record sixteen balanced shared and split driver trials
         shell: bash
         run: |
           failed=0
@@ -47,8 +47,8 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for rate in 60; do
-                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" --pause-reference || result=1
+              for rate in 30 60; do
+                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" --compare-drivers || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -63,7 +63,7 @@ jobs:
           assert json.loads(gzip.decompress(base64.b64decode("".join(chunks))))==rows
           for i,chunk in enumerate(chunks):
               print(f"::notice::TRIAL {i} {len(chunks)} {chunk}")
-          assert len(rows)==4
+          assert len(rows)==16
           PY
           echo "outcome=$failed" >> "$GITHUB_ENV"
       - name: Reconcile original counter totals with both sides of every comparison
@@ -74,38 +74,33 @@ jobs:
           from pathlib import Path
           root=Path(sys.argv[1])
           rows=[json.loads(line) for line in (root/"results").read_text().splitlines() if line.startswith("{")]
-          for fps in (60,):
-              for reference in (True,):
-                  group=[r for r in rows if r["fps"]==fps and ("reference_ms" in r)==reference]
-                  path=root/"group.jsonl"
-                  path.write_text("".join(json.dumps(r)+"\n" for r in group))
-                  flags=["--pause-reference"] if reference else []
-                  args=[sys.executable,"-B","benches/native_priority_report.py","--fps",str(fps),*flags,"--wakes",str(path)]
-                  proc=subprocess.run(args,capture_output=True,text=True)
-                  if proc.returncode not in (0,1) or not proc.stdout:
-                      print("::error::"+proc.stderr.splitlines()[-1][:190])
-                      sys.exit(1)
-                  report=json.loads(proc.stdout)
-                  assert proc.returncode==int(any("error" in r for r in group))
-                  dispatches = [d for r in report["wakes"] if "error" not in r
-                                for track in r["dispatch"].values() for d in track if d["missing"]]
-                  measured = [d for d in dispatches if d["off_cpu_ns"] is not None]
-                  signals = [sample for r in report["wakes"] if "error" not in r
-                             for name in ("system","microphone") for pair in r[name]["signals"]
-                             for sample in (pair["preceding"],pair["returning"]) if sample and sample["phase"]]
-                  if reference and not proc.returncode:
-                      assert signals
-                  timed = [d for d in dispatches if d["poll_ns"] is not None]
-                  if reference and not proc.returncode:
-                      assert timed and any(sum(d["poll_ns"].values()) >= 50_000_000 for d in timed)
-                      assert measured and any(d["off_cpu_ns"][0] >= 50_000_000 for d in measured)
-                  print(f"::notice::WORKER {fps} reference {reference} matched {len(dispatches)} measured {len(measured)} signals {len(signals)}")
-                  totals=[]
-                  for k,name in enumerate(("system","microphone")):
-                      values=[v for r in report["wakes"] if "error" not in r for v in r[name]["groups"].values()]
-                      summary=[sum(v[key] for v in values) for key in ("changes","increments","measured","paired","above_both")]
-                      assert summary[1]==sum(r["xruns"][k] for r in group if "error" not in r)
-                      totals.append(summary)
-                  print(f"::notice::fps {fps} reference {reference} rejected {[r['number'] for r in group if 'error' in r]} totals {totals}")
+          for fps in (30,60):
+              group=[r for r in rows if r["fps"]==fps]
+              path=root/"group.jsonl"
+              path.write_text("".join(json.dumps(r)+"\n" for r in group))
+              flags=["--compare-drivers"]
+              args=[sys.executable,"-B","benches/native_priority_report.py","--fps",str(fps),*flags,"--wakes",str(path)]
+              proc=subprocess.run(args,capture_output=True,text=True)
+              if proc.returncode not in (0,1) or not proc.stdout:
+                  print("::error::"+proc.stderr.splitlines()[-1][:190])
+                  sys.exit(1)
+              report=json.loads(proc.stdout)
+              assert proc.returncode==int(any("error" in r for r in group))
+              dispatches = [d for r in report["wakes"] if "error" not in r
+                            for track in r["dispatch"].values() for d in track if d["missing"]]
+              measured = [d for d in dispatches if d["off_cpu_ns"] is not None]
+              signals = [sample for r in report["wakes"] if "error" not in r
+                         for name in ("system","microphone") for pair in r[name]["signals"]
+                         for sample in (pair["preceding"],pair["returning"]) if sample and sample["phase"]]
+              assert len(report["pairs"]) == 4
+              assert all("split_minus_shared" in p or "failed" in p for p in report["pairs"])
+              print(f"::notice::WORKER {fps} matched {len(dispatches)} measured {len(measured)} signals {len(signals)}")
+              totals=[]
+              for k,name in enumerate(("system","microphone")):
+                  values=[v for r in report["wakes"] if "error" not in r for v in r[name]["groups"].values()]
+                  summary=[sum(v[key] for v in values) for key in ("changes","increments","measured","paired","above_both")]
+                  assert summary[1]==sum(r["xruns"][k] for r in group if "error" not in r)
+                  totals.append(summary)
+              print(f"::notice::fps {fps} rejected {[r['number'] for r in group if 'error' in r]} totals {totals}")
           PY
           exit "$outcome"

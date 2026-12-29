@@ -4,7 +4,7 @@ import json
 import math
 from pathlib import Path
 
-from native_priority import cases, references
+from native_priority import cases, driver_cases, references
 
 
 def counters(*values):
@@ -117,7 +117,7 @@ def validate(row):
 
 def compare_references(rows, fps):
     for row, expected in zip(rows, references(fps), strict=True):
-        if any(type(row[k]) is not int or row[k] != value for k, value in expected.items()):
+        if "driver_mode" in row or any(type(row[k]) is not int or row[k] != value for k, value in expected.items()):
             raise ValueError("unexpected pause reference order")
         if "error" in row:
             if set(row) != expected.keys() | {"stage", "error", "reason"}:
@@ -153,7 +153,7 @@ def compare(rows, fps):
     result = []
     planned = cases(fps)
     for row, expected in zip(rows, planned, strict=True):
-        if "reference_ms" in row or "pause" in row or any(
+        if "driver_mode" in row or "reference_ms" in row or "pause" in row or any(
                 type(row[k]) is not int or row[k] != value for k, value in expected.items()):
             raise ValueError("unexpected native priority trial order")
         if "error" in row:
@@ -178,16 +178,56 @@ def compare(rows, fps):
     return result
 
 
+def compare_drivers(rows, fps):
+    """Keep trial pairs intact and differences oriented split minus shared."""
+    for row, expected in zip(rows, driver_cases(fps), strict=True):
+        if any(type(row[k]) is not type(v) or row[k] != v for k, v in expected.items()):
+            raise ValueError("unexpected driver comparison order")
+        if "error" in row:
+            if set(row) != expected.keys() | {"stage", "error", "reason"}:
+                raise ValueError("contradictory failed driver comparison")
+            continue
+        if "pause" in row or "reference_ms" in row or not {"capture", "cycles", "dispatch"} <= row.keys():
+            raise ValueError("expected continuous driver observations")
+        validate(row)
+        roles = [int(row["driver_mode"] == name) for name in ("system", "microphone")]
+        for field in ("driver_roles", "irregular", "driver_steps"):
+            if type(row[field]) is not list or len(row[field]) != 2:
+                raise ValueError("missing driver observation")
+            counters(*row[field])
+        if row["driver_roles"] != roles or row["driver_steps"] != [128, 128]:
+            raise ValueError("incorrect driver assignment or period")
+        for n, name in enumerate(("system", "microphone")):
+            if 2 * row["irregular"][n] >= row["cycles"][name]["cycles"] - 1:
+                raise ValueError("unstable driver cadence")
+    result = []
+    for a, b in zip(rows[::2], rows[1::2], strict=True):
+        base, split = (a, b) if a["driver_mode"] == "shared" else (b, a)
+        pair = dict(shared=base["number"], split=split["number"], separate=split["driver_mode"])
+        failed = [r["number"] for r in (a, b) if "error" in r]
+        if failed:
+            pair["failed"] = failed
+        else:
+            delta = {key: split[key] - base[key] for key in ("system", "microphone", "both", "any_missing",
+                                                              "capture_wait_ns", "measured_ns", "over_budget")}
+            delta["xruns"] = [x-y for x, y in zip(split["xruns"], base["xruns"], strict=True)]
+            pair["split_minus_shared"] = delta
+        result.append(pair)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path)
     parser.add_argument("--fps", type=int, choices=(30, 60), required=True)
-    parser.add_argument("--pause-reference", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--pause-reference", action="store_true")
+    modes.add_argument("--compare-drivers", action="store_true")
     parser.add_argument("--wakes", action="store_true", help="include per-input wake comparisons on each take")
     args = parser.parse_args()
     try:
         with args.path.open() as stream:
-            report = compare_references if args.pause_reference else compare
+            report = compare_drivers if args.compare_drivers else compare_references if args.pause_reference else compare
             rows = [json.loads(line) for line in stream]
         result = report(rows, args.fps)
         output = result

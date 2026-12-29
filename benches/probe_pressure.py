@@ -207,7 +207,7 @@ def pressure_totals(edges):
     return totals
 
 
-def joint_loss(mixed, links):
+def joint_loss(mixed, links, *, same_driver=True):
     """Count each lost mix frame once, preserving independent endpoint readings."""
     left, right = (links[k] for k in ("system", "microphone"))
     assignments = Counter((left[0].get(pos, -1), right[0].get(pos, -1)) for pos in mixed)
@@ -233,7 +233,7 @@ def joint_loss(mixed, links):
             a, b = left[2][i], right[2][j]
             if not (a.get("aligned") and b.get("aligned")):
                 totals["unaligned"] += count
-            elif left[1][i] != right[1][j]:
+            elif not same_driver or left[1][i] != right[1][j]:
                 totals["different_cycles"] += count
             else:
                 totals["paired"] += count
@@ -335,11 +335,12 @@ def xrun_intervals(cycles, changes, lower, upper, worker_total, probe_total):
     return groups
 
 
-def extended_pressure(output, row, records, start, end, nodes, mixed, *, edge_output=None, worker_window=None):
+def extended_pressure(output, row, records, start, end, nodes, mixed, *, edge_output=None, worker_window=None,
+                      separate="shared"):
     """Re-read the same profile from process launch through exit, without extrapolation."""
     from pipewire_retry_recording import FOLLOWER
 
-    options = dict(separate="shared", switch=True)
+    options = dict(separate=separate, switch=True)
     cycles = verify(records, start, end, nodes, options)
     extended = dict(span_ns=end-start, profiles=options["drivers"])
     links = {}
@@ -360,7 +361,7 @@ def extended_pressure(output, row, records, start, end, nodes, mixed, *, edge_ou
             edge_output[name] = edges
         if points:
             extended[name]["boundaries"] = points
-    extended["shared_scheduling"] = joint_loss(mixed, links)
+    extended["shared_scheduling"] = joint_loss(mixed, links, same_driver=separate == "shared")
     return extended
 
 

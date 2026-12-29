@@ -197,7 +197,7 @@ def continuous_audio(text, take, cycles):
                     or any(q["pending"] > bound*q["attempts"] for q in outcomes[name].values())):
                 raise ValueError("refresh exceeds video slot or input loss")
             track["refresh"] = dict(**refresh, outcomes=outcomes[name])
-    result["shared_scheduling"] = joint_loss(mixed, links)
+    result["shared_scheduling"] = joint_loss(mixed, links, same_driver=take.get("driver_mode", "shared") == "shared")
     return result
 
 
@@ -312,7 +312,8 @@ def unilateral_losses(text, take, shared, edges, *, check_waits=False):
     return result
 
 
-def recording_window(text, result, records, graph, points, start, end, shared, *, take=None, native=None):
+def recording_window(text, result, records, graph, points, start, end, shared, *, take=None, native=None,
+                     separate="shared"):
     """Expand the driver window while keeping schedstat limited to its actual samples."""
     from probe_pressure import extended_pressure
 
@@ -320,7 +321,7 @@ def recording_window(text, result, records, graph, points, start, end, shared, *
         raise ValueError("driver window does not contain recording samples")
     inner = result["continuous"]
     edges = {}
-    outer = extended_pressure(text, inner, records, start, end, graph, shared, edge_output=edges)
+    outer = extended_pressure(text, inner, records, start, end, graph, shared, edge_output=edges, separate=separate)
     if native is not None:
         from native_capture import describe
         from native_cycles import context
@@ -435,7 +436,8 @@ def schedule(records, graph, points, relink, *, traced=None, cut="microphone", c
     phases = worker_intervals(points)
     lower, upper = points[0][1], points[-1][0]
     begin, end = points[1][1], points[2][0]
-    options = dict(separate="shared")
+    separate = continuous[1].get("driver_mode", "shared") if continuous is not None else "shared"
+    options = dict(separate=separate)
     if relink:
         options["switch"] = True  # The disconnected follower may leave the graph.
     cycles = verify(records, lower, upper, graph, options)
@@ -1454,6 +1456,10 @@ def restore_links(routes, row, connect):
 
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
           cut="microphone", observer=None, native_priority=None):
+    separate = row.get("driver_mode", "shared")
+    if "driver_mode" in row and (separate not in ("shared", "system", "microphone")
+                                 or native_priority != (0, 128) or "reference_ms" in row):
+        raise ValueError("invalid recording driver comparison")
     if native_priority is not None:
         level, period = native_priority
         if "reference_ms" in row and (level != 0 or period not in (128, 512)
@@ -1472,7 +1478,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
         if profile:
             marker = "{ name = libpipewire-module-metadata }"
-            template = config.read_text()
+            from probe_drivers import configure
+            template = configure(config.read_text(), separate)
             config = root / "profile.conf"
             config.write_text(template.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
 
@@ -1816,7 +1823,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     row["stage"] = "driver-window"
                     row["schedule"]["extended"] = recording_window(
                         text, row["schedule"], records, graph, points, driver_start, driver_end, shared,
-                        take=row if pressure else None, native=row.get("native"))
+                        take=row if pressure else None, native=row.get("native"), separate=separate)
+                    if "driver_mode" in row:
+                        from probe_drivers import DRIVERS
+                        profiles = row["schedule"]["extended"]["profiles"]
+                        roles = {graph[d][0]: i for i, d in enumerate(DRIVERS) if d in graph}
+                        row["driver_roles"] = [roles[profiles[k]["driver"]] for k in ("system", "microphone")]
                 if pressure:
                     import sys
                     trace = root / "saved.log"
