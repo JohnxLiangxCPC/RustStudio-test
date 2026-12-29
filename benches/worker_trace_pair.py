@@ -590,7 +590,8 @@ def measure(binary, row, *, mix_check=False):
                    XDG_RUNTIME_DIR=str(root), RUSTSTUDIO_PRIVATE_OBSERVE_WORKER="1",
                    RUSTSTUDIO_PRIVATE_TRACE_GAPS=str(int(row["trace"])))
 
-        if "channel" in row:
+        tones = "channel" in row or row.get("channel_loss")
+        if tones:
             env.update(RUSTSTUDIO_PRIVATE_MIX_AAC="1", RUSTSTUDIO_PRIVATE_CHANNELS="1")
         if mix_check:
             env["RUSTSTUDIO_PRIVATE_MIX"] = row["mode"]
@@ -639,7 +640,7 @@ def measure(binary, row, *, mix_check=False):
         wait_for(daemon, (root / REMOTE).is_socket)
         row["stage"] = "playback"
         player, mic = "tone-player:capture", "tone-mic:capture"
-        if "channel" in row:
+        if tones:
             from channel_mix import fixture
 
             def start_tone(name, hz):
@@ -742,12 +743,14 @@ def measure(binary, row, *, mix_check=False):
                     row["capture_window"] = capture_window(records, steps, text, row["mix"])
                 except (ValueError, KeyError, TypeError, AttributeError) as error:
                     row["capture_window_error"] = type(error).__name__
+            if row.get("channel_loss") and "capture_window" not in row:
+                raise RuntimeError("incomplete capture counters")
             if env.get("RUSTSTUDIO_PRIVATE_MIX_AAC") == "1":
                 row["stage"] = "loopback"
                 row["aac"] = parse_loopback(text, row["mix"])
                 if row["aac"]["gap"] != row["links"]["longest"]["frames"]:
                     raise ValueError("different decoded and observed gaps")
-            if "channel" in row:
+            if tones:
                 from channel_mix import verify_mp4
                 row["stage"] = "channels"
                 verify_mp4(root, text, row)
@@ -763,6 +766,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     parser.add_argument("--mix-check", action="store_true",
                         help="check corrected mixing and playout deadlines alone or with --placement")
+    modes.add_argument("--channel-loss", action="store_true",
+                       help="match tone loss to mixer omissions and capture stalls")
     modes.add_argument("--channel-mix", action="store_true",
                        help="compare mixed and MP4-decoded signal during a single link cut")
     modes.add_argument("--channel-load", action="store_true",
@@ -786,7 +791,11 @@ def main():
         parser.error("--mix-check cannot be combined with --load-comparison")
     failed = False
     trials = [("idle", trace) for trace in (False, True, True, False)]
-    if args.channel_load:
+    if args.channel_loss:
+        args.mix_check = True
+        order = ["idle", "skip-system", "pause", "skip-microphone"]
+        trials = [(mode, True) for mode in order + order[::-1]]
+    elif args.channel_load:
         args.mix_check = True
         pairs = channel_load_trials()
         trials = [(mode, True) for _, mode in pairs]
@@ -813,7 +822,9 @@ def main():
             trials.append(("pause", True))
     for index, (mode, trace) in enumerate(trials, 1):
         row = dict(attempt=index, mode=mode, trace=trace)
-        if args.channel_mix or args.channel_load:
+        if args.channel_loss:
+            row["channel_loss"] = True
+        elif args.channel_mix or args.channel_load:
             row["channel"], row["sustained"] = channels[index - 1]
         if args.latency_sweep:
             row["capture_frames"], row["worker_nice"] = settings[index - 1]
@@ -827,8 +838,12 @@ def main():
                 KeyError, AttributeError) as error:
             failed = True
             row["error"] = type(error).__name__
-        if args.channel_mix or args.channel_load:
-            if args.channel_load and row.get("capture_window"):
+        if args.channel_loss or args.channel_mix or args.channel_load:
+            if args.channel_loss and row.get("capture_window"):
+                detail = row["capture_window"]["links"]
+                row["both_rise"] = detail["both_rise"]
+                row["rise_wait_ns"] = [detail[k]["rise_peak_wait_ns"] for k in ("system", "microphone")]
+            if (args.channel_load or args.channel_loss) and row.get("capture_window"):
                 window = row["capture_window"]
                 row["capture_xruns"] = [window[name]["xruns"] for name in ("system", "microphone")]
             for key in ("deadlines", "origin", "links", "lookahead", "capture_window"):

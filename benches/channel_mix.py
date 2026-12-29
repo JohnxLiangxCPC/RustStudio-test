@@ -88,6 +88,48 @@ def compare(raw, decoded, row):
         raise ValueError("AAC boundary shifted by more than 10 ms")
 
 
+def loss_blocks(text, mix, raw, decoded):
+    """Cross-check mixer coverage and tone activity without rounding the gap edges."""
+    start, = re.findall(r"^mix-start (\d+)$", text, re.M)
+    start = int(start)
+    if len(raw) < 250 or len(raw) != len(decoded) or len(raw) * BLOCK != mix["frames"]:
+        raise ValueError("incomplete mixed timeline")
+    result = {}
+    for route, name in enumerate(("system", "microphone")):
+        missing = [0] * len(raw)
+        last = -1
+        for a, b in re.findall(rf"^mix-gap {name} (\d+) (\d+)$", text, re.M):
+            first, end = int(a) - start, int(b) - start
+            if not last < first < end <= mix["frames"]:
+                raise ValueError("invalid loss interval")
+            for i in range(first // BLOCK, (end - 1) // BLOCK + 1):
+                missing[i] += min(end, (i + 1) * BLOCK) - max(first, i * BLOCK)
+            last = end
+        if sum(missing) != mix[name]:
+            raise ValueError("loss counts disagree")
+        item = result[name] = dict(full=0, partial=0, weak_mix=0, weak_mp4=0,
+                                   intact_weak_mix=0, intact_weak_mp4=0, changed=0)
+        scales = [statistics.median_low([block[c] for block in raw[5:35]])
+                  for c in (2 * route, 2 * route + 1)]
+        if min(scales) < 10000:
+            raise ValueError("missing tone before interruption")
+        for i in range(2, len(raw) - 2):
+            item["full"] += int(missing[i] == BLOCK)
+            item["partial"] += int(0 < missing[i] < BLOCK)
+            for side, scale in enumerate(scales):
+                c = 2 * route + side
+                before = raw[i][c] < scale * .5
+                after = decoded[i][c] < scale * .5
+                if missing[i] == BLOCK and not (before and after):
+                    raise ValueError("unexpected tone in fully missing block")
+                item["weak_mix"] += before
+                item["weak_mp4"] += after
+                item["intact_weak_mix"] += not missing[i] and before
+                item["intact_weak_mp4"] += not missing[i] and after
+                item["changed"] += before != after
+    return result
+
+
 def verify_mp4(root, text, row):
     frames = row["mix"]["frames"]
     raw = reference(text, frames)
@@ -107,4 +149,8 @@ def verify_mp4(root, text, row):
             or audio["start_pts"] != 0 or audio["duration_ts"] != frames):
         raise ValueError("unexpected MP4 tracks")
     data = run("ffmpeg", "-nostdin", "-v", "error", "-i", "check.mp4", "-map", "0:a:0", "-f", "f32le", "-")
-    compare(raw, amplitudes(data, frames), row)
+    decoded = amplitudes(data, frames)
+    if row.get("channel_loss"):
+        row["tones"] = loss_blocks(text, row["mix"], raw, decoded)
+    else:
+        compare(raw, decoded, row)

@@ -15,6 +15,25 @@ def cycle(index, runs):
 
 
 class WorkerTracePair(unittest.TestCase):
+    def test_coverage_and_tones_use_the_same_mix_origin(self):
+        from channel_mix import loss_blocks
+        raw = [(200000,) * 4] * 250
+        raw[51] = (0, 0, 200000, 200000)
+        decoded = raw.copy()
+        decoded[52] = (0, 200000, 200000, 0)
+        mix = dict(frames=120000, system=482, microphone=0)
+        text = "mix-start 5\nmix-gap system 24484 24966\n"
+        result = loss_blocks(text, mix, raw, decoded)
+        self.assertEqual(result["system"], dict(full=1, partial=2, weak_mix=2, weak_mp4=3,
+                                                intact_weak_mix=0, intact_weak_mp4=0, changed=1))
+        self.assertEqual(result["microphone"]["intact_weak_mp4"], 1)
+        for bad in (text.replace("24966", "24965"), text + "mix-gap system 24965 24966\n"):
+            with self.assertRaises(ValueError):
+                loss_blocks(bad, mix, raw, decoded)
+        decoded[51] = decoded[50]
+        with self.assertRaises(ValueError):
+            loss_blocks(text, mix, raw, decoded)
+
     def test_compare_exact_positions_not_route_totals(self):
         text = ("mix-start 1000\nmix-gap system 1000 1020\nmix-gap microphone 1010 1030\n"
                 "raw-gap system 0 990\nraw-gap system 1 1012\nraw-gap microphone 0 1010\n")
