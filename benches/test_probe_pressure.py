@@ -77,6 +77,37 @@ system gap dispatch: 0 elapsed 20000000 ns, CPU 100 ns, runnable wait 18000000 n
             self.assertIs(gap["aligned"], aligned)
             self.assertEqual((gap["wait_ns"], gap["xrun_delta"]), (18_000_000, delta))
 
+    def test_joint_loss_partitions_missing_positions_and_separates_clocks(self):
+        from probe_pressure import joint_loss
+
+        def edge(delta, wait):
+            return dict(prior_frames=480, wait_ns=wait, xrun_delta=delta, aligned=True)
+
+        owners = {0: None, 2: 0, 3: 1, 4: 2, 5: 2, 6: 3}
+        clocks = [(10, 20), (20, 30), (30, 40), (40, 50)]
+        left = [dict(aligned=False), edge(1, 0), edge(2, 10_000_000), edge(None, None)]
+        right = [edge(0, 1), edge(1, 0), edge(0, 9_999_999), edge(0, 0)]
+        links = dict(system=(owners, clocks, left),
+                     microphone=(owners.copy(), [clocks[0], (21, 30), *clocks[2:]], right))
+        result = joint_loss(set(range(7)), links)
+        self.assertEqual(result.pop("groups"), [
+            dict(xruns=["rise", "flat"], waits=["long", "short"], frames=2),
+            dict(xruns=["unknown", "flat"], waits=["unknown", "zero"], frames=1)])
+        self.assertEqual(result, dict(ambiguous=1, unmatched=1, unaligned=1, different_cycles=1, paired=3))
+
+    def test_group_duplicate_positions_are_never_credited_twice(self):
+        from probe_pressure import joint_loss
+
+        links = {}
+        for name in ("system", "microphone"):
+            text = self.output.replace("system", name)
+            cycles = [dict(c, inputs={"ruststudio-system": 0, "ruststudio-mic": 0}) for c in self.cycles]
+            pressure_edges(text, name, dict(jumps=1), cycles, {19, 20, 499, 500}, links=links)
+        result = joint_loss({19, 20, 499, 500}, links)
+        self.assertEqual((result["paired"], result["unmatched"]), (2, 2))
+        self.assertEqual(result["groups"], [dict(xruns=["flat", "flat"], waits=["long", "long"], frames=2)])
+        self.assertEqual(joint_loss(set(), links)["groups"], [])
+
     def test_aligned_gap_and_independent_mixer_loss(self):
         (edge,), shared = self.read()
         self.assertEqual(edge["coverage"]["visible_empty"], 480)

@@ -1,7 +1,7 @@
-name: Verify calibration failure advice against timestamp gaps and scheduler waits
+name: Reconcile paired waits and xrun changes for each shared loss
 on:
   push:
-    branches: [ci/linux-pulse-scheduler-hints-20261229]
+    branches: [probe/linux-shared-pulse-waits-20261229]
 permissions:
   contents: read
 env:
@@ -51,14 +51,14 @@ jobs:
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
           def summary(r):
-              data = {k:r.get(k) for k in ("attempt","worker_nice","exit","shared_by_second","rejected_markers","boundaries","capture_frames","stage","reason","worker","encoded_frames","offsets","seconds","mix_age_ns","shared_frames")}
+              data = {k:r.get(k) for k in ("attempt","worker_nice","exit","shared_by_second","shared_scheduling","capture_frames","stage","reason","worker","encoded_frames","offsets","seconds","mix_age_ns","shared_frames")}
               for k in ("system","microphone"):
                   track = r.get(k,{})
                   profile = track.get("profile",{})
                   data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps")]
               return data
           for i in range(0,len(rows),2):
-              print("::notice::HINT " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
+              print("::notice::JOINT " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
           assert len(rows)==12 and all(r["stage"]=="complete" for r in rows)
           for group in (rows[:6], rows[6:]):
               assert {(r["capture_frames"],r["worker_nice"]) for r in group} == {
@@ -67,6 +67,12 @@ jobs:
               assert r["encoded_frames"]>0 and r["worker"]["slices"]>0
               assert r["system"]["profile"]["quanta"] == r["microphone"]["profile"]["quanta"]
               assert sum(r["shared_by_second"])==r["shared_frames"]
+              summary = r["shared_scheduling"]
+              assert sum(v for k,v in summary.items() if k!="groups")==r["shared_frames"]
+              for channel,key in enumerate(("system","microphone")):
+                  for category in ("flat","rise","unknown"):
+                      observed=sum(g["frames"] for g in summary["groups"] if g["xruns"][channel]==category)
+                      assert observed <= r[key]["shared"].get(category,0)
               if r["exit"]==1:
                   assert r["worker_nice"]==19 and len(r["rejected_markers"])==3
                   assert "offsets" not in r and "mix_age_ns" not in r

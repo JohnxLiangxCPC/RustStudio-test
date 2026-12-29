@@ -1,4 +1,5 @@
 """Profile two continuously linked synthetic inputs under controlled encoder load."""
+from collections import Counter
 import os
 from pathlib import Path
 import re
@@ -105,7 +106,7 @@ def attach_boundaries(boundaries, edges, stamps, pairs, declarations, follower):
                             visible=follower in tick["inputs"])
 
 
-def pressure_edges(output, name, track, cycles, mixed, *, boundaries=None):
+def pressure_edges(output, name, track, cycles, mixed, *, boundaries=None, links=None):
     # Avoid importing probe_relink twice while its command line is starting.
     from pipewire_retry_recording import FOLLOWER, gap_coverage, match_cycles, native_span
     from probe_relink import trace_intervals
@@ -114,7 +115,8 @@ def pressure_edges(output, name, track, cycles, mixed, *, boundaries=None):
     if len(stamps) != len(cycles):
         raise ValueError("ambiguous pressure clock")
     counts = {t: c["inputs"].get(FOLLOWER[name]) for t, c in stamps.items()}
-    edges, shared = local_edges(output, name, track["jumps"], counts, mixed)
+    owners = {}
+    edges, shared = local_edges(output, name, track["jumps"], counts, mixed, owners=owners)
     pairs = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing \d+ input frames$", output, re.M)
     drivers = re.findall(rf"^{name} gap native: (\d+) packet \d+ driver (unknown|\d+),", output, re.M)
     _, intervals = trace_intervals(output, name, track["jumps"])
@@ -140,6 +142,8 @@ def pressure_edges(output, name, track, cycles, mixed, *, boundaries=None):
         edge.update(window="matched", aligned=aligned, absent=bracket["absent_frames"],
                     visible=len(bracket["visible"]),
                     coverage=gap_coverage(cycles, before, after, raw, name, empty))
+    if links is not None:
+        links[name] = (owners, pairs, edges)
     if boundaries:
         attach_boundaries(boundaries, edges, stamps, pairs, declarations, FOLLOWER[name])
     return edges, shared
@@ -182,16 +186,58 @@ def pressure_totals(edges):
     return totals
 
 
+def joint_loss(mixed, links):
+    """Count each lost mix frame once, preserving independent endpoint readings."""
+    left, right = (links[k] for k in ("system", "microphone"))
+    assignments = Counter((left[0].get(pos, -1), right[0].get(pos, -1)) for pos in mixed)
+    totals = dict(ambiguous=0, unmatched=0, unaligned=0, different_cycles=0, paired=0)
+    groups = Counter()
+
+    def evidence(edge):
+        delta, wait = edge["xrun_delta"], edge["wait_ns"]
+        xrun = "unknown" if delta is None else "rise" if delta else "flat"
+        if wait is None:
+            return xrun, "unknown"
+        if not wait:
+            return xrun, "zero"
+        long = wait*48000 >= edge["prior_frames"]*1_000_000_000
+        return xrun, "long" if long else "short"
+
+    for (i, j), count in assignments.items():
+        if i is None or j is None:
+            totals["ambiguous"] += count
+        elif i < 0 or j < 0:
+            totals["unmatched"] += count
+        else:
+            a, b = left[2][i], right[2][j]
+            if not (a.get("aligned") and b.get("aligned")):
+                totals["unaligned"] += count
+            elif left[1][i] != right[1][j]:
+                totals["different_cycles"] += count
+            else:
+                totals["paired"] += count
+                groups[evidence(a), evidence(b)] += count
+    if sum(totals.values()) != len(mixed) or sum(groups.values()) != totals["paired"]:
+        raise ValueError("inconsistent shared scheduling totals")
+    # Never serialize the absolute PipeWire clocks or add the worker waits.
+    totals["groups"] = [dict(xruns=[a[0], b[0]], waits=[a[1], b[1]], frames=n)
+                        for (a, b), n in sorted(groups.items())]
+    return totals
+
+
 def profile_pressure(output, row, records, lower, upper, nodes):
     options = dict(separate="shared", switch=True)
     cycles = verify(records, lower, upper, nodes, options)
     mixed = shared_frames(output)
     row["shared_frames"] = len(mixed)
+    links = {}
     for name, observations in cycles.items():
         track = row[name]
         if len(mixed) > sum(track[k] for k in ("expired", "holes", "underrun")):
             raise ValueError("shared frames exceed track loss")
         track["edges"], track["shared"] = pressure_edges(
-            output, name, track, observations, mixed, boundaries=row.get("boundaries", {}).get(name))
+            output, name, track, observations, mixed, boundaries=row.get("boundaries", {}).get(name),
+            links=links)
         track["profile"] = options["drivers"][name]
         track["pressure"] = pressure_totals(track["edges"])
+    row["shared_scheduling"] = joint_loss(mixed, links)

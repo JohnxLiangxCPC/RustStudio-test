@@ -23,13 +23,16 @@ def shared_frames(text, limit=144000):
     return mixed
 
 
-def local_edges(text, name, jumps, ticks, mixed, limit=144000):
+def local_edges(text, name, jumps, ticks, mixed, limit=144000, *, owners=None):
     positions = re.findall(rf"^{name} gap position: (\d+) starts (-?\d+) for (\d+) frames$", text, re.M)
     cycles = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing (\d+) input frames$", text, re.M)
     dispatch = re.findall(rf"^{name} gap dispatch: (\d+) (.+)$", text, re.M)
     if not len(positions) == len(cycles) == len(dispatch) == jumps:
         raise ValueError("incomplete input trace")
-    owners = {}
+    if owners is None:
+        owners = {}
+    elif owners:
+        raise ValueError("expected a fresh frame assignment")
     edges = []
     for i, (position, cycle, timing) in enumerate(zip(positions, cycles, dispatch)):
         index, start, frames = map(int, position)
