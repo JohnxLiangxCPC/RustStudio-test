@@ -154,3 +154,20 @@ class SwitchTests(unittest.TestCase):
         row["microphone"]["boundaries"][0]["offset"] = 255
         with self.assertRaisesRegex(ValueError, "disagree"):
             join_switch_gaps(text, row, observed)
+
+    def test_short_positive_offset_requires_position_not_equal_length(self):
+        from probe_drivers import small_offsets
+        change = dict(packet=173, start=114494, offset=23)
+        correct = set(range(114471, 114494))
+        self.assertEqual(small_offsets(correct, [], [change]),
+                         ([dict(packet=173, start=114471, end=114494)], correct, 0))
+        self.assertEqual(small_offsets(set(range(23)), [], [change]), ([], set(), 0))
+
+    def test_short_offsets_exclude_traced_and_ambiguous_frames(self):
+        from probe_drivers import small_offsets
+        changes = [dict(packet=i, start=end, offset=offset)
+                   for i, (end, offset) in enumerate([(96, 96), (7, 2), (9, -1), (9, 97)])]
+        spans, frames, ambiguous = small_offsets(set(range(10)), [dict(start=2, frames=1)], changes)
+        self.assertEqual(ambiguous, 2)
+        self.assertEqual(frames, {0, 1, 3, 4, 7, 8, 9})
+        self.assertEqual([(s["start"], s["end"]) for s in spans], [(0, 2), (3, 5), (7, 10)])

@@ -1,7 +1,7 @@
 name: Verify live PipeWire period transitions without reconnecting
 on:
   push:
-    branches: [ci/pipewire-period-advice-20261229]
+    branches: [probe/pipewire-small-offsets-20261229]
 permissions:
   contents: read
 env:
@@ -42,6 +42,8 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --clock-switch
+              for pass in 1 2 3; do
+                python3 -B /bench/probe_relink.py /probe --clock-switch
+              done
             ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 6
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 18

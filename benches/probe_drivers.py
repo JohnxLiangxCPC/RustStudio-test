@@ -267,6 +267,7 @@ def join_switch_gaps(output, row, observed):
     """Use each stream's own clock, keeping absent and ambiguous counters unknown."""
     from stall_profile import local_edges, shared_frames
     mixed = shared_frames(output, row["expected"])
+    small = []
     for name, node in zip(INPUTS, NODES, strict=True):
         track = row[name]
         ticks = {}
@@ -292,7 +293,38 @@ def join_switch_gaps(output, row, observed):
         # TIMESTAMP_TOLERANCE is two milliseconds at 48 kHz.
         if any(change["offset"] > 96 for change in changes.values()):
             raise ValueError("missing gap at size change")
-        track.update(edges=edges, shared_by_xrun=counts)
+        spans, matched, ambiguous = small_offsets(mixed, edges, changes.values())
+        rest = counts["unmatched"] - len(matched) - ambiguous
+        if rest < 0:
+            raise ValueError("inconsistent shared frame coverage")
+        small.append(matched)
+        track.update(edges=edges, shared_by_xrun=counts, small_offsets=spans,
+                     ambiguous_small=ambiguous, unexplained=rest)
+    row["shared_small"] = len(small[0] & small[1])
+
+
+def small_offsets(mixed, edges, changes):
+    """Partition only the shared positions outside all traced forward jumps."""
+    owners = {}
+    for change in changes:
+        if not 0 < change["offset"] <= 96:
+            continue
+        end = change["start"]
+        for frame in range(end - change["offset"], end):
+            if frame not in mixed or any(e["start"] <= frame < e["start"] + e["frames"] for e in edges):
+                continue
+            owners[frame] = None if frame in owners else change["packet"]
+    spans = []
+    matched = set()
+    for frame, packet in sorted(owners.items()):
+        if packet is None:
+            continue
+        matched.add(frame)
+        if spans and spans[-1]["packet"] == packet and spans[-1]["end"] == frame:
+            spans[-1]["end"] += 1
+        else:
+            spans.append(dict(packet=packet, start=frame, end=frame+1))
+    return spans, matched, len(owners) - len(matched)
 
 
 def check_size_advice(output, diagnostics, row):
