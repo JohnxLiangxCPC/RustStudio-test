@@ -135,7 +135,7 @@ def cut_profile(records, graph, first, last, output):
             f"wall_us={(last[0]-first[1])//1000} cpu_us={cpu//1000} wait_us={wait//1000} slices={slices}")
 
 
-def trial(binary, policy, mode, *, rate=None, edited=False, profile_cuts=False):
+def trial(binary, policy, mode, *, rate=None, edited=False, profile_cuts=False, load=None):
     mixing = mode == "mix"
     profile = mode in ("mix", "profile", "interrupt-channel")
     hold = mode == "hold-consumer"
@@ -213,7 +213,10 @@ def trial(binary, policy, mode, *, rate=None, edited=False, profile_cuts=False):
             stack.callback(stop, cli)
             if profile_cuts:
                 wait_for(cli, lambda: set(NODES).issubset(nodes()))
-                handle = stack.enter_context((worker_task() / "schedstat").open("rb"))
+                task = worker_task()
+                if load is not None:
+                    load.begin(cli, task)
+                handle = stack.enter_context((task / "schedstat").open("rb"))
                 first = sample(handle)
             graph = connect()
             link("tone-mic:capture", "ruststudio-mic:input")
@@ -226,6 +229,8 @@ def trial(binary, policy, mode, *, rate=None, edited=False, profile_cuts=False):
             if profile_cuts:
                 last = sample(handle)
             worker = worker_task()
+            if load is not None:
+                load.end(cli, worker)
             if policy == "hide":
                 hide_mic(graph, client_id())
             else:
@@ -245,6 +250,8 @@ def trial(binary, policy, mode, *, rate=None, edited=False, profile_cuts=False):
                         raise RuntimeError("profiler exit")
                     raw.seek(0)
                     metrics = cut_profile(json.load(raw), graph, first, last, output)
+                    if load is not None:
+                        return row, metrics
                     print(f"::notice::CUT {rate} {policy} {int(edited)} {metrics}", flush=True)
                 print(f"::notice::{row} event={policy} tail={tail}", flush=True)
             else:

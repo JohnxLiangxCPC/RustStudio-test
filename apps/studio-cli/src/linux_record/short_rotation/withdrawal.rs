@@ -44,7 +44,8 @@ fn last_published_audio() -> io::Result<()> {
     };
     // Hold the worker before the cut with a full queue, or just after
     // encoding the last submitted picture in the empty-queue control.
-    let slots = mode.fps() * cuts + if full { queued / 2 } else { mode.fps() / 5 };
+    // Match the number of submitted pictures and mixer reads in both arms.
+    let slots = mode.fps() * cuts + ENCODER_QUEUE_CAPACITY as u32 / 2;
     let before = if full { cuts - 1 } else { cuts };
     let mut saved = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(12);

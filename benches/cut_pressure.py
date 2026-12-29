@@ -1,0 +1,102 @@
+"""Run matched MP4 interruptions with an independent, CPU-pinned synthetic H.264 load."""
+import argparse
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import subprocess as sp
+import tempfile
+
+from pipewire_pin_retry import trial
+from worker_trace_pair import frame_count, group_delta, group_sample, stop, wait_for
+
+
+def cases():
+    """Swap queue and CPU order across blocks, keeping each quartet on one capture CPU."""
+    for i, (rate, policy) in enumerate(((30, "hide"), (60, "destroy"),
+                                        (60, "hide"), (30, "destroy"))):
+        for edited in (0, 1):
+            block = [(False, False), (True, False), (True, True), (False, True)]
+            if (i + edited) % 2:
+                block.reverse()
+            if i >= 2:
+                block = [(not queued, shared) for queued, shared in block]
+            for queued, shared in block:
+                yield rate, policy, edited, queued, shared, (i + edited) % 2
+
+
+class Load:
+    def __init__(self, stack, index, shared):
+        cpus = sorted(os.sched_getaffinity(0))
+        if len(cpus) < 2:
+            raise ValueError("two allowed CPUs required")
+        self.capture = cpus[index]
+        self.external = cpus[index if shared else 1 - index]
+        self.progress = stack.enter_context(tempfile.TemporaryFile())
+        self.encoder = sp.Popen([
+            "taskset", "-c", str(self.external), "ffmpeg", "-nostdin", "-loglevel", "error",
+            "-nostats", "-stats_period", "0.1", "-progress", "pipe:1", "-re",
+            "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30",
+            "-an", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2",
+            "-bf", "0", "-g", "60", "-tune", "zerolatency", "-f", "null", "-",
+        ], stdout=self.progress)
+        stack.callback(stop, self.encoder)
+        wait_for(self.encoder, lambda: frame_count(self.progress) >= 6)
+        self.tasks = Path("/proc") / str(self.encoder.pid) / "task"
+        self.handles = {t: stack.enter_context((t / "schedstat").open("rb"))
+                        for t in self.tasks.iterdir()}
+
+    def check(self, cli, worker):
+        if (cli.poll() is not None or worker != self.worker
+                or worker.parent != Path(f"/proc/{cli.pid}/task")
+                or int(worker.name) == cli.pid
+                or os.sched_getaffinity(int(worker.name)) != {self.capture}
+                or os.sched_getaffinity(cli.pid) != os.sched_getaffinity(0)
+                or self.encoder.poll() is not None
+                or any(os.sched_getaffinity(int(t.name)) != {self.external} for t in self.handles)):
+            raise ValueError("capture worker or external encoder placement changed")
+
+    def begin(self, cli, worker):
+        if (worker.parent != Path(f"/proc/{cli.pid}/task") or int(worker.name) == cli.pid
+                or (worker / "comm").read_bytes().strip() != b"pipewire-audio"
+                or os.sched_getaffinity(int(worker.name)) != os.sched_getaffinity(0)):
+            raise ValueError("unexpected initial capture worker")
+        self.worker = worker
+        os.sched_setaffinity(int(worker.name), {self.capture})
+        self.check(cli, worker)
+        self.initial = group_sample(self.tasks, self.handles)
+        self.frames = frame_count(self.progress)
+
+    def end(self, cli, worker):
+        self.check(cli, worker)
+        frames = frame_count(self.progress) - self.frames
+        totals = group_delta(self.initial, group_sample(self.tasks, self.handles))
+        if frames <= 0 or totals["cpu_ns"] <= 0:
+            raise ValueError("external encoder did not advance")
+        self.summary = (f"cpus={self.capture}/{self.external} encoded={frames} "
+                        f"load_us={totals['cpu_ns']//1000}")
+
+
+def check_count(rate, policy, queued, row, metrics):
+    cuts = 1 if policy == "hide" else 2
+    slots = rate * cuts + 6
+    expected = dict(submitted=slots, queued=12 if queued else 0,
+                    before=cuts-int(queued), files=cuts, mix=slots*(48000//rate))
+    for key, value in expected.items():
+        fields = [s for s in (row+" "+metrics).split() if s.startswith(key+"=")]
+        if fields != [f"{key}={value}"]:
+            raise ValueError(f"unexpected {key} in matched recording")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    binary = parser.parse_args().binary.resolve(strict=True)
+    for rate, policy, edited, queued, shared, index in cases():
+        mode = "queued-mp4" if queued else "interrupted-mp4"
+        with ExitStack() as stack:
+            load = Load(stack, index, shared)
+            row, metrics = trial(binary, policy, mode, rate=rate, edited=edited,
+                                 profile_cuts=True, load=load)
+            check_count(rate, policy, queued, row, metrics)
+            print(f"MATCH {rate} {policy} {edited} {int(queued)} {int(shared)} {load.summary} {metrics}",
+                  flush=True)
