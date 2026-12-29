@@ -20,7 +20,7 @@ def configure(text, separate):
     nodes = ("tone-mic",) if separate == "microphone" else ("tone-player", "test-output")
     for name in nodes:
         start = text.index("node.name = " + name + " ")
-        end = text.index("node.param.Props", start)
+        end = text.index("node.param.PortConfig", start)
         text = text[:start] + text[start:end].replace("pipewire.dummy", "pipewire.second") + text[end:]
     return text
 
