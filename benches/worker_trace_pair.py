@@ -291,6 +291,34 @@ def parse_mix(text):
                 skipped=skipped, recovery=recovery)
 
 
+def coverage(system, mic, both, late_system, late_mic):
+    if (not 0 <= both <= min(system, mic) or system + mic - both > 120000
+            or not 0 <= late_system <= system or not 0 <= late_mic <= mic):
+        raise ValueError("invalid playout deadline coverage")
+    return dict(system=system, microphone=mic, both=both,
+                late_system=late_system, late_microphone=late_mic)
+
+
+def parse_lookahead(text, deadlines):
+    records = {}
+    for line in text.splitlines():
+        if not line.startswith("lookahead "):
+            continue
+        _, fps, bound, system, mic, both, late_system, late_mic = line.split()
+        edge = coverage(*map(int, (system, mic, both, late_system, late_mic)))
+        normal = deadlines[fps]
+        ms = None if bound == "-" else int(bound)
+        if (fps in records or ms is not None and not 0 <= ms <= 50
+                or (ms is None) != bool(normal["system"] or normal["microphone"])
+                or ms is None and edge != normal
+                or (ms == 0) != (edge["system"] == edge["microphone"] == 0)):
+            raise ValueError("inconsistent lookahead boundary")
+        records[fps] = dict(complete_from_ms=ms, edge=edge)
+    if set(records) != {"30", "60"}:
+        raise ValueError("incomplete lookahead comparison")
+    return records
+
+
 def parse_deadlines(text, mode):
     records = {}
     for line in text.splitlines():
@@ -298,12 +326,9 @@ def parse_deadlines(text, mode):
             continue
         fps, hold, system, mic, both, late_system, late_mic = map(int, line.split()[1:])
         key = f"{fps}-held" if hold else str(fps)
-        if (hold not in (0, 1) or key in records or not 0 <= both <= min(system, mic)
-                or system + mic - both > 120000 or not 0 <= late_system <= system
-                or not 0 <= late_mic <= mic):
-            raise ValueError("invalid playout deadline coverage")
-        records[key] = dict(system=system, microphone=mic, both=both,
-                            late_system=late_system, late_microphone=late_mic)
+        if hold not in (0, 1) or key in records:
+            raise ValueError("invalid playout deadline mode")
+        records[key] = coverage(system, mic, both, late_system, late_mic)
     expected = {"30", "60"}
     if mode == "idle":
         expected.update(("30-held", "60-held"))
@@ -436,6 +461,7 @@ def measure(binary, row, *, mix_check=False):
             row["mix"] = parse_mix(text)
             verify_mix(row["mix"], row["mode"])
             row["deadlines"] = parse_deadlines(text, row["mode"])
+            row["lookahead"] = parse_lookahead(text, row["deadlines"])
         row["stage"] = "complete"
 
 

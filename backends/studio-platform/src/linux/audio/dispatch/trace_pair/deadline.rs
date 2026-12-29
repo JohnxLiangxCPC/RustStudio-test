@@ -18,7 +18,7 @@ struct Coverage {
     late: [u64; 2],
 }
 
-fn replay(tracks: &[Vec<Delivery>; 2], fps: u64, hold: bool) -> Coverage {
+fn replay(tracks: &[Vec<Delivery>; 2], fps: u64, hold: bool, lookahead_ms: u64) -> Coverage {
     // Use the first instant both inputs were available, and the later media start.
     let epoch = tracks[0][0].at.max(tracks[1][0].at);
     let origin = tracks[0][0].first.max(tracks[1][0].first);
@@ -32,8 +32,9 @@ fn replay(tracks: &[Vec<Delivery>; 2], fps: u64, hold: bool) -> Coverage {
     // Measure the same 2.5 seconds in both modes. The remaining observations
     // include the full late-frame window after the last deadline.
     for slot in 1..=fps * 5 / 2 {
-        let due =
-            epoch + Duration::from_millis(50) + Duration::from_nanos(slot * 1_000_000_000 / fps);
+        let due = epoch
+            + Duration::from_millis(lookahead_ms)
+            + Duration::from_nanos(slot * 1_000_000_000 / fps);
         for (i, track) in tracks.iter().enumerate() {
             while let Some(packet) = track.get(cursors[i]) {
                 // Hold the microphone queue in order, never change media PTS.
@@ -73,10 +74,25 @@ fn replay(tracks: &[Vec<Delivery>; 2], fps: u64, hold: bool) -> Coverage {
     result
 }
 
+// Find the contiguous range of complete integer offsets ending at 50 ms.
+// Stop at the first failed replay, without assuming coverage is monotonic.
+fn lookahead(tracks: &[Vec<Delivery>; 2], fps: u64, normal: Coverage) -> (Option<u64>, Coverage) {
+    if normal.missing != [0; 2] {
+        return (None, normal);
+    }
+    for ms in (0..50).rev() {
+        let result = replay(tracks, fps, false, ms);
+        if result.missing != [0; 2] {
+            return (Some(ms + 1), result);
+        }
+    }
+    (Some(0), Coverage::default())
+}
+
 pub(super) fn report(tracks: &[Vec<Delivery>; 2], control: bool) {
     for fps in [30, 60] {
         for hold in [false, true].into_iter().take(1 + usize::from(control)) {
-            let r = replay(tracks, fps, hold);
+            let r = replay(tracks, fps, hold, 50);
             println!(
                 "deadline {fps} {} {} {} {} {} {}",
                 u8::from(hold),
@@ -86,14 +102,25 @@ pub(super) fn report(tracks: &[Vec<Delivery>; 2], control: bool) {
                 r.late[0],
                 r.late[1]
             );
+            if !hold {
+                let (ms, edge) = lookahead(tracks, fps, r);
+                println!(
+                    "lookahead {fps} {} {} {} {} {} {}",
+                    ms.map_or_else(|| "-".to_string(), |n| n.to_string()),
+                    edge.missing[0],
+                    edge.missing[1],
+                    edge.both,
+                    edge.late[0],
+                    edge.late[1]
+                );
+            }
         }
     }
 }
 
-#[test]
-fn delayed_packets_are_distinct_from_lost_audio() {
+fn regular_packets() -> [Vec<Delivery>; 2] {
     let epoch = Instant::now();
-    let mut tracks: [_; 2] = std::array::from_fn(|_| {
+    std::array::from_fn(|_| {
         (0..300)
             .map(|n| Delivery {
                 at: epoch + Duration::from_millis(n * 10),
@@ -102,10 +129,39 @@ fn delayed_packets_are_distinct_from_lost_audio() {
                 reset: false,
             })
             .collect::<Vec<_>>()
-    });
+    })
+}
+
+#[test]
+fn lookahead_keeps_last_failed_offset_separate_from_complete_coverage() {
+    let mut tracks = regular_packets();
+    for fps in [30, 60] {
+        assert_eq!(
+            lookahead(&tracks, fps, replay(&tracks, fps, false, 50)).0,
+            Some(0)
+        );
+    }
+    for packet in &mut tracks[1][1..] {
+        packet.at += Duration::from_millis(14);
+    }
+    for fps in [30, 60] {
+        let (ms, edge) = lookahead(&tracks, fps, replay(&tracks, fps, false, 50));
+        assert_eq!(ms, Some(11));
+        assert_eq!(edge.missing[0], 0);
+        assert!(edge.missing[1] > 0);
+        assert_eq!(edge.missing, edge.late);
+    }
+    tracks[1].remove(99);
+    let gap = replay(&tracks, 30, false, 50);
+    assert_eq!(lookahead(&tracks, 30, gap).0, None);
+}
+
+#[test]
+fn delayed_packets_are_distinct_from_lost_audio() {
+    let mut tracks = regular_packets();
     for (fps, late) in [(30, 480), (60, 1440)] {
-        assert_eq!(replay(&tracks, fps, false), Coverage::default());
-        let held = replay(&tracks, fps, true);
+        assert_eq!(replay(&tracks, fps, false, 50), Coverage::default());
+        let held = replay(&tracks, fps, true, 50);
         assert_eq!(held.missing, [0, late]);
         assert_eq!(held.late, held.missing);
         assert_eq!(held.both, 0);
@@ -113,7 +169,7 @@ fn delayed_packets_are_distinct_from_lost_audio() {
     for track in &mut tracks {
         track.remove(99);
     }
-    let gap = replay(&tracks, 30, false);
+    let gap = replay(&tracks, 30, false, 50);
     assert_eq!(gap.missing, [480; 2]);
     assert_eq!(gap.both, 480);
     assert_eq!(gap.late, [0; 2]);

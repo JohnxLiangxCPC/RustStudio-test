@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from worker_trace_pair import (NODES, Step, cadence, counters, frame_count, match_edges,
-                               parse_audio, parse_deadlines, parse_mix, placement, read_steps, tick_index, verify_mix)
+                               parse_audio, parse_deadlines, parse_lookahead, parse_mix, placement, read_steps, tick_index, verify_mix)
 
 
 def cycle(index, runs):
@@ -136,3 +136,18 @@ class WorkerTracePair(unittest.TestCase):
                     verify_mix(invalid, mode)
         with self.assertRaises(ValueError):
             verify_mix(sample, "idle")
+
+    def test_lookahead_no_loss_and_unavailable_are_distinct(self):
+        normal = parse_deadlines("deadline 30 0 0 0 0 0 0\ndeadline 60 0 0 512 0 0 0", "shared")
+        complete = "lookahead 30 0 0 0 0 0 0\n"
+        missed = "lookahead 60 - 0 512 0 0 0\n"
+        rows = parse_lookahead(complete + missed, normal)
+        self.assertEqual(rows["30"]["complete_from_ms"], 0)
+        self.assertIsNone(rows["60"]["complete_from_ms"])
+        edge = "lookahead 30 11 0 32 0 0 32\n"
+        self.assertEqual(parse_lookahead(edge + missed, normal)["30"]["complete_from_ms"], 11)
+        for bad in (complete, complete + edge + missed, edge.replace("11", "51") + missed,
+                    complete + missed.replace("-", "50"), edge.replace("11", "0") + missed,
+                    complete + missed.replace("512", "480"), edge.replace("11", "-") + missed):
+            with self.assertRaises(ValueError):
+                parse_lookahead(bad, normal)
