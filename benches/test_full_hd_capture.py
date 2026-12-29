@@ -75,9 +75,32 @@ class InterruptedProfile(unittest.TestCase):
             report = dict(capture=dict(missing=128))
             with self.assertRaises(hd.ProfileBreak):
                 hd.finish(report, "folder", io.StringIO(json.dumps(rows)), graph, points, 128, "", True, None)
+            steps = report["discontinuity"].pop("steps")
+            self.assertEqual(steps, dict(previous=None, following=None, failed=dict(
+                sequence=step, clock_ns=delta, position=None, cycle=None, driver_signal_ns=None)))
             self.assertEqual(report, dict(stage="profile", capture=dict(missing=128), files=verify.return_value,
                                          discontinuity=dict(offset_ns=880, clock_step_ns=delta, sequence_step=step)))
         self.assertEqual(verify.call_count, 2)
+
+    def test_repeated_clock_keeps_relative_driver_steps_without_reordering(self):
+        records = []
+        for i, stamp in enumerate([1, 100, 300, 300, 400, 500]):
+            records.extend([dict(type="info", count=i+17),
+                            dict(type="clock", id=4, nsec=stamp, cycle=13+i,
+                                 position=[0, 128, 384, 384, 512, 640][i]),
+                            dict(type="driver", id=4, status="finished", signal=9999+5*i)])
+        error = hd.ProfileBreak(300, 300, 1)
+        def context():
+            return hd.clock_context(records, 100, 400, error)
+        self.assertEqual(context()["failed"], dict(sequence=1, clock_ns=0, position=0, cycle=1,
+                                                   driver_signal_ns=5))
+        self.assertEqual(context()["previous"]["position"], 256)
+        self.assertEqual(context()["following"]["clock_ns"], 100)
+        records[10]["cycle"] = False
+        records[11]["id"] = 5
+        self.assertIsNone(context()["failed"]["cycle"])
+        self.assertIsNone(context()["failed"]["driver_signal_ns"])
+        self.assertIsNone(hd.clock_context(records, 301, 400, error))
 
     @patch("full_hd_capture.verify_files", return_value=[])
     def test_discontinuous_clock_keeps_only_independent_packet_evidence(self, verify):
@@ -85,7 +108,7 @@ class InterruptedProfile(unittest.TestCase):
         text = LOG.replace("2000/2000", "2880000/2880000").replace("1480/2000", "2879480/2880000")
         for sample in (text, text.replace("worker: 0", "worker: 1")):
             report = {}
-            points = [(100, 120, (0, 0, 0))]
+            points = [(100, 120, (0, 0, 0)), (200, 210, (1, 1, 1))]
             with patch("full_hd_capture.observe", side_effect=hd.ProfileBreak(130, 130, 1)):
                 with self.assertRaises(hd.ProfileBreak):
                     hd.finish(report, "folder", io.StringIO("[]"), {}, points, 128, sample, True, None)

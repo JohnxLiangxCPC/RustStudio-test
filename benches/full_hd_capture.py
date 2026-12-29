@@ -1,6 +1,7 @@
 """One minute of 1080p30 recording from isolated PipeWire video and stereo tones."""
 import argparse
 from array import array
+from collections import deque
 from contextlib import ExitStack
 import json
 import os
@@ -244,6 +245,52 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause)
 
 
+def clock_context(records, lower, upper, error):
+    """Describe the first broken edge in profiler order. Never sort by time."""
+    rows = deque(maxlen=4)
+    failed = None
+    count = current = None
+    for item in records:
+        kind = item.get("type")
+        if kind == "info":
+            count, current = item.get("count"), None
+        elif kind == "clock":
+            current = None
+            if lower <= item["nsec"] <= upper:
+                if failed is not None and rows[-1] is not failed:
+                    break
+                driver = item["id"]
+                current = dict(sequence=count, clock_ns=item["nsec"], position=item.get("position"),
+                               cycle=item.get("cycle"))
+                if (failed is None and rows and rows[-1]["clock_ns"] == error.before
+                        and current["clock_ns"] == error.after and count - rows[-1]["sequence"] == error.step):
+                    failed = current
+                rows.append(current)
+            count = None
+        elif kind == "driver" and current is not None:
+            # Only a single completed driver observation can supply a signal.
+            signal = item.get("signal")
+            if ("driver_signal_ns" in current or item.get("id") != driver or item.get("status") != "finished"
+                    or type(signal) is not int or signal <= 0):
+                signal = None
+            current["driver_signal_ns"] = signal
+
+    def step(i):
+        if not 0 < i < len(rows):
+            return None
+        a, b = rows[i-1], rows[i]
+        result = {}
+        for field in ("sequence", "clock_ns", "position", "cycle", "driver_signal_ns"):
+            pair = (a.get(field), b.get(field))
+            valid = all(type(n) is int and 0 <= n < 2**64 for n in pair)
+            result[field] = pair[1] - pair[0] if valid else None
+        return result
+
+    if failed is not None:
+        index = next(i for i, row in enumerate(rows) if row is failed)
+        return dict(previous=step(index-1), failed=step(index), following=step(index+1))
+
+
 def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause):
     """Check the files even when the profiler cannot prove cycle continuity."""
     report["stage"] = "profile"
@@ -265,6 +312,9 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         report["discontinuity"] = dict(offset_ns=error.before - points[0][1],
                                        clock_step_ns=error.after - error.before,
                                        sequence_step=error.step)
+        context = clock_context(records, points[0][1], points[1][0], error)
+        if context is not None:
+            report["discontinuity"]["steps"] = context
         if trace_cycles and text:
             from full_hd_cycles import packet_only
             from full_hd_dispatch import verify_short_waits

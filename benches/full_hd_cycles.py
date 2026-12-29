@@ -51,7 +51,7 @@ def summarize(text, records, worker, lower, upper, expected_frames, driver, *, p
         if sum(lower <= c["stamp"] <= upper for c in cycles) != worker["cycles"]:
             raise ValueError("worker and profiler coverage disagree")
         pairs, _ = gap_history(text, name)
-        gaps, _ = pressure_edges(text, name, dict(jumps=len(pairs)), cycles, set())
+        gaps, _ = pressure_edges(text, name, dict(jumps=len(pairs)), cycles, set(), retain_empty=True)
         total = cycles[-1]["inputs"][node] - cycles[0]["inputs"][node]
         timeline = counter_timeline(cycles, node, pairs, gaps, total)
         intervals[name] = timeline["spans"]
@@ -89,10 +89,42 @@ def packet_only(text, expected_frames):
     tracks = {}
     for name in TRACKS:
         pairs, _ = gap_history(text, name)
-        gaps, _ = pressure_edges(text, name, dict(jumps=len(pairs)), [], set())
+        gaps, _ = pressure_edges(text, name, dict(jumps=len(pairs)), [], set(), retain_empty=True)
         tracks[name] = dict(gaps=gaps, losses=[])
     match_mixer(text, tracks, expected_frames, {}, {}, [])
     return tracks
+
+
+def empty_coverage(gaps, losses):
+    """Intersect unique mixer losses with positioned EMPTY chunks, even without a driver clock."""
+    summary = dict(covered=0, outside=0, unknown=0)
+    for gap in gaps:
+        if gap["empty"] == "positioned":
+            gap["empty_mix_frames"] = 0
+    for loss in losses:
+        gap = gaps[loss["gap"]] if "gap" in loss else None
+        frames = loss["frames"]
+        if gap is None or gap["empty"] not in ("positioned", "none"):
+            summary["unknown"] += frames
+            continue
+        if gap["empty"] == "none":
+            summary["outside"] += frames
+            continue
+        span = gap["empty_span"]
+        start = loss["start"] - gap["start"]
+        end = start + frames
+        if not 0 <= start < end <= gap["frames"]:
+            raise ValueError("mixer loss outside input gap")
+        left = max(start, span["offset"])
+        right = min(end, span["offset"] + span["frames"])
+        covered = max(0, right - left)
+        loss["empty_frames"] = covered
+        gap["empty_mix_frames"] += covered
+        if gap["empty_mix_frames"] > span["overlap"]:
+            raise ValueError("mixer coverage exceeds declared EMPTY overlap")
+        summary["covered"] += covered
+        summary["outside"] += frames - covered
+    return summary
 
 
 def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
@@ -117,6 +149,7 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
                 data["losses"].extend(split_loss(part, name, data["gaps"], spans, cycles, node, base))
         if sum(r["frames"] for r in data["losses"]) != mix[name+"_only"] + mix["shared"]:
             raise ValueError("incomplete mixer attribution")
+        data["empty_mix"] = empty_coverage(data["gaps"], data["losses"])
     attach(text, tracks, clocks, intervals, shared)
 
 

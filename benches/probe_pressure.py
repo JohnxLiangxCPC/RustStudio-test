@@ -127,7 +127,7 @@ def attach_boundaries(boundaries, edges, stamps, pairs, declarations, follower):
                             visible=follower in tick["inputs"])
 
 
-def pressure_edges(output, name, track, cycles, mixed, *, boundaries=None, links=None):
+def pressure_edges(output, name, track, cycles, mixed, *, boundaries=None, links=None, retain_empty=False):
     # Avoid importing probe_relink twice while its command line is starting.
     from pipewire_retry_recording import FOLLOWER, gap_coverage, match_cycles, native_span
     from probe_relink import trace_intervals
@@ -152,6 +152,8 @@ def pressure_edges(output, name, track, cycles, mixed, *, boundaries=None, links
         empty = native_span(output, i, raw, name)["empty"]
         declarations.append(empty)
         edge["empty"] = empty["status"]
+        if retain_empty and empty["status"] == "positioned":
+            edge["empty_span"] = empty
         edge["prior_frames"] = interval[0]
         if before not in stamps or after not in stamps or before >= after:
             edge["window"] = "unmatched"

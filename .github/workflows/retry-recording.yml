@@ -1,7 +1,7 @@
-name: Check independent recorder evidence under a 128-frame Full HD load
+name: Check positioned EMPTY spans and relative profiler clock steps
 on:
   push:
-    branches: [probe/hd-loaded-packet-evidence-20261229]
+    branches: [probe/hd-empty-clock-20261229]
 permissions:
   contents: read
 env:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [loaded]
+        mode: [loaded, baseline]
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -55,7 +55,9 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 128 --trace-cycles --extra-encoder
+              opts="--trace-cycles"
+              if test "$MODE" = loaded; then opts="$opts --extra-encoder"; fi
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 128 $opts
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           python3 - "$RUNNER_TEMP/results" <<'PYTHON'
           import base64, gzip, json, sys

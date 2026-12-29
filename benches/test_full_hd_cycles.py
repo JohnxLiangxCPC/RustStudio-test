@@ -129,6 +129,34 @@ class CycleLoss(unittest.TestCase):
             "elapsed 25000000 ns, CPU 200 ns, runnable wait 250 ns, timeslices 3", "unavailable"
         ))["gaps"][0]["dispatch"]["waited_period"])
 
+    def test_empty_declaration_is_clipped_to_actual_losses_on_both_clock_paths(self):
+        from full_hd_cycles import packet_only
+        # Raw gap [100,1060), mixer loss [200,720), cycle boundary 580.
+        for offset, raw, pieces in [(-200, 280, [180, 0]), (200, 480, [280, 140]),
+                                    (620, 340, [0, 0]), (960, 0, [0, 0])]:
+            text = LOG.replace("false to false, reasons none to none, empty none",
+                               f"false to true, reasons none to empty_sized, empty 1 chunks 480 frames at {offset}")
+            mic = observe(text, absent=True)
+            self.assertEqual([loss["empty_frames"] for loss in mic["losses"]], pieces)
+            for data in (mic, packet_only(text, 2000)["microphone"]):
+                gap, = data["gaps"]
+                self.assertEqual(gap["empty_span"]["overlap"], raw)
+                self.assertEqual(gap["empty_mix_frames"], sum(pieces))
+                self.assertEqual(data["empty_mix"], dict(covered=sum(pieces), outside=520-sum(pieces), unknown=0))
+
+    def test_empty_unknown_does_not_imply_zero_overlap(self):
+        from full_hd_cycles import empty_coverage
+        text = LOG.replace("false to false, reasons none to none, empty none",
+                           "false to true, reasons none to empty_sized, empty disjoint")
+        self.assertEqual(observe(text)["empty_mix"], dict(covered=0, outside=0, unknown=520))
+        self.assertEqual(observe()["empty_mix"], dict(covered=0, outside=520, unknown=0))
+        self.assertEqual(empty_coverage([], [dict(status="ambiguous", frames=3),
+                                             dict(status="unmatched", frames=5)])["unknown"], 8)
+        gap = dict(empty="positioned", start=2, frames=10, empty_span=dict(offset=0, frames=5, overlap=5))
+        for bad in ([dict(gap=0, start=1, frames=5)], [dict(gap=0, start=2, frames=5)] * 2):
+            with self.assertRaises(ValueError):
+                empty_coverage([gap], bad)
+
     def test_shared_frames_count_only_the_mixer_intersection(self):
         trace = LOG.replace("2000/2000 aligned frames, missing 0", "1960/2000 aligned frames, missing 40")
         trace = trace.replace("Both inputs missing: 0", "Both inputs missing: 40").replace(
