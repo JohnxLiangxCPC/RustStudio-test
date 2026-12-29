@@ -1,0 +1,90 @@
+"""Align Full HD recording losses with bounded packet and profiler evidence."""
+from probe_pressure import counter_timeline, pressure_edges, xrun_intervals
+from recording_xruns import NODES, follower_report, gap_history, mixer_report, profiles
+
+TRACKS = ("system", "microphone")
+
+
+def split_loss(part, name, gaps, spans, cycles, node, base):
+    """Assign a mixer range only within a unique, clock-aligned packet gap."""
+    start, size = part["start"], part["frames"]
+    owners = part[name]["gaps"]
+    loss = dict(start=start, frames=size)
+    if len(owners) != 1:
+        return [dict(loss, status="ambiguous" if owners else "unmatched")]
+    i, = owners
+    gap = gaps[i]
+    if not gap.get("aligned"):
+        return [dict(loss, gap=i, status="unaligned")]
+    left, right = spans[i]
+    pieces = []
+    cursor = gap["start"]
+    # left still supplied a packet and right is the first packet after
+    # the jump. Neither cycle contains any missing input frames.
+    for index in range(left+1, right):
+        cycle = cycles[index]
+        end = cursor + cycle["duration"]
+        a, b = max(start, cursor), min(start+size, end)
+        if a < b:
+            pieces.append(dict(start=a, frames=b-a, gap=i, cycle=index+base,
+                               status="visible" if node in cycle["inputs"] else "absent"))
+        cursor = end
+    if cursor != gap["start"] + gap["frames"] or sum(r["frames"] for r in pieces) != size:
+        raise ValueError("gap and driver cycle coverage differ")
+    return pieces
+
+
+def summarize(text, records, worker, lower, upper, expected_frames, driver):
+    # profiles trims each track at its own first and last observation.
+    # Rebase both on the same sequence of observed driver cycles.
+    clocks = profiles(records)
+    if any(c["driver"] != driver for rows in clocks.values() for c in rows):
+        raise ValueError("expected one shared audio driver")
+    shared = sorted({c["stamp"] for rows in clocks.values() for c in rows})
+    tracks, intervals = {}, {}
+    for name, node, delta in zip(TRACKS, NODES, worker["xruns"], strict=True):
+        cycles = clocks[node]
+        base = shared.index(cycles[0]["stamp"])
+        if cycles[0]["stamp"] > upper or cycles[-1]["stamp"] < lower:
+            raise ValueError("no capture observations in worker interval")
+        if sum(lower <= c["stamp"] <= upper for c in cycles) != worker["cycles"]:
+            raise ValueError("worker and profiler coverage disagree")
+        pairs, _ = gap_history(text, name)
+        gaps, _ = pressure_edges(text, name, dict(jumps=len(pairs)), cycles, set())
+        total = cycles[-1]["inputs"][node] - cycles[0]["inputs"][node]
+        timeline = counter_timeline(cycles, node, pairs, gaps, total)
+        intervals[name] = timeline["spans"]
+        changes = timeline["changes"]
+        bounds = xrun_intervals(cycles, changes, lower, upper, delta, total)
+        samples, stats = follower_report(cycles, node, changes)
+        samples = {s["cycle"]: s for s in samples}
+        rises = []
+        for change in changes:
+            i = change["end"]
+            event = dict(first=base+change["start"], last=base+i, delta=change["delta"])
+            # Unpaired changes cross a lost observation. Their count is
+            # known, but a wake or specific cycle cannot be assigned.
+            if change["gaps"] is not None:
+                sample = samples[i]
+                event.update(gaps=change["gaps"], signal=sample["signal_state"],
+                             wake_ns=sample["wake_ns"])
+            rises.append(event)
+        for gap, span in zip(gaps, timeline["spans"], strict=True):
+            if span:
+                gap["before"], gap["returning"] = (base+i for i in span)
+        tracks[name] = dict(gaps=gaps, xruns=total, worker_xruns=bounds["worker"]["xruns"],
+                            rises=rises, flat_wake=stats["flat"], losses=[])
+    total, mix = mixer_report(text, tracks)
+    if total != expected_frames or not mix or mix["ranges"] is None:
+        raise ValueError("need complete per-input mixer positions")
+    for name, node in zip(TRACKS, NODES, strict=True):
+        cycles = clocks[node]
+        base = shared.index(cycles[0]["stamp"])
+        data = tracks[name]
+        spans = intervals[name]
+        for part in mix["ranges"]:
+            if name in part:
+                data["losses"].extend(split_loss(part, name, data["gaps"], spans, cycles, node, base))
+        if sum(r["frames"] for r in data["losses"]) != mix[name+"_only"] + mix["shared"]:
+            raise ValueError("incomplete mixer attribution")
+    return tracks

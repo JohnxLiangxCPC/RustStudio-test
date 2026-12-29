@@ -1,7 +1,7 @@
-name: Check Full HD RGB at two audio periods
+name: Trace Full HD packet gaps and xrun observations
 on:
   push:
-    branches: [probe/full-hd-rgb-pair-20261229]
+    branches: [probe/hd-loss-clock-20261229]
 permissions:
   contents: read
 env:
@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_full_hd_capture test_full_hd_cycles 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -52,13 +52,13 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for q in 256 128; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum "$q" || result=1
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum "$q" --extra-encoder || result=1
+              for q in 128 256 256 128; do
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum "$q" --extra-encoder --trace-cycles || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::FULLHD /' || failed=1
+          grep '^{' "$RUNNER_TEMP/results" | jq -cs 'to_entries[] | .key+1 as $run | .value | {run:$run,quantum,stage,failure,external,capture,worker,cycles}' | sed 's/^/::notice::HDTRACE /' || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

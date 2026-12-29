@@ -100,7 +100,7 @@ def observe(records, graph, first, last, quantum):
                 cpu_us=cpu//1000, wait_us=wait//1000, slices=slices)
 
 
-def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False):
+def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False):
     from cut_pressure import Load
     from native_priority import recorder_error
     with ExitStack() as stack:
@@ -218,7 +218,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False):
             stop(load.encoder)
         report["stage"] = "counters"
         log.seek(0)
-        report["capture"] = recording(log.read())
+        text = log.read()
+        report["capture"] = recording(text)
         output, _ = source.communicate(timeout=4)
         match = re.fullmatch(r"slots=(\d+) frames=(\d+) busy=(\d+)\s*", output)
         if source.returncode or not match:
@@ -232,7 +233,14 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False):
             raise RuntimeError("profiler failed")
         raw.seek(0)
         report["stage"] = "profile"
-        report["worker"] = observe(json.load(raw), graph, *points, quantum)
+        records = json.load(raw)
+        report["worker"] = observe(records, graph, *points, quantum)
+        if trace_cycles:
+            from full_hd_cycles import summarize
+            report["stage"] = "cycles"
+            report["cycles"] = summarize(text, records, report["worker"], points[0][1], points[1][0],
+                                         SECONDS * RATE, graph["Dummy-Driver"][0])
+        del records
         report["stage"] = "decoding"
         report["files"] = verify_files(folder)
         report["stage"] = "complete"
@@ -245,12 +253,14 @@ if __name__ == "__main__":
     parser.add_argument("--quantum", type=int, choices=(128, 256, 512), default=256)
     parser.add_argument("--extra-encoder", action="store_true",
                         help="run a second synthetic 1080p30 x264 workload without pinning CPUs")
+    parser.add_argument("--trace-cycles", action="store_true",
+                        help="match individual mixer gaps to packet dispatch and driver cycles")
     parser.add_argument("--require-complete-audio", action="store_true")
     args = parser.parse_args()
     result = dict(quantum=args.quantum, extra_encoder=args.extra_encoder)
     try:
         trial(*(p.resolve(strict=True) for p in (args.cli, args.portal, args.pattern)),
-              args.quantum, result, extra_encoder=args.extra_encoder)
+              args.quantum, result, extra_encoder=args.extra_encoder, trace_cycles=args.trace_cycles)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

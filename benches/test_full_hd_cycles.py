@@ -1,0 +1,61 @@
+"""Synthetic clock edges, distinct observation windows and overlapping gaps."""
+import unittest
+
+from full_hd_cycles import NODES, split_loss, summarize
+
+LOG = """system gap trace: 0 intervals, 0 omitted
+microphone gap trace: 1 intervals, 0 omitted
+microphone gap position: 0 starts 100 for 960 frames
+microphone gap cycles: 48480 to 49920, missing 960 input frames
+microphone gap buffer: 0 prior 480 frames held 200 ns, next dequeue 25000000 ns after return
+microphone gap handoff: 0 prior producer 1 ns consumer 2 ns, next held 200 ns producer 1 ns consumer 3 ns
+microphone gap native: 0 packet 3 driver 1440, available 0 to 0, discontinuity false to false, reasons none to none, empty none
+microphone gap dispatch: 0 elapsed 25000000 ns, CPU 200 ns, runnable wait 250 ns, timeslices 3
+system: 2000/2000 aligned frames, missing 0
+microphone: 1480/2000 aligned frames, missing 520
+Both inputs missing: 0 stereo frames
+system mix losses: 0 spans
+microphone mix losses: 1 spans
+microphone mix loss: 200 for 520 frames, unseen"""
+
+
+def observe(log=LOG, *, absent=False, count=1):
+    records = []
+    for i in range(6):
+        records.extend([dict(type="info"),
+                        dict(type="clock", nsec=10**9+i*10**7, duration=480, rate="1/48000", id=5),
+                        dict(type="driver", id=5)])
+        for j, node in enumerate(NODES):
+            if j and (not i or (absent and i == 2)):
+                continue
+            records.append(dict(type="follower", id=j+7, name=node,
+                                xrun_count=10 + j*((i >= 3)+(i >= 5))))
+    return summarize(log, records, dict(xruns=[0, count], cycles=4),
+                     1_010_000_000, 1_040_000_000, 2000, 5)["microphone"]
+
+
+class CycleLoss(unittest.TestCase):
+    def test_common_indices_and_worker_boundary(self):
+        mic = observe()
+        self.assertEqual((mic["xruns"], mic["worker_xruns"]), (2, 1))
+        self.assertEqual([(r["last"], r["gaps"]) for r in mic["rises"]], [(3, [0]), (5, [])])
+        self.assertEqual([(r["cycle"], r["frames"]) for r in mic["losses"]], [(2, 380), (3, 140)])
+        self.assertEqual(mic["gaps"][0]["wait_ns"], 250)
+        self.assertEqual(mic["gaps"][0]["returning"], 4)
+        with self.assertRaises(ValueError):
+            observe(count=2)
+
+    def test_unpaired_rise_has_no_single_cycle_or_wake(self):
+        mic = observe(absent=True)
+        self.assertEqual(mic["rises"][0], dict(first=1, last=3, delta=1))
+        self.assertEqual(mic["losses"][0]["status"], "absent")
+
+    def test_unaligned_driver_keeps_frames_without_assigning_cycle(self):
+        mic = observe(LOG.replace("driver 1440", "driver unknown"))
+        self.assertEqual(mic["losses"], [dict(start=200, frames=520, status="unaligned", gap=0)])
+
+    def test_ambiguous_and_unmatched_positions_do_not_borrow_a_cycle(self):
+        for owners, status in [([0, 1], "ambiguous"), ([], "unmatched")]:
+            part = dict(start=20, frames=2, system=dict(gaps=owners))
+            self.assertEqual(split_loss(part, "system", [], [], [], NODES[0], 0),
+                             [dict(start=20, frames=2, status=status)])
