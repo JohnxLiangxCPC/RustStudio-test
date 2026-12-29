@@ -1,7 +1,7 @@
-name: Trace Full HD packet gaps and xrun observations
+name: Compare recorder pause boundaries with Full HD capture loss
 on:
   push:
-    branches: [probe/hd-clock-trials-20261229]
+    branches: [probe/hd-cycles-pause-20261229]
 permissions:
   contents: read
 env:
@@ -52,13 +52,13 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for q in 128 256 256 128; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum "$q" --extra-encoder --trace-cycles || result=1
+              for q in 128 256; do
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum "$q" --reference-pause || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | jq -cs 'to_entries[] | (.key+1) as $run | .value | {run:$run,quantum,stage,failure,external,capture,worker,cycles}' | sed 's/^/::notice::HDTRACE /' || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

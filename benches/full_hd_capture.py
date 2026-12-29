@@ -100,7 +100,8 @@ def observe(records, graph, first, last, quantum):
                 cpu_us=cpu//1000, wait_us=wait//1000, slices=slices)
 
 
-def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False):
+def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False,
+          reference_pause=False):
     from cut_pressure import Load
     from native_priority import recorder_error
     with ExitStack() as stack:
@@ -194,10 +195,18 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             with task.open("rb", buffering=0) as handle:
                 points = []
                 epoch = time.monotonic()
-                for second in (1, SECONDS-2):
+                pause = None
+                checkpoints = (1, 30, SECONDS-2) if reference_pause else (1, SECONDS-2)
+                for second in checkpoints:
                     try:
                         proc.wait(timeout=max(0, epoch+second-time.monotonic()))
                     except sp.TimeoutExpired:
+                        if second == 30:
+                            from pipewire_retry_recording import pause_recorder
+                            begin = time.monotonic_ns()
+                            evidence = pause_recorder(task, proc, portal, cli, 55)
+                            pause = (begin, time.monotonic_ns(), evidence)
+                            continue
                         if not points:
                             load.begin(recorder, task.parent)
                         points.append(sample(handle))
@@ -235,11 +244,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         report["stage"] = "profile"
         records = json.load(raw)
         report["worker"] = observe(records, graph, *points, quantum)
-        if trace_cycles:
+        if trace_cycles or reference_pause:
             from full_hd_cycles import summarize
             report["stage"] = "cycles"
             report["cycles"] = summarize(text, records, report["worker"], points[0][1], points[1][0],
-                                         SECONDS * RATE, graph["Dummy-Driver"][0])
+                                         SECONDS * RATE, graph["Dummy-Driver"][0], pause=pause)
         del records
         report["stage"] = "decoding"
         report["files"] = verify_files(folder)
@@ -255,12 +264,15 @@ if __name__ == "__main__":
                         help="run a second synthetic 1080p30 x264 workload without pinning CPUs")
     parser.add_argument("--trace-cycles", action="store_true",
                         help="match individual mixer gaps to packet dispatch and driver cycles")
+    parser.add_argument("--reference-pause", action="store_true",
+                        help="pause only the verified recorder child for 55 ms and trace the affected cycles")
     parser.add_argument("--require-complete-audio", action="store_true")
     args = parser.parse_args()
     result = dict(quantum=args.quantum, extra_encoder=args.extra_encoder)
     try:
         trial(*(p.resolve(strict=True) for p in (args.cli, args.portal, args.pattern)),
-              args.quantum, result, extra_encoder=args.extra_encoder, trace_cycles=args.trace_cycles)
+              args.quantum, result, extra_encoder=args.extra_encoder, trace_cycles=args.trace_cycles,
+              reference_pause=args.reference_pause)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

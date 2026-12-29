@@ -59,3 +59,26 @@ class CycleLoss(unittest.TestCase):
             part = dict(start=20, frames=2, system=dict(gaps=owners))
             self.assertEqual(split_loss(part, "system", [], [], [], NODES[0], 0),
                              [dict(start=20, frames=2, status=status)])
+
+
+class ReferencePause(unittest.TestCase):
+    def test_window_is_intersection_not_entire_signal_call(self):
+        from full_hd_cycles import pause_window
+        stamps = list(range(0, 200, 10))
+        pause = (40, 100, dict(observed_ns=50))
+        window = pause_window(stamps, pause, 20, 150)
+        self.assertEqual(window["possible"], [4, 10])
+        self.assertEqual(window["confirmed"], [5, 9])
+        for a, b in [(10, 100), (40, 160), (40, 140), (40, 80)]:
+            with self.assertRaises(ValueError):
+                pause_window(stamps, (a, b, pause[2]), 20, 150)
+
+    def test_unpaired_count_is_not_assigned_to_its_final_timestamp(self):
+        from full_hd_cycles import pause_counts
+        data = dict(losses=[dict(cycle=4, frames=25), dict(cycle=5, frames=50),
+                            dict(cycle=9, frames=15), dict(frames=10)],
+                    rises=[dict(last=5, delta=3), dict(last=5, delta=1, gaps=[]),
+                           dict(last=10, delta=2, gaps=[0])])
+        result = pause_counts(data, dict(possible=[4, 10], confirmed=[5, 9]))
+        self.assertEqual(result["missing"], dict(confirmed=50, boundary=40, outside=0, unassigned=10))
+        self.assertEqual(result["xruns"], dict(confirmed=1, boundary=0, outside=2, unassigned=3))

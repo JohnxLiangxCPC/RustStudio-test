@@ -34,7 +34,7 @@ def split_loss(part, name, gaps, spans, cycles, node, base):
     return pieces
 
 
-def summarize(text, records, worker, lower, upper, expected_frames, driver):
+def summarize(text, records, worker, lower, upper, expected_frames, driver, *, pause=None):
     # profiles trims each track at its own first and last observation.
     # Rebase both on the same sequence of observed driver cycles.
     clocks = profiles(records)
@@ -87,4 +87,48 @@ def summarize(text, records, worker, lower, upper, expected_frames, driver):
                 data["losses"].extend(split_loss(part, name, data["gaps"], spans, cycles, node, base))
         if sum(r["frames"] for r in data["losses"]) != mix[name+"_only"] + mix["shared"]:
             raise ValueError("incomplete mixer attribution")
+    if pause is not None:
+        window = pause_window(shared, pause, lower, upper)
+        for name in TRACKS:
+            window[name] = pause_counts(tracks[name], window)
+        tracks["pause"] = window
     return tracks
+
+
+def pause_window(stamps, pause, lower, upper):
+    """Bound observed cycle starts using only the verified child stop duration."""
+    from bisect import bisect_left
+
+    begin, finish, evidence = pause
+    duration = evidence["observed_ns"]
+    # The child was observed stopped for 'duration' somewhere inside the
+    # enclosing call. Intersect all possible placements of that interval.
+    left, right = finish - duration, begin + duration
+    if not (stamps[0] <= begin and finish <= stamps[-1] and lower <= begin <= left < right <= finish <= upper):
+        raise ValueError("ambiguous pause or incomplete observation interval")
+    possible, first, limit, end = [bisect_left(stamps, t) for t in (begin, left, right, finish)]
+    if first >= limit:
+        raise ValueError("no driver timestamp inside confirmed pause")
+    return dict(evidence, enclosing_ns=finish-begin, possible=[possible, end], confirmed=[first, limit])
+
+
+def pause_counts(data, window):
+    """Classify driver timestamps, without assuming a whole cycle was stopped."""
+    possible, end = window["possible"]
+    first, limit = window["confirmed"]
+
+    def category(index):
+        if index is None:
+            return "unassigned"
+        if first <= index < limit:
+            return "confirmed"
+        return "boundary" if possible <= index < end else "outside"
+
+    def partition(rows, size, locate):
+        counts = dict(confirmed=0, boundary=0, outside=0, unassigned=0)
+        for row in rows:
+            counts[category(locate(row))] += row[size]
+        return counts
+
+    return dict(missing=partition(data["losses"], "frames", lambda row: row.get("cycle")),
+                xruns=partition(data["rises"], "delta", lambda row: row["last"] if "gaps" in row else None))
