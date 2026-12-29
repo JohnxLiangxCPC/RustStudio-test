@@ -41,3 +41,42 @@ class IntervalTests(unittest.TestCase):
                     valid.replace("480 frames", "0 frames"), valid.replace("4000000 ns", "40000000 ns")):
             with self.assertRaises(ValueError):
                 trace_intervals(bad, "system", 1)
+
+
+class StallTests(unittest.TestCase):
+    def test_count_only_unique_shared_frames_and_preserve_unknown(self):
+        from stall_profile import local_edges
+        text = ""
+        for i, start in enumerate([-1, 2, 5, 9]):
+            text += (f"system gap position: {i} starts {start} for 4 frames\n"
+                     f"system gap cycles: {10*i} to {10*i+1}, missing 4 input frames\n"
+                     f"system gap dispatch: {i} unavailable\n")
+        ticks = {0: 0, 1: 2, 10: 2, 11: 2, 20: None, 21: 3}
+        edges, sums = local_edges(text, "system", 4, ticks, set(range(14)))
+        self.assertEqual([e["xrun_delta"] for e in edges], [2, 0, None, None])
+        self.assertEqual(sums, dict(ambiguous=2, unmatched=1, unknown=7, flat=2, rise=2))
+        self.assertTrue(all(e["wait_ns"] is None for e in edges))
+
+    def test_refuse_incomplete_or_overlapping_shared_trace(self):
+        from stall_profile import shared_frames
+        text = ("Shared mix trace: 2 intervals, 0 omitted\nBoth inputs missing: 4 stereo frames\n"
+                "Shared mix gap: 0 starts 2 for 2 frames\nShared mix gap: 1 starts 5 for 2 frames\n")
+        self.assertEqual(shared_frames(text), {2, 3, 5, 6})
+        for bad in ("1 omitted", "starts 3", "5 stereo", "gap: 0"):
+            with self.assertRaises(ValueError):
+                shared_frames(text.replace({"1 omitted": "0 omitted", "starts 3": "starts 5",
+                                            "5 stereo": "4 stereo", "gap: 0": "gap: 1"}[bad], bad))
+
+    def test_profiler_ticks_without_full_packet_series(self):
+        from worker_trace_pair import NODES, counters
+        rows = []
+        for i in (1, 2):
+            rows.extend([dict(type="info", count=i),
+                         dict(type="clock", nsec=i*10000000, id=2, rate="1/48000")])
+            rows.extend(dict(type="follower", name=node, id=10+j, xrun_count=i*j)
+                        for j, node in enumerate(NODES))
+        ticks = {}
+        summary = counters(rows, 0, 20000000, matched=ticks)
+        self.assertEqual(summary["microphone"], 1)
+        self.assertEqual(ticks["microphone"], {480: 1, 960: 2})
+        self.assertEqual(ticks["system"], {480: 0, 960: 0})

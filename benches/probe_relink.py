@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess as sp
 import tempfile
 import time
@@ -135,7 +136,7 @@ def check(output, diagnostics, row):
     if row.get("trace_fixed"):
         if "Keeping the first microphone" not in diagnostics:
             raise ValueError("missing microphone constraint")
-        if output.splitlines().count("Shared mix trace: 0 intervals, 0 omitted") != 1:
+        if "stall" not in row and output.splitlines().count("Shared mix trace: 0 intervals, 0 omitted") != 1:
             raise ValueError("missing or unexpected shared loss trace")
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
         counts, = re.findall(rf"^{name} missing frames: expired (\d+), holes (\d+), underrun (\d+)$",
@@ -164,6 +165,8 @@ def check(output, diagnostics, row):
                 raise ValueError("diagnostic mismatch")
         if holes and int(stamps[0]) > 0 and 0 < int(sizes[0]) <= int(sizes[1]) < 1024:
             expected.append((label, sizes[1], "1024"))
+        if "stall" in row:
+            continue
         if row["cut"] == name:
             last = missing
             if row.get("event") == "repeat":
@@ -189,6 +192,8 @@ def check(output, diagnostics, row):
                 tails.append(f"{label} last gap lasted {last} frames and continued through the end of the probe.")
         elif missing:
             raise ValueError("unexpected gap on connected input")
+    if "stall" in row:
+        return
     if ("last gap lasted" in output or
             [line for line in diagnostics.splitlines() if "last gap lasted" in line] != tails):
         raise ValueError("incorrect last gap or continuous input tail")
@@ -344,7 +349,13 @@ def trial(binary, row):
             # Verify the expected denial through the probe's typed error instead.
 
         row["stage"] = "daemon"
-        daemon = sp.Popen(["pipewire", "-c", Path(__file__).with_name("pipewire-audio.conf").resolve()],
+        config = Path(__file__).with_name("pipewire-audio.conf").resolve()
+        if "stall" in row:
+            marker = "{ name = libpipewire-module-metadata }"
+            text = config.read_text()
+            config = root / "profile.conf"
+            config.write_text(text.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
+        daemon = sp.Popen(["pipewire", "-c", config],
                           env=env, cwd=root, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         stack.callback(stop, daemon)
         wait_for(daemon, (root / REMOTE).is_socket)
@@ -353,6 +364,11 @@ def trial(binary, row):
             row["stage"] = "markers"
             mic, player = pulse_source(root, env, stack, run, snapshot)
         link(mic if pulses else "tone-player:capture", "test-output:playback")
+        if "stall" in row:
+            raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            profile = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], env=env, cwd=root,
+                               stdout=raw, stderr=sp.DEVNULL)
+            stack.callback(stop, profile)
         row["stage"] = "open"
         command = [binary, "probe-audio", "--system-and-mic", "--seconds", "3"]
         if row.get("fixed"):
@@ -385,7 +401,25 @@ def trial(binary, row):
         event = row.get("event")
         source_lost = event in ("hide", "hide-unlinked", "remove")
         late = event in ("remove", "hide-unlinked")
-        if row.get("fault") in ("replace", "hide", "remove"):
+        if "stall" in row:
+            row["stage"] = "stall"
+            time.sleep(.4)
+            lower = time.monotonic_ns()
+            time.sleep(.6)
+            child = {"probe": cli, "daemon": daemon, "control": None}[row["stall"]]
+            if child is not None:
+                child.send_signal(signal.SIGSTOP)
+                try:
+                    state = Path(f"/proc/{child.pid}/status")
+                    wait_for(child, lambda: re.search(r"^State:\s+T ", state.read_text(), re.M))
+                    time.sleep(row["hold_ms"] / 1000)
+                finally:
+                    child.send_signal(signal.SIGCONT)
+            time.sleep(.8)
+            upper = time.monotonic_ns()
+            if graph() != initial:
+                raise ValueError("unexpected source change during stall")
+        elif row.get("fault") in ("replace", "hide", "remove"):
             row["stage"] = row["fault"]
             # Even if the three markers have already arrived, the original
             # source must remain verifiable until probe shutdown.
@@ -543,6 +577,14 @@ def trial(binary, row):
         if event == "channels":
             check_channels(output, diagnostics, row)
         check(output, diagnostics, row)
+        if "stall" in row:
+            from stall_profile import compare
+            row["stage"] = "profile"
+            profile.send_signal(signal.SIGINT)
+            if profile.wait(timeout=3):
+                raise RuntimeError("profiler exit")
+            raw.seek(0)
+            compare(output, row, json.load(raw), lower, upper)
         if pulses:
             row["stage"] = "calibration"
             check_pulses(output, row)
@@ -555,6 +597,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--channels", action="store_true")
+    mode.add_argument("--profile-stalls", action="store_true")
     mode.add_argument("--tails", action="store_true")
     mode.add_argument("--repeat", action="store_true")
     mode.add_argument("--pulses", action="store_true")
@@ -565,7 +608,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.trace_fixed and not (args.identity or args.repeat):
         parser.error("--trace-fixed requires --identity or --repeat")
-    if args.recover_pulses:
+    if args.profile_stalls:
+        rows = [dict(stall=kind, fixed=True, trace_fixed=True, cut=None, hold_ms=hold)
+                for hold in (55, 95) for kind in ("control", "probe", "daemon")]
+    elif args.recover_pulses:
         rows = [dict(event="pulses", fixed=True, cut="microphone", trace_fixed=trace,
                      hold_ms=300, fault=fault, recover=True)
                 for trace in (False, True) for fault in ("mask", "replace", "hide", "remove")]
@@ -602,7 +648,7 @@ if __name__ == "__main__":
             row.update(fixed=True, trace_fixed=True)
         try:
             trial(args.binary.resolve(strict=True), row)
-        except (ValueError, RuntimeError, sp.SubprocessError) as error:
+        except (ValueError, RuntimeError, sp.SubprocessError, KeyError) as error:
             row["error"] = type(error).__name__
             failures += 1
         finally:

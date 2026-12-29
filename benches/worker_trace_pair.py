@@ -360,12 +360,13 @@ def counters(records, lower, upper, steps=None, *, matched=None):
     result = dict(cycles=len(rows), span_ns=rows[-1][0]-rows[0][0],
                 **{key: rows[-1][3][name][1] - rows[0][3][name][1]
                   for key, name in zip(("system", "microphone"), NODES)})
+    if matched is not None:
+        for key, name in zip(("system", "microphone"), NODES):
+            matched[key] = tick_index(rows, name)
     if steps is not None:
         result["gaps"], result["cadence"] = {}, {}
         for key, name in zip(("system", "microphone"), NODES):
-            indices = tick_index(rows, name)
-            if matched is not None:
-                matched[key] = indices
+            indices = matched[key] if matched is not None else tick_index(rows, name)
             events = ((s.before, s.after, s.missing, s.wait) for s in steps[key] if s.missing)
             result["gaps"][key] = match_edges(indices, events)
             result["cadence"][key] = cadence(indices, steps[key])

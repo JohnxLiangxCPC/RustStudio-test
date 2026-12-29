@@ -1,0 +1,75 @@
+"""Join exact CLI gap edges to profiler counters and shared mixer loss in a 3 s trial."""
+
+from collections import Counter
+import re
+
+from worker_trace_pair import counters
+
+
+def shared_frames(text):
+    count, = re.findall(r"^Shared mix trace: (\d+) intervals, 0 omitted$", text, re.M)
+    frames, = re.findall(r"^Both inputs missing: (\d+) stereo frames$", text, re.M)
+    spans = re.findall(r"^Shared mix gap: (\d+) starts (\d+) for (\d+) frames$", text, re.M)
+    mixed = set()
+    end = -1
+    for index, span in enumerate(spans):
+        number, first, length = map(int, span)
+        if number != index or length == 0 or first <= end or first + length > 144000:
+            raise ValueError("invalid shared mix range")
+        end = first + length
+        mixed.update(range(first, end))
+    if len(spans) != int(count) or len(mixed) != int(frames):
+        raise ValueError("incomplete shared mix trace")
+    return mixed
+
+
+def local_edges(text, name, jumps, ticks, mixed):
+    positions = re.findall(rf"^{name} gap position: (\d+) starts (-?\d+) for (\d+) frames$", text, re.M)
+    cycles = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing (\d+) input frames$", text, re.M)
+    dispatch = re.findall(rf"^{name} gap dispatch: (\d+) (.+)$", text, re.M)
+    if not len(positions) == len(cycles) == len(dispatch) == jumps:
+        raise ValueError("incomplete input trace")
+    owners = {}
+    edges = []
+    for i, (position, cycle, timing) in enumerate(zip(positions, cycles, dispatch)):
+        index, start, frames = map(int, position)
+        before, after, length = map(int, cycle)
+        if index != i or int(timing[0]) != i or frames != length or length == 0:
+            raise ValueError("inconsistent gap index or size")
+        wait = None
+        if timing[1] != "unavailable":
+            match = re.fullmatch(r"elapsed \d+ ns, CPU \d+ ns, runnable wait (\d+) ns, timeslices \d+", timing[1])
+            if match is None:
+                raise ValueError("invalid scheduler sample")
+            wait = int(match[1])
+        a, b = ticks.get(before), ticks.get(after)
+        delta = None if before >= after or a is None or b is None else b - a
+        if delta is not None and delta < 0:
+            raise ValueError("xrun counter reset")
+        for pos in range(max(start, 0), min(start + frames, 144000)):
+            if pos in mixed:
+                owners[pos] = None if pos in owners else i
+        edges.append(dict(start=start, frames=frames, xrun_delta=delta, wait_ns=wait))
+    overlap = Counter(owners.values())
+    counts = Counter(unmatched=len(mixed)-len(owners), ambiguous=overlap[None])
+    for i, edge in enumerate(edges):
+        delta = edge["xrun_delta"]
+        edge["shared"] = overlap[i]
+        counts["unknown" if delta is None else "rise" if delta else "flat"] += overlap[i]
+    return edges, dict(counts)
+
+
+def compare(output, row, records, lower, upper):
+    matched = {}
+    row["profile"] = counters(records, lower, upper, matched=matched)
+    mixed = shared_frames(output)
+    row["shared_frames"] = len(mixed)
+    for name in ("system", "microphone"):
+        track = row[name]
+        if len(mixed) > track["expired"] + track["holes"] + track["underrun"]:
+            raise ValueError("shared loss exceeds individual loss")
+        edges, totals = local_edges(output, name, track["jumps"], matched[name], mixed)
+        track.update(edges=edges, shared=totals)
+    if row["stall"] == "probe" and not any(
+            edge["xrun_delta"] for name in matched for edge in row[name]["edges"]):
+        raise ValueError("no probe gap with matched xrun increase")
