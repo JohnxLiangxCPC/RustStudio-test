@@ -1,4 +1,6 @@
 """Packet timing for the Full HD capture graph, independent of the video encoder."""
+import re
+
 from native_dispatch import collect
 from native_polls import partition
 from native_signals import adjacent, compare
@@ -23,6 +25,36 @@ def timing(row):
     return result
 
 
+def attach_ready(text, name, gaps):
+    """Positive native results are a subset of other returns, excluding EINTR."""
+    prefix = f"{name} gap ready: "
+    previous = -1
+    for line in text.splitlines():
+        if not line.startswith(f"{name} gap ready:"):
+            continue
+        row = re.fullmatch(prefix + r"([0-9]{1,2}) ([0-9]{1,20}) polls without audio callback, "
+                           r"max result ([0-9]{1,10}), elapsed ([0-9]{1,20}) ns, CPU ([0-9]{1,20}) ns, "
+                           r"wait (unavailable|[0-9]{1,10} ns)", line)
+        if not row:
+            raise ValueError("invalid callback-free ready poll report")
+        i, count, result, wall, cpu = map(int, row.groups()[:5])
+        if not previous < i < len(gaps):
+            raise ValueError("unexpected ready poll index")
+        previous = i
+        wait = None if row[6] == "unavailable" else int(row[6][:-3])
+        other = (gaps[i]["dispatch"]["earlier"] or {}).get("other")
+        if (not other or other["interrupted"] is None or not 0 < result < 2**31
+                or not count or count + other["interrupted"] != other["count"]):
+            raise ValueError("inconsistent ready poll count")
+        remaining = other["wall_ns"] - wall
+        if (cpu > wall or not 0 <= other["cpu_ns"] - cpu <= remaining
+                or not other["interrupted"] and remaining
+                or wait is not None and (wait > wall or wait >= 2**32 - 1)
+                or "wait_ns" in other and (wait is None or not 0 <= other["wait_ns"] - wait <= remaining)):
+            raise ValueError("inconsistent ready poll timing")
+        other["ready"] = dict(count=count, max_result=result, wall_ns=wall, cpu_ns=cpu, wait_ns=wait)
+
+
 def attach(text, tracks, clocks, intervals, shared):
     """Compare the last skipped and returning cycle signals with the final poll."""
     edges = {name: tracks[name]["gaps"] for name in ("system", "microphone")}
@@ -31,6 +63,7 @@ def attach(text, tracks, clocks, intervals, shared):
         gaps, rows = edges[name], observations[name]
         for gap, row in zip(gaps, rows, strict=True):
             gap["dispatch"] = timing(row)
+        attach_ready(text, name, gaps)
         aligned = {i for i, gap in enumerate(gaps) if gap.get("aligned")}
         if not aligned:
             continue
@@ -63,6 +96,12 @@ def verify_recorder(text, tracks):
     expected = []
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
         track = tracks[name]
+        # Archived traces can predate the extra line. A live run must
+        # account for every other return that was not interrupted.
+        for gap in track["gaps"]:
+            other = (gap["dispatch"]["earlier"] or {}).get("other")
+            if other and other["interrupted"] != other["count"] and "ready" not in other:
+                raise ValueError("missing ready poll observation")
         values = track["empty_mix"]
         total = sum(loss["frames"] for loss in track["losses"])
         if sum(values.values()) != total:

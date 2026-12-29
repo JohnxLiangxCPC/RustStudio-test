@@ -76,6 +76,42 @@ class CycleLoss(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 observe(text.replace(old, new))
 
+    def test_ready_poll_result_excludes_audio_callbacks_and_interruptions(self):
+        from full_hd_cycles import packet_only
+        from full_hd_dispatch import verify_recorder
+        from test_native_dispatch import POLL
+        poll = POLL.replace("system", "microphone").replace("before final poll 60", "before final poll 24999899")
+        text = LOG.replace("microphone gap poll: 0 unavailable", poll.replace("interrupted 1", "interrupted 0"))
+        line = ("\nmicrophone gap ready: 0 1 polls without audio callback, max result 3, "
+                "elapsed 5 ns, CPU 0 ns, wait 4 ns")
+        for data in (observe(text+line), packet_only(text+line, 2000)["microphone"]):
+            other = data["gaps"][0]["dispatch"]["earlier"]["other"]
+            self.assertEqual(other["ready"], dict(count=1, max_result=3, wall_ns=5, cpu_ns=0, wait_ns=4))
+        with self.assertRaisesRegex(ValueError, "missing ready poll"):
+            verify_recorder(text, packet_only(text, 2000))
+        for bad in (line+line, line.replace("0 1 polls", "1 1 polls"), line.replace("1 polls", "2 polls"),
+                    line.replace("result 3", "result 0"), line.replace("result 3", "result 2147483648"),
+                    line.replace("elapsed 5", "elapsed 4"), line.replace("CPU 0", "CPU 1"),
+                    line.replace("wait 4", "wait 6")):
+            with self.subTest(line=bad), self.assertRaises(ValueError):
+                observe(text+bad)
+
+    def test_ready_poll_timing_can_only_use_its_own_part_of_other_returns(self):
+        from full_hd_dispatch import attach_ready
+        other = dict(count=3, interrupted=1, wall_ns=18, cpu_ns=6, wait_ns=12)
+        gap = dict(dispatch=dict(earlier=dict(other=other)))
+        line = ("system gap ready: 0 2 polls without audio callback, max result 1, "
+                "elapsed 15 ns, CPU 4 ns, wait 9 ns")
+        for bad in (line.replace("wait 9 ns", "wait unavailable"), line.replace("wait 9", "wait 8"),
+                    line.replace("CPU 4", "CPU 2"), line.replace("wait 9", "wait 13")):
+            with self.assertRaises(ValueError):
+                attach_ready(bad, "system", [gap])
+        attach_ready(line, "system", [gap])
+        self.assertEqual(other["ready"]["wait_ns"], 9)
+        del other["wait_ns"]
+        attach_ready(line.replace("wait 9 ns", "wait unavailable"), "system", [gap])
+        self.assertIsNone(other["ready"]["wait_ns"])
+
     def test_earlier_callback_routes_and_event_wait_are_independent(self):
         from test_native_dispatch import POLL
         text = LOG.replace("microphone gap poll: 0 unavailable", POLL.replace(
