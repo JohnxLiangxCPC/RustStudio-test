@@ -1,6 +1,6 @@
 import unittest
 
-from native_priority import cases, compact, overlap
+from native_priority import cases, compact, overlap, positions
 from pipewire_retry_recording import trial
 
 
@@ -61,3 +61,25 @@ class NativePriority(unittest.TestCase):
         row["native"]["verified_pictures"] = 60
         with self.assertRaisesRegex(ValueError, "recording"):
             compact(row)
+
+    def test_position_only_trace_requires_both_complete_intersecting_masks(self):
+        text = ("system mix losses: unavailable\nsystem mix ranges: 1 spans\n"
+                "system mix range: 100 for 6 frames\n"
+                "microphone mix losses: unavailable\nmicrophone mix ranges: 1 spans\n"
+                "microphone mix range: 104 for 8 frames\n")
+        row = dict(mix_frames=96000, system=6, microphone=8, both=2)
+        traces = positions(text, row, {104, 105})
+        self.assertEqual(traces["system"]["unknown"], 6)
+        self.assertEqual(traces["microphone"]["spans"][0]["status"], "unknown")
+        with self.assertRaisesRegex(ValueError, "shared loss positions"):
+            positions(text, row, {105, 106})
+        with self.assertRaisesRegex(ValueError, "incomplete mixer"):
+            positions(text.split("microphone mix ranges")[0], row, {104, 105})
+
+    def test_empty_and_classified_mix_histories_use_the_same_clock(self):
+        text = ("system mix losses: unavailable\nsystem mix ranges: 0 spans\n"
+                "microphone mix losses: 1 spans\nmicrophone mix loss: 41 for 1 frames, observed\n")
+        row = dict(mix_frames=96000, system=0, microphone=1, both=0)
+        traces = positions(text, row, set())
+        self.assertEqual(traces["system"]["spans"], [])
+        self.assertEqual(traces["microphone"]["observed"], 1)

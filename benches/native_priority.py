@@ -40,6 +40,20 @@ def overlap(traces, shared, timing, fps):
                 system=len(system), microphone=len(mic), any_missing=len(system | mic))
 
 
+def positions(text, row, shared):
+    """Require exact mixer positions, without inferring raw packet delivery."""
+    total = row["mix_frames"]
+    inputs = {name: dict(missing=row[name]) for name in TRACKS}
+    traces = mix_losses(text, inputs, row["both"], total, check_longest=False, allow_unclassified=True)
+    if not traces or not all(traces[name]["complete"] for name in TRACKS):
+        raise ValueError("incomplete mixer history")
+    masks = [{i for span in traces[name]["spans"]
+              for i in range(span["start"], span["start"] + span["frames"])} for name in TRACKS]
+    if masks[0] & masks[1] != shared or len(shared) != row["both"]:
+        raise ValueError("shared loss positions disagree with full mixer traces")
+    return traces
+
+
 def verify_recording(text, row, level, fps, seconds):
     from linux_encoder import verify_nice, verify_worker
     from stall_profile import shared_frames
@@ -49,10 +63,9 @@ def verify_recording(text, row, level, fps, seconds):
     result = verify_nice(text, level, MODES[f"720p{fps}"], timing["frames"])
     total = row["mix_frames"]
     shared = shared_frames(text, total)
-    inputs = {name: dict(missing=row[name]) for name in TRACKS}
-    traces = mix_losses(text, inputs, row["both"], total, check_longest=False)
-    if not traces or len(shared) != row["both"] or total != seconds * 48000:
-        raise ValueError("inconsistent full recording duration or loss")
+    if total != seconds * 48000:
+        raise ValueError("inconsistent full recording duration")
+    traces = positions(text, row, shared)
     result["peak_work"] = overlap(traces, shared, timing, fps)
     result["timing"] = timing
     return result

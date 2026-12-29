@@ -1,7 +1,7 @@
 name: Observe dual-input mixing across peak native encoder windows
 on:
   push:
-    branches: [probe/native-priority-audio-20261229]
+    branches: [probe/native-priority-ranges-20261229]
 permissions:
   contents: read
 env:

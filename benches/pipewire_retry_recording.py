@@ -1795,7 +1795,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if pressure or native_priority is not None:
                     row["stage"] = "driver-window"
                     row["schedule"]["extended"] = recording_window(
-                        text, row["schedule"], records, graph, points, driver_start, driver_end, shared, take=row)
+                        text, row["schedule"], records, graph, points, driver_start, driver_end, shared,
+                        take=row if pressure else None)
                 if pressure:
                     import sys
                     trace = root / "saved.log"
