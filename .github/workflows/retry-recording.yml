@@ -1,7 +1,7 @@
-name: Check published audio during a Linux retry filename conflict
+name: Check retained mix on picker cancellation and stopped retries
 on:
   push:
-    branches: [probe/check-offline-mix-20261229]
+    branches: [probe/retry-cancel-mix-20261229]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Compare reported mix ranges against the saved file and the synced partial
+      - name: Verify cancellation and stop with an occupied last file
         shell: bash
         run: |
           failed=0
@@ -49,12 +49,8 @@ jobs:
               for layout in edited plain; do
                 set --
                 if [ "$layout" = edited ]; then set -- --aac-edits; fi
-                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --final-collision "$@" || result=1
-                for delay in 640 920 1180; do
-                  for source in microphone system; do
-                    python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --final-collision --relink --cut "$source" --collision-cut-ms "$delay" "$@" || result=1
-                  done
-                done
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --cancel-retry "$@" || result=1
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --final-collision --relink --cut microphone --collision-cut-ms 640 "$@" || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -65,29 +61,26 @@ jobs:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
           reports = []
           for r in rows:
-              info = {k:r.get(k) for k in ("fps","stage","reason","error","cut","collision_cut_ms","aac_edits","retry_frames","submitted","saved")}
-              info["initial"] = r.get("initial",{}).get("publication")
-              take = r.get("decoded_copies",{})
-              info["retry"] = take.get("publication")
-              info["alignment"] = take.get("relink")
-              if "error" in r:
-                  info["flags"] = [key for key in ("failed while publishing","stopped delivering","timeout","deadline","error","cancelled","permission denied","completed separately") if any(key in v for v in r.get("diagnostic",[]))]
+              info = {k:r.get(k) for k in ("fps","stage","error","cancel_retry","final_collision","aac_edits","submitted","saved","exit")}
+              take = r.get("initial",{})
+              pub = take.get("publication",{})
+              info["mix"] = [pub.get(k) for k in ("saved","mixed","tail")]
+              info["gap"] = pub.get("gap")
+              info["retained"] = len(r.get("unchanged",[]))
               reports.append(info)
-          for i in range(0,len(reports),4):
-              print("::notice::SAVED "+json.dumps(reports[i:i+4],separators=(",",":")))
-          assert len(rows)==28 and all(r["stage"]=="complete" for r in rows)
-          expected = [(e,d,c,f) for e in (True,False) for d in (None,640,920,1180)
-                      for c in ((None,) if not d else ("microphone","system")) for f in (30,60)]
-          assert [(bool(r.get("aac_edits")),r.get("collision_cut_ms"),r.get("cut"),r["fps"]) for r in rows]==expected
+          for i in range(0,len(reports),2):
+              print("::notice::CANCEL "+json.dumps(reports[i:i+2],separators=(",",":")))
+          assert len(rows)==8 and all(r["stage"]=="complete" for r in rows)
+          assert [(bool(r.get("aac_edits")),bool(r.get("cancel_retry")),r["fps"]) for r in rows]==[(e,c,f) for e in (True,False) for c in (True,False) for f in (30,60)]
           for r in rows:
-              take = r["decoded_copies"]
-              assert take["publication"]["saved"]==46400
-              assert take["publication"]["mixed"]==take["pictures"]*(48000//r["fps"])
-              if r.get("aac_edits"):
-                  assert r["presented"][1]==48000 and all(e["peak"]<=.001 and e["seeks"] for e in take["edits"])
-              if r["relink"]:
-                  gap = take["publication"]["gap"]
-                  assert bool(gap["files"] and gap["outside_published_frames"])==take["relink"]["crosses_cut"]
-                  assert gap["outside_published_frames"]==gap["submitted_unpublished_frames"]
+              take = r["initial"]
+              assert take["pictures"]==r["saved"]
+              if r.get("cancel_retry"):
+                  assert len(r["unchanged"])==take["segments"]+1
+                  assert "decoded_copies" not in r and "retry" not in r
+                  if r.get("aac_edits"):
+                      assert r["presented"]==take["publication"]["saved"]+1600
+              else:
+                  assert r["decoded_copies"]["publication"]["saved"]==46400
           PY
           exit "$failed"

@@ -347,6 +347,26 @@ MP4 segment 2 failed while publishing 00002.mp4. 00002.partial.mp4 was finalized
                 with self.assertRaises(ValueError):
                     collision_report(bad, fps, folder)
 
+    def test_retry_diagnostics_are_limited_to_the_current_attempt(self):
+        from pipewire_retry_recording import retry_exit
+        first = output(30).split("Retry after ")[0]
+        self.assertEqual(retry_exit(first, 1), dict(status=1, retry=False, signals=[]))
+        retry = first+"Retry after 31 submitted frames, up to 3 s.\nRecording directory: /private/take\n"
+        self.assertEqual(retry_exit(retry, None), dict(status=None, retry=True, signals=[]))
+        text = retry+"Linux software encoder queue full at playout deadline\nMP4 segment 2 failed while publishing"
+        self.assertEqual(retry_exit(text, 1), dict(status=1, retry=True, signals=["queue", "publication"]))
+
+    def test_command_is_delivered_once_and_rejects_an_exited_reader(self):
+        import subprocess
+        import sys
+        from pipewire_retry_recording import send_retry_command
+        script = "import sys; sys.exit(17 if sys.stdin.buffer.readline() == b'cancel\\n' else 2)"
+        with subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE) as child:
+            send_retry_command(child, b"cancel\n")
+            self.assertEqual(child.wait(timeout=5), 17)
+            with self.assertRaises(BrokenPipeError):
+                send_retry_command(child, b"\n")
+
     def test_cancelled_picker_cannot_report_a_replacement(self):
         for fps in (30, 60):
             msg = "Recording recovery cancelled. No replacement recording created."
@@ -355,11 +375,25 @@ MP4 segment 2 failed while publishing 00002.mp4. 00002.partial.mp4 was finalized
             self.assertEqual(row, dict(submitted=fps+1, remaining=3, saved=fps-fps//30))
             for bad in (text.replace(msg, ""), text + msg, text.replace("Second picker pending.", ""),
                         text + "\nRecovery completed separately.", text + "\nLinux AAC edits: 0",
-                        text + "\nSource pictures: 1 submitted", text + "\nStop to final MP4"):
+                        text + "\nSource pictures: 1 submitted", text + "\nStop to final MP4",
+                        text + "\nPublished mix (48000 Hz, end excluded): 0..0",
+                        text + "\nPublished MP4: 00001.mp4", text + "\nInterrupted input coverage:"):
                 with self.assertRaises(ValueError):
                     cancel_report(bad, fps)
             with self.assertRaises(ValueError):
                 retry_report(text, fps)
+
+    def test_cancelled_mix_preserves_the_saved_and_unsaved_parts_of_the_gap(self):
+        from pipewire_retry_recording import check_cancelled_mix
+        gap = dict(start=54000, frames=43920, files=[dict(frames=40400)], outside_published_frames=3520)
+        data = dict(saved=94400, mixed=97920, tail=3520, gap=gap, ending=dict(microphone=gap))
+        check_cancelled_mix(data)
+        with self.assertRaises(ValueError):
+            check_cancelled_mix(dict(data, ending=dict(system=gap)))
+        for bad in (None, dict(gap, start=54001), dict(gap, outside_published_frames=3519),
+                    dict(gap, files=[]), dict(gap, files=[dict(frames=40401)])):
+            with self.assertRaises(ValueError):
+                check_cancelled_mix(dict(data, gap=bad))
 
     def test_cancelled_picker_includes_partial_and_rejects_replacement(self):
         with tempfile.TemporaryDirectory() as root:

@@ -1360,6 +1360,8 @@ def failed_mix(text, fps, submitted, published, *, edited=False, cut=None):
                 or gap["start"] < 4800 or gap["start"] + gap["frames"] > submitted * step - 4800):
             raise ValueError("expected one isolated interruption on the selected input")
     result["gap"] = gap
+    if "ending_gaps" in coverage:
+        result["ending"] = coverage["ending_gaps"]
     return result
 
 
@@ -1491,6 +1493,43 @@ def retry_report(text, fps, *, early=False):
     return dict(take_report(after, fps, remaining, submitted, early=early), saved=saved)
 
 
+def retry_exit(text, status):
+    """Only disclose known diagnostics from the replacement, never paths or the original stall."""
+    _, marker, attempt = text.rpartition("Retry after ")
+    signals = {
+        "queue": "encoder queue full at playout deadline",
+        "playout": "Linux playout crossed the deadline",
+        "submission": "Linux playout fell behind the audio clock",
+        "input": "stopped delivering",
+        "publication": "failed while publishing",
+        "incomplete": "incomplete while",
+        "cancelled": "Recording recovery cancelled.",
+        "completed": "Recovery completed separately.",
+    }
+    return dict(status=status, retry=bool(marker),
+                signals=[name for name, label in signals.items() if marker and label in attempt])
+
+
+def send_retry_command(proc, command):
+    # Bypass Python's buffered writer so cleanup cannot flush the failed
+    # write again and obscure the exit status.
+    if proc.poll() is not None:
+        raise BrokenPipeError("recorder exited before command")
+    if os.write(proc.stdin.fileno(), command) != len(command):
+        raise BrokenPipeError("short recorder command")
+
+
+def check_cancelled_mix(publication):
+    """The controlled microphone timeout runs through the end of the original mix."""
+    gap = publication.get("gap")
+    mic = publication.get("ending", {}).get("microphone")
+    if (not gap or not mic or (mic["start"], mic["frames"]) != (gap["start"], gap["frames"])
+            or gap["start"] + gap["frames"] != publication["mixed"]
+            or gap["outside_published_frames"] != publication["tail"]
+            or not gap["files"] or sum(f["frames"] for f in gap["files"]) != gap["frames"] - publication["tail"]):
+        raise ValueError("expected a terminal input gap spanning the last published picture")
+
+
 def cancel_report(text, fps):
     before, after, submitted, remaining, saved = retry_attempts(text, fps)
     pending = "Second picker pending."
@@ -1498,7 +1537,9 @@ def cancel_report(text, fps):
     if (after.count(pending) != 1 or after.count(cancelled) != 1
             or after.index(pending) > after.index(cancelled) or "Recovery completed" in text
             or any(label in after for label in ("Source pictures:", "Stop to final MP4",
-                                                 "Playout start:", "Linux AAC edits:"))):
+                                                 "Playout start:", "Linux AAC edits:", "Published mix",
+                                                 "Published video", "Published MP4", "Interrupted mix",
+                                                 "Interrupted input coverage", "Video frames  ·"))):
         raise ValueError("expected cancellation without a replacement recording")
     return before, dict(submitted=submitted, remaining=remaining, saved=saved)
 
@@ -1996,23 +2037,31 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 row["stage"] = "retry"
                 if cancel:
                     row["stage"] = "picker"
-                    wait(lambda: b"Second picker pending." in os.pread(log.fileno(), 1 << 20, 0))
+                    def pending_report():
+                        prefix = os.pread(log.fileno(), 1 << 20, 0)
+                        if b"Second picker pending." in prefix:
+                            return prefix
+
+                    pending = wait(pending_report)
                     preserved = retained_files(folder)
                     if preserved[first.name] != saved or set(NODES).intersection(nodes(audio)):
                         raise ValueError("first file changed or capture still active at picker")
-                    proc.stdin.write(b"cancel\n")
-                    proc.stdin.flush()
+                    send_retry_command(proc, b"cancel\n")
                     row["stage"] = "cancel"
                     if proc.wait(timeout=10) != 1 or retained_files(folder) != preserved:
                         raise ValueError("unexpected cancellation status or interrupted files changed")
                     row["unchanged"] = sorted(preserved)
                     log.seek(0)
+                    if os.pread(log.fileno(), len(pending), 0) != pending:
+                        raise ValueError("first attempt report changed during cancellation")
                     original, report = cancel_report(log.read(), fps)
                     row.update(report)
                     row["stage"] = "decode-first"
-                    initial = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited)
+                    initial = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited,
+                                      failure=(original, None))
                     if initial["pictures"] != row["saved"]:
                         raise ValueError("incorrect saved picture count after cancellation")
+                    check_cancelled_mix(initial["publication"])
                     row["initial"] = initial
                     if edited:
                         from retry_edits import verify_report
@@ -2114,8 +2163,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     with (output / "00002.mp4").open("xb") as occupied:
                         occupied.write(b"existing")
                 time.sleep(.35)
-                proc.stdin.write(b"\n")
-                proc.stdin.flush()
+                send_retry_command(proc, b"\n")
             row["stage"] = "finish"
             if proc.wait(timeout=20) != int(collision):
                 raise RuntimeError("recorder failed")
@@ -2216,11 +2264,16 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 row["stage"] = "channel-return"
                 row["staggered"] = check_staggered_return(text, row)
             row["stage"] = "complete"
-        except Exception:
-            log.seek(0)
-            lines = [s[:200] for s in log.read().splitlines() if s and "cmInitParaError" not in s]
+        except Exception as error:
             if not standalone:
-                row["diagnostic"] = lines[:3] + lines[-5:]
+                status = proc.poll()
+                if isinstance(error, BrokenPipeError) and status is None:
+                    try:
+                        status = proc.wait(timeout=2)
+                    except sp.TimeoutExpired:
+                        pass
+                log.seek(0)
+                row["exit"] = retry_exit(log.read(), status)
             raise
 
 
