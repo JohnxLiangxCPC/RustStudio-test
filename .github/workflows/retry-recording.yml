@@ -1,7 +1,7 @@
-name: Verify microphone channel order and capture scheduling through Lite retries
+name: Compare microphone signal tails with saved Lite retry audio
 on:
   push:
-    branches: [probe/lite-mic-cut-order-20261229]
+    branches: [probe/lite-mic-zero-tail-20261229]
 permissions:
   contents: read
 env:
@@ -88,4 +88,8 @@ jobs:
           assert [r["delay_ms"] for r in rows]==[550,680,680,550]*3+[550,680]*2
           assert [r["first"] for r in rows]==["FL"]*14+["FR"]*2
           assert [r["channel_gap_ms"] for r in rows]==[0]*12+[42]*4
+          for row in rows[-4:]:
+              side, other = ("left","right") if row["first"]=="FL" else ("right","left")
+              assert row["zero_frames"][side] - row["zero_frames"][other] >= 480
+              assert row["zero_overlap"][side]["weak_full"] >= 1
           PY

@@ -87,6 +87,22 @@ def tone_overlap(audio, start, saved):
     return dict(weak=out, preceding_frames=preceding, full_gap_windows=max(0, audio["windows"]-(start+479)//480))
 
 
+def compare_zero_tail(start, zeros, preceding):
+    """Compare decoded weak windows with the bounded, pre-gain zero run."""
+    out = {}
+    for side, frames in zeros.items():
+        if not 0 <= frames <= min(2400, start):
+            raise ValueError("invalid zero count before microphone gap")
+        ends = preceding.get("microphone_"+side, [])
+        # A window touching the start without entering the run is outside.
+        full = sum(d+480 <= frames for d in ends)
+        partial = sum(d < frames < d+480 for d in ends)
+        windows = max(0, start//480 - (start-frames+479)//480)
+        out[side] = dict(windows=windows, weak_full=full, weak_partial=partial,
+                         weak_outside=len(ends)-full-partial)
+    return out
+
+
 def read_attempts(text):
     first, boundary, retry = text.partition("Lite finished first attempt.")
     if (not boundary or boundary in retry or first.count("Lite first failure: ") != 1
@@ -110,7 +126,15 @@ def read_attempt(part):
     if (coverage["preroll_frames"] or coverage["mixed_frames"] != mixed or saved != 46400
             or mixed-saved != tail or not 0 < start < saved < mixed):
         raise ValueError("terminal loss disagrees with copied mix")
+    prefix = "Lite copied Before final gap  ·  Microphone"
+    rows = [line for line in part.splitlines() if line.startswith(prefix)]
+    pattern = (prefix + r"  ·  left (\d+), right (\d+) consecutive zero frames "
+               r"\(48 kHz, capped at 2400, before volume\)")
+    if len(rows) != 1 or not (match := re.fullmatch(pattern, rows[0])):
+        raise ValueError("missing or duplicate pre-gap microphone levels")
+    left, right = map(int, match.groups())
     return dict(saved=saved, mixed=mixed, tail=tail, gap_start=start, saved_gap=saved-start,
+                zero_frames=dict(left=left, right=right),
                 other_mic_loss=measured["missing"]["Microphone"]-mic,
                 system_loss=measured["missing"].get("System", 0))
 
@@ -128,6 +152,8 @@ def summarize(records, observations, folders, text):
         if decoded["pictures"] != 29 or decoded["segments"] != 1:
             raise ValueError("expected one second of decoded video with one black picture")
         attempt.update(schedule=schedule, **decoded["terminal"])
+        attempt["zero_overlap"] = compare_zero_tail(attempt["gap_start"], attempt["zero_frames"],
+                                                    attempt["preceding_frames"])
     return attempts
 
 

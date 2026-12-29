@@ -2,7 +2,7 @@
 from copy import deepcopy
 import unittest
 
-from lite_retry_schedule import pair_schedules, read_attempts, tone_overlap
+from lite_retry_schedule import compare_zero_tail, pair_schedules, read_attempts, tone_overlap
 
 
 def observation(base, serial, wait):
@@ -27,6 +27,8 @@ def report(total, start):
     length = total-start
     return (f"Lite copied Published mix (48000 Hz, end excluded): 0..46400 of {total} stereo frames, "
             f"{total-46400} after the published range\n"
+            "Lite copied Before final gap  ·  Microphone  ·  left 480, right 0 consecutive zero frames "
+            "(48 kHz, capped at 2400, before volume)\n"
             "Interrupted mix (48 kHz, before volume). May include unsaved audio.\n"
             f"Microphone missing {length} frames ({length//48} ms), longest {length//48} ms "
             f"at 00:00:00.{start//48:03}\n"
@@ -117,6 +119,28 @@ class RetrySchedule(unittest.TestCase):
         crossing = tone_overlap(audio, 1439, 2400)
         self.assertEqual(crossing["preceding_frames"], dict(microphone_left=[959], system_right=[479]))
         self.assertEqual(crossing["weak"]["microphone"]["left"], [1, 1, 1])
+
+    def test_weak_windows_against_exact_zeros_and_non_aligned_cutoff(self):
+        ends = dict(microphone_left=[1050, 570, 90], microphone_right=[90], system_right=[90])
+        out = compare_zero_tail(2010, dict(left=571, right=90), ends)
+        self.assertEqual(out["left"], dict(windows=1, weak_full=1, weak_partial=1, weak_outside=1))
+        self.assertEqual(out["right"], dict(windows=0, weak_full=0, weak_partial=0, weak_outside=1))
+        exact = compare_zero_tail(2400, dict(left=2400, right=0), dict(microphone_left=[0]))
+        self.assertEqual(exact["left"]["windows"], 5)
+        self.assertEqual(exact["left"]["weak_full"], 1)
+        self.assertEqual(exact["right"]["windows"], 0)
+        for start, frames in ((3000, 2401), (479, 480), (480, -1)):
+            with self.assertRaises(ValueError):
+                compare_zero_tail(start, dict(left=frames, right=0), {})
+
+    def test_missing_or_repeated_microphone_tail_is_not_silence(self):
+        a = "Lite first failure: interrupted\n" + report(76800, 33600)
+        b = "Lite second failure: interrupted\n" + report(81600, 38400)
+        marker = "Lite finished first attempt.\n"
+        row = next(line for line in a.splitlines() if "Before final gap" in line)
+        for bad in ("", row+"\n"+row, row.replace("Microphone", "System audio"), row.replace("48 kHz", "44 kHz")):
+            with self.assertRaises(ValueError):
+                read_attempts(a.replace(row, bad)+marker+b)
 
     def test_clipboard_and_terminal_mixer_coverage_must_agree(self):
         a = "Lite first failure: interrupted\n" + report(76800, 33600)

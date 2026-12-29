@@ -2121,6 +2121,12 @@ fn lite_session() {
             [interval.as_str()]
         );
         println!("Lite copied {interval}");
+        for line in audio
+            .lines()
+            .filter(|line| line.starts_with("Before final gap  ·"))
+        {
+            println!("Lite copied {line}");
+        }
         assert!(audio.contains(&signal.interrupted_mix().unwrap()));
         let copied = retry::click_text(&ctx, &mut desktop, "Copy interrupted audio report");
         assert!(matches!(copied.platform_output.commands.as_slice(),

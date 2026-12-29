@@ -790,6 +790,12 @@ pub(super) fn retry_private(
         [interval.as_str()]
     );
     println!("Lite copied {interval}");
+    for line in audio
+        .lines()
+        .filter(|line| line.starts_with("Before final gap  ·"))
+    {
+        println!("Lite copied {line}");
+    }
     assert!(audio.starts_with(&format!("Interrupted take audio  ·  {}", mode.name())));
     assert_eq!(audio.matches("Input timestamp gaps  ·").count(), 2);
     assert_eq!(audio.matches("Input activity  ·").count(), 2);
