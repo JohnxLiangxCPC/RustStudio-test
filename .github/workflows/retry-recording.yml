@@ -1,112 +1,25 @@
-name: Compare driver signals with event wait exits for native loss and pause controls
+name: Replay one hour of stereo clock recovery
 on:
   push:
-    branches: [probe/native-signal-exit-20261229]
+    branches: [probe/independent-clock-loss-20261229]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  retry:
+  clocks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify timings and loss partitions
+      - name: Check stereo coverage and pulse timing
         shell: bash
         run: |
-          cd benches
-          python3 -B -m unittest test_native_dispatch test_native_references test_native_cycles test_native_capture test_residence_stages test_native_priority test_native_priority_report test_probe_drivers.DriverTests 2>&1 | tee "$RUNNER_TEMP/checks" || {
-            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-      - name: Install Linux development libraries
-        timeout-minutes: 4
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Build recorder and test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check 24 native trials and eight separate pause references
-        shell: bash
-        run: |
-          failed=0
-          docker run --rm \
-            -v "$PWD/target/release/studio-cli:/cli:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              result=0
-              for rate in 30 60; do
-                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" || result=1
-                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" --pause-reference || result=1
-              done
-              exit "$result"
-            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          python3 - "$RUNNER_TEMP/results" <<'PY'
-          import json, sys, gzip, base64
-          with open(sys.argv[1]) as f:
-              rows=[json.loads(line) for line in f if line.startswith("{")]
-          data=json.dumps(rows,separators=(",",":")).encode()
-          compressed=base64.b64encode(gzip.compress(data)).decode()
-          chunks=[compressed[i:i+3700] for i in range(0,len(compressed),3700)]
-          assert len(chunks)<=9
-          assert json.loads(gzip.decompress(base64.b64decode("".join(chunks))))==rows
-          for i,chunk in enumerate(chunks):
-              print(f"::notice::TRIAL {i} {len(chunks)} {chunk}")
-          assert len(rows)==32
-          PY
-          echo "outcome=$failed" >> "$GITHUB_ENV"
-      - name: Reconcile original counter totals with both sides of every comparison
-        shell: bash
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import json, sys, subprocess
-          from pathlib import Path
-          root=Path(sys.argv[1])
-          rows=[json.loads(line) for line in (root/"results").read_text().splitlines() if line.startswith("{")]
-          for fps in (30,60):
-              for reference in (False,True):
-                  group=[r for r in rows if r["fps"]==fps and ("reference_ms" in r)==reference]
-                  path=root/"group.jsonl"
-                  path.write_text("".join(json.dumps(r)+"\n" for r in group))
-                  flags=["--pause-reference"] if reference else []
-                  args=[sys.executable,"-B","benches/native_priority_report.py","--fps",str(fps),*flags,"--wakes",str(path)]
-                  proc=subprocess.run(args,capture_output=True,text=True)
-                  if proc.returncode not in (0,1) or not proc.stdout:
-                      print("::error::"+proc.stderr.splitlines()[-1][:190])
-                      sys.exit(1)
-                  report=json.loads(proc.stdout)
-                  assert proc.returncode==int(any("error" in r for r in group))
-                  dispatches = [d for r in report["wakes"] if "error" not in r
-                                for track in r["dispatch"].values() for d in track if d["missing"]]
-                  measured = [d for d in dispatches if d["off_cpu_ns"] is not None]
-                  signals = [sample for r in report["wakes"] if "error" not in r
-                             for name in ("system","microphone") for pair in r[name]["signals"]
-                             for sample in (pair["preceding"],pair["returning"]) if sample and sample["phase"]]
-                  if reference and not proc.returncode:
-                      assert signals
-                  timed = [d for d in dispatches if d["poll_ns"] is not None]
-                  if reference and not proc.returncode:
-                      assert timed and any(sum(d["poll_ns"].values()) >= 50_000_000 for d in timed)
-                      assert measured and any(d["off_cpu_ns"][0] >= 50_000_000 for d in measured)
-                  print(f"::notice::WORKER {fps} reference {reference} matched {len(dispatches)} measured {len(measured)} signals {len(signals)}")
-                  totals=[]
-                  for k,name in enumerate(("system","microphone")):
-                      values=[v for r in report["wakes"] if "error" not in r for v in r[name]["groups"].values()]
-                      summary=[sum(v[key] for v in values) for key in ("changes","increments","measured","paired","above_both")]
-                      assert summary[1]==sum(r["xruns"][k] for r in group if "error" not in r)
-                      totals.append(summary)
-                  print(f"::notice::fps {fps} reference {reference} rejected {[r['number'] for r in group if 'error' in r]} totals {totals}")
-          PY
-          exit "$outcome"
+          python3 .github/cargo-check.py test --locked --release -p studio-core --test clock_recovery -- --include-ignored --nocapture --test-threads=1 | tee "$RUNNER_TEMP/replay"
+          grep -o 'replay .*' "$RUNNER_TEMP/replay" | sed 's/^/::notice::/'
+          grep -F 'replay 3600 pairs' "$RUNNER_TEMP/replay"
+      - name: Verify core regression suite
+        run: python3 .github/cargo-check.py test --locked --release -p studio-core
