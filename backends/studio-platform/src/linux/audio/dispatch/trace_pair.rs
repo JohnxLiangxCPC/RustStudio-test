@@ -115,7 +115,7 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
     };
     let mix_mode = std::env::var("RUSTSTUDIO_PRIVATE_MIX").ok();
     let skip = match mix_mode.as_deref() {
-        None | Some("idle" | "pause") => None,
+        None | Some("idle" | "pause" | "shared" | "separate") => None,
         Some("skip-system") => Some(0),
         Some("skip-microphone") => Some(1),
         _ => panic!("unexpected mix control"),

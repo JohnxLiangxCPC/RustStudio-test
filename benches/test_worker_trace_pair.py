@@ -126,3 +126,13 @@ class WorkerTracePair(unittest.TestCase):
         self.assertEqual(parse_deadlines(gaps, "pause")["60"]["both"], 480)
         with self.assertRaises(ValueError):
             parse_deadlines(gaps.replace("480 0 0", "481 0 0"), "pause")
+
+    def test_loaded_mix_reports_real_loss_but_rejects_injection_or_short_runs(self):
+        sample = parse_mix("mix 143520 480 512 64 0 -")
+        for mode in ("shared", "separate"):
+            verify_mix(sample, mode)
+            for invalid in (dict(sample, skipped=512), dict(sample, frames=119520)):
+                with self.assertRaises(ValueError):
+                    verify_mix(invalid, mode)
+        with self.assertRaises(ValueError):
+            verify_mix(sample, "idle")

@@ -327,6 +327,10 @@ def verify_mix(mix, mode):
             raise ValueError("unexpected isolated omission")
     elif skipped:
         raise ValueError("unexpected omitted packet")
+    elif mode in ("shared", "separate"):
+        # Loss under load is an observation, not a failed synthetic baseline.
+        if mix["frames"] < 120000:
+            raise ValueError("mix shorter than playout comparison")
     elif mode == "pause":
         if not mix["both"] or mix["recovery"] is None:
             raise ValueError("missing interruption or joint recovery")
@@ -439,8 +443,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--mix-check", action="store_true",
-                       help="verify both corrected mixer inputs, single omissions and recovery")
+    parser.add_argument("--mix-check", action="store_true",
+                        help="check corrected mixing and playout deadlines alone or with --placement")
     modes.add_argument("--placement", action="store_true",
                        help="compare shared and separate logical CPUs under paced encoding")
     modes.add_argument("--load-comparison", action="store_true",
@@ -450,12 +454,14 @@ def main():
     args = parser.parse_args()
     if args.pause_control and not args.placement:
         parser.error("--pause-control requires --placement")
+    if args.mix_check and args.load_comparison:
+        parser.error("--mix-check cannot be combined with --load-comparison")
     failed = False
     trials = [("idle", trace) for trace in (False, True, True, False)]
     if args.load_comparison:
         first = [("idle", False), ("encode", False), ("encode", True), ("idle", True)]
         trials = first + first[::-1] + [("pause", True)]
-    elif args.mix_check:
+    elif args.mix_check and not args.placement:
         trials = [(name, True) for name in ("idle", "skip-system", "skip-microphone", "pause")]
     elif args.placement:
         block = ["shared", "separate", "separate", "shared"]
