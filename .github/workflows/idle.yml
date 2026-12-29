@@ -39,8 +39,10 @@ jobs:
           PY
       - name: Validate every sample, counter and median
         run: |
+          set -eo pipefail
           python3 -B -m unittest discover -s benches -p test_native_idle_pair.py 2>&1 | tee "$RUNNER_TEMP/result" || {
             tail -18 "$RUNNER_TEMP/result" | sed 's/^/::error::/'
             exit 1
           }
-          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
+          grep -qx 'OK' "$RUNNER_TEMP/result"
+          grep '^Ran 6 tests ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
