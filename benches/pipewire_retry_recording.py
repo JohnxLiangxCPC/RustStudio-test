@@ -1796,6 +1796,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     saved = json.loads(check.stdout)
                     row["saved_xruns"] = []
                     row["followers"] = []
+                    row["change_ends"] = []
                     for name in ("system","microphone"):
                         entry = saved[name]
                         outer = row["schedule"]["extended"]
@@ -1810,6 +1811,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                                     continue
                                 assert entry["gaps"][i][key] == e[key]
                         row["saved_xruns"].append([entry["cycles"],entry["xruns"],len(entry["gaps"])])
+                        row["change_ends"].append([c["end"] for c in changes])
                         samples = entry["follower_samples"]
                         selected = {i for c in changes for i in (c["start"]-1,c["start"],c["end"],c["end"]+1)
                                     if 0 <= i < entry["cycles"]}
@@ -1825,20 +1827,20 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                                   r["id"]==outer["profiles"][name]["driver"] and
                                   min(raw_samples)<=r["nsec"]<=max(raw_samples)]
                         assert len(stamps)==entry["cycles"]
-                        for sample in samples:
-                            at = stamps[sample["cycle"]]
+                        for observation in samples:
+                            at = stamps[observation["cycle"]]
                             item = raw_samples.get(at)
                             if not item:
-                                assert sample["state"]=="absent"
+                                assert observation["state"]=="absent"
                                 continue
-                            if sample["signal_ns"] is not None:
-                                assert item["signal"]==at+sample["signal_ns"]
-                            if sample["wake_ns"] is not None:
-                                assert sample["signal_state"]=="current"
-                                assert item["awake"]==item["signal"]+sample["wake_ns"]>=item["signal"]
-                            if sample["work_ns"] is not None:
+                            if observation["signal_ns"] is not None:
+                                assert item["signal"]==at+observation["signal_ns"]
+                            if observation["wake_ns"] is not None:
+                                assert observation["signal_state"]=="current"
+                                assert item["awake"]==item["signal"]+observation["wake_ns"]>=item["signal"]
+                            if observation["work_ns"] is not None:
                                 assert item["status"]=="finished"
-                                assert item["finish"]==item["awake"]+sample["work_ns"]>=item["awake"]
+                                assert item["finish"]==item["awake"]+observation["work_ns"]>=item["awake"]
                         row["followers"].append([[s[k] for k in ("cycle","state","finished","signal_ns",
                                                                  "signal_state","wake_ns","work_ns")] for s in samples])
                 if observer:

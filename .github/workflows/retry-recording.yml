@@ -1,7 +1,7 @@
 name: Check follower timing at each PipeWire counter transition
 on:
   push:
-    branches: [probe/xrun-wake-observations-20261229]
+    branches: [probe/xrun-wake-followers-20261229]
 permissions:
   contents: read
 env:
@@ -67,6 +67,7 @@ jobs:
           for r in rows:
               brief = {k:r.get(k) for k in ("attempt","mode","fps","worker_nice","stage","reason","error","capture_cpu","encoder_cpu","external_frames","system","microphone","both","repeats","peak_ms")}
               brief["pause"] = r.get("pause")
+              brief["change_ends"] = r.get("change_ends")
               brief["followers"] = r.get("followers")
               brief["saved_xruns"] = r.get("saved_xruns")
               take = r.get("standalone",{})
