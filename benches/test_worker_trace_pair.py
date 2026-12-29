@@ -122,7 +122,7 @@ class WorkerTracePair(unittest.TestCase):
                     rows + held.replace("0 0 992", "0 0 993")):
             with self.assertRaises(ValueError):
                 parse_deadlines(bad, "idle")
-        gaps = rows.replace("0 0 0 0 0 0", "0 480 480 480 0 0")
+        gaps = "deadline 30 0 480 480 480 0 0\ndeadline 60 0 480 480 480 0 0\n"
         self.assertEqual(parse_deadlines(gaps, "pause")["60"]["both"], 480)
         with self.assertRaises(ValueError):
             parse_deadlines(gaps.replace("480 0 0", "481 0 0"), "pause")
