@@ -1,12 +1,13 @@
 //! Classify missing mix frames after capture, without collecting more worker samples.
 use super::super::AudioReport;
+use super::DispatchTiming;
 use std::io::{self, Write};
 use std::ops::Range;
 
 struct Jump {
     range: Range<u64>,
     prior: u64,
-    wait: Option<u64>,
+    timing: Option<DispatchTiming>,
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -15,6 +16,8 @@ struct Counts {
     shorter: u64,
     // Subset of shorter. Missing schedstat samples stay in unknown.
     zero: u64,
+    // Trace index, then the actual dispatch interval on the shared capture worker.
+    delayed: Option<(usize, DispatchTiming)>,
     unknown: u64,
     ambiguous: u64,
     unmatched: u64,
@@ -26,14 +29,18 @@ impl Counts {
     }
 
     fn add(&mut self, jumps: &[Jump], at: u64, frames: u64) {
-        let mut matches = jumps.iter().filter(|jump| jump.range.contains(&at));
-        let Some(jump) = matches.next() else {
+        let mut matches = jumps
+            .iter()
+            .enumerate()
+            .filter(|(_, jump)| jump.range.contains(&at));
+        let Some((index, jump)) = matches.next() else {
             self.unmatched += frames;
             return;
         };
         if matches.next().is_some() {
             self.ambiguous += frames;
-        } else if let Some(ns) = jump.wait.filter(|_| jump.prior > 0) {
+        } else if let Some(timing) = jump.timing.filter(|_| jump.prior > 0) {
+            let ns = timing.runnable_wait_ns;
             if u128::from(ns) * u128::from(studio_media::SAMPLE_RATE)
                 >= u128::from(jump.prior) * 1_000_000_000
             {
@@ -42,6 +49,18 @@ impl Counts {
                 self.shorter += frames;
                 if ns == 0 {
                     self.zero += frames;
+                }
+                // A stopped worker can spend very little time runnable. Compare
+                // full periods without rounding, and break ties by trace order
+                // even if a clock reset reversed the order of the mix positions.
+                if timing.elapsed.as_nanos() * u128::from(studio_media::SAMPLE_RATE)
+                    >= u128::from(jump.prior) * 2_000_000_000
+                    && self.delayed.is_none_or(|(old_index, old)| {
+                        timing.elapsed > old.elapsed
+                            || (timing.elapsed == old.elapsed && index < old_index)
+                    })
+                {
+                    self.delayed = Some((index, timing));
                 }
             }
         } else {
@@ -61,6 +80,15 @@ impl Counts {
                 self.ambiguous,
                 self.unmatched
             )?;
+            if let Some((index, timing)) = self.delayed {
+                writeln!(
+                    out,
+                    "{name} longest dispatch interval spanning at least two packet periods with short runnable wait during {kind} loss occurred at gap {index}, elapsed {} ns, CPU {} ns, runnable wait {} ns. Check for capture pauses and compare PipeWire xrun counters.",
+                    timing.elapsed.as_nanos(),
+                    timing.runtime_ns,
+                    timing.runnable_wait_ns
+                )?;
+            }
             if self.zero > 0 {
                 writeln!(
                     out,
@@ -129,7 +157,7 @@ fn input(report: &AudioReport, index: usize, missing: u64, both: u64) -> Option<
         jumps.push(Jump {
             range: gap.first_missing..gap.first_missing.checked_add(gap.missing)?,
             prior: gap.prior_frames,
-            wait: gap.scheduler.map(|s| s.runnable_wait_ns),
+            timing: gap.scheduler,
         });
     }
     let (ranges, 0) = levels.input_masks.as_ref()?[index].trace()? else {
@@ -178,7 +206,12 @@ mod tests {
         Jump {
             range,
             prior: 512,
-            wait,
+            timing: wait.map(|runnable_wait_ns| DispatchTiming {
+                elapsed: std::time::Duration::from_millis(10),
+                runtime_ns: 1000,
+                runnable_wait_ns,
+                timeslices: 1,
+            }),
         }
     }
 
@@ -277,6 +310,56 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.lines().count(), 3);
         assert!(!text.contains("zero runnable wait"));
+    }
+
+    fn timed(range: Range<u64>, elapsed: u64, wait: u64) -> Jump {
+        let mut j = jump(range, Some(wait));
+        j.timing.as_mut().unwrap().elapsed = std::time::Duration::from_nanos(elapsed);
+        j
+    }
+
+    #[test]
+    fn longest_delayed_dispatch_keeps_earliest_trace_index_per_loss_class() {
+        let jumps = [
+            timed(10..14, 30_000_000, 6),
+            timed(0..4, 30_000_000, 1),
+            timed(4..8, 21_333_334, 0),
+            timed(8..10, 21_333_333, 2),
+            timed(14..16, 55_000_000, 10_666_667),
+            timed(16..18, 70_000_000, 1),
+            timed(16..18, 71_000_000, 1),
+        ];
+        let [only, both] =
+            classify(&[0..8, 8..18], &[4..8, 8..10], &jumps, 0..18, [12, 6]).unwrap();
+        assert_eq!(only.delayed, Some((0, jumps[0].timing.unwrap())));
+        assert_eq!(both.delayed, Some((2, jumps[2].timing.unwrap())));
+        assert_eq!(
+            (only.long, only.shorter, only.ambiguous, both.zero),
+            (2, 8, 2, 4)
+        );
+        let mut out = Vec::new();
+        only.write(&mut out, "Microphone", "single-input").unwrap();
+        both.write(&mut out, "Microphone", "shared").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(
+            "single-input loss occurred at gap 0, elapsed 30000000 ns, CPU 1000 ns, runnable wait 6 ns"
+        ));
+        assert!(text.contains("shared loss occurred at gap 2, elapsed 21333334 ns"));
+        assert!(text.contains("zero runnable wait covered 4 of 6 shared"));
+    }
+
+    #[test]
+    fn no_peak_below_two_fractional_periods_or_without_a_unique_short_wait() {
+        for jump in [
+            timed(0..4, 21_333_333, 100),
+            timed(0..4, 60_000_000, 10_666_667),
+            jump(0..4, None),
+            timed(4..8, 70_000_000, 0),
+        ] {
+            let mut counts = Counts::default();
+            counts.add(&[jump], 0, 4);
+            assert_eq!(counts.delayed, None);
+        }
     }
 
     #[test]
