@@ -345,8 +345,8 @@ class ProfileBreak(ValueError):
         self.step = step
 
 
-def counters(records, lower, upper, steps=None, *, matched=None):
-    """Require uninterrupted observations of both followers inside the sample."""
+def _counter_rows(records, lower, upper, *, allow_equal):
+    """Preserve profiler order and validate every follower, including repeated timestamps."""
     def number(item, key):
         value = item[key]
         if type(value) is not int or value < 0:
@@ -379,11 +379,28 @@ def counters(records, lower, upper, steps=None, *, matched=None):
     for (t, n, clk, a), (u, m, other, b) in zip(rows, rows[1:]):
         if clk != other:
             raise ValueError("profiler discontinuity")
-        if u <= t or m != n + 1:
+        if u < t or (u == t and not allow_equal) or m != n + 1:
             raise ProfileBreak(t, u, m - n)
         for name in NODES:
-            if a[name][0] != b[name][0] or a[name][1] > b[name][1]:
+            if name not in a or name not in b or a[name][0] != b[name][0] or a[name][1] > b[name][1]:
                 raise ValueError("follower discontinuity")
+    return rows
+
+
+def unaligned_xruns(records, lower, upper):
+    """Read only endpoint deltas when repeated timestamps prevent cycle matching."""
+    rows = _counter_rows(records, lower, upper, allow_equal=True)
+    repeats = sum(a[0] == b[0] for a, b in zip(rows, rows[1:]))
+    if not repeats or rows[0][0] == rows[1][0] or rows[-2][0] == rows[-1][0]:
+        raise ValueError("need interior repeats and unique endpoint times")
+    return dict(observations=len(rows), repeated_edges=repeats, span_ns=rows[-1][0]-rows[0][0],
+                xruns={key: rows[-1][3][name][1] - rows[0][3][name][1]
+                       for key, name in zip(("system", "microphone"), NODES, strict=True)})
+
+
+def counters(records, lower, upper, steps=None, *, matched=None):
+    """Require uninterrupted observations of both followers inside the sample."""
+    rows = _counter_rows(records, lower, upper, allow_equal=False)
     result = dict(cycles=len(rows), span_ns=rows[-1][0]-rows[0][0],
                 **{key: rows[-1][3][name][1] - rows[0][3][name][1]
                   for key, name in zip(("system", "microphone"), NODES)})

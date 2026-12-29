@@ -102,6 +102,36 @@ class InterruptedProfile(unittest.TestCase):
                                          discontinuity=dict(offset_ns=880, clock_step_ns=delta, sequence_step=step)))
         self.assertEqual(verify.call_count, 2)
 
+    @patch("full_hd_capture.verify_files", return_value=[])
+    def test_only_interior_repeats_preserve_unaligned_counter_deltas(self, verify):
+        graph = {name: (i, 100+i) for i, name in enumerate(("Dummy-Driver", *hd.NODES))}
+        points = [(10, 20, (0, 0, 1)), (58_000_000_020, 58_000_000_040, (20, 5, 4))]
+        rows = []
+        for i, stamp in enumerate([19, 20, 100, 100, 100, 200, 57_000_000_020, 59_000_000_000]):
+            rows.extend([dict(type="info", count=i),
+                         dict(type="clock", id=0, duration=128, nsec=stamp, rate="1/48000")])
+            for j, name in enumerate(hd.NODES):
+                rows.append(dict(type="follower", name=name, id=graph[name][0], xrun_count=i*(j+1)))
+
+        def partial(records):
+            report = {}
+            with self.assertRaises(hd.ProfileBreak):
+                hd.finish(report, "folder", io.StringIO(json.dumps(records)), graph, points, 128, "", False, None)
+            self.assertEqual(report["stage"], "profile")
+            self.assertNotIn("worker", report)
+            self.assertNotIn("cycles", report)
+            return report["discontinuity"].get("unaligned")
+
+        self.assertEqual(partial(rows), dict(observations=6, repeated_edges=2, span_ns=57_000_000_000,
+                                             xruns=dict(system=5, microphone=10)))
+        for i, key, value in [(5, "nsec", 100), (21, "nsec", 57_000_000_020), (21, "nsec", 99),
+                              (20, "count", 6), (22, "xrun_count", 0), (25, "nsec", 300)]:
+            bad = copy.deepcopy(rows)
+            bad[i][key] = value
+            with self.subTest(index=i, key=key, value=value):
+                self.assertIsNone(partial(bad))
+        self.assertIsNone(partial(rows[:22]+rows[23:]))
+
     def test_repeated_clock_keeps_relative_driver_steps_without_reordering(self):
         records = []
         for i, stamp in enumerate([1, 100, 300, 300, 400, 500]):

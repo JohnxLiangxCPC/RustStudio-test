@@ -1,20 +1,23 @@
-name: Verify formatting of the audio callback report
+name: Verify unaligned follower counters with repeated profiler timestamps
 on:
   push:
-    branches: [probe/hd-wait-format-20261229]
+    branches: [probe/hd-unaligned-xruns-20261229]
 permissions:
   contents: read
 jobs:
-  workspace:
+  checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check Rust formatting for the measured code
+      - name: Check strict and repeated clock traces
+        shell: bash
         run: |
-          rustfmt --edition 2024 --config skip_children=true --check apps/studio-cli/src/audio_probe/graph/recording_wait.rs > "$RUNNER_TEMP/fmt" || {
-            head -30 "$RUNNER_TEMP/fmt" | sed 's/^/::error::/'
+          cd benches
+          python3 -B -m unittest test_full_hd_capture test_full_hd_cycles test_native_dispatch test_full_hd_pairs test_worker_trace_pair 2>&1 | tee "$RUNNER_TEMP/checks" || {
+            tail -15 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
+          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
