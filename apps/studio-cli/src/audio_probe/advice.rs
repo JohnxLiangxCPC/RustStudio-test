@@ -99,6 +99,18 @@ fn gap_timing(out: &mut impl Write, name: &str, input: &EndpointStats) -> io::Re
         out,
         "{name} timestamp gaps ({gaps}) with late intervals at dequeue only ({dequeue}), delivery only ({delivery}), both ({both}) or neither ({neither}). {check}"
     )?;
+    // Count actual adjacent pairs, including those outside the optional trace.
+    let aligned = delivered.gaps_at_size_change;
+    if aligned > 0
+        && aligned == native.gaps_at_size_change
+        && aligned <= gaps
+        && aligned <= input.size_changes
+    {
+        writeln!(
+            out,
+            "{name} packet length changed at {aligned} of {gaps} timestamp gaps. Compare with a fixed PipeWire period."
+        )?;
+    }
     if let Some(intervals) = input.dispatch.graph.gap_waits() {
         write_gap_waits(out, name, gaps, intervals)?;
     }
@@ -326,6 +338,30 @@ mod tests {
         let both = report(Frames960, &[input(512, HOLE), input(512, HOLE)], [hole; 2]);
         assert_eq!(both.matches("Try a 1024-frame").count(), 1);
         assert_eq!(both.matches("inside the buffered interval").count(), 2);
+    }
+
+    #[test]
+    fn length_advice_requires_same_packet_and_actual_loss_without_tracing() {
+        let clean = GapStats::default();
+        let loss = GapStats {
+            holes: 256,
+            ..clean
+        };
+        let mut tracks = [EndpointStats::default(), EndpointStats::default()];
+        let mut buffer = Default::default();
+        // A change at +96 frames is within tolerance. The next gap has no
+        // change. Only the third boundary has both a change and a gap.
+        for (first, len) in [(0, 512), (608, 256), (1024, 256)] {
+            tracks[0].observe(&mut buffer, first, &[[0.0; 2]; 512][..len], false);
+        }
+        let hint = "packet length changed";
+        assert!(!report(Frames960, &tracks, [loss, clean]).contains(hint));
+        tracks[0].observe(&mut buffer, 1377, &[[0.0; 2]; 512], false);
+        let text = report(Frames960, &tracks, [loss, clean]);
+        assert!(text.contains("System audio packet length changed at 1 of 2 timestamp gaps. Compare with a fixed PipeWire period."));
+        assert!(!report(Frames960, &tracks, [clean, loss]).contains(hint));
+        tracks[0].dispatch.native.gaps_at_size_change = 0;
+        assert!(!report(Frames960, &tracks, [loss, clean]).contains(hint));
     }
 
     #[test]

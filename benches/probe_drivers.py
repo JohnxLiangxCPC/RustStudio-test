@@ -293,3 +293,17 @@ def join_switch_gaps(output, row, observed):
         if any(change["offset"] > 96 for change in changes.values()):
             raise ValueError("missing gap at size change")
         track.update(edges=edges, shared_by_xrun=counts)
+
+
+def check_size_advice(output, diagnostics, row):
+    for key, label in zip(INPUTS, ("System audio", "Microphone"), strict=True):
+        track = row[key]
+        prefix = f"{label} packet length changed"
+        lines = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
+        matched = sum(edge["changed"] for edge in track["edges"])
+        expected = []
+        if matched and track["missing"]:
+            expected.append(f"{prefix} at {matched} of {track['jumps']} timestamp gaps. "
+                            "Compare with a fixed PipeWire period.")
+        if prefix in output or lines != expected:
+            raise ValueError("incorrect period change advice")

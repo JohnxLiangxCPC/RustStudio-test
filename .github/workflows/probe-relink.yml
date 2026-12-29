@@ -1,7 +1,7 @@
 name: Verify live PipeWire period transitions without reconnecting
 on:
   push:
-    branches: [probe/pipewire-quantum-gaps-20261229]
+    branches: [ci/pipewire-period-advice-20261229]
 permissions:
   contents: read
 env:

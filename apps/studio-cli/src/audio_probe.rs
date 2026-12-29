@@ -421,6 +421,7 @@ struct InputStamps {
     previous: Option<(u64, u64, std::time::Instant)>,
     late: u64,
     late_gaps: u64,
+    gaps_at_size_change: u64,
     max_excess: std::time::Duration,
     packets: u64,
     gaps: u64,
@@ -465,6 +466,7 @@ impl InputStamps {
                     self.first_gap.get_or_insert(first - gap..first);
                     self.gaps += 1;
                     self.late_gaps += u64::from(late);
+                    self.gaps_at_size_change += u64::from(length != frames as u64);
                     if gap > self.widest {
                         self.widest = gap;
                         self.widest_start = Some(first - gap);
