@@ -191,6 +191,7 @@ fn last_published_audio() -> io::Result<()> {
     assert!(path.join(format!("{:05}.partial.mp4", cuts + 1)).is_file());
     let [system, mic] = control.missing_audio_frames();
     captured.check([system, mic, control.both_missing_frames()]);
+    let mut packets = Vec::new();
     let mut decoded = Vec::new();
     let mut total = 0;
     let mut last = 0;
@@ -199,7 +200,7 @@ fn last_published_audio() -> io::Result<()> {
         if let Some(original) = saved.get(n as usize - 1) {
             assert_eq!(&fs::read(&file)?, original);
         }
-        let pcm = decode(&file, &mut Vec::new())?;
+        let pcm = decode(&file, &mut packets)?;
         assert!(rms(&pcm, 0) > 0.01 && rms(&pcm, 1) > 0.01);
         if edited {
             // Some FFmpeg versions return the entire final packet. The
@@ -211,7 +212,8 @@ fn last_published_audio() -> io::Result<()> {
         total += last;
     }
     let video = cuts as usize * CUT;
-    captured.report(&decoded, video - AAC_DELAY);
+    let recovery = captured.recovery(&decoded, &packets, video, edited)?;
+    captured.report(&decoded, video - AAC_DELAY, &recovery);
     assert_eq!(
         control.published_submission_frames(),
         Some((video - AAC_DELAY) as u64)

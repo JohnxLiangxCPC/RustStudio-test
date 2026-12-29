@@ -23,6 +23,8 @@ def parse(line):
                   cycles=1, xruns=2, wall_us=1, cpu_us=1, wait_us=1, slices=1)
     if "retained" in counts or "energy" in counts:
         shapes.update(retained=4, energy=16)
+    if "recovery" in counts or "playback" in counts:
+        shapes.update(recovery=5, playback=18, retained=4, energy=16)
     if "first" in counts:
         shapes["first"] = 8
     if "quantum" in counts:
@@ -53,6 +55,23 @@ def parse(line):
             signal = power[4*i:4*i+4]
             if (not length and any(signal)) or any(v > length*10**9 for v in signal[:2]):
                 raise ValueError("inconsistent input energy")
+    if "recovery" in counts:
+        episodes, complete, wait, longest, near = counts["recovery"]
+        losses = sum(counts["retained"][1:])
+        if (bool(episodes) != bool(losses) or episodes > losses
+                or episodes-complete not in (0, 1) or near > complete
+                or complete*480 > counts["retained"][0]
+                or wait + complete*480 + episodes-complete > saved
+                or (complete and not 1 <= longest <= wait <= complete*longest)
+                or (not complete and (longest or wait))
+                or (complete == episodes and wait < losses)):
+            raise ValueError("inconsistent recovery timing")
+        if policy == "hide" and near:
+            raise ValueError("unexpected recovery at a missing second file")
+        for i, n in enumerate((complete-near, near, int(policy == "destroy"))):
+            power = counts["playback"][6*i:6*i+6]
+            if (not n and any(power)) or any(v > n*480*10**9 for v in power[:2]):
+                raise ValueError("inconsistent recovery energy")
     if "first" in counts:
         saved = (48000 if policy == "hide" else 96000) - 1600
         for i, jumps in enumerate(counts["jumps"]):
@@ -63,7 +82,8 @@ def parse(line):
                     or (parts[3] and any(parts[:2]) and parts[2] != expected-saved)):
                 raise ValueError("inconsistent first jump")
     key = (rate, policy, int(edited), int(full), int(shared))
-    return key, dict(retained=counts.get("retained"), energy=counts.get("energy"),
+    return key, dict(recovery=counts.get("recovery"), playback=counts.get("playback"),
+                     retained=counts.get("retained"), energy=counts.get("energy"),
                      first=counts.get("first"), quantum=counts.get("quantum", (None,))[0], capture=capture, external=external, mixed=expected, both=both,
                      missing=system + mic - both, xruns=counts["xruns"], jumps=counts["jumps"],
                      wait=counts["wait_us"][0], encoded=counts["encoded"][0])
@@ -152,6 +172,8 @@ def report(lines, *, publication=False):
         raise ValueError("recordings have inconsistent graph periods")
     if len({row["first"] is None for row in rows.values()}) != 1:
         raise ValueError("incomplete first jump observations")
+    if len({row["recovery"] is None for row in rows.values()}) != 1:
+        raise ValueError("incomplete recovery observations")
     result = dict(quantum=periods.pop())
     if publication:
         for flag, name in enumerate(("separate", "shared")):

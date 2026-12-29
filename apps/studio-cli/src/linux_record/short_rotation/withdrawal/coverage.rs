@@ -1,5 +1,6 @@
 //! Match exactly the samples submitted to VisualOn to the same positions in
 //! independent MP4 decodes. Only used by the short, isolated PipeWire fixture.
+mod recovery;
 use super::*;
 
 pub(super) struct Capture {
@@ -61,7 +62,7 @@ impl Capture {
         (lengths, energy)
     }
 
-    pub(super) fn report(&self, decoded: &[Stereo], saved: usize) {
+    pub(super) fn report(&self, decoded: &[Stereo], saved: usize, recovery: &str) {
         let (counts, energy) = self.measure(decoded, saved);
         let counts = counts.map(|n| n.to_string()).join("/");
         let values = energy
@@ -70,7 +71,7 @@ impl Capture {
             .map(|v| ((v * 1_000_000_000.).round() as u64).to_string())
             .collect::<Vec<_>>()
             .join("/");
-        println!("MEDIA retained={counts} energy={values}");
+        println!("MEDIA retained={counts} energy={values} {recovery}");
     }
 }
 

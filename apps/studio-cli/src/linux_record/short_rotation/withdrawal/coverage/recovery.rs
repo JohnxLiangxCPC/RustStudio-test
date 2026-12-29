@@ -1,0 +1,160 @@
+//! Compare the first 10 ms of stable input with a continuous decode of
+//! exactly the same AAC packets. All positions exclude the initial delay.
+use super::*;
+
+const BLOCK: usize = studio_core::audio::FRAMES;
+
+#[derive(Default, Debug, PartialEq)]
+struct Recovery {
+    episodes: usize,
+    complete: usize,
+    total_wait: usize,
+    longest: usize,
+    near_cut: usize,
+    // Mix, continuous AAC and independent MP4, each left then right.
+    away: [f64; 6],
+    near: [f64; 6],
+    seam: [f64; 6],
+}
+
+fn measure(missing: &[u8], pcm: [&[Stereo]; 3], seam: Option<usize>) -> Recovery {
+    let mut result = Recovery::default();
+    let energy = |sums: &mut [f64; 6], first: usize| {
+        for (samples, pair) in pcm.iter().zip(sums.chunks_exact_mut(2)) {
+            for frame in &samples[first..first + BLOCK] {
+                for side in 0..2 {
+                    assert!(frame[side].is_finite());
+                    pair[side] += f64::from(frame[side]).powi(2);
+                }
+            }
+        }
+    };
+    if let Some(at) = seam {
+        energy(&mut result.seam, at);
+    }
+    let mut start = None;
+    let mut good = 0;
+    for (i, &mask) in missing.iter().enumerate() {
+        if mask != 0 {
+            if start.is_none() {
+                start = Some(i);
+                result.episodes += 1;
+            }
+            good = 0;
+        } else if let Some(begin) = start {
+            good += 1;
+            if good == BLOCK {
+                let first = i + 1 - BLOCK;
+                let wait = first - begin;
+                result.complete += 1;
+                result.total_wait += wait;
+                result.longest = result.longest.max(wait);
+                if seam.is_some_and(|cut| first < cut + AAC_FRAMES && i >= cut) {
+                    result.near_cut += 1;
+                    energy(&mut result.near, first);
+                } else {
+                    energy(&mut result.away, first);
+                }
+                start = None;
+            }
+        }
+    }
+    result
+}
+
+impl Capture {
+    pub(in super::super) fn recovery(
+        &self,
+        decoded: &[Stereo],
+        packets: &[u8],
+        video: usize,
+        edited: bool,
+    ) -> io::Result<String> {
+        let saved = video - AAC_DELAY;
+        let offsets = packet_offsets(packets);
+        let cut = CUT.div_ceil(AAC_FRAMES);
+        let history = if edited && video > CUT { 3 } else { 0 };
+        assert_eq!(offsets.len(), video.div_ceil(AAC_FRAMES) + history);
+        let path = tempfile::NamedTempFile::new()?;
+        if history != 0 {
+            // The second file reuses a suffix of the first for AAC preroll.
+            // Verify bytes before removing only the duplicate packets.
+            let split = offsets[cut];
+            let resume = offsets[cut + history];
+            assert_eq!(
+                packets[offsets[cut - history]..split],
+                packets[split..resume]
+            );
+            fs::write(
+                path.path(),
+                [&packets[..split], &packets[resume..]].concat(),
+            )?;
+        } else {
+            fs::write(path.path(), packets)?;
+        }
+        let joined = crate::aac::decode_fixture(path.path(), saved)?;
+        let at = if edited { CUT } else { cut * AAC_FRAMES };
+        let result = measure(
+            &self.missing[..saved],
+            [
+                &self.mixed[..saved],
+                &joined[AAC_DELAY..video],
+                &decoded[AAC_DELAY..video],
+            ],
+            (video > CUT).then_some(at - AAC_DELAY),
+        );
+        let values = [result.away, result.near, result.seam]
+            .into_iter()
+            .flatten()
+            .map(|v| ((v * 1_000_000_000.).round() as u64).to_string())
+            .collect::<Vec<_>>()
+            .join("/");
+        Ok(format!(
+            "recovery={}/{}/{}/{}/{} playback={values}",
+            result.episodes, result.complete, result.total_wait, result.longest, result.near_cut
+        ))
+    }
+}
+
+#[test]
+fn merge_short_returns_and_keep_the_unconfirmed_tail_open() {
+    let mut mask = vec![0; 1442];
+    mask[0] = 1;
+    mask[480] = 2; // only 479 complete frames after the first miss
+    mask[961] = 3;
+    let samples = vec![[0.5, -0.25]; mask.len()];
+    let result = measure(&mask[..1441], [&samples; 3], None);
+    assert_eq!((result.episodes, result.complete), (2, 1));
+    assert_eq!((result.total_wait, result.longest), (481, 481));
+    assert_eq!(result.away, [120., 30., 120., 30., 120., 30.]);
+    let full = measure(&mask, [&samples; 3], None);
+    assert_eq!((full.episodes, full.complete, full.total_wait), (2, 2, 482));
+    assert_eq!(
+        measure(&mask[1..480], [&samples; 3], None),
+        Recovery::default()
+    );
+}
+
+#[test]
+fn distinguish_the_restart_window_from_adjacent_blocks() {
+    let cut = 1200;
+    let mut samples = vec![[0.; 2]; 3000];
+    samples[cut..cut + BLOCK].fill([1., 0.5]);
+    let quiet = vec![[0.; 2]; samples.len()];
+    for (first, overlaps) in [
+        (cut - BLOCK, 0),
+        (cut - BLOCK + 1, 1),
+        (cut, 1),
+        (cut + AAC_FRAMES - 1, 1),
+        (cut + AAC_FRAMES, 0),
+    ] {
+        let mut mask = vec![0; samples.len()];
+        mask[first - 1] = 3;
+        let result = measure(&mask, [&samples, &samples, &quiet], Some(cut));
+        assert_eq!(result.near_cut, overlaps);
+        assert_eq!(result.seam, [480., 120., 480., 120., 0., 0.]);
+        if first == cut {
+            assert_eq!(result.near, result.seam);
+        }
+    }
+}

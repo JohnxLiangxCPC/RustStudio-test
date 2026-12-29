@@ -78,6 +78,22 @@ class PairedCuts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report([self.lines[0]+extra]+rows[1:])
 
+    def test_only_stable_published_recoveries_count(self):
+        zero = "/".join(["0"]*16)
+        rows = []
+        for line in self.lines:
+            saved = 46400 if "hide" in line else 94400
+            rows.append(line+f" retained={saved-100}/0/0/100 energy={zero} "
+                        "recovery=2/2/120/100/0 playback=" + "/".join(["0"]*18))
+        self.assertEqual(report(rows)["full"]["shared"]["affected"], 8)
+        for field in ("2/0/0/0/0", "2/2/90/45/0", "2/2/120/121/0", "2/2/120/100/1",
+                      "2/2/45600/45000/0", "0/0/0/0/0", "2/2/120/30/0"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                report([rows[0].replace("2/2/120/100/0", field)] + rows[1:])
+        for bad in (rows[0].split(" recovery=")[0], rows[0][:-1]+"1"):
+            with self.assertRaises(ValueError):
+                report([bad]+rows[1:])
+
     def test_no_pooling_of_mixed_periods(self):
         lines = [s+" quantum=256" for s in self.lines]
         self.assertEqual(report(lines)["quantum"], 256)
