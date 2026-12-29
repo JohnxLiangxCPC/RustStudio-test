@@ -1,7 +1,7 @@
 name: Check recovered Linux MP4 with synthetic PipeWire inputs
 on:
   push:
-    branches: [probe/pipewire-both-concurrent-orders-20261229]
+    branches: [probe/linux-parallel-retry-20261229]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Compare returned PCM with both AAC decoders
+      - name: Check both AAC decoders after microphone timeout and dual relink
         shell: bash
         run: |
           docker run --rm \
@@ -47,7 +47,7 @@ jobs:
               result=0
               for mode in "--parallel-channels" "--parallel-channels --right-first"; do
                 for order in "" "--mic-first"; do
-                  python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut both $mode $order || result=1
+                  python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --relink --cut both $mode $order || result=1
                 done
               done
               exit "$result"
@@ -62,26 +62,16 @@ jobs:
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
           assert len(rows) == 8 and all(r["stage"] == "complete" for r in rows)
+          assert len({(r["fps"],r["mic_first"],r["right_first"]) for r in rows}) == 8
           for r in rows:
-              p = r["schedule"]["pairs"]
-              d = r["standalone"]["edges"]
-              summary = {k:r[k] for k in ("fps", "mic_first", "right_first", "parallel_channels")}
+              assert not r["traced"] and "schedule" not in r and r["parallel_channels"]
+              d = r["retry"]["edges"]
+              summary = {k:r[k] for k in ("fps", "mic_first", "right_first", "submitted", "remaining",
+                                          "budget", "commands", "gaps", "input", "hold_ns", "peak_ms", "over")}
               summary["same"] = d["independent"] == d["continuous"]
-              for n,v in p.items():
-                  key = d["independent"][n]
-                  assert v["payload"]["clock"] == "accepted" and len(v["payload"]["late_bins"]) == 3
-                  summary[n] = dict(timing=v["ports"], xruns=v["xruns"], payload=v["payload"],
-                                    gap=r["gaps"][n]["length"], missing=v["absent_frames"],
-                                    aligned=[key[s]["aligned_delay"] for s in ("left","right")],
-                                    center=[key[s]["center_delta"] for s in ("left","right")])
-                  if not summary["same"]:
-                      summary[n]["continuous"] = d["continuous"][n]
-              r.clear()
-              r.update(summary)
-          for source in ("system","microphone"):
-              ports = [r[source]["timing"] for r in rows]
-              assert all(p["overlap_ns"] > 0 for p in ports)
-              assert {p["first_started"] for p in ports} >= {"FL","FR"}
-          for i in range(0, len(rows), 2):
-              print("::notice::PORTS " + json.dumps(rows[i:i+2], separators=(",", ":")))
+              summary["pictures"] = [[r[t][k] for k in ("segments","pictures")] for t in ("initial","retry")]
+              summary["stereo"] = r["retry"]["stereo"]
+              summary["edges"] = d["independent"] if summary["same"] else d
+              summary["relink"] = r["retry"]["relink"]
+              print("::notice::RETRY " + json.dumps(summary, separators=(",", ":")))
           PY

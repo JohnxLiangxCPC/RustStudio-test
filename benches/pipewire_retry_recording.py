@@ -237,10 +237,14 @@ def return_timing(clients, cycles, after, source):
     """Locate command intervals relative to the exact post-gap driver cycle."""
     from pipewire_cycles import ticks
 
+    anchor, = [c for c in cycles if ticks(c["stamp"]) == after]
+    return dict(command_timing(clients, anchor["stamp"]), follower=FOLLOWER[source] in anchor["inputs"])
+
+
+def command_timing(clients, origin):
     if set(clients) != {"FL", "FR"} or any(start >= end for start, end in clients.values()):
         raise ValueError("invalid link command intervals")
-    anchor, = [c for c in cycles if ticks(c["stamp"]) == after]
-    intervals = {k: [a-anchor["stamp"], b-anchor["stamp"]] for k, (a, b) in clients.items()}
+    intervals = {k: [a-origin, b-origin] for k, (a, b) in clients.items()}
     left, right = intervals["FL"], intervals["FR"]
     overlap = max(0, min(left[1], right[1]) - max(left[0], right[0]))
     def earlier(index):
@@ -249,8 +253,27 @@ def return_timing(clients, cycles, after, source):
         return "FL" if left[index] < right[index] else "FR"
 
     return dict(offsets_ns=intervals, overlap_ns=overlap, start_skew_ns=right[0]-left[0],
-                first_started=earlier(0), first_finished=earlier(1),
-                follower=FOLLOWER[source] in anchor["inputs"])
+                first_started=earlier(0), first_finished=earlier(1))
+
+
+def retry_commands(clients, routes, row):
+    """Use the first command as origin when no packet timestamps are available."""
+    order = routes[::-1] if row.get("mic_first") else routes
+    if tuple(clients) != order:
+        raise ValueError("wrong input return order")
+    origin = min(start for start, _ in clients[order[0]].values())
+    result = {}
+    previous = 0
+    for name in order:
+        timing = command_timing(clients[name], origin)
+        if bool(timing["overlap_ns"]) != row["parallel_channels"]:
+            raise ValueError("wrong channel concurrency")
+        spans = timing["offsets_ns"].values()
+        if min(a for a, _ in spans) < previous:
+            raise ValueError("interleaved input returns")
+        previous = max(b for _, b in spans)
+        result[name] = timing
+    return result
 
 
 def packet_pair(text, raw, ticks, records, source="microphone", *, clients=None):
@@ -347,7 +370,37 @@ def align(audio, gap, cut="microphone"):
     return result
 
 
-def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None):
+def retry_budget(row, fps):
+    """Count source pictures only, excluding each take's black lead and the unfinished MP4."""
+    published = row["initial"]["pictures"]
+    recovered = row["retry"]["pictures"]
+    unpublished = row["submitted"] - published
+    rounding = (SECONDS - row["remaining"]) * fps - row["submitted"]
+    if (published <= 0 or unpublished < 0 or not 0 <= rounding < fps
+            or recovered <= 0 or recovered != row["remaining"] * fps):
+        raise ValueError("inconsistent retry picture budget")
+    return dict(unpublished=unpublished, rounding=rounding, playable=published+recovered)
+
+
+def stereo_bookends(audio, gaps):
+    """Find 50 ms of both tones on both sides before the cut and near the end."""
+    before = min(g["start"] for g in gaps.values()) // 480
+    after = max((g["start"] + g["length"] + 479) // 480 for g in gaps.values())
+    count = audio["windows"]
+    result = {}
+    for mode in ("independent", "continuous"):
+        weak = set().union(*(audio[mode][src][side] for src in ROUTES for side in ("left", "right")))
+        first = next((i for i in range(min(51, before-4)) if weak.isdisjoint(range(i, i+5))), None)
+        tail = next((i for i in range(min(11, count-after-4))
+                     if weak.isdisjoint(range(count-i-5, count-i))), None)
+        if first is None or tail is None:
+            raise ValueError(f"{mode} decoding lacks stereo at retry start or end")
+        result[mode] = dict(first_ms=10*first, tail_ms=10*tail)
+    return result
+
+
+def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
+            retry=False):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -396,11 +449,15 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
     if gap is not None:
         result["relink"] = align(audio, gap, cut)
         result["edges"] = audio["edges"]
+        if retry and cut == "both":
+            result["stereo"] = stereo_bookends(audio, gaps)
     return result
 
 
 def retry_report(text, fps):
     """Check the new take against its own duration, not the first partial take."""
+    if any(f"{name} gap trace:" in text for name in ROUTES):
+        raise ValueError("unexpected tracing during retry scenario")
     before, marker, after = text.partition("Retry after ")
     if (not marker or "Retry after " in after or "Recovery completed separately." not in after
             or "Retry requires the original PipeWire microphone." not in before
@@ -700,8 +757,6 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     raise ValueError("published segment changed")
                 row.update(retry_report(text, fps))
                 text = text.partition("Retry after ")[2]
-                if any(f"{name} gap trace:" in text for name in ROUTES):
-                    raise ValueError("unexpected tracing on retry")
                 row["stage"] = "decode-first"
                 row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True)
             if relink:
@@ -717,7 +772,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             output = folder if standalone else root / "recovered"
             row["stage"] = "decode"
             row["standalone" if standalone else "retry"] = inspect(
-                output, fps, row["remaining"] * fps, gap=row.get("gap"), cut=cut, gaps=row.get("gaps"))
+                output, fps, row["remaining"] * fps, gap=row.get("gap"), cut=cut, gaps=row.get("gaps"),
+                retry=not standalone)
+            if not standalone:
+                row["budget"] = retry_budget(row, fps)
+                if relink:
+                    row["commands"] = retry_commands(clients, routes, row)
             if profile:
                 row["stage"] = "profile"
                 profiler.send_signal(signal.SIGINT)
@@ -756,11 +816,11 @@ if __name__ == "__main__":
     parser.add_argument("--channel-delay-ms", type=int, choices=(0, 32), default=0,
                         help="pause between the two return links on the last input")
     parser.add_argument("--parallel-channels", action="store_true",
-                        help="start both channel link commands together for each input on a traced take")
+                        help="start both channel link commands together for each returning input")
     args = parser.parse_args()
-    if args.parallel_channels and (not args.trace_take or args.channel_delay_ms):
-        parser.error("--parallel-channels requires --trace-take without a channel delay")
-    if (args.right_first or args.channel_delay_ms) and not (args.relink or args.trace_take):
+    if args.parallel_channels and args.channel_delay_ms:
+        parser.error("--parallel-channels cannot delay a channel")
+    if (args.right_first or args.channel_delay_ms or args.parallel_channels) and not (args.relink or args.trace_take):
         parser.error("channel return options require --relink or --trace-take")
     if args.mic_first and args.cut != "both":
         parser.error("--mic-first requires --cut both")
@@ -778,7 +838,6 @@ if __name__ == "__main__":
             row.update(right_first=args.right_first, channel_delay_ms=args.channel_delay_ms)
             if args.cut == "both":
                 row["mic_first"] = args.mic_first
-        if args.trace_take:
             row["hold_ms"] = args.hold_ms or 120
             row["parallel_channels"] = args.parallel_channels
         try:

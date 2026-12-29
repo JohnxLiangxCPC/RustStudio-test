@@ -7,7 +7,8 @@ import unittest
 from recording_content import LEAD_IN, recovery_edges
 from pipewire_retry_recording import (align, check_staggered_return, combined_gap, connect_channels,
                                       dropout, follower_edges, input_gap, inventory, native_span, return_timing,
-                                      packet_pair, restore_links, retry_report, return_payload, schedule)
+                                      packet_pair, restore_links, retry_report, return_payload, schedule,
+                                      retry_budget, retry_commands, stereo_bookends)
 
 
 def output(fps):
@@ -292,6 +293,52 @@ class StaggeredReturn(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "continuous"):
                 check_staggered_return(self.text, self.row)
             edge["left"][key] = old
+
+
+class RetryCoverage(unittest.TestCase):
+    def test_playable_excludes_partial_and_rounding(self):
+        for fps in (30, 60):
+            row = dict(initial=dict(pictures=fps-fps//30), retry=dict(pictures=3*fps),
+                       submitted=fps+1, remaining=3)
+            self.assertEqual(retry_budget(row, fps), dict(unpublished=1+fps//30,
+                             rounding=fps-1, playable=4*fps-fps//30))
+            for invalid in (dict(submitted=fps), dict(submitted=2*fps+1),
+                            dict(initial=dict(pictures=fps+2)), dict(retry=dict(pictures=3*fps-1))):
+                with self.assertRaises(ValueError):
+                    retry_budget(dict(row, **invalid), fps)
+
+    def test_neither_attempt_traces_packets(self):
+        for text in ("system gap trace: 1 intervals\n"+output(30), output(30)+"\nmicrophone gap trace: 0"):
+            with self.assertRaises(ValueError):
+                retry_report(text, 30)
+
+    def test_both_decoders_require_simultaneous_stereo_around_cut(self):
+        gaps = {name: dict(start=480*80, length=480*14) for name in ("system", "microphone")}
+        audio = dict(windows=200)
+        for mode in ("independent", "continuous"):
+            audio[mode] = {n: dict(left=[0, 1], right=[199]) for n in gaps}
+        self.assertEqual(stereo_bookends(audio, gaps)["continuous"], dict(first_ms=20, tail_ms=10))
+        for mode in ("independent", "continuous"):
+            for name, side, weak in (("system", "right", range(4, 55, 5)),
+                                     ("microphone", "left", range(185, 200, 5))):
+                orig = audio[mode][name][side]
+                audio[mode][name][side] = list(weak)
+                with self.assertRaises(ValueError):
+                    stereo_bookends(audio, gaps)
+                audio[mode][name][side] = orig
+
+    def test_command_offsets_follow_actual_order(self):
+        routes = ("system", "microphone")
+        row = dict(mic_first=True, parallel_channels=True)
+        clients = dict(microphone=dict(FL=(12, 19), FR=(11, 20)), system=dict(FL=(21, 25), FR=(24, 26)))
+        report = retry_commands(clients, routes, row)
+        self.assertEqual(report["system"]["offsets_ns"]["FR"], [13, 15])
+        self.assertEqual(report["microphone"]["first_started"], "FR")
+        self.assertNotIn("follower", report["microphone"])
+        for spans in (dict(FL=(21, 25)), dict(FL=(19, 25), FR=(24, 26)),
+                      dict(FL=(21, 24), FR=(24, 26)), dict(FL=(22, 21), FR=(22, 26))):
+            with self.assertRaises(ValueError):
+                retry_commands(dict(clients, system=spans), routes, row)
 
 
 class ClientTiming(unittest.TestCase):
