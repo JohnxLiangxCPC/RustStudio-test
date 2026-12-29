@@ -1039,6 +1039,7 @@ impl Drop for Inputs {
                 &self.buffers,
                 Some(self.stats.each_ref().map(EndpointStats::timing)),
                 self.levels.activity,
+                &self.levels.shared,
             );
         }
     }
@@ -1069,6 +1070,7 @@ impl Inputs {
             &self.buffers,
             Some(self.stats.each_ref().map(EndpointStats::timing)),
             self.levels.activity,
+            &self.levels.shared,
         );
         Ok(AudioReport {
             expected,
@@ -2115,7 +2117,7 @@ fn silence_requires_three_seconds_of_valid_enabled_pcm_and_clears_on_signal() {
     }
     assert_eq!(signal.missing_audio_frames(), [1, 0]);
     assert_eq!(signal.silent_inputs(), [false, true]);
-    levels.control.finish_audio(&inputs, None, levels.activity);
+    levels.control.finish_audio(&inputs, None, levels.activity, &levels.shared);
     let [system, mic] = signal
         .input_diagnostics()
         .unwrap()
@@ -2339,7 +2341,7 @@ fn snapshot_only_finished_inputs_and_clear_old_timeline_before_recording() {
     levels.add(&mut inputs, 0).unwrap();
     inputs[1].push(400, &[[0.; 2]; 480], false).unwrap();
     assert!(watcher.input_diagnostics().is_none());
-    levels.control.finish_audio(&inputs, None, levels.activity);
+    levels.control.finish_audio(&inputs, None, levels.activity, &levels.shared);
     let [system, mic] = watcher.input_diagnostics().unwrap();
     assert_eq!(system.timing, None);
     assert_eq!(system.gaps, Default::default());
@@ -2355,6 +2357,41 @@ fn snapshot_only_finished_inputs_and_clear_old_timeline_before_recording() {
     assert!(watcher.next_attempt().input_diagnostics().is_none());
     levels.control.reset_audio();
     assert!(watcher.input_diagnostics().is_none());
+}
+
+#[test]
+fn finalized_mix_returns_survive_a_worker_exit_but_not_a_retry() {
+    use studio_core::audio::{ClockedInput, FRAMES};
+
+    let mut levels = Levels::default();
+    let control = levels.control.clone();
+    let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+    for i in 0..5 {
+        let first = 90_000 + i * FRAMES as u64;
+        inputs[0].push(first, &[[0.; 2]; FRAMES], true).unwrap();
+        if i != 1 && i != 4 {
+            inputs[1].push(first, &[[0.; 2]; FRAMES], true).unwrap();
+        }
+        levels.add(&mut inputs, first).unwrap();
+    }
+    assert!(control.mix_interruption_report().is_none());
+    control.finish_audio(
+        &inputs,
+        None,
+        levels.activity,
+        &levels.shared,
+    );
+    assert!(control.mix_interruption_report().is_none());
+    control.submitted(1);
+    let line = control.mix_interruption_report().unwrap();
+    assert!(line.contains("2 started, 1 recovered for at least 10 ms, 1 unconfirmed"));
+    assert!(line.contains("480 frames total, 480 longest"));
+    let retry = control.next_attempt();
+    retry.submitted(1);
+    assert!(retry.mix_interruption_report().is_none());
+    assert_eq!(control.mix_interruption_report(), Some(line));
+    control.reset_audio();
+    assert!(control.mix_interruption_report().is_none());
 }
 
 #[test]
@@ -2380,6 +2417,7 @@ fn raw_jumps_do_not_change_mixed_coverage_or_carry_across_attempts() {
         &buffers,
         Some(endpoints.each_ref().map(EndpointStats::timing)),
         Default::default(),
+        &Default::default(),
     );
     let [system, mic] = control.input_diagnostics().unwrap();
     assert_eq!(system.timing.unwrap().gaps, 0);

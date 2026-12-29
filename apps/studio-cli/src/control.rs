@@ -8,6 +8,7 @@ mod aac_restart;
 mod backlog;
 pub use backlog::EncoderBacklog;
 mod interrupted_mix;
+mod mix_returns;
 pub use interrupted_mix::InputGapPublication;
 mod pictures;
 #[cfg(any(windows, test))]
@@ -239,7 +240,12 @@ struct Shared {
     mixed_frames: AtomicU64,
     mix_preroll: AtomicU64,
     missing: [AtomicU64; 2],
-    diagnostics: Mutex<Option<[InputDiagnostics; 2]>>,
+    diagnostics: Mutex<Option<FinishedAudio>>,
+}
+
+struct FinishedAudio {
+    inputs: [InputDiagnostics; 2],
+    interruptions: studio_core::audio::InterruptionStats,
 }
 
 impl Shared {
@@ -1207,7 +1213,7 @@ impl Control {
     /// Read after the worker has joined. A finalized mix alone does not
     /// establish that the encoder and file publication succeeded.
     pub fn input_diagnostics(&self) -> Option<[InputDiagnostics; 2]> {
-        *self.0.diagnostics.lock().ok()?
+        Some(self.0.diagnostics.lock().ok()?.as_ref()?.inputs)
     }
 
     #[cfg(any(
@@ -1221,6 +1227,7 @@ impl Control {
         inputs: &[studio_core::audio::ClockedInput; 2],
         timing: Option<[InputTiming; 2]>,
         activity: [InputActivity; 2],
+        gaps: &studio_core::audio::SharedGaps,
     ) {
         let snapshot = std::array::from_fn(|i| {
             let input = &inputs[i];
@@ -1238,7 +1245,10 @@ impl Control {
             }
         });
         if let Ok(mut diagnostics) = self.0.diagnostics.lock() {
-            *diagnostics = Some(snapshot);
+            *diagnostics = Some(FinishedAudio {
+                inputs: snapshot,
+                interruptions: gaps.interruptions(),
+            });
         }
     }
 

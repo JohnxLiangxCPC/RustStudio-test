@@ -56,6 +56,9 @@ impl Desktop {
         );
         let take = &self.recorder;
         if let Some(total) = take.saved_incomplete_frames() {
+            if let Some(returns) = &take.saved_mix_returns {
+                write!(report, "\n{returns}").unwrap();
+            }
             let [system, mic] = take.missing.map(|n| n - take.both_missing);
             write!(
                 report,
@@ -213,6 +216,9 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
         control.mode().name(),
         mix.unwrap_or("No missing input frames in the measured mix. May include unsaved audio.")
     );
+    if let Some(returns) = control.mix_interruption_report() {
+        write!(report, "\n{returns}").unwrap();
+    }
     for (name, input) in ["System audio", "Microphone"].into_iter().zip(&inputs) {
         append_timing(&mut report, name, input);
     }
@@ -598,6 +604,20 @@ mod tests {
         assert!(take.master_clipping().is_some());
         take.select("", true, 1, 1, [100; 2]);
         assert_eq!(take.saved_clipping, None);
+    }
+
+    #[test]
+    fn saved_mix_returns_are_local_to_the_completed_take() {
+        let mut app = Desktop::new(false);
+        finish_take(&mut app.recorder, 1);
+        app.recorder.frames = 30;
+        app.recorder.missing = [480, 0];
+        let line = "Full mix interruptions (may include unsaved audio)  ·  1 started, 0 recovered for at least 10 ms, 1 unconfirmed";
+        app.recorder.saved_mix_returns = Some(line.to_owned());
+        assert_eq!(app.audio_report().matches(line).count(), 1);
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert!(app.recorder.saved_mix_returns.is_none());
+        assert!(!app.audio_report().contains(line));
     }
 
     #[test]

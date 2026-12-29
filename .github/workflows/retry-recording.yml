@@ -1,7 +1,7 @@
-name: Check default and full Linux workspace with opt-in per-second counters
+name: Check default and full Linux workspace with finalized mixer recovery reports
 on:
   push:
-    branches: [probe/mix-second-counters-20261229]
+    branches: [probe/recording-mix-return-report-20261229]
 permissions:
   contents: read
 env:

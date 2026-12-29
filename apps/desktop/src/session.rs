@@ -134,6 +134,7 @@ pub struct Recorder {
     pub saved_incomplete_gap: Option<std::ops::Range<u64>>,
     pub saved_shared_gap: Option<std::ops::Range<u64>>,
     pub saved_inputs: Option<[studio_recorder::InputDiagnostics; 2]>,
+    pub(super) saved_mix_returns: Option<String>,
     pub saved_dropouts: [Option<studio_recorder::DropoutWindow>; 2],
     pub saved_gaps: [Option<std::ops::Range<u64>>; 2],
     pub(super) saved_clipping: Option<studio_core::audio::Clipping>,
@@ -145,6 +146,7 @@ impl Recorder {
         self.missing = [0; 2];
         self.both_missing = 0;
         self.saved_inputs = None;
+        self.saved_mix_returns = None;
         self.saved_dropouts = Default::default();
         self.saved_gaps = Default::default();
         self.saved_shared_gap = None;
@@ -529,6 +531,7 @@ impl Recorder {
         if matches!(result, Ok(Outcome::Saved { .. })) {
             self.saved_clipping = job.control.submitted_clipping();
             self.saved_inputs = job.control.input_diagnostics();
+            self.saved_mix_returns = job.control.mix_interruption_report();
             self.saved_dropouts = job.control.peak_audio_dropouts();
             self.saved_gaps = job.control.longest_audio_gaps();
             self.saved_shared_gap = job.control.longest_shared_gap();
