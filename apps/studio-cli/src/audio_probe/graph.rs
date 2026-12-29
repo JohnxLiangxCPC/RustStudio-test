@@ -128,6 +128,7 @@ impl std::fmt::Display for LatePacket {
 
 struct Interval {
     late: Option<[LatePacket; 2]>,
+    following_late: Option<LatePacket>,
     // Zero-based delivery index immediately after the gap.
     packet: u64,
     driver: Option<u64>,
@@ -372,14 +373,22 @@ impl Stats {
                 through_200ms: after.through_200ms - before.through_200ms,
             },
         };
-        // The raw boundary is created before clock correction. Keep a
-        // rejected packet in sequence, even between two consecutive gaps.
-        if let Some((index, prior)) = self.prior_late.replace((sequence, current))
-            && sequence.checked_sub(1) == Some(index)
-            && let Some(gap) = self.trace.as_mut().and_then(|trace| trace.last_mut())
-            && gap.packet == sequence
-        {
-            gap.late = Some([prior, current]);
+        let prior = self.prior_late.replace((sequence, current));
+        let Some(trace) = &mut self.trace else {
+            return;
+        };
+        // On consecutive jumps the same push can complete the latest pair
+        // and follow the preceding one. At capacity only the latter remains.
+        for gap in trace.iter_mut().rev().take(2) {
+            if gap.packet == sequence {
+                if let Some((index, prior)) = prior
+                    && sequence.checked_sub(1) == Some(index)
+                {
+                    gap.late = Some([prior, current]);
+                }
+            } else if gap.packet.checked_add(1) == Some(sequence) {
+                gap.following_late = Some(current);
+            }
         }
     }
 
@@ -540,6 +549,7 @@ impl Stats {
         {
             trace.push(Interval {
                 late: None,
+                following_late: None,
                 packet: self.packets - 1,
                 driver,
                 native: [prior.native, current.native],
@@ -797,6 +807,12 @@ impl Stats {
                 } else {
                     writeln!(out, "unavailable")?;
                 }
+                write!(out, "{name} gap following: {index} ")?;
+                if let Some(packet) = interval.following_late {
+                    writeln!(out, "packet {} {packet}", interval.packet + 1)?;
+                } else {
+                    writeln!(out, "unavailable")?;
+                }
                 write!(out, "{name} gap dispatch: {index} ")?;
                 write_scheduler(out, interval.scheduler)?;
                 write!(out, "{name} gap poll: {index} ")?;
@@ -994,6 +1010,8 @@ mod tests {
         let mut out = Vec::new();
         stats.write_report(&mut out, "system", 2, 0).unwrap();
         let report = String::from_utf8(out).unwrap();
+        assert!(report.contains("gap following: 0 packet 2 accepted [10, 12, 2]"));
+        assert!(report.contains("gap following: 1 unavailable"));
         assert!(
             report.contains(
                 "gap late: 0 packet 1 prior accepted [8, 12, 0], next rejected [0, 0, 0]"
@@ -1031,6 +1049,48 @@ mod tests {
                 "gap late: 0 packet 1 prior accepted [0, 480, 0], next accepted [0, 0, 0]"
             )
         );
+    }
+
+    #[test]
+    fn late_pairs_keep_a_rejected_successor_after_the_trace_fills() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        let total = LateFrames::default();
+        for n in 0..=(MAX_GAPS as u64 + 2) {
+            let first = n * 960;
+            stats.observe(time(first, first), first, 480);
+            stats.observe_late(n, n != MAX_GAPS as u64 + 1, total, total);
+        }
+        let trace = stats.trace.as_ref().unwrap();
+        assert_eq!(trace.len(), MAX_GAPS);
+        let last = trace.last().unwrap();
+        assert_eq!(last.packet, MAX_GAPS as u64);
+        assert!(last.late.unwrap()[1].accepted);
+        assert!(!last.following_late.unwrap().accepted);
+    }
+
+    #[test]
+    fn late_pairs_capture_only_the_successor_push() {
+        let mut stats = super::super::EndpointStats::default();
+        let mut buffer = ClockedInput::default();
+        stats.dispatch.graph.enable_trace();
+        let mut pcm = [[0.0; 2]; 480];
+        let now = Instant::now();
+        for start in [0, 960, 1440, 1920] {
+            if start == 1440 {
+                buffer.read_coverage(1440, &mut pcm);
+            }
+            stats.dispatch.graph.observe(time(start, start), start, 480);
+            stats.observe_at(&mut buffer, start, &pcm, false, now, now);
+        }
+        let mut out = Vec::new();
+        stats
+            .dispatch
+            .graph
+            .write_report(&mut out, "system", 1, 0)
+            .unwrap();
+        let report = String::from_utf8(out).unwrap();
+        assert!(report.contains("gap following: 0 packet 2 accepted [480, 0, 0]"));
     }
 
     #[test]
