@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from recording_content import LEAD_IN, recovery_edges
-from pipewire_retry_recording import (align, combined_gap, dropout, follower_edges, input_gap, inventory,
+from pipewire_retry_recording import (align, check_staggered_return, combined_gap, dropout, follower_edges, input_gap, inventory,
                                       native_span,
                                       packet_pair, restore_links, retry_report, return_payload, schedule)
 
@@ -233,6 +233,45 @@ Shared mix gap: 0 starts 42600 for 5600 frames"""
         audio["continuous"]["system"]["left"] = []
         with self.assertRaises(ValueError):
             align(audio, gap, "both")
+
+
+class StaggeredReturn(unittest.TestCase):
+    def setUp(self):
+        self.text = "system packet sizes: 96000 raw frames, 0 rejected frames, min 256, max 512, 3 changes"
+        self.packet = dict(zero_channels=1, clock=None, frames=512)
+        edges = {mode: dict(system=dict(end=7600, left=dict(center_delta=1488, aligned_delay=1440),
+                                      right=dict(center_delta=-48, aligned_delay=0)))
+                 for mode in ("independent", "continuous")}
+        self.row = dict(cut="system", right_first=True, schedule=dict(pair=dict(payload=self.packet)),
+                        input=dict(start=1000, frames=6600), standalone=dict(edges=edges))
+
+    def test_acceptance_requires_packet_status_or_zero_rejections(self):
+        self.assertEqual(check_staggered_return(self.text, self.row)["clock_evidence"], "no_rejections")
+        text = self.text.replace(" 0 rejected", " 512 rejected")
+        with self.assertRaisesRegex(ValueError, "acceptance"):
+            check_staggered_return(text, self.row)
+        self.packet["clock"] = "accepted"
+        self.assertEqual(check_staggered_return(text, self.row)["clock_evidence"], "packet")
+        self.packet["clock"] = "rejected"
+        with self.assertRaisesRegex(ValueError, "acceptance"):
+            check_staggered_return(text, self.row)
+
+    def test_both_decoders_must_confirm_the_same_late_channel(self):
+        self.row["right_first"] = False
+        with self.assertRaisesRegex(ValueError, "isolate"):
+            check_staggered_return(self.text, self.row)
+        self.row["right_first"] = True
+        edge = self.row["standalone"]["edges"]["continuous"]["system"]
+        edge["end"] += 1
+        with self.assertRaisesRegex(ValueError, "positions"):
+            check_staggered_return(self.text, self.row)
+        edge["end"] -= 1
+        for key in ("aligned_delay", "center_delta"):
+            old = edge["left"][key]
+            edge["left"][key] = edge["right"][key]
+            with self.assertRaisesRegex(ValueError, "continuous"):
+                check_staggered_return(self.text, self.row)
+            edge["left"][key] = old
 
 
 class ReturnOrder(unittest.TestCase):

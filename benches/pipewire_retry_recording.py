@@ -411,6 +411,40 @@ def take_report(after, fps, remaining, submitted=None):
     return result
 
 
+def check_staggered_return(text, row):
+    """Require a real one-sided return in the deliberately delayed test."""
+    name = row["cut"]
+    if name == "both":
+        name = "system" if row["mic_first"] else "microphone"
+        packet = row["schedule"]["pairs"][name]["payload"]
+        raw = row["input"][name]
+    else:
+        packet = row["schedule"]["pair"]["payload"]
+        raw = row["input"]
+    slow, fast, mask = ("left", "right", 1) if row["right_first"] else ("right", "left", 2)
+    if packet["zero_channels"] != mask:
+        raise ValueError("first packet does not isolate the delayed port")
+    # Some test binaries only provide the stream rejection count. In that
+    # case any rejection leaves the specific packet's clock status unknown.
+    rejected, = re.findall(rf"^{name} packet sizes: \d+ raw frames, (\d+) rejected frames,", text, re.M)
+    clock = packet["clock"]
+    if clock == "rejected" or (clock is None and int(rejected) != 0):
+        raise ValueError("clock acceptance of first packet not established")
+    end = raw["start"] + raw["frames"]
+    delays = {}
+    for mode in ("independent", "continuous"):
+        edge = row["standalone"]["edges"][mode][name]
+        if edge["end"] != end:
+            raise ValueError("raw and mixed return positions differ")
+        early, late = edge[fast], edge[slow]
+        frames = late["aligned_delay"] - early["aligned_delay"]
+        if frames <= 0 or late["center_delta"] <= early["center_delta"]:
+            raise ValueError(f"{mode} decoding did not confirm the delayed port")
+        delays[mode] = frames
+    return dict(source=name, delayed=slow, clock_evidence="packet" if clock else "no_rejections",
+                rejected_frames=int(rejected), extra_frames=delays)
+
+
 def restore_links(routes, row, connect):
     """Only reorder the return, leaving startup and removal unchanged."""
     ports = ("FR", "FL") if row.get("right_first") else ("FL", "FR")
@@ -612,6 +646,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 raw.seek(0)
                 trace = (text, row["input"]) if standalone else None
                 row["schedule"] = schedule(json.load(raw), graph, points, relink, traced=trace, cut=cut)
+            if standalone and row.get("channel_delay_ms"):
+                row["stage"] = "channel-return"
+                row["staggered"] = check_staggered_return(text, row)
             row["stage"] = "complete"
         except Exception:
             log.seek(0)
