@@ -546,6 +546,25 @@ def zero_packets(text, source):
     return rows
 
 
+def gap_decisions(text, source, index, packet):
+    """Older traces report both clock decisions only on the gap pair."""
+    pairs = re.findall(rf"^{source} gap late: {index} (.*)$", text, re.M)
+    if pairs:
+        pair, = pairs
+        if pair != f"packet {packet} unavailable":
+            counts = r"(accepted|rejected) \[(\d+), (\d+), (\d+)\]"
+            match = re.fullmatch(rf"packet {packet} prior {counts}, next {counts}, "
+                                 r"dispatch interval -?\d+ ns", pair)
+            if not match:
+                raise ValueError("unexpected first packet in late trace")
+            for group in (1, 5):
+                bins = [int(match[group+i]) for i in range(1, 4)]
+                if match[group] == "rejected" and any(bins):
+                    raise ValueError("late frames attributed to a rejected packet")
+            return match[1], match[5], bins
+    return None
+
+
 def before_payload(text, source, index, before, after, raw, rows, ticks):
     """Walk back from the last delivery before the timestamp jump."""
     packet, = re.findall(rf"^{source} gap native: {index} packet (\d+) driver ", text, re.M)
@@ -560,13 +579,18 @@ def before_payload(text, source, index, before, after, raw, rows, ticks):
             or edge["start"] + edge["frames"] != raw["start"]
             or edge["next"] != f"{after} offset {raw['frames']}"):
         raise ValueError("zero-channel packet disagrees with interruption boundary")
-    result.update(zero_channels=edge["mask"], clock=edge["clock"])
-    if edge["clock"] != "accepted":
+    state = edge["clock"]
+    if decisions := gap_decisions(text, source, index, packet):
+        if state not in (None, decisions[0]):
+            raise ValueError("conflicting clock decisions for prior packet")
+        state = decisions[0]
+    result.update(zero_channels=edge["mask"], clock=state)
+    if state != "accepted":
         return result
     first = last
     while first - 1 in rows:
         prev, current = rows[first-1], rows[first]
-        if (prev["clock"] != "accepted" or prev["mask"] != edge["mask"]
+        if (prev["clock"] == "rejected" or prev["mask"] != edge["mask"]
                 or prev["start"] + prev["frames"] != current["start"]):
             break
         if (current["previous"] != f"{prev['cycle']} offset 0"
@@ -574,11 +598,15 @@ def before_payload(text, source, index, before, after, raw, rows, ticks):
             raise ValueError("wrong preceding interruption cycle")
         first -= 1
     frames = raw["start"] - rows[first]["start"]
+    read = pre_gain_span(text, source, first, frames)
+    # A full accepted run also establishes earlier clock decisions when
+    # individual packet masks lack them. Never infer from a partial read.
+    if read is None and any(rows[n]["clock"] is None for n in range(first, last)):
+        return result
     result["run"] = dict(packets=last-first+1, frames=frames)
     if first != last:
         interval = match_cycles(ticks, rows[first]["cycle"], before, source)
         result["run"].update(xruns=interval["xruns"], absent_frames=interval["absent_frames"])
-    read = pre_gain_span(text, source, first, frames)
     if read is not None:
         result["pre_gain"] = read
     return result
@@ -596,25 +624,11 @@ def return_payload(text, source, index, before, after, raw, *, ticks=None, rows=
                 or edge["previous"] != f"{before} offset {raw['frames']}"):
             raise ValueError("zero-channel packet disagrees with return boundary")
         found = dict(zero_channels=edge["mask"], frames=edge["frames"], clock=edge["clock"])
-    # The zero-channel trace does not contain ordinary stereo packets.
-    # Match the post-gap delivery independently, even on older CLI builds
-    # that did not print the clock decision alongside the zero-channel mask.
-    pairs = re.findall(rf"^{source} gap late: {index} (.*)$", text, re.M)
-    if pairs:
-        pair, = pairs
-        if pair != f"packet {packet} unavailable":
-            counts = r"(accepted|rejected) \[(\d+), (\d+), (\d+)\]"
-            match = re.fullmatch(rf"packet {packet} prior {counts}, next {counts}, "
-                                 r"dispatch interval -?\d+ ns", pair)
-            if not match:
-                raise ValueError("unexpected first packet in late trace")
-            for group in (1, 5):
-                bins = [int(match[group+i]) for i in range(1, 4)]
-                if match[group] == "rejected" and any(bins):
-                    raise ValueError("late frames attributed to a rejected packet")
-            if found.get("clock") not in (None, match[5]):
-                raise ValueError("conflicting clock decisions for first packet")
-            found.update(clock=match[5], late_bins=bins)
+    if decisions := gap_decisions(text, source, index, packet):
+        _, state, bins = decisions
+        if found.get("clock") not in (None, state):
+            raise ValueError("conflicting clock decisions for first packet")
+        found.update(clock=state, late_bins=bins)
     if ticks is not None and found["zero_channels"] in (1, 2):
         total, = re.findall(rf"^{source} input: (\d+) packets,", text, re.M)
         found["run"] = one_sided_run(rows, int(packet), int(total), ticks, source)

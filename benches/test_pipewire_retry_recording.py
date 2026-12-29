@@ -422,6 +422,13 @@ microphone zero read: packet 1 pre-gain zeros neither 0, left 0, right 950, both
         self.assertEqual(prior["zero_channels"], 2)
         self.assertEqual(prior["run"], dict(packets=2, frames=960, xruns=1, absent_frames=0))
         self.assertEqual(prior["pre_gain"]["right"], 950)
+        pair = ("\nmicrophone gap late: 0 packet 3 prior accepted [0, 0, 0], next accepted [0, 0, 0], "
+                "dispatch interval 200 ns")
+        old = text.replace(", clock accepted", "") + pair
+        self.assertEqual(read(old), prior)
+        self.assertNotIn("run", read(old.replace("right 950", "right 949")))
+        with self.assertRaisesRegex(ValueError, "conflicting clock"):
+            read(text + pair.replace("prior accepted", "prior rejected"))
         self.assertNotIn("pre_gain", read(text.replace("right 950", "right 949")))
         self.assertNotIn("run", read(text.replace("clock accepted", "clock rejected")))
         for a, b in (("offset 1440", "offset 0"), ("44320", "44321"),
