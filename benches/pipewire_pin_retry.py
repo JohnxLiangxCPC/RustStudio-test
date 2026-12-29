@@ -86,7 +86,7 @@ def compare_mix(trace, coverage):
     return [end-first, counts(sa, sm), counts(ma, mm), counts(sa & ma, sm & mm)]
 
 
-def trial(binary, policy, profile, mixing, interrupt_channel=False):
+def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=False):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         env = dict(os.environ, XDG_RUNTIME_DIR=str(root), PIPEWIRE_RUNTIME_DIR=str(root),
@@ -131,6 +131,33 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False):
                        and v["info"]["props"].get("pipewire.sec.pid") == cli.pid]
             run("pw-cli", "--", "permissions", str(client), str(graph["tone-mic"][0]), "-----")
 
+        def queue_conflicts(graph, event, side):
+            # Queue both events while the client cannot dispatch the first.
+            # Keep the daemon and the external graph controller running.
+            def stopped():
+                tasks = list(Path(f"/proc/{cli.pid}/task").glob("*/status"))
+                return tasks and all(path.read_text().split("State:", 1)[1].split()[0] == "T"
+                                     for path in tasks)
+
+            def compete():
+                run("pw-link", "tone-player:capture_" + side, "ruststudio-mic:input_" + side)
+
+            cli.send_signal(signal.SIGSTOP)
+            try:
+                wait_for(cli, stopped)
+                if event == "route-first":
+                    compete()
+                    hide_mic(graph)
+                else:
+                    hide_mic(graph)
+                    other = "FR" if side == "FL" else "FL"
+                    run("pw-link", "-d", "tone-mic:capture_" + other, "ruststudio-mic:input_" + other)
+                    compete()
+                if nodes() != graph or not stopped():
+                    raise ValueError("unstable graph or client during conflict")
+            finally:
+                cli.send_signal(signal.SIGCONT)
+
         def replace_mic(original):
             properties = ('{ factory.name = audiotestsrc node.name = tone-mic media.class = Audio/Source '
                           'node.group = pipewire.dummy node.driver = false object.linger = true '
@@ -164,7 +191,7 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False):
                 for name in NODES:
                     run("pw-cli", "set-param", str(graph[name][0]), "PortConfig", PORTS)
                 link("test-output:monitor", "ruststudio-system:input")
-                if expected == "route":
+                if expected == "route" and not event:
                     # The worker may shut down while pw-link awaits its reply.
                     result = sp.run(["pw-link", f"tone-player:capture_{side}", f"ruststudio-mic:input_{side}"],
                                     cwd=root, env=env, capture_output=True, timeout=3)
@@ -180,7 +207,9 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False):
                     partial = int(count)
                     if label != "partial" or partial < 4096 or nodes() != graph:
                         raise ValueError("missing partial delivery on the original graph")
-                    if event == "hide":
+                    if event in ("route-first", "hide-first"):
+                        queue_conflicts(graph, event, side)
+                    elif event == "hide":
                         hide_mic(graph)
                     elif event == "destroy":
                         run("pw-cli", "destroy", str(before.pop("tone-mic")[0]))
@@ -201,7 +230,7 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False):
             if (coverage is not None) != (mixing and measure):
                 raise ValueError("unexpected mix on a rejected or unmeasured stream")
             if state != expected or bound is not True:
-                raise ValueError(f"expected {expected} with retained pin, got {state} {bound}")
+                raise ValueError(f"{event or command} {side}: expected {expected} with retained pin, got {state} {bound}")
             minimum = 48000 if measure else 4096
             if event:
                 if system < 4096 or mic < 4096 + partial or trace is not None:
@@ -231,7 +260,13 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False):
             if event:
                 rows[-1].update(event=event, partial=partial)
 
-        if interrupt_channel:
+        if conflicts:
+            attempt(policy)
+            for side in ("FL", "FR"):
+                for event, failure in (("route-first", "route"), ("hide-first", "unverified")):
+                    attempt("cut-" + side, failure, side, event=event)
+                    attempt("retry")
+        elif interrupt_channel:
             attempt(policy)
             for side in ("FL", "FR"):
                 attempt("cut-" + side, "unverified", side, event="hide")
@@ -282,9 +317,13 @@ if __name__ == "__main__":
     mode.add_argument("--profile", action="store_true", help="sample one second per recovery and add a stopped-process control")
     mode.add_argument("--interrupt-channel", action="store_true",
                       help="withdraw visibility or remove the mic during one-sided delivery")
+    mode.add_argument("--conflicts", action="store_true",
+                      help="queue a foreign route and loss of visibility in both orders")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    if args.interrupt_channel:
+    if args.conflicts:
+        trial(binary, "continuous", False, False, conflicts=True)
+    elif args.interrupt_channel:
         trial(binary, "continuous", True, False, interrupt_channel=True)
     else:
         for policy in ("fresh", "continuous"):

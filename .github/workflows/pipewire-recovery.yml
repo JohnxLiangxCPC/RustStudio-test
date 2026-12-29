@@ -1,7 +1,7 @@
-name: Check first microphone failure and Linux workspace
+name: Compare two orders of overlapping microphone failures
 on:
   push:
-    branches: [probe/mic-failure-order-20261229]
+    branches: [probe/mic-conflict-replay-20261229]
 
 permissions:
   contents: read
@@ -20,38 +20,38 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 3
       - name: Install PipeWire headers
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-          pkg-config --modversion libpipewire-0.3
-          rustc --version
-      - name: Check microphone failures and the Linux workspace
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
+      - name: Build release probes before and after the poll change
         shell: bash
         run: |
-          flags=(--locked --workspace --all-features)
+          pin=backends/studio-platform/src/linux/audio/pin.rs
+          flags=(--locked --release -p studio-platform --features linux-pipewire --example test_audio_pin_retry)
+          git show "HEAD~2:$pin" > "$pin"
           python3 .github/cargo-check.py build "${flags[@]}"
-          python3 .github/cargo-check.py test "${flags[@]}" | tee "$RUNNER_TEMP/tests"
-          grep -F "pending_audio_cannot_replace_the_first_microphone_failure ... ok" "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Build the probe and check channel tracking
-        shell: bash
-        run: |
-          flags=(--locked -p studio-platform --all-features --example test_audio_pin_retry)
-          python3 .github/cargo-check.py test "${flags[@]}"
+          cp target/release/examples/test_audio_pin_retry "$RUNNER_TEMP/baseline"
+          git show "HEAD:$pin" > "$pin"
+          git diff --exit-code -- "$pin"
           python3 .github/cargo-check.py build "${flags[@]}"
-          python3 -B benches/test_pipewire_pin_retry.py
-      - name: Test fixed microphone retries and channel interruptions
+          cmp -s "$RUNNER_TEMP/baseline" target/release/examples/test_audio_pin_retry && exit 1
+          python3 .github/cargo-check.py test --locked --release -p studio-platform --features linux-pipewire --lib linux::audio::pin
+      - name: Queue two graph events during single-channel input
         shell: bash
         run: |
-          docker run --rm -v "$PWD/target/debug/examples/test_audio_pin_retry:/probe:ro" -v "$PWD/benches:/bench:ro" debian:trixie-slim sh -ec '
-            apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-            apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pipewire-bin libpipewire-0.3-modules libspa-0.2-modules dbus-daemon python3
-            pipewire --version
-            for flag in "" "--interrupt-channel"; do
-              python3 -B /bench/pipewire_pin_retry.py /probe $flag >/tmp/result 2>&1 || {
-                tail -16 /tmp/result | cut -c1-220 | sed "s/^/::error::/"
+          docker run --rm -v "$RUNNER_TEMP/baseline:/baseline:ro" -v "$PWD/target/release/examples/test_audio_pin_retry:/probe:ro" -v "$PWD/benches:/bench:ro" debian:trixie-slim sh -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends pipewire-bin libpipewire-0.3-modules libspa-0.2-modules dbus-daemon python3
+            for binary in /baseline /probe /probe /probe; do
+              if python3 -B /bench/pipewire_pin_retry.py "$binary" --conflicts >/tmp/result 2>&1; then
+                sed "s|^::notice::|::notice::$binary |" /tmp/result
+              elif [ "$binary" = /baseline ] && grep -q "with retained pin, got" /tmp/result; then
+                tail -1 /tmp/result | sed "s/^/::notice::baseline /"
+              else
+                tail -14 /tmp/result | cut -c1-220 | sed "s/^/::error::/"
                 exit 1
-              }
-              cat /tmp/result
+              fi
             done
           '
