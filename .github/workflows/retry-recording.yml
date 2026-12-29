@@ -1,44 +1,13 @@
-name: Verify recorder EMPTY declarations against actual mixer losses
+name: Retain 128-frame EMPTY coverage below the annotation limit without a reference pause
 on:
   push:
-    branches: [probe/hd-empty-coverage-cli-20261229]
+    branches: [probe/hd-positioned-128-20261229]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  workspace:
-    env:
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Install Linux development libraries
-        timeout-minutes: 7
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Check default Linux workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace
-      - name: Check all Linux features
-        if: success() || failure()
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features
-
-      - name: Check Rust formatting for the measured code
-        run: |
-          rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/graph/recording_wait.rs > "$RUNNER_TEMP/fmt" || {
-            head -30 "$RUNNER_TEMP/fmt" | sed 's/^/::error::/'
-            exit 1
-          }
   retry:
     strategy:
       fail-fast: false
@@ -86,7 +55,7 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              opts="--reference-pause"
+              opts="--trace-cycles"
               if test "$MODE" = loaded; then opts="$opts --extra-encoder"; fi
               python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 128 $opts
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -100,7 +69,7 @@ jobs:
                   report = {k:row[k] for k in ("quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
-                  parts = [body[i:i+6000] for i in range(0,len(body),6000)]
+                  parts = [body[i:i+2800] for i in range(0,len(body),2800)]
                   for i, part in enumerate(parts):
                       print(f"::notice::GZIP {row['quantum']} {i}/{len(parts)} {part}")
           PYTHON
