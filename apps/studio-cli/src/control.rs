@@ -1512,37 +1512,38 @@ fn stopping_an_edited_retry_waits_for_the_last_publication() {
             .with_linux_aac_edits()
             .unwrap();
             let retry = first.next_attempt();
-            let result = crate::record_with_progress(&path, NonZeroU32::MIN, &retry, |mut session| {
-                session.header(&[0, 0, 1, 0x67, 66, 0, 31, 0, 0, 1, 0x68, 0x80])?;
-                let mut audio = 0;
-                // Hold audio at one second. Even a queued late IDR cannot
-                // publish a cut until the encoder drains the missing AAC.
-                for i in 0..frames {
-                    let idr = i == 0 || (rotate && i == cut);
-                    let data = vec![0, 0, 1, if idr { 0x65 } else { 0x41 }, 1];
-                    session.push(Track::Video, i64::from(i * step), data)?;
-                    while audio < ((i + 1) * step).min(48_000) {
+            let result =
+                crate::record_with_progress(&path, NonZeroU32::MIN, &retry, |mut session| {
+                    session.header(&[0, 0, 1, 0x67, 66, 0, 31, 0, 0, 1, 0x68, 0x80])?;
+                    let mut audio = 0;
+                    // Hold audio at one second. Even a queued late IDR cannot
+                    // publish a cut until the encoder drains the missing AAC.
+                    for i in 0..frames {
+                        let idr = i == 0 || (rotate && i == cut);
+                        let data = vec![0, 0, 1, if idr { 0x65 } else { 0x41 }, 1];
+                        session.push(Track::Video, i64::from(i * step), data)?;
+                        while audio < ((i + 1) * step).min(48_000) {
+                            session.push(Track::Audio, i64::from(audio), vec![1])?;
+                            audio += 1024;
+                        }
+                    }
+                    retry.submitted(submitted);
+                    first.stop();
+                    assert!(retry.stopping_at(submitted, mode));
+                    assert_eq!(retry.completed_segments(), 0);
+                    assert_eq!(retry.linux_aac_edit_report(), None);
+                    assert_eq!(retry.stop_to_finalization(), None);
+                    while audio < frames * step {
                         session.push(Track::Audio, i64::from(audio), vec![1])?;
                         audio += 1024;
                     }
-                }
-                retry.submitted(submitted);
-                first.stop();
-                assert!(retry.stopping_at(submitted, mode));
-                assert_eq!(retry.completed_segments(), 0);
-                assert_eq!(retry.linux_aac_edit_report(), None);
-                assert_eq!(retry.stop_to_finalization(), None);
-                while audio < frames * step {
-                    session.push(Track::Audio, i64::from(audio), vec![1])?;
-                    audio += 1024;
-                }
-                assert_eq!(retry.completed_segments(), u32::from(rotate));
-                assert_eq!(retry.stop_to_finalization(), None);
-                if collision {
-                    fs::write(&last, b"existing")?;
-                }
-                session.finish(frames)
-            });
+                    assert_eq!(retry.completed_segments(), u32::from(rotate));
+                    assert_eq!(retry.stop_to_finalization(), None);
+                    if collision {
+                        fs::write(&last, b"existing")?;
+                    }
+                    session.finish(frames)
+                });
             let count = if rotate && !collision { 2 } else { 1 };
             if collision {
                 let kind = result.unwrap_err().kind();
