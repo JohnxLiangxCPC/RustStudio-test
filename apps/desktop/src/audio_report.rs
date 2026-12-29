@@ -201,18 +201,47 @@ fn append_submitted_mix(
     }
 }
 
+// A published interval or deadline can survive a missing final input
+// snapshot. Only describe input loss when the snapshot is available.
+fn interrupted_header(
+    mode: &str,
+    summary: Option<&str>,
+    saved: Option<&str>,
+    cutoff: Option<&str>,
+) -> Option<String> {
+    if summary.is_none() && saved.is_none() && cutoff.is_none() {
+        return None;
+    }
+    let mut report = format!("Interrupted take audio  ·  {mode}");
+    if let Some(summary) = summary {
+        write!(report, "  ·  48 kHz stereo, before volume\n{summary}").unwrap();
+    }
+    for line in [saved, cutoff].into_iter().flatten() {
+        write!(report, "\n{line}").unwrap();
+    }
+    Some(report)
+}
+
 /// Freeze the joined worker's measurements before a retry replaces it.
 /// Use the mix summary alone, never the surrounding error or destination.
 pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>) -> Option<String> {
     if control.frames() == 0 || control.waiting() {
         return None;
     }
-    let inputs = control.input_diagnostics()?;
-    let mut report = format!(
-        "Interrupted take audio  ·  {}  ·  48 kHz stereo, before volume\n{}",
-        control.mode().name(),
+    let cutoff = None;
+    let inputs = control.input_diagnostics();
+    let summary = inputs.as_ref().map(|_| {
         mix.unwrap_or("No missing input frames in the measured mix. May include unsaved audio.")
-    );
+    });
+    let mut report = interrupted_header(
+        control.mode().name(),
+        summary,
+        control.published_mix_report().as_deref(),
+        cutoff,
+    )?;
+    let Some(inputs) = inputs else {
+        return Some(report);
+    };
     for (name, input) in ["System audio", "Microphone"].into_iter().zip(&inputs) {
         append_timing(&mut report, name, input);
     }
@@ -234,7 +263,7 @@ pub(super) fn copy_interrupted(ui: &mut Ui, text: &str, previous: bool) {
         "Copy interrupted audio report"
     };
     if ui.button(label)
-        .on_hover_text("Copy input activity, loss, timing, clock estimates and submitted mix clipping without paths or device names. May include unsaved audio.")
+        .on_hover_text("Copy the saved mix range, input activity, loss, timing, clock estimates and submitted mix clipping without paths or device names. May include unsaved audio.")
         .clicked()
     {
         ui.ctx().copy_text(text.to_owned());
@@ -343,6 +372,38 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
 mod tests {
     use super::*;
     use crate::{draw, egui, retry::click_text};
+
+    #[test]
+    fn interrupted_report_keeps_each_saved_mix_on_its_own_clock() {
+        let first = "Published mix (48000 Hz, end excluded): 120..48120 of 63360 stereo frames, 15240 after the published range";
+        let second = "Published mix (48000 Hz, end excluded): 360..48360 of 67680 stereo frames, 19320 after the published range";
+        let original =
+            interrupted_header("720p30", Some("Missing microphone"), Some(first), None).unwrap();
+        let retry =
+            interrupted_header("720p30", Some("Missing system"), Some(second), None).unwrap();
+        for (text, expected, excluded) in [(&original, first, second), (&retry, second, first)] {
+            assert_eq!(text.matches("Published mix").count(), 1);
+            assert!(text.lines().any(|line| line == expected));
+            assert!(!text.contains(excluded));
+        }
+    }
+
+    #[test]
+    fn interrupted_range_does_not_imply_a_clean_input_snapshot() {
+        let saved = "Published mix (48000 Hz, end excluded): 0..46400 of 52800 stereo frames, 6400 after the published range";
+        let cutoff = "Audio poll deadline  ·  slot 33";
+        assert_eq!(interrupted_header("720p30", None, None, None), None);
+        for (range, deadline) in [
+            (Some(saved), None),
+            (None, Some(cutoff)),
+            (Some(saved), Some(cutoff)),
+        ] {
+            let report = interrupted_header("720p30", None, range, deadline).unwrap();
+            assert!(!report.contains("No missing"));
+            assert_eq!(report.contains(saved), range.is_some());
+            assert_eq!(report.contains(cutoff), deadline.is_some());
+        }
+    }
 
     #[test]
     fn preview_and_unsampled_errors_have_no_interrupted_report() {
