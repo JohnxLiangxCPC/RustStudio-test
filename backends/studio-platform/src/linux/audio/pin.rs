@@ -124,10 +124,19 @@ impl Graph {
         }
     }
 
-    fn check_poll(&mut self, pin: &MicrophonePin, input: u32) -> io::Result<()> {
+    fn check_poll(
+        &mut self,
+        pin: &MicrophonePin,
+        cookie: u32,
+        input: u32,
+        has_audio: bool,
+    ) -> io::Result<bool> {
+        // An observed conflict precedes the final graph snapshot. Pending
+        // PCM must not change which recovery hint the user receives.
         if let Some(failure) = self.conflict.take() {
             return Err(io::Error::other(failure));
         }
+        let verified = has_audio && self.verify(pin, cookie, input)?;
         // On a retry the pin can already be bound before the first packet.
         if self.selected.is_none() && input != pw::constants::ID_ANY {
             if let Some(bound) = pin.identity.get() {
@@ -145,7 +154,7 @@ impl Graph {
             // unbound, silent stream may start cleanly on the next poll.
             self.retired.clear();
         }
-        Ok(())
+        Ok(verified)
     }
 
     fn target(&self, pin: &MicrophonePin, cookie: u32) -> io::Result<Option<u64>> {
@@ -300,10 +309,9 @@ impl Watch {
     }
 
     pub fn verify(&self, input: u32, has_audio: bool) -> io::Result<bool> {
-        let mut graph = self.graph.borrow_mut();
-        let verified = has_audio && graph.verify(&self.pin, self.cookie, input)?;
-        graph.check_poll(&self.pin, input)?;
-        Ok(verified)
+        self.graph
+            .borrow_mut()
+            .check_poll(&self.pin, self.cookie, input, has_audio)
     }
 }
 
@@ -342,12 +350,11 @@ mod tests {
         let pin = MicrophonePin::default();
         graph.sources.extend([(20, 123), (21, 124)]);
         graph.add_link(1, 10, Some(20));
-        assert!(graph.verify(&pin, 1, 10).unwrap());
-        graph.check_poll(&pin, 10).unwrap();
+        assert!(graph.check_poll(&pin, 1, 10, true).unwrap());
         graph.add_link(2, 10, Some(21));
         graph.links.remove(&2);
         graph.add_link(2, 10, Some(20));
-        let error = graph.check_poll(&pin, 10).unwrap_err();
+        let error = graph.check_poll(&pin, 1, 10, false).unwrap_err();
         assert!(matches!(
             AudioFailure::from_error(&error),
             Some(AudioFailure::MicrophoneRouteChanged)
@@ -360,20 +367,58 @@ mod tests {
             sources: graph.sources,
             ..Graph::default()
         };
-        retry.check_poll(&pin, pw::constants::ID_ANY).unwrap();
-        retry.check_poll(&pin, 12).unwrap();
+        retry
+            .check_poll(&pin, 1, pw::constants::ID_ANY, false)
+            .unwrap();
+        retry.check_poll(&pin, 1, 12, false).unwrap();
         retry.add_link(3, 10, Some(21));
         retry.add_link(4, 12, Some(20));
         retry.add_link(5, 12, Some(20));
-        retry.check_poll(&pin, 12).unwrap();
+        retry.check_poll(&pin, 1, 12, false).unwrap();
         assert!(retry.verify(&pin, 1, 12).unwrap());
         retry.add_link(6, 12, None);
         retry.links.remove(&6);
-        let error = retry.check_poll(&pin, 12).unwrap_err();
+        let error = retry.check_poll(&pin, 1, 12, false).unwrap_err();
         assert!(matches!(
             AudioFailure::from_error(&error),
             Some(AudioFailure::FixedMicrophone)
         ));
+    }
+
+    #[test]
+    fn pending_audio_cannot_replace_the_first_microphone_failure() {
+        for has_audio in [false, true] {
+            for route_first in [false, true] {
+                let pin = MicrophonePin::require_continuous_presence();
+                let mut graph = Graph::default();
+                graph.sources.extend([(20, 123), (21, 124)]);
+                graph.add_link(1, 10, Some(20));
+                assert!(graph.check_poll(&pin, 1, 10, true).unwrap());
+                if route_first {
+                    // A competing link appeared before we lost sight of the original.
+                    graph.add_link(2, 10, Some(21));
+                    graph.remove(20, &pin);
+                } else {
+                    // A replacement link appeared after the original disappeared.
+                    graph.remove(1, &pin);
+                    graph.remove(20, &pin);
+                    graph.add_link(2, 10, Some(21));
+                }
+                let error = graph.check_poll(&pin, 1, 10, has_audio).unwrap_err();
+                assert!(
+                    matches!(
+                        (route_first, AudioFailure::from_error(&error)),
+                        (true, Some(AudioFailure::MicrophoneRouteChanged))
+                            | (false, Some(AudioFailure::FixedMicrophone))
+                    ),
+                    "route_first={route_first}, has_audio={has_audio}: {error}"
+                );
+                assert!(matches!(
+                    AudioFailure::from_error(&graph.target(&pin, 1).unwrap_err()),
+                    Some(AudioFailure::MicrophoneRemoved)
+                ));
+            }
+        }
     }
 
     #[test]
@@ -382,16 +427,15 @@ mod tests {
         let pin = MicrophonePin::require_continuous_presence();
         graph.sources.extend([(20, 123), (21, 124)]);
         graph.add_link(1, 10, Some(20));
-        assert!(graph.verify(&pin, 1, 10).unwrap());
-        graph.check_poll(&pin, 10).unwrap();
+        assert!(graph.check_poll(&pin, 1, 10, true).unwrap());
         graph.remove(1, &pin);
         graph.remove(21, &pin);
-        graph.check_poll(&pin, 10).unwrap();
+        graph.check_poll(&pin, 1, 10, false).unwrap();
         assert!(!graph.verify(&pin, 1, 10).unwrap());
 
         graph.remove(20, &pin);
         graph.sources.insert(20, 125);
-        let error = graph.check_poll(&pin, 10).unwrap_err();
+        let error = graph.check_poll(&pin, 1, 10, false).unwrap_err();
         assert!(matches!(
             AudioFailure::from_error(&error),
             Some(AudioFailure::FixedMicrophone)
@@ -405,11 +449,10 @@ mod tests {
         let pin = MicrophonePin::default();
         graph.sources.insert(20, 123);
         graph.add_link(1, 10, Some(20));
-        assert!(graph.verify(&pin, 1, 10).unwrap());
-        graph.check_poll(&pin, 10).unwrap();
+        assert!(graph.check_poll(&pin, 1, 10, true).unwrap());
         graph.remove(1, &pin);
         graph.remove(20, &pin);
-        graph.check_poll(&pin, 10).unwrap();
+        graph.check_poll(&pin, 1, 10, false).unwrap();
         let error = graph.target(&pin, 1).unwrap_err();
         assert!(matches!(
             AudioFailure::from_error(&error),
@@ -493,11 +536,13 @@ mod tests {
             let mut retry = Graph::default();
             retry.sources.extend([(25, 123), (26, 124)]);
             retry.add_link(2, 12, Some(26));
-            retry.check_poll(&pin, pw::constants::ID_ANY).unwrap();
+            retry
+                .check_poll(&pin, 1, pw::constants::ID_ANY, false)
+                .unwrap();
             if removed {
                 retry.remove(2, &pin);
             }
-            let error = retry.check_poll(&pin, 12).unwrap_err();
+            let error = retry.check_poll(&pin, 1, 12, false).unwrap_err();
             assert!(matches!(
                 AudioFailure::from_error(&error),
                 Some(AudioFailure::MicrophoneRouteChanged)
@@ -516,8 +561,7 @@ mod tests {
         graph.add_link(2, 10, Some(20));
         graph.remove(2, &pin);
         graph.add_link(2, 10, Some(20));
-        assert!(graph.verify(&pin, 1, 10).unwrap());
-        graph.check_poll(&pin, 10).unwrap();
+        assert!(graph.check_poll(&pin, 1, 10, true).unwrap());
         assert_eq!(graph.target(&pin, 1).unwrap(), Some(123));
     }
 
@@ -528,8 +572,7 @@ mod tests {
         graph.sources.extend([(20, 123), (21, 124)]);
         graph.add_link(1, 10, Some(20));
         graph.remove(1, &pin);
-        assert!(!graph.verify(&pin, 1, 10).unwrap());
-        graph.check_poll(&pin, 10).unwrap();
+        assert!(!graph.check_poll(&pin, 1, 10, true).unwrap());
         assert!(graph.retired.is_empty());
         assert!(!pin.is_bound());
         graph.add_link(2, 10, Some(21));
