@@ -6,7 +6,7 @@ import unittest
 
 from recording_content import LEAD_IN, recovery_edges
 from pipewire_retry_recording import (align, cancel_report, check_staggered_return, collision_report,
-                                      combined_gap, connect_channels, retained_files,
+                                      channel_boundaries, combined_gap, connect_channels, retained_files,
                                       dropout, follower_edges, input_gap, inventory, native_span, return_timing,
                                       packet_pair, restore_links, retry_report, return_payload, schedule,
                                       retry_budget, retry_commands, retry_tail, stereo_bookends, tail_error)
@@ -186,10 +186,11 @@ microphone zero cycles: 1 packet 4 cycle 2880, previous 2400 offset 0, next 3360
         def read(log):
             return return_payload(log, "microphone", 0, 480, 2400, raw, ticks=ticks)["run"]
 
-        self.assertEqual(read(text), dict(packets=2, frames=960, cycle_frames=960, xruns=1, absent_frames=0))
+        self.assertEqual(read(text), dict(packets=2, frames=960, cycle_frames=960,
+                                          last_cycle_frames=480, xruns=1, absent_frames=0))
         ticks[-1]["inputs"] = {}
         self.assertIsNone(read(text)["xruns"])
-        for old, new in (("46720", "46721"), ("next 2880", "next 2879"),
+        for old, new in (("46720", "46721"), ("next 2880", "next 2879"), ("2880", "2879"),
                          ("previous 2400", "previous 2399"), ("next 3360 offset 0", "next none"),
                          ("46720 for 480 frames, channels 1", "46720 for 480 frames, channels 2"),
                          ("10 packets", "5 packets"), ("3360 offset 0", "3360 offset 1")):
@@ -557,6 +558,37 @@ class RetryCoverage(unittest.TestCase):
 
 
 class ClientTiming(unittest.TestCase):
+    def test_commands_relative_to_first_last_and_two_sided_cycles(self):
+        # Small differences in the raw driver stamps disappear after rounding to frames.
+        clients = dict(FL=(8_000_000, 11_000_000), FR=(21_000_000, 26_000_000))
+        cycles = [dict(stamp=10_000_000, inputs={}), dict(stamp=20_000_002, inputs={"ruststudio-mic": 2}),
+                  dict(stamp=30_000_001, inputs={"ruststudio-mic": 2})]
+        records = [dict(type="clock", nsec=20_000_002), dict(type="follower", name="ruststudio-mic",
+                   xrun_count=2, status="not-triggered"), dict(type="clock", nsec=30_000_001),
+                   dict(type="follower", name="ruststudio-mic", xrun_count=2, status="finished",
+                        signal=30_000_011, awake=30_000_031, finish=30_000_061)]
+        run = dict(packets=2, last_cycle_frames=480, cycle_frames=960)
+        def read():
+            return channel_boundaries(clients, cycles, records, 480, run, "microphone")
+
+        edges = read()
+        self.assertEqual(edges["first"]["offsets_ns"]["FL"], [-2_000_000, 1_000_000])
+        self.assertEqual(edges["last"]["offsets_ns"]["FR"], [999_998, 5_999_998])
+        self.assertEqual(edges["stereo"]["offsets_ns"]["FR"], [-9_000_001, -4_000_001])
+        self.assertEqual(edges["first"]["state"], "absent")
+        self.assertEqual(edges["last"]["state"], "not_triggered")
+        self.assertIsNone(edges["last"]["timing_ns"])
+        self.assertEqual(edges["stereo"]["timing_ns"], [10, 20, 30])
+        for offset in (0, 481, 960):
+            run["last_cycle_frames"] = offset
+            with self.assertRaises(ValueError):
+                read()
+        run.update(packets=1, last_cycle_frames=0)
+        self.assertEqual(read()["first"], read()["last"])
+        records.pop()
+        with self.assertRaises(ValueError):
+            read()
+
     def test_anchor_and_overlap_are_independent_of_follower(self):
         cycles = [dict(stamp=10_000_000, inputs={}), dict(stamp=20_000_000, inputs={"ruststudio-mic": 0})]
         clients = dict(FL=(9_000_000, 12_000_000), FR=(8_000_000, 11_000_000))

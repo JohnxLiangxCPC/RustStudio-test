@@ -198,6 +198,9 @@ def native_span(text, index, raw, source="microphone"):
 
 def one_sided_run(rows, first, total, ticks, source):
     """Follow the same silent channel up to the next two-sided raw delivery."""
+    from pipewire_cycles import ticks as frame
+
+    observed = {frame(t["stamp"]) for t in ticks}
     mask = rows[first]["mask"]
     start = rows[first]["start"]
     end = start
@@ -207,6 +210,8 @@ def one_sided_run(rows, first, total, ticks, source):
     while sequence in rows:
         current = rows[sequence]
         cycle = current["cycle"]
+        if cycle not in observed:
+            raise ValueError("missing one-sided packet cycle")
         if current["mask"] != mask or mask not in (1, 2) or current["start"] != end:
             raise ValueError("changed silent channel or discontinuous return")
         if previous is not None and current["previous"] != f"{previous} offset 0":
@@ -224,6 +229,7 @@ def one_sided_run(rows, first, total, ticks, source):
     # delivery had no all-zero side. Its tone level is measured separately.
     interval = match_cycles(ticks, first_cycle, successor, source)
     return dict(packets=sequence-first, frames=end-start, cycle_frames=successor-first_cycle,
+                last_cycle_frames=previous-first_cycle,
                 xruns=interval["xruns"], absent_frames=interval["absent_frames"])
 
 
@@ -315,6 +321,23 @@ def return_timing(clients, cycles, after, source):
     return dict(command_timing(clients, anchor["stamp"]), follower=FOLLOWER[source] in anchor["inputs"])
 
 
+def channel_boundaries(clients, cycles, records, start, run, source):
+    """Time both link calls against observed driver cycles, including the last silent side."""
+    last, end = run["last_cycle_frames"], run["cycle_frames"]
+    if not 0 <= last < end or (last == 0) != (run["packets"] == 1):
+        raise ValueError("inconsistent one-sided packet span")
+    edges = follower_edges(records, cycles, start, start+end, source)
+    by_offset = {offset: (state, timing) for offset, state, timing in edges}
+    result = {}
+    for label, offset in (("first", 0), ("last", last), ("stereo", end)):
+        observation = return_timing(clients, cycles, start+offset, source)
+        state, timing = by_offset.get(offset, ("absent", None))
+        if observation["follower"] != (state != "absent"):
+            raise ValueError("inconsistent follower at channel boundary")
+        result[label] = dict(offsets_ns=observation["offsets_ns"], state=state, timing_ns=timing)
+    return result
+
+
 def command_timing(clients, origin):
     if set(clients) != {"FL", "FR"} or any(start >= end for start, end in clients.values()):
         raise ValueError("invalid link command intervals")
@@ -370,6 +393,9 @@ def packet_pair(text, raw, ticks, records, source="microphone", *, clients=None)
                   payload=return_payload(text, source, index, before, after, raw, ticks=ticks),
                   native=native_span(text, index, raw, source),
                   followers=follower_edges(records, ticks, before, after, source))
+    if clients is not None and "run" in result["payload"]:
+        result["boundaries"] = channel_boundaries(clients, ticks, records, after,
+                                                   result["payload"]["run"], source)
     return result
 
 
