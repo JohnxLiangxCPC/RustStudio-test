@@ -56,3 +56,40 @@ def attach(text, tracks, clocks, intervals, shared):
                     signal["observed"] += base
                 signals[label] = signal
             gap["dispatch"]["signals"] = signals
+
+
+def verify_short_waits(text, tracks):
+    """Rebuild the CLI peaks from mixed positions after splitting them by cycle."""
+    expected = []
+    for name, label in (("system", "System audio"), ("microphone", "Microphone")):
+        track = tracks[name]
+        missing = [0] * len(track["gaps"])
+        for loss in track["losses"]:
+            if "gap" in loss:
+                missing[loss["gap"]] += loss["frames"]
+        for kind in ("single-input", "shared"):
+            total = measured = 0
+            peak = None
+            for i, gap in enumerate(track["gaps"]):
+                data = gap["dispatch"]
+                if data["waited_period"] is not False:
+                    continue
+                shared = gap["shared_frames"]
+                if not 0 <= shared <= missing[i]:
+                    raise ValueError("shared loss outside mixer coverage")
+                frames = shared if kind == "shared" else missing[i] - shared
+                total += frames
+                wall = (data["poll_ns"] or {}).get("wait")
+                if not frames or wall is None:
+                    continue
+                measured += frames
+                if peak is None or wall > peak[0]:
+                    peak = (wall, i, data["phase_cpu_ns"]["wait"])
+            if peak is not None:
+                wall, index, cpu = peak
+                cost = "unavailable" if cpu is None else f"{cpu} ns"
+                expected.append(f"{label} final event wait measured for {measured} of {total} "
+                                f"{kind} missing frames with short runnable wait. "
+                                f"Longest at gap {index} lasted {wall} ns, thread CPU {cost}.")
+    if [s for s in text.splitlines() if " final event wait measured for " in s] != expected:
+        raise ValueError("short-wait event report disagrees with mixed frames")

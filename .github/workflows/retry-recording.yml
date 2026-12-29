@@ -1,18 +1,45 @@
-name: Measure packet CPU time and event waits at Full HD recording gaps
+name: Verify short runnable wait reports in the workspace and recorder
 on:
   push:
-    branches: [probe/hd-cycle-dispatch-20261229]
+    branches: [probe/hd-short-wait-cli-20261229]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
+  workspace:
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Linux development libraries
+        timeout-minutes: 7
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Check default Linux workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace
+      - name: Check all Linux features
+        if: success() || failure()
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features
+
+      - name: Check Rust formatting for the measured code
+        run: |
+          rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/graph/recording_wait.rs > "$RUNNER_TEMP/fmt" || {
+            head -30 "$RUNNER_TEMP/fmt" | sed 's/^/::error::/'
+            exit 1
+          }
   retry:
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [loaded, pause]
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -45,7 +72,7 @@ jobs:
         shell: bash
         run: |
           failed=0
-          docker run --rm -e MODE=${{ matrix.mode }} \
+          docker run --rm \
             -v "$RUNNER_TEMP/pattern:/pattern:ro" \
             -v "$PWD/target/release/studio-cli:/cli:ro" \
             -v "$PWD/target/release/examples/test_portal:/portal:ro" \
@@ -56,11 +83,8 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              opts="--trace-cycles --extra-encoder"
-              if test "$MODE" = pause; then opts="--reference-pause"; fi
-              for q in 128 256; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum "$q" $opts || result=1
-              done
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 128 --reference-pause --extra-encoder || result=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 256 --reference-pause || result=1
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           python3 - "$RUNNER_TEMP/results" <<'PYTHON'

@@ -131,3 +131,29 @@ class ReferencePause(unittest.TestCase):
         result = pause_counts(data, dict(possible=[4, 10], confirmed=[5, 9]))
         self.assertEqual(result["missing"], dict(confirmed=50, boundary=40, outside=0, unassigned=10))
         self.assertEqual(result["xruns"], dict(confirmed=1, boundary=0, outside=2, unassigned=3))
+
+
+class ShortWaitReport(unittest.TestCase):
+    def test_partial_and_shared_coverage_and_unavailable_cpu(self):
+        from full_hd_dispatch import verify_short_waits
+
+        def gap(short, wall, cpu, shared):
+            return dict(shared_frames=shared, dispatch=dict(
+                waited_period=None if short is None else not short,
+                poll_ns=None if wall is None else dict(wait=wall), phase_cpu_ns=dict(wait=cpu)))
+
+        tracks = dict(system=dict(gaps=[], losses=[]), microphone=dict(
+            gaps=[gap(True, 10, None, 0), gap(True, 10, 0, 3), gap(True, None, None, 2),
+                  gap(False, 50, 3, 0), gap(None, 60, 2, 0)],
+            losses=[dict(gap=0, frames=2), dict(gap=0, frames=3), dict(gap=1, frames=6),
+                    dict(gap=2, frames=6), dict(gap=3, frames=20), dict(gap=4, frames=1),
+                    dict(status="ambiguous", frames=3)]))
+        text = ("Microphone final event wait measured for 8 of 12 single-input missing frames with "
+                "short runnable wait. Longest at gap 0 lasted 10 ns, thread CPU unavailable.\n"
+                "Microphone final event wait measured for 3 of 5 shared missing frames with "
+                "short runnable wait. Longest at gap 1 lasted 10 ns, thread CPU 0 ns.")
+        verify_short_waits(text, tracks)
+        for wrong in ("", text.replace("gap 0", "gap 1"), text.replace("unavailable", "0 ns"),
+                      text.replace("8 of 12", "8 of 15"), text + "\n" + text):
+            with self.assertRaises(ValueError):
+                verify_short_waits(wrong, tracks)

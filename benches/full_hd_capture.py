@@ -246,9 +246,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         report["worker"] = observe(records, graph, *points, quantum)
         if trace_cycles or reference_pause:
             from full_hd_cycles import summarize
+            from full_hd_dispatch import verify_short_waits
             report["stage"] = "cycles"
             report["cycles"] = summarize(text, records, report["worker"], points[0][1], points[1][0],
                                          SECONDS * RATE, graph["Dummy-Driver"][0], pause=pause)
+            verify_short_waits(text, report["cycles"])
         del records
         report["stage"] = "decoding"
         report["files"] = verify_files(folder)

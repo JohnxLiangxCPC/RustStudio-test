@@ -5,7 +5,35 @@ use std::io::{self, Write};
 use std::ops::Range;
 use std::time::Duration;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EventWait {
+    wall_ns: u32,
+    cpu_ns: Option<u32>,
+}
+
+impl EventWait {
+    fn read(poll: &NativePollTiming) -> Option<Self> {
+        let phases = poll.phases?;
+        let first = poll.until_first_process?;
+        let [before, wall_ns, after] = phases.wall_ns;
+        if first > poll.until_dequeue
+            || u128::from(before) + u128::from(wall_ns) + u128::from(after) != first.as_nanos()
+        {
+            return None;
+        }
+        // The inner hooks can still provide a valid pair of CPU readings
+        // when either short outer phase is below clock resolution.
+        let cpu_ns = phases
+            .cpu_ns
+            .map(|costs| costs[1])
+            .or(phases.wait_cpu_ns)
+            .filter(|&cpu| cpu <= wall_ns);
+        Some(Self { wall_ns, cpu_ns })
+    }
+}
+
 struct Jump {
+    event: Option<EventWait>,
     range: Range<u64>,
     prior: u64,
     timing: Option<DispatchTiming>,
@@ -62,6 +90,10 @@ struct Counts {
     worker: Option<WorkerPeak>,
     long: u64,
     shorter: u64,
+    // Within shorter, count uniquely attributed mix positions. Rank by
+    // elapsed event wait, never by CPU time or number of affected frames.
+    event_frames: u64,
+    event_peak: Option<(usize, EventWait)>,
     // Subset of shorter. Missing schedstat samples stay in unknown.
     zero: u64,
     // Trace index, then the actual dispatch interval on the shared capture worker.
@@ -111,6 +143,15 @@ impl Counts {
                 self.long += frames;
             } else {
                 self.shorter += frames;
+                if let Some(event) = jump.event {
+                    self.event_frames += frames;
+                    if self.event_peak.is_none_or(|(old_index, old)| {
+                        event.wall_ns > old.wall_ns
+                            || (event.wall_ns == old.wall_ns && index < old_index)
+                    }) {
+                        self.event_peak = Some((index, event));
+                    }
+                }
                 if ns == 0 {
                     self.zero += frames;
                 }
@@ -155,6 +196,17 @@ impl Counts {
                     peak.maximum.as_nanos(),
                     peak.cpu.as_nanos()
                 )?;
+            }
+            if let Some((index, event)) = self.event_peak {
+                write!(
+                    out,
+                    "{name} final event wait measured for {} of {} {kind} missing frames with short runnable wait. Longest at gap {index} lasted {} ns, thread CPU ",
+                    self.event_frames, self.shorter, event.wall_ns
+                )?;
+                match event.cpu_ns {
+                    Some(cpu) => writeln!(out, "{cpu} ns.")?,
+                    None => writeln!(out, "unavailable.")?,
+                }
             }
             if let Some((index, timing)) = self.delayed {
                 writeln!(
@@ -235,6 +287,7 @@ fn input(report: &AudioReport, index: usize, missing: u64, both: u64) -> Option<
             prior: gap.prior_frames,
             timing: gap.scheduler,
             worker_cpu: gap.worker_cpu,
+            event: gap.native_poll.as_ref().and_then(EventWait::read),
         });
     }
     let (ranges, 0) = levels.input_masks.as_ref()?[index].trace()? else {
@@ -290,6 +343,7 @@ mod tests {
             range,
             prior: 512,
             worker_cpu: None,
+            event: None,
             timing: wait.map(|runnable_wait_ns| DispatchTiming {
                 elapsed: std::time::Duration::from_millis(10),
                 runtime_ns: 1000,
@@ -328,7 +382,27 @@ mod tests {
             describe(&poll),
             "Microphone shared loss at gap 3 from dispatch to dequeue. Before final poll 31 ns (2 intervening polls), until first audio callback 12 ns (including 0 ns in event wait), then 3 ns to dequeue.\n"
         );
+        assert_eq!(
+            EventWait::read(&poll),
+            Some(EventWait {
+                wall_ns: 0,
+                cpu_ns: None,
+            })
+        );
+        let mut phases = poll.phases.unwrap();
+        phases.wall_ns = [1, 10, 1];
+        phases.wait_cpu_ns = Some(0);
+        poll.phases = Some(phases);
+        assert_eq!(EventWait::read(&poll).unwrap().cpu_ns, Some(0));
+        phases.wait_cpu_ns = Some(11);
+        poll.phases = Some(phases);
+        assert_eq!(EventWait::read(&poll).unwrap().cpu_ns, None);
+        phases.cpu_ns = Some([0, 3, 1]);
+        phases.wait_cpu_ns = Some(3);
+        poll.phases = Some(phases);
+        assert_eq!(EventWait::read(&poll).unwrap().cpu_ns, Some(3));
         poll.until_first_process = Some(ns(15));
+        assert_eq!(EventWait::read(&poll), None);
         assert!(describe(&poll).ends_with("callback 15 ns, then 0 ns to dequeue.\n"));
         for first in [None, Some(ns(16))] {
             poll.until_first_process = first;
@@ -464,6 +538,37 @@ mod tests {
         let mut j = jump(range, Some(wait));
         j.timing.as_mut().unwrap().elapsed = std::time::Duration::from_nanos(elapsed);
         j
+    }
+
+    #[test]
+    fn short_wait_peak_counts_positions_and_keeps_the_earliest_tie() {
+        let mut jumps = [
+            jump(6..12, Some(0)),
+            jump(0..4, Some(10_666_666)),
+            jump(4..6, Some(10_666_667)),
+            jump(12..14, Some(10)),
+            jump(14..16, None),
+        ];
+        for (index, wall_ns) in [(0, 90), (1, 90), (2, 200), (4, 300)] {
+            jumps[index].event = Some(EventWait {
+                wall_ns,
+                cpu_ns: (index != 0).then_some(0),
+            });
+        }
+        let [only, both] =
+            classify(&[0..6, 6..16], &[2..4, 4..6], &jumps, 0..16, [12, 4]).unwrap();
+        assert_eq!((only.shorter, only.event_frames), (10, 8));
+        assert_eq!((both.shorter, both.event_frames), (2, 2));
+        let mut out = Vec::new();
+        only.write(&mut out, "Microphone", "single-input").unwrap();
+        both.write(&mut out, "Microphone", "shared").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(
+            "8 of 10 single-input missing frames with short runnable wait. Longest at gap 0 lasted 90 ns, thread CPU unavailable."
+        ));
+        assert!(text.contains(
+            "2 of 2 shared missing frames with short runnable wait. Longest at gap 1 lasted 90 ns, thread CPU 0 ns."
+        ));
     }
 
     #[test]
