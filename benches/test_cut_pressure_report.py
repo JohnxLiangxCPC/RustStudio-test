@@ -28,6 +28,25 @@ class PairedCuts(unittest.TestCase):
                 self.assertEqual(group[arm]["jumps"], [8, 24])
                 self.assertEqual(group[arm]["mixed"], 633600)
 
+    def test_energy_is_weighted_by_confirmed_samples_only(self):
+        rows = []
+        for line in self.lines:
+            saved = 46400 if "hide" in line else 94400
+            lost = 10 if "hide" in line else 90
+            power = lost * (10**9 if lost == 10 else 0)
+            values = [0]*14+[power, power//4]
+            rows.append(line+f" retained={saved-lost}/0/0/{lost} energy="+"/".join(map(str, values)))
+        levels = report(rows)["empty"]["shared"]["levels"]
+        self.assertEqual(levels["both_missing"], [400, 0, 0, 0.316228, 0.158114])
+        self.assertNotIn("mic_missing", levels)
+        self.assertEqual(levels["both_present"][0], 8*70400-400)
+        for invalid in (self.lines[0], rows[0].replace("46390", "46389"),
+                        rows[0].replace("46390/0/0/10", "46299/0/0/101"),
+                        rows[0].replace("energy=0", "energy=0/1"),
+                        rows[0].replace("0/0/10000000000", "1/0/10000000000")):
+            with self.assertRaises(ValueError):
+                report([invalid]+rows[1:])
+
     def test_first_jump_is_counted_once_per_route(self):
         rows = [s+" first=0/100/10/0/200/0/0/0" for s in self.lines]
         self.assertEqual(report(rows)["first_jumps"],

@@ -1197,6 +1197,22 @@ impl Inputs {
         self.stats.each_ref().map(|s| s.stamps.first_gap.clone())
     }
 
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        feature = "linux-pipewire",
+        feature = "linux-codecs"
+    ))]
+    pub(crate) fn test_missing_mask(&self, first: u64) -> [u8; studio_core::audio::FRAMES] {
+        let mut mask = [0; studio_core::audio::FRAMES];
+        for (route, input) in self.buffers.iter().enumerate() {
+            for offset in input.peek_coverage(first).missing_offsets() {
+                mask[offset] |= 1 << route;
+            }
+        }
+        mask
+    }
+
     pub(crate) fn packet_starts(&self) -> [Option<u64>; 2] {
         self.stats.each_ref().map(|s| s.latest)
     }

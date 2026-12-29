@@ -261,7 +261,9 @@ def trial(binary, policy, mode, *, rate=None, edited=False, profile_cuts=False, 
                                           quantum=load.quantum if load is not None else None)
                     if load is not None:
                         jumps = [line for line in output.splitlines() if line.startswith("JUMP ")]
-                        return row, metrics, jumps
+                        media, = [line.removeprefix("MEDIA ") for line in output.splitlines()
+                                  if line.startswith("MEDIA ")]
+                        return row, metrics+" "+media, jumps
                     print(f"::notice::CUT {rate} {policy} {int(edited)} {metrics}", flush=True)
                 print(f"::notice::{row} event={policy} tail={tail}", flush=True)
             else:

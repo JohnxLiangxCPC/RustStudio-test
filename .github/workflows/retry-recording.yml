@@ -1,7 +1,7 @@
-name: Verify 128-frame clocks with complete quartet retries
+name: Compare declared mix losses with decoded MP4 audio
 on:
   push:
-    branches: [probe/queue-reject-partial-profile-20261229]
+    branches: [probe/queue-mp4-audio-energy-20261229]
 permissions:
   contents: read
 env:
@@ -29,10 +29,11 @@ jobs:
         shell: bash
         run: |
           python3 .github/cargo-check.py test --locked --release -p studio-cli --all-features --lib --no-run
+          python3 .github/cargo-check.py test --locked --release -p studio-cli --all-features --lib withdrawal::coverage::
           cargo test --locked --release -p studio-cli --all-features --lib --no-run --message-format=json |
             jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/binary"
           test "$(wc -l < "$RUNNER_TEMP/binary")" -eq 1
-      - name: Check worker failure, MP4 preservation and exact AAC durations
+      - name: Check file and input energy at 128 frames
         shell: bash
         run: |
           docker run --rm -v "$(cat "$RUNNER_TEMP/binary"):/probe:ro" -v "$PWD/benches:/bench:ro" debian:trixie-slim sh -ec '
@@ -40,6 +41,28 @@ jobs:
             apt-get update -qq
             apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-tools gstreamer1.0-libav
             python3 -B /bench/cut_pressure.py /probe --quantum 128 --profile-retries 2 > /tmp/results 2>&1 || {
+              grep "^REJECT " /tmp/results | paste -sd "|" | sed "s/^/::notice::/" || true
+              tail -18 /tmp/results | cut -c1-215 | paste -sd "|" | sed "s/^/::error::/"
+              exit 1
+            }
+            test "$(grep -c "^MATCH " /tmp/results)" -eq 32
+            if grep -q "^REJECT " /tmp/results; then
+              grep -E "^(REJECT|DISCARD) " /tmp/results | paste -sd "|" | sed "s/^/::notice::/"
+            fi
+            grep "^MATCH " /tmp/results >/tmp/accepted
+            python3 -B /bench/cut_pressure_report.py /tmp/accepted >/tmp/summary || exit 1
+            tr -d "[:space:]" </tmp/summary | sed "s/^/::notice::SUMMARY /"
+            echo
+            grep "^MATCH " /tmp/results | paste -d "|" - - - - | sed "s/^/::notice::/"
+          '
+      - name: Check file and input energy at 256 frames
+        shell: bash
+        run: |
+          docker run --rm -v "$(cat "$RUNNER_TEMP/binary"):/probe:ro" -v "$PWD/benches:/bench:ro" debian:trixie-slim sh -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-tools gstreamer1.0-libav
+            python3 -B /bench/cut_pressure.py /probe --quantum 256 --profile-retries 2 > /tmp/results 2>&1 || {
               grep "^REJECT " /tmp/results | paste -sd "|" | sed "s/^/::notice::/" || true
               tail -18 /tmp/results | cut -c1-215 | paste -sd "|" | sed "s/^/::error::/"
               exit 1

@@ -2,6 +2,7 @@
 import argparse
 from itertools import product
 import json
+from math import sqrt
 from pathlib import Path
 from statistics import median
 
@@ -20,6 +21,8 @@ def parse(line):
         counts[name] = tuple(map(int, raw.split("/")))
     shapes = dict(cpus=2, encoded=1, load_us=1, mix=1, packets=2, jumps=2, missing=3,
                   cycles=1, xruns=2, wall_us=1, cpu_us=1, wait_us=1, slices=1)
+    if "retained" in counts or "energy" in counts:
+        shapes.update(retained=4, energy=16)
     if "first" in counts:
         shapes["first"] = 8
     if "quantum" in counts:
@@ -38,6 +41,18 @@ def parse(line):
             or any(j >= p for j, p in zip(counts["jumps"], counts["packets"]))
             or any(counts[k][0] == 0 for k in ("wall_us", "slices", "load_us", "encoded"))):
         raise ValueError("inconsistent mixed duration, coverage or load")
+    if "retained" in counts:
+        saved = (48000 if policy == "hide" else 96000) - 1600
+        available = (expected-system-mic+both, system-both, mic-both, both)
+        retained = counts["retained"]
+        power = counts["energy"]
+        if (sum(retained) != saved or any(a > b for a, b in zip(retained, available))
+                or any(power[12:14])):
+            raise ValueError("inconsistent confirmed mix")
+        for i, length in enumerate(retained):
+            signal = power[4*i:4*i+4]
+            if (not length and any(signal)) or any(v > length*10**9 for v in signal[:2]):
+                raise ValueError("inconsistent input energy")
     if "first" in counts:
         saved = (48000 if policy == "hide" else 96000) - 1600
         for i, jumps in enumerate(counts["jumps"]):
@@ -48,7 +63,8 @@ def parse(line):
                     or (parts[3] and any(parts[:2]) and parts[2] != expected-saved)):
                 raise ValueError("inconsistent first jump")
     key = (rate, policy, int(edited), int(full), int(shared))
-    return key, dict(first=counts.get("first"), quantum=counts.get("quantum", (None,))[0], capture=capture, external=external, mixed=expected, both=both,
+    return key, dict(retained=counts.get("retained"), energy=counts.get("energy"),
+                     first=counts.get("first"), quantum=counts.get("quantum", (None,))[0], capture=capture, external=external, mixed=expected, both=both,
                      missing=system + mic - both, xruns=counts["xruns"], jumps=counts["jumps"],
                      wait=counts["wait_us"][0], encoded=counts["encoded"][0])
 
@@ -74,8 +90,22 @@ def report(lines):
     if any(sum(r["capture"] == cpu for r in rows.values()) != 16 for cpu in cpus):
         raise ValueError("unbalanced capture CPUs")
 
+    def levels(group):
+        # Pool sample energy before taking a square root. Do not average
+        # unequal-length RMS values or interpret an empty group as silence.
+        result = {}
+        for i, name in enumerate(("both_present", "system_missing", "mic_missing", "both_missing")):
+            frames = sum(r["retained"][i] for r in group)
+            if frames:
+                sums = [sum(r["energy"][4*i+j] for r in group) for j in range(4)]
+                result[name] = [frames, *(round(sqrt(x/(10**9*frames)), 6) for x in sums)]
+        return result
+
+    if len({row["retained"] is None for row in rows.values()}) != 1:
+        raise ValueError("incomplete media observations")
+
     def aggregate(group):
-        return dict(mixed=sum(r["mixed"] for r in group),
+        result = dict(mixed=sum(r["mixed"] for r in group),
                     missing=sum(r["missing"] for r in group),
                     both=sum(r["both"] for r in group),
                     affected=sum(r["missing"] > 0 for r in group),
@@ -83,6 +113,10 @@ def report(lines):
                     jumps=[sum(r["jumps"][i] for r in group) for i in range(2)],
                     median_wait_us=median(r["wait"] for r in group),
                     encoded=sum(r["encoded"] for r in group))
+
+        if group[0]["retained"] is not None:
+            result["levels"] = levels(group)
+        return result
 
     periods = {row["quantum"] for row in rows.values()}
     if len(periods) != 1:

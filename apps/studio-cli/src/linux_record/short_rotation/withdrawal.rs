@@ -1,5 +1,6 @@
 //! Isolated PipeWire inputs with generated video. Keep the last confirmed
 //! segment separate from an interrupted, unfinalized successor.
+mod coverage;
 use super::*;
 use crate::audio_probe::Inputs;
 use std::sync::mpsc::sync_channel;
@@ -47,6 +48,7 @@ fn last_published_audio() -> io::Result<()> {
     // Match the number of submitted pictures and mixer reads in both arms.
     let slots = mode.fps() * cuts + ENCODER_QUEUE_CAPACITY as u32 / 2;
     let before = if full { cuts - 1 } else { cuts };
+    let mut captured = coverage::Capture::new(slots as usize * step + 480);
     let mut saved = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(12);
     let error = crate::record_with_progress::<()>(&path, NonZeroU32::MIN, &control, |session| {
@@ -85,7 +87,7 @@ fn last_published_audio() -> io::Result<()> {
             };
             let first = next.get_or_insert(a.max(b));
             while control.frames() < slots && a.min(b) >= *first + 480 {
-                pcm.extend_from_slice(&input.mix(*first)?);
+                pcm.extend_from_slice(&captured.read(&mut input, *first)?);
                 *first += 480;
                 if pcm.len() >= step {
                     let slot = control.frames();
@@ -187,6 +189,9 @@ fn last_published_audio() -> io::Result<()> {
     assert_eq!(control.frames(), slots);
     assert_eq!(fs::read_dir(&path)?.count(), cuts as usize + 1);
     assert!(path.join(format!("{:05}.partial.mp4", cuts + 1)).is_file());
+    let [system, mic] = control.missing_audio_frames();
+    captured.check([system, mic, control.both_missing_frames()]);
+    let mut decoded = Vec::new();
     let mut total = 0;
     let mut last = 0;
     for n in 1..=cuts {
@@ -201,10 +206,12 @@ fn last_published_audio() -> io::Result<()> {
             // controller checks the exact edit duration with ffprobe.
             assert!((CUT..CUT + AAC_FRAMES).contains(&pcm.len()));
         }
+        coverage::append(&mut decoded, &pcm, edited);
         last = pcm.len();
         total += last;
     }
     let video = cuts as usize * CUT;
+    captured.report(&decoded, video - AAC_DELAY);
     assert_eq!(
         control.published_submission_frames(),
         Some((video - AAC_DELAY) as u64)
