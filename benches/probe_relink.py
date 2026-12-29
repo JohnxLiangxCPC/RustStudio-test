@@ -1133,6 +1133,10 @@ def trial(binary, row):
             from stall_profile import verify_waits
             row["stage"] = "worker-waits"
             verify_waits(output, diagnostics, row)
+        if row.get("reads"):
+            from stall_reads import annotate
+            row["stage"] = "read-timing"
+            annotate(output, row)
         if pulses and not rejected:
             row["stage"] = "calibration"
             check_pulses(output, row)
@@ -1144,6 +1148,8 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
+    mode.add_argument("--pulse-reads", action="store_true",
+                      help="join shared losses outside timestamp gaps to the actual pulse mix reads")
     mode.add_argument("--pulse-contention", action="store_true",
                       help="retain separate detector counts when lowered priority interrupts calibration")
     mode.add_argument("--pulse-pressure", action="store_true",
@@ -1212,9 +1218,9 @@ if __name__ == "__main__":
                 for trace in (False, True)
                 for fault, cut in (("mask", "system"), ("mask", "microphone"),
                                    ("replace", "microphone"), ("hide", "microphone"))]
-    elif args.pulse_contention:
+    elif args.pulse_contention or args.pulse_reads:
         from probe_pressure import periods
-        rows = [dict(row, event="pulses") for row in periods()]
+        rows = [dict(row, event="pulses", reads=args.pulse_reads) for row in periods()]
     elif args.pulse_pressure:
         # Match each frame request at normal priority, then reverse the
         # run order on the other logical CPU. Never change the daemon.

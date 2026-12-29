@@ -1,7 +1,7 @@
-name: Compare full probe clock coverage with the worker sample
+name: Match residual shared loss with raw packet arrivals at pulse mix reads
 on:
   push:
-    branches: [probe/linux-pulse-full-span-20261229]
+    branches: [probe/linux-pulse-residual-reads-20261229]
 permissions:
   contents: read
 env:
@@ -24,7 +24,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_probe_relink test_probe_pressure test_pulse_age 2>&1 | tee "$RUNNER_TEMP/tests" || {
+          python3 -B -m unittest test_probe_relink test_probe_pressure test_pulse_age test_stall_reads 2>&1 | tee "$RUNNER_TEMP/tests" || {
             tail -14 "$RUNNER_TEMP/tests" | cut -c1-170 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -41,7 +41,7 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /cli --pulse-contention
+              RUSTSTUDIO_TEST_READS=1 python3 -B /bench/probe_relink.py /cli --pulse-reads
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1
@@ -51,14 +51,14 @@ jobs:
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
           def summary(r):
-              data = {k:r.get(k) for k in ("attempt","worker_nice","exit","shared_by_second","shared_scheduling","capture_frames","stage","reason","extended","shared_frames")}
+              data = {k:r.get(k) for k in ("attempt","worker_nice","exit","shared_by_second","capture_frames","stage","reason","shared_frames")}
               for k in ("system","microphone"):
                   track = r.get(k,{})
                   profile = track.get("profile",{})
-                  data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps")]
+                  data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps"),track.get("underrun"),track.get("late"),track.get("residual")]
               return data
           for i in range(0,len(rows),2):
-              print("::notice::SPAN " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
+              print("::notice::READS " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
           assert len(rows)==12 and all(r["stage"]=="complete" for r in rows)
           for group in (rows[:6], rows[6:]):
               assert {(r["capture_frames"],r["worker_nice"]) for r in group} == {
@@ -69,6 +69,9 @@ jobs:
               assert sum(r["shared_by_second"])==r["shared_frames"]
               summary = r["shared_scheduling"]
               assert sum(v for k,v in summary.items() if k!="groups")==r["shared_frames"]
+              for name in ("system","microphone"):
+                  track = r[name]
+                  assert sum(track["residual"]["at_read"].values()) == sum(track["residual"]["at_due"].values()) == track["shared"]["unmatched"]
               wider = r["extended"]["shared_scheduling"]
               assert wider["paired"] >= summary["paired"]
               assert wider["paired"] + wider["different_cycles"] + wider["unaligned"] + wider["unmatched"] + wider["ambiguous"] == r["shared_frames"]

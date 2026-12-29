@@ -149,6 +149,10 @@ fn run_with(
     );
     let mut inputs = Inputs::open(control)?;
     configure(&mut inputs);
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    if seconds == 3 && pulses.is_some() && std::env::var_os("RUSTSTUDIO_TEST_READS").is_some() {
+        inputs.levels.test_clock = Some(test_clock::Clock::new());
+    }
     let launched = Instant::now();
     let total = u64::from(seconds) * 100;
     let mut blocks = 0;
@@ -189,6 +193,10 @@ fn run_with(
     let frames = total * FRAMES as u64;
     let report = inputs.finish(frames)?;
     report.print();
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    if let Some(trace) = &report.levels.test_clock {
+        trace.print(epoch.unwrap().0, &report.levels);
+    }
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
         let _ = advice::last_gap(
@@ -1191,6 +1199,7 @@ impl Inputs {
             let delivered = Instant::now();
             self.stats[i].dispatch.observe(&packet, delivered);
             observe(i, &packet);
+            let rejected = self.stats[i].rejected;
             self.stats[i].observe_at(
                 &mut self.buffers[i],
                 packet.first_sample,
@@ -1199,6 +1208,9 @@ impl Inputs {
                 delivered,
                 packet.dequeued,
             );
+            if let Some(trace) = &mut self.levels.test_clock {
+                trace.packet(i, &packet, delivered, self.stats[i].rejected == rejected);
+            }
             if let Some(stamp) = self.stats[i].latest {
                 self.progress[i].observe(stamp, Instant::now());
             }
@@ -1321,6 +1333,8 @@ pub mod host_mix;
 ))]
 #[derive(Default)]
 struct Levels {
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    test_clock: Option<test_clock::Clock>,
     control: crate::Control,
     origin: Option<u64>,
     sources: [studio_core::audio::Source; 2],
@@ -1389,7 +1403,13 @@ impl Levels {
         let mut system: Option<studio_core::audio::BlockCoverage> = None;
         for (i, buffer) in buffers.iter_mut().enumerate() {
             let mut pcm = [[0.0; 2]; FRAMES];
+            #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+            let read = self.test_clock.as_ref().map(|_| std::time::Instant::now());
             let coverage = buffer.read_coverage(first, &mut pcm);
+            #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+            if let Some(trace) = &mut self.test_clock {
+                trace.reads[i].push((read.unwrap(), coverage.retention_bounds()));
+            }
             observe(i, &pcm, &coverage);
             let count = coverage.received();
             let recent = self.windows[i].observe(&coverage);
@@ -2207,4 +2227,69 @@ fn only_accepted_audio_replaces_clock_delivery_even_on_a_backward_reset() {
     }
     assert_eq!(stats.latest, Some(240));
     assert_eq!(stats.rejected, 1);
+}
+
+// Three-second fixture only. Intersect shared losses after the last read.
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+mod test_clock {
+    use std::time::{Duration, Instant};
+    use studio_platform::linux::audio::Packet;
+
+    type Arrival = (std::ops::Range<u64>, bool, [Instant; 3]);
+    type Read = (Instant, (u64, u64));
+    pub(super) struct Clock {
+        packets: [Vec<Arrival>; 2],
+        pub(super) reads: [Vec<Read>; 2],
+    }
+    impl Clock {
+        pub(super) fn new() -> Self {
+            Self {
+                packets: std::array::from_fn(|_| Vec::with_capacity(1024)),
+                reads: std::array::from_fn(|_| Vec::with_capacity(300)),
+            }
+        }
+        pub(super) fn packet(&mut self, i: usize, p: &Packet<'_>, delivered: Instant, ok: bool) {
+            assert!(self.packets[i].len() < 1024);
+            let end = p.first_sample.checked_add(p.samples.len() as u64).unwrap();
+            self.packets[i].push((p.first_sample..end, ok, [p.dequeued, p.dispatch, delivered]));
+        }
+        pub(super) fn print(&self, epoch: Instant, levels: &super::Levels) {
+            let origin = levels.origin.unwrap();
+            let (gaps, omitted) = levels.shared.trace().unwrap();
+            assert_eq!(omitted, 0);
+            for (i, name) in ["system", "microphone"].into_iter().enumerate() {
+                assert_eq!(self.reads[i].len(), 300);
+                let mut lines = Vec::new();
+                for (id, (span, ok, times)) in self.packets[i].iter().enumerate() {
+                    let status = if *ok { "accepted" } else { "rejected" };
+                    for gap in gaps {
+                        let mut a = gap.start.max(span.start);
+                        let end = gap.end.min(span.end);
+                        while a < end {
+                            let start = a - origin;
+                            let block = start / 480;
+                            let (read, (oldest, latest)) = self.reads[i][block as usize];
+                            let offset = |t: Instant| {
+                                t.duration_since(read).as_nanos() as i128
+                                    - read.duration_since(t).as_nanos() as i128
+                            };
+                            let due = offset(epoch + Duration::from_millis(50 + 10 * block));
+                            let [dq, send, recv] = times.map(offset);
+                            let b = end.min(a + 480 - start % 480);
+                            let n = b - a;
+                            let expired = oldest.min(b).saturating_sub(a);
+                            let pending = b.saturating_sub(latest.max(oldest).max(a));
+                            let hole = n - expired - pending;
+                            lines.push(format!("{name} pulse match: {start} for {n} frames, packet {id} {status}, {expired} expired, {hole} hole, {pending} pending, due {due} ns, dequeue {dq} ns, dispatch {send} ns, delivery {recv} ns from read"));
+                            a = b;
+                        }
+                    }
+                }
+                println!("{name} pulse matches: {} intersections", lines.len());
+                for line in lines {
+                    println!("{line}");
+                }
+            }
+        }
+    }
 }
