@@ -2332,7 +2332,8 @@ impl DualInput {
     /// Attempt one immediate exchange just before mixing. Require at least
     /// one needed input and only accept complete batches continuing from
     /// each window's start and ending within it. A skipped exchange leaves
-    /// both queues, notifications and consumer counters untouched.
+    /// both queues, notifications and consumer counters untouched. Report
+    /// a worker that already exited before considering any skip reason.
     pub fn try_poll_contiguous(
         &mut self,
         windows: [Range<u64>; 2],
@@ -2427,6 +2428,11 @@ impl DualInput {
         mut consume: impl FnMut(Packet<'_>),
     ) -> io::Result<RefreshResult> {
         use RefreshResult::{Exchanged, Skipped};
+        // A completed worker has a terminal result even when neither queue
+        // is eligible. Never wait for native teardown on the skip path.
+        if immediate.is_some() && self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
+            return Err(self.failure());
+        }
         let pending = &self.pending;
         let queue_error = || io::Error::other("audio queue failed");
         let start = Instant::now();
@@ -3001,6 +3007,99 @@ fn stopped_dispatch_rejects_pending_packets_even_at_an_expired_deadline() {
         .unwrap_err();
     assert_eq!(error.to_string(), "native poll failed");
     assert!(input.worker.is_none());
+    input.shutdown().unwrap();
+}
+
+#[test]
+fn finished_worker_failure_precedes_every_immediate_queue_gate() {
+    use super::{AudioFailure, GapReasons};
+    use Endpoint::Microphone;
+    for skip in [
+        Some(RefreshSkip::Busy),
+        Some(RefreshSkip::NoNeededPackets),
+        Some(RefreshSkip::Marked(Microphone)),
+        Some(RefreshSkip::Timestamp(Microphone)),
+        Some(RefreshSkip::Limit(Microphone)),
+        None,
+    ] {
+        let pending = Arc::new(Pending::new());
+        let worker = pending.clone();
+        let handle = thread::spawn(move || {
+            drop(EndDispatch(&worker));
+            Err(io::Error::other(AudioFailure::FixedMicrophone))
+        });
+        let start = Instant::now();
+        while !handle.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::yield_now();
+        }
+        let mut input = DualInput {
+            pending: pending.clone(),
+            local: [Batch::new(), Batch::new()],
+            interrupt: None,
+            worker: Some(handle),
+        };
+        let mut queue = pending.queue.lock().unwrap();
+        queue.pair[0].append(0, &[0; 8]).unwrap();
+        let mic = &mut queue.pair[1];
+        if skip == Some(RefreshSkip::Marked(Microphone)) {
+            mic.gap.insert(GapReasons::ROUTE);
+        }
+        let first = u64::from(skip == Some(RefreshSkip::Timestamp(Microphone)));
+        let needed = skip != Some(RefreshSkip::NoNeededPackets);
+        if needed {
+            mic.append(first, &[0; 16]).unwrap();
+        }
+        let end = if skip == Some(RefreshSkip::Limit(Microphone)) {
+            1
+        } else {
+            2
+        };
+        let held = (skip == Some(RefreshSkip::Busy)).then_some(queue);
+        let error = input
+            .try_poll_staggered_observed([0..1, 0..end], [false, true], [0..0, 0..0], true, |_| {
+                panic!("stale audio")
+            })
+            .unwrap_err();
+        drop(held);
+        assert!(matches!(
+            AudioFailure::from_error(&error),
+            Some(AudioFailure::FixedMicrophone)
+        ));
+        assert!(input.worker.is_none());
+        let queue = pending.queue.lock().unwrap();
+        assert_eq!(queue.pair[0].packet_count(), 1);
+        assert_eq!(queue.pair[1].packet_count(), u16::from(needed));
+        assert!(queue.consumer.iter().all(|c| c.poll.is_none()));
+        drop(queue);
+        assert!(input.shutdown_with_pending().unwrap().is_none());
+    }
+}
+
+#[test]
+fn immediate_skip_does_not_join_a_worker_still_in_teardown() {
+    let (release, wait) = mpsc::channel();
+    let mut input = DualInput {
+        pending: Arc::new(Pending::new()),
+        local: [Batch::new(), Batch::new()],
+        interrupt: None,
+        worker: Some(thread::spawn(move || {
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+            Ok(())
+        })),
+    };
+    input.pending.stop.store(true, Ordering::Release);
+    // The worker cannot exit until the caller finishes the refresh.
+    let result = input
+        .try_poll_contiguous_detailed([0..480, 0..480], [true; 2], |_| {
+            panic!("unexpected delivery")
+        })
+        .unwrap();
+    assert!(matches!(
+        result,
+        RefreshResult::Skipped(RefreshSkip::NoNeededPackets)
+    ));
+    release.send(()).unwrap();
     input.shutdown().unwrap();
 }
 
