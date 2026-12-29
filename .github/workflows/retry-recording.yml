@@ -1,7 +1,7 @@
-name: Locate driver xrun increments around both worker sample boundaries
+name: Diagnose rejected pulse reports at both capture priorities
 on:
   push:
-    branches: [probe/pressure-xrun-intervals-20261229]
+    branches: [probe/pressure-exit-diagnostics-20261229]
 permissions:
   contents: read
 env:
@@ -41,7 +41,7 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_pressure_limits.py /cli
+              python3 -B /bench/probe_pressure_limits.py /cli --observe-rejections
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1
@@ -53,7 +53,13 @@ jobs:
           for i in range(0,len(rows),2):
               print("::notice::PULSE " + json.dumps(rows[i:i+2],separators=(",",":")))
           assert len(rows)==12 and all("worker_xruns" in r and "probe_xruns" in r and "error" not in r for r in rows)
+          rejected = [r["attempt"] for r in rows if r["worker_nice"]==0 and r["exit"]==1]
+          print("::notice::NORMAL_REJECTIONS "+str(rejected))
+          assert any(r["worker_nice"]==0 and r["stage"]=="complete" and r["exit"]==0 for r in rows)
           for row in rows:
+              assert row["calibration"]==("rejected" if row["exit"]==1 else "regular")
+              if row["exit"]==1:
+                  assert "change_frames" not in row.get("window",{})
               for name,groups in row["xrun_intervals"].items():
                   assert set(groups)=={"before","entry","worker","exit","after"}
                   assert groups["worker"]["xruns"]==row["worker_xruns"][name]

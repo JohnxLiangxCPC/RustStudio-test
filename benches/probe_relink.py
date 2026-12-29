@@ -590,6 +590,13 @@ def pressure_boundaries(output, row):
     return result
 
 
+def rejected_pressure_exit(row, code, diagnostics):
+    """Only the forced-quantum experiment collects rejected normal-priority reports."""
+    return (row.get("event") == "pulses" and row.get("stall") == "pressure" and code == 1
+            and (row.get("worker_nice") == 19 or "pressure_quantum" in row)
+            and "Incomplete or ambiguous pulse train" in diagnostics and "panicked at" not in diagnostics)
+
+
 def pressure_rejection(output, diagnostics, row):
     if (row["exit"] != 1 or "Incomplete or ambiguous pulse train" not in diagnostics
             or any(line.startswith(("Input pulses:", "Pulse pair", "Pulse second", "Pulse mix age"))
@@ -1129,8 +1136,7 @@ def trial(binary, row):
                 row["reopened"] = "same-name replacement"
             row["stage"] = "complete"
             return
-        rejected = (pulses and row.get("stall") == "pressure" and row.get("worker_nice") == 19
-                    and cli.returncode == 1)
+        rejected = rejected_pressure_exit(row, cli.returncode, diagnostics)
         if cli.returncode and not rejected:
             panic = re.search(r"panicked at (apps/studio-cli/src/[\w/.-]+\.rs:\d+:\d+):", diagnostics)
             if panic:
@@ -1144,8 +1150,6 @@ def trial(binary, row):
             records = json.load(raw)
             if row["stall"] == "pressure":
                 from probe_pressure import require_complete_trace
-                if rejected and "Incomplete or ambiguous pulse train" not in diagnostics:
-                    raise ValueError("unexpected pulse pressure failure")
                 require_complete_trace(output, row, records, lower, upper, before,
                                        probe_window=(started, finished) if pulses else None)
         if event == "channels":

@@ -41,17 +41,38 @@ def observe(binary, row):
     row["probe_xruns"] = {name: probe[name]["xruns"] for name in names}
 
 
+def calibration_result(row, *, observe_rejections=False):
+    """Record a validated rejection separately. Never use it as a calibrated control."""
+    report = row["aggregate_pulses"] if row["stage"] == "trace-limit" else row["window"]
+    rejected = row["exit"] == 1
+    if (row["exit"] not in (0, 1) or report["trace"] != ("rejected" if rejected else "regular")
+            or (rejected and any(k in row for k in ("offsets", "mix_age_ns")))):
+        raise ValueError("inconsistent calibration status")
+    row["calibration"] = report["trace"]
+    if rejected and row["worker_nice"] == 0 and not observe_rejections:
+        raise ValueError("normal-priority pulse calibration rejected")
+
+
+def is_control(row):
+    return (row["stage"] == "complete" and row["worker_nice"] == 0
+            and row["calibration"] == "regular" and row["exit"] == 0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    binary = parser.parse_args().binary.resolve(strict=True)
+    parser.add_argument("--observe-rejections", action="store_true",
+                        help="measure explicitly rejected trains at both priorities without treating them as controls")
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
     rows = cases()
     failures = 0
-    fields = ("attempt", "pressure_quantum", "worker_nice", "stage", "exit", "error", "worker",
+    fields = ("attempt", "pressure_quantum", "worker_nice", "stage", "exit", "calibration", "error", "worker",
               "encoded_frames", "worker_xruns", "probe_xruns", "xrun_intervals", "trace_limit", "aggregate_pulses", "window")
     for row in rows:
         try:
             observe(binary, row)
+            calibration_result(row, observe_rejections=args.observe_rejections)
         except (ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
             row["error"] = str(error)[:100]
             failures += 1
@@ -60,7 +81,7 @@ def main():
         raise SystemExit(f"{failures} invalid pressure trials")
     if not any(row["stage"] == "trace-limit" for row in rows):
         raise SystemExit("no bounded trace overflow observed")
-    if not any(row["stage"] == "complete" and row["worker_nice"] == 0 for row in rows):
+    if not any(is_control(row) for row in rows):
         raise SystemExit("no complete normal-priority control")
 
 

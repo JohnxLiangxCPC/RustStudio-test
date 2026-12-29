@@ -205,6 +205,39 @@ class TraceLimits(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "entire worker"):
             xrun_intervals(cycles, changes, 21000000, 39000000, 0, 12)
 
+    def test_only_explicit_pressure_rejections_reach_the_limit_diagnostic(self):
+        from probe_relink import rejected_pressure_exit
+
+        message = "Incomplete or ambiguous pulse train. Supply one shared pulse."
+        row = dict(event="pulses", stall="pressure", worker_nice=0)
+        self.assertFalse(rejected_pressure_exit(row, 1, message))
+        self.assertTrue(rejected_pressure_exit(dict(row, worker_nice=19), 1, message))
+        row["pressure_quantum"] = 128
+        self.assertTrue(rejected_pressure_exit(row, 1, message))
+        for code, error in [(1, "device disconnected"), (2, message), (0, message), (1, "panicked at " + message)]:
+            self.assertFalse(rejected_pressure_exit(row, code, error))
+        self.assertFalse(rejected_pressure_exit(dict(row, event="repeat"), 1, message))
+
+    def test_normal_rejection_retains_evidence_but_never_becomes_a_control(self):
+        from probe_pressure_limits import calibration_result, is_control
+
+        for stage, key in (("complete", "window"), ("trace-limit", "aggregate_pulses")):
+            row = dict(stage=stage, worker_nice=0, exit=1, worker_xruns=dict(system=3, microphone=5))
+            row[key] = dict(trace="rejected")
+            with self.assertRaisesRegex(ValueError, "normal-priority"):
+                calibration_result(row)
+            self.assertEqual(row["calibration"], "rejected")
+            self.assertEqual(row["worker_xruns"]["microphone"], 5)
+            calibration_result(row, observe_rejections=True)
+            self.assertFalse(is_control(row))
+            for bad in (dict(row, offsets=[0, 0, 0]), dict(row, exit=0), dict(row, exit=2)):
+                with self.assertRaisesRegex(ValueError, "inconsistent"):
+                    calibration_result(bad, observe_rejections=True)
+            row.update(exit=0)
+            row[key] = dict(trace="regular")
+            calibration_result(row)
+            self.assertEqual(is_control(row), stage == "complete")
+
 
 class ConnectedPressure(unittest.TestCase):
     def test_pinned_request_pairs(self):
