@@ -152,7 +152,7 @@ impl RecordingSession {
     /// the interval opens an independent file with its own audio edit.
     pub fn with_aac_edits(
         directory: &Path,
-        profile: RecordingProfile,
+        profile: impl Into<RecordingMode>,
         leading: u32,
         segment_seconds: NonZeroU32,
     ) -> io::Result<Self> {

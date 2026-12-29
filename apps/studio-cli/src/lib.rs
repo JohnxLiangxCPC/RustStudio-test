@@ -348,9 +348,30 @@ fn record_with_progress<T>(
     control: &Control,
     capture: impl FnOnce(studio_core::recording::RecordingSession) -> io::Result<T>,
 ) -> io::Result<T> {
+    use studio_core::recording::RecordingSession;
+    let session = {
+        #[cfg(all(
+            target_os = "linux",
+            feature = "linux-codecs",
+            feature = "linux-pipewire"
+        ))]
+        let edited = control.linux_aac_edits();
+        #[cfg(not(all(
+            target_os = "linux",
+            feature = "linux-codecs",
+            feature = "linux-pipewire"
+        )))]
+        let edited = false;
+        if edited {
+            // VisualOn delay is paired with black pictures, so retain the
+            // entire first audio track and only trim history at later cuts.
+            RecordingSession::with_aac_edits(path, control.mode(), 0, segment)
+        } else {
+            RecordingSession::with_profile(path, segment, control.mode())
+        }
+    };
     let session =
-        studio_core::recording::RecordingSession::with_profile(path, segment, control.mode())
-            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+        session.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
     let progress = session.progress();
     control.track_publication(progress.clone())?;
     // Both backends join the encoder before returning, so the final count

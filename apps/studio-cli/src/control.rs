@@ -159,6 +159,12 @@ pub struct Control(Arc<Shared>);
 
 #[derive(Default)]
 struct Commands {
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    aac_edits: bool,
     #[cfg(all(target_os = "linux", feature = "linux-codecs"))]
     slices: studio_platform::linux_codecs::VideoSlices,
     #[cfg(any(
@@ -394,6 +400,28 @@ impl Control {
     ))]
     pub fn encoder_nice(&self) -> Option<studio_platform::linux_codecs::EncoderNice> {
         self.0.encoder_nice
+    }
+
+    /// Keep prior AAC packets for decoding across Linux MP4 cuts. Configure
+    /// only a fresh control, before sharing it with a stop listener or worker.
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn with_linux_aac_edits(mut self) -> Option<Self> {
+        let shared = Arc::get_mut(&mut self.0)?;
+        Arc::get_mut(&mut shared.commands)?.aac_edits = true;
+        Some(self)
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn linux_aac_edits(&self) -> bool {
+        self.0.commands.aac_edits
     }
 
     /// Keep an explicit software slice request across retries, including a

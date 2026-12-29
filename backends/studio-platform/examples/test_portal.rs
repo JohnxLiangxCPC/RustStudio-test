@@ -234,6 +234,7 @@ fn main() -> std::process::ExitCode {
                 | "retry-policy-fixed"
                 | "retry-policy-default"
                 | "retry-fixed-mic"
+                | "retry-fixed-mic-edits"
                 | "retry-wrong-mic"
                 | "retry-missing-mic"
                 | "retry-system"
@@ -451,11 +452,15 @@ fn main() -> std::process::ExitCode {
         if retry || scenario == "audio-server-fixed" {
             let output = Path::new(destination.as_ref().unwrap()).with_file_name("recovered");
             command.arg("--retry-output").arg(output);
+            if scenario == "retry-fixed-mic-edits" {
+                command.arg("--aac-edits");
+            }
             if matches!(
                 scenario.to_str(),
                 Some(
                     "audio-server-fixed"
                         | "retry-fixed-mic"
+                        | "retry-fixed-mic-edits"
                         | "retry-wrong-mic"
                         | "retry-missing-mic"
                         | "retry-policy-fixed"

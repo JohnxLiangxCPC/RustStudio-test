@@ -1131,6 +1131,7 @@ fn profile_is_fixed_before_capture_and_composes_with_stop_and_splits() {
 }
 
 struct RecordingOptions<'a> {
+    aac_edits: bool,
     slices: Option<u8>,
     encoder_nice: Option<u8>,
     trace_gaps: bool,
@@ -1173,8 +1174,25 @@ fn recording_profile(value: &std::ffi::OsStr) -> Option<RecordingProfile> {
         .find(|p| value == p.name())
 }
 
+#[cfg(all(
+    target_os = "linux",
+    feature = "linux-codecs",
+    feature = "linux-pipewire"
+))]
+impl RecordingOptions<'_> {
+    fn linux_request(self, control: Control) -> Option<(Self, Control)> {
+        let control = if self.aac_edits {
+            control.with_linux_aac_edits()?
+        } else {
+            control
+        };
+        Some((self, control))
+    }
+}
+
 fn recording_options(options: &[std::ffi::OsString]) -> Option<RecordingOptions<'_>> {
     let mut slices = None;
+    let mut aac_edits = false;
     let mut encoder_nice = None;
     let mut trace_gaps = false;
     let mut profile = None;
@@ -1189,6 +1207,7 @@ fn recording_options(options: &[std::ffi::OsString]) -> Option<RecordingOptions<
             "--no-cursor" if cursor => cursor = false,
             "--stop-on-enter" if !enter => enter = true,
             "--trace-gaps" if !trace_gaps => trace_gaps = true,
+            "--aac-edits" if !aac_edits => aac_edits = true,
             "--encoder-nice" if encoder_nice.is_none() => {
                 encoder_nice = Some(match args.next()?.to_str()? {
                     "0" => 0,
@@ -1239,6 +1258,7 @@ fn recording_options(options: &[std::ffi::OsString]) -> Option<RecordingOptions<
         return None;
     }
     Some(RecordingOptions {
+        aac_edits,
         slices,
         encoder_nice,
         trace_gaps,
@@ -1277,7 +1297,7 @@ fn recording_request<'a>(
                         _ => return None,
                     };
                     let control = Control::linux_priority_trial(options.mode, value);
-                    return Some((options, control));
+                    return options.linux_request(control);
                 }
                 let slices = match options.slices {
                     None => VideoSlices::PluginDefault,
@@ -1291,9 +1311,13 @@ fn recording_request<'a>(
                     options.trace_gaps,
                     slices,
                 );
-                return Some((options, control));
+                return options.linux_request(control);
             }
-            if options.trace_gaps || options.slices.is_some() || options.encoder_nice.is_some() {
+            if options.aac_edits
+                || options.trace_gaps
+                || options.slices.is_some()
+                || options.encoder_nice.is_some()
+            {
                 return None;
             }
             let profile = match options.mode {
@@ -1334,9 +1358,41 @@ fn recording_request<'a>(
                 options.same_microphone.then(Default::default),
                 options.trace_gaps,
             );
-            Some((options, control))
+            options.linux_request(control)
         }
         _ => None,
+    }
+}
+
+#[test]
+fn linux_aac_edits_are_explicit_and_require_a_linux_recording() {
+    use std::ffi::{OsStr, OsString};
+    let request = |cmd: &str, flags: &[&str]| {
+        let args = flags.iter().map(OsString::from).collect::<Vec<_>>();
+        recording_request(OsStr::new(cmd), &args).map(|(_, control)| control)
+    };
+    let flags = ["--software", "--system-and-mic", "--aac-edits"];
+    assert!(request("record-windows", &flags).is_none());
+    assert!(request("record-linux", &[&flags[..], &["--aac-edits"]].concat()).is_none());
+    for args in [
+        &flags[..],
+        &["--require", "vah264enc", "--system-and-mic", "--aac-edits"],
+    ] {
+        let control = request("record-linux", args);
+        assert_eq!(
+            control.is_some(),
+            cfg!(all(
+                target_os = "linux",
+                feature = "linux-codecs",
+                feature = "linux-pipewire"
+            ))
+        );
+        #[cfg(all(
+            target_os = "linux",
+            feature = "linux-codecs",
+            feature = "linux-pipewire"
+        ))]
+        assert!(control.unwrap().linux_aac_edits());
     }
 }
 
