@@ -12,6 +12,7 @@ import time
 
 from hosted_obs import install, WINDOWS
 from native_idle import measure, platform_counters
+from native_idle_pair import calibrate, summarize
 
 
 def blank_profile(config):
@@ -131,22 +132,24 @@ def main():
     binaries = {"obs": obs, "lite": lite}
     if sys.argv[1] != "paired" or platform.machine() != "arm64":
         raise RuntimeError("expected paired arm64 trial")
-    subprocess.run(["lipo", "-verify_arch", "arm64", obs], check=True)
+    if "arm64" not in subprocess.check_output(["lipo", "-archs", obs], text=True).split():
+        raise RuntimeError("missing Apple Silicon OBS slice")
     os.environ.pop("LITE_IDLE_INNER", None)
-    smoke = [trial(i, app, binaries[app], root, config, True)["window"]
+    smoke = [trial(i, app, binaries[app], root, config, True)
              for i, app in enumerate(("lite", "obs"))]
-    inner = [d+b-a for d,a,b in zip((900,600), *smoke)]
-    if not (730 <= inner[0] <= 4096 and 500 <= inner[1] <= 2160):
-        raise ValueError("unusable window calibration")
-    print("::notice::Calibration " + json.dumps(dict(lite=smoke[0],obs=smoke[1],inner=inner)))
-    os.environ["LITE_IDLE_INNER"] = f"{inner[0]}x{inner[1]}"
+    matched = calibrate(*smoke)
+    print("::notice::Calibration " + json.dumps(matched), flush=True)
+    os.environ["LITE_IDLE_INNER"] = matched["LITE_IDLE_INNER"]
+    trials = []
     order = ["lite", "obs", "obs", "lite", "lite", "obs"]
     for i, app in enumerate(order, start=2):
         row = trial(i, app, binaries[app], root, config, False)
+        trials.append(row)
         report = json.dumps(row, separators=(",", ":"))
         if len(report) > 4000:
             raise RuntimeError("oversize sample report")
         print("::notice::Idle " + report, flush=True)
+    print("::notice::Medians " + json.dumps(summarize(trials)), flush=True)
 
 
 

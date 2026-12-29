@@ -1066,19 +1066,50 @@ impl eframe::App for Desktop {
     }
 }
 
+// The native idle comparison matches the measured OBS outer frame.
+// Never apply the calibration to normal sessions or interaction probes.
+fn idle_window_size(calibration: Option<&str>) -> [f32; 2] {
+    if let Some((width, height)) = calibration.and_then(|s| s.split_once('x'))
+        && let (Ok(w @ 730..=4096), Ok(h @ 500..=2160)) =
+            (width.parse::<u16>(), height.parse::<u16>())
+    {
+        return [f32::from(w), f32::from(h)];
+    }
+    [900.0, 600.0]
+}
+
+#[test]
+fn idle_window_calibration_accepts_only_bounded_dimensions() {
+    for input in [
+        None,
+        Some(""),
+        Some("729x500"),
+        Some("730x499"),
+        Some("4097x600"),
+        Some("730x2161"),
+        Some("900.5x800"),
+        Some("NaNx700"),
+        Some("1024x650x2"),
+    ] {
+        assert_eq!(idle_window_size(input), [900.0, 600.0]);
+    }
+    assert_eq!(idle_window_size(Some("730x500")), [730.0, 500.0]);
+    assert_eq!(idle_window_size(Some("4096x2160")), [4096.0, 2160.0]);
+    assert_eq!(idle_window_size(Some("1086x729")), [1086.0, 729.0]);
+}
+
 fn main() -> eframe::Result {
     let report_startup = std::env::args_os().any(|arg| arg == "--benchmark");
-    // Disposable idle comparison only. Match the observed OBS outer size.
-    let mut target = [900.0, 600.0];
-    if report_startup && let Ok(size) = std::env::var("LITE_IDLE_INNER") {
-        let (width, height) = size.split_once('x').unwrap();
-        target = [width.parse::<f32>().unwrap(), height.parse::<f32>().unwrap()];
-    }
+    let calibration = if report_startup {
+        std::env::var("LITE_IDLE_INNER").ok()
+    } else {
+        None
+    };
     let options = eframe::NativeOptions {
         // Install the same native provider lazily after egui exhausts its own fonts.
         system_font_fallback: false,
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size(target)
+            .with_inner_size(idle_window_size(calibration.as_deref()))
             .with_min_inner_size([730.0, 500.0]),
         ..Default::default()
     };
