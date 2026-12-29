@@ -69,7 +69,36 @@ def parse(line):
                      wait=counts["wait_us"][0], encoded=counts["encoded"][0])
 
 
-def report(lines):
+def published(group):
+    """Separate saved losses from later mixer reads, once per sample position."""
+    if any(r["retained"] is None for r in group):
+        raise ValueError("publication analysis needs decoded audio coverage")
+    saved = sum(sum(r["retained"]) for r in group)
+    incomplete = sum(sum(r["retained"][1:]) for r in group)
+    shared = sum(r["retained"][3] for r in group)
+    ratios = [[], []]
+    for row in group:
+        present, _, _, absent = row["retained"]
+        if not present or not absent:
+            continue
+        for side in (0, 1):
+            # Compare the same decoded channel within this take. Keep a
+            # measured zero in a gap distinct from an unusable reference.
+            baseline = row["energy"][2+side]
+            if baseline > 0:
+                ratio = sqrt(row["energy"][14+side]*present/(baseline*absent))
+                ratios[side].append(ratio)
+    return dict(saved_frames=saved,
+                with_saved_loss=sum(any(r["retained"][1:]) for r in group),
+                only_later_loss=sum(r["missing"] > 0 and not any(r["retained"][1:]) for r in group),
+                saved_missing=incomplete, saved_shared=shared,
+                later_missing=sum(r["missing"] for r in group)-incomplete,
+                later_shared=sum(r["both"] for r in group)-shared,
+                compared=[len(r) for r in ratios],
+                median_decoded_fraction=[round(median(r), 6) if r else None for r in ratios])
+
+
+def report(lines, *, publication=False):
     rows = {}
     for line in lines:
         key, row = parse(line)
@@ -124,6 +153,12 @@ def report(lines):
     if len({row["first"] is None for row in rows.values()}) != 1:
         raise ValueError("incomplete first jump observations")
     result = dict(quantum=periods.pop())
+    if publication:
+        for flag, name in enumerate(("separate", "shared")):
+            group = [r for key, r in rows.items() if key[-1] == flag]
+            result[name] = published(group)
+            result[name]["levels"] = levels(group)
+        return result
     if all(row["first"] is not None for row in rows.values()):
         result["first_jumps"] = [
             dict(observed=sum(bool(r["jumps"][side]) for r in rows.values()),
@@ -141,4 +176,7 @@ def report(lines):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
-    print(json.dumps(report(parser.parse_args().results.read_text().splitlines()), indent=2))
+    parser.add_argument("--publication", action="store_true",
+                        help="compare saved and later losses, and decoded levels in the same take")
+    args = parser.parse_args()
+    print(json.dumps(report(args.results.read_text().splitlines(), publication=args.publication), indent=2))

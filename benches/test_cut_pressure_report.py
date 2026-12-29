@@ -47,6 +47,27 @@ class PairedCuts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report([invalid]+rows[1:])
 
+    def test_same_take_level_and_unpublished_loss(self):
+        with self.assertRaisesRegex(ValueError, "decoded audio coverage"):
+            report(self.lines, publication=True)
+        rows = []
+        for line in self.lines:
+            count = 46400 if "hide" in line else 94400
+            lost = 0 if "hide" in line else 100
+            valid = count - lost
+            # Decoded left RMS is 0.2 during a shared loss and 0.4 at full
+            # coverage. Right has no measurable reference and must be skipped.
+            power = [0, 0, valid*160000000, 0]+[0]*10+[lost*40000000, 0]
+            rows.append(line+f" retained={valid}/0/0/{lost} energy="+"/".join(map(str, power)))
+        group = report(rows, publication=True)["shared"]
+        self.assertEqual((group["with_saved_loss"], group["only_later_loss"]), (8, 8))
+        self.assertEqual((group["saved_missing"], group["saved_shared"]), (800, 800))
+        self.assertEqual((group["later_missing"], group["later_shared"]), (5600, 800))
+        self.assertEqual(group["median_decoded_fraction"], [0.5, None])
+        self.assertEqual(group["compared"], [8, 0])
+        silent = [row.replace("/4000000000/0", "/0/0") for row in rows]
+        self.assertEqual(report(silent, publication=True)["shared"]["median_decoded_fraction"], [0, None])
+
     def test_first_jump_is_counted_once_per_route(self):
         rows = [s+" first=0/100/10/0/200/0/0/0" for s in self.lines]
         self.assertEqual(report(rows)["first_jumps"],
