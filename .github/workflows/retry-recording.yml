@@ -1,7 +1,7 @@
-name: Verify preceding driver periods for observed follower signals
+name: Keep all twelve matched follower summaries within the Checks notice limit
 on:
   push:
-    branches: [probe/previous-period-wake-20261229]
+    branches: [probe/all-period-samples-20261229]
 permissions:
   contents: read
 env:
@@ -119,8 +119,8 @@ jobs:
                   assert all(w["shared"]+w["system"]+w["microphone"]<=480 for w in single["windows"])
                   brief["drivers"] = [[outer["profiles"][n]["xruns"],outer[n]["new_intervals"],outer[n]["outside"],outer[n]["mismatched"],outer["profiles"][n]["quanta"]] for n in ("system","microphone")]
               summaries.append(brief)
-          for i in range(len(summaries)):
-              print("::notice::WAITREPORT " + json.dumps(summaries[i:i+1],separators=(",",":")))
+          for i in range(0,len(summaries),2):
+              print("::notice::WAITREPORT " + json.dumps(summaries[i:i+2],separators=(",",":")))
           assert [(r["attempt"],r.get("pause_ms",0),r["fps"]) for r in rows] == [(i,p,f) for i,p in ((1,0),(1,55),(1,95),(8,95),(8,55),(8,0)) for f in (30,60)]
           assert all(r["stage"]=="complete" for r in rows)
           assert all(len(r["saved_xruns"])==2 for r in rows)
