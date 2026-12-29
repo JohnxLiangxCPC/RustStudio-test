@@ -1,7 +1,7 @@
-name: Measure fixed Linux input continuity over one real hour
+name: Verify capture clocks on shared and separate PipeWire drivers
 on:
   push:
-    branches: [probe/pipewire-hour-20261229]
+    branches: [probe/pipewire-clock-groups-20261229]
 permissions:
   contents: read
 env:
@@ -11,7 +11,7 @@ env:
 jobs:
   relink:
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -22,35 +22,23 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
       - name: Verify clock and intersection counters
         run: python3 -B -m unittest discover -s benches -p test_probe_continuity.py
+      - name: Validate profiler cycle matching
+        run: python3 -B -m unittest discover -s benches -p test_probe_drivers.py
       - name: Build Linux probe
         run: python3 .github/cargo-check.py build --release --locked -p studio-cli --bin studio-cli --features linux-pipewire
-      - name: Check the report on a five-second probe
+      - name: Compare stream assignments and scheduling
         shell: bash
         run: |
           docker run --rm \
             -v "$PWD/target/release/studio-cli:/probe:ro" \
             -v "$PWD/benches/pipewire-audio.conf:/bench/pipewire-audio.conf:ro" \
             -v "$PWD/benches/worker_trace_pair.py:/bench/worker_trace_pair.py:ro" \
+            -v "$PWD/benches/probe_drivers.py:/bench/probe_drivers.py:ro" \
             -v "$PWD/benches/probe_continuity.py:/bench/probe_continuity.py:ro" \
             -v "$PWD/benches/probe_relink.py:/bench/probe_relink.py:ro" \
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --continuity 5
+              python3 -B /bench/probe_relink.py /probe --clock-groups
             ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 1
-      - name: Measure a full hour on the isolated graph
-        shell: bash
-        run: |
-          docker run --rm \
-            -v "$PWD/target/release/studio-cli:/probe:ro" \
-            -v "$PWD/benches/pipewire-audio.conf:/bench/pipewire-audio.conf:ro" \
-            -v "$PWD/benches/worker_trace_pair.py:/bench/worker_trace_pair.py:ro" \
-            -v "$PWD/benches/probe_continuity.py:/bench/probe_continuity.py:ro" \
-            -v "$PWD/benches/probe_relink.py:/bench/probe_relink.py:ro" \
-            debian:trixie-slim sh -ec '
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --continuity 3600
-            ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 1
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 3

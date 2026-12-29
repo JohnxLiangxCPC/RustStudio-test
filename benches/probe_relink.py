@@ -350,9 +350,13 @@ def trial(binary, row):
 
         row["stage"] = "daemon"
         config = Path(__file__).with_name("pipewire-audio.conf").resolve()
-        if "stall" in row:
+        profiling = "stall" in row or "separate" in row
+        if profiling:
             marker = "{ name = libpipewire-module-metadata }"
             text = config.read_text()
+            if "separate" in row:
+                from probe_drivers import configure
+                text = configure(text, row["separate"])
             config = root / "profile.conf"
             config.write_text(text.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
         daemon = sp.Popen(["pipewire", "-c", config],
@@ -364,7 +368,7 @@ def trial(binary, row):
             row["stage"] = "markers"
             mic, player = pulse_source(root, env, stack, run, snapshot)
         link(mic if pulses else "tone-player:capture", "test-output:playback")
-        if "stall" in row:
+        if profiling:
             raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
             profile = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], env=env, cwd=root,
                                stdout=raw, stderr=sp.DEVNULL)
@@ -403,7 +407,20 @@ def trial(binary, row):
         event = row.get("event")
         source_lost = event in ("hide", "hide-unlinked", "remove")
         late = event in ("remove", "hide-unlinked")
-        if "stall" in row:
+        if "separate" in row:
+            from probe_drivers import DRIVERS, verify, window
+            row["stage"] = "drivers"
+            before = snapshot()
+            lower, upper = window(cli, row)
+            after = snapshot()
+            if graph() != initial or any(before.get(k) != after.get(k) for k in DRIVERS):
+                raise ValueError("changed driver or source identity")
+            profile.send_signal(signal.SIGINT)
+            if profile.wait(timeout=3):
+                raise RuntimeError("profiler exit")
+            raw.seek(0)
+            verify(json.load(raw), lower, upper, before, row)
+        elif "stall" in row:
             row["stage"] = "stall"
             time.sleep(.4)
             lower = time.monotonic_ns()
@@ -617,6 +634,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--channels", action="store_true")
+    mode.add_argument("--clock-groups", action="store_true")
     mode.add_argument("--continuity", type=int, choices=(5, 3600))
     mode.add_argument("--profile-stalls", action="store_true")
     mode.add_argument("--tails", action="store_true")
@@ -629,7 +647,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.trace_fixed and not (args.identity or args.repeat):
         parser.error("--trace-fixed requires --identity or --repeat")
-    if args.continuity:
+    if args.clock_groups:
+        rows = [dict(seconds=5, separate=group, fixed=True, trace_fixed=True, cut=None)
+                for group in ("shared", "microphone", "system")]
+    elif args.continuity:
         rows = [dict(seconds=args.continuity, fixed=True, cut=None)]
     elif args.profile_stalls:
         rows = [dict(stall=kind, fixed=True, trace_fixed=True, cut=None, hold_ms=hold)
@@ -673,7 +694,7 @@ if __name__ == "__main__":
             trial(args.binary.resolve(strict=True), row)
         except (ValueError, RuntimeError, sp.SubprocessError, KeyError) as error:
             row["error"] = type(error).__name__
-            if (row["stage"] == "profile" or args.continuity) and isinstance(error, ValueError):
+            if (row["stage"] == "profile" or args.continuity or args.clock_groups) and isinstance(error, ValueError):
                 row["reason"] = str(error)[:80]
             failures += 1
         finally:
