@@ -323,6 +323,19 @@ class StaggeredReturn(unittest.TestCase):
 
 
 class EditedRetry(unittest.TestCase):
+    def test_validate_each_edited_take_against_its_own_publication(self):
+        from retry_edits import verify_report
+        edits = [dict(frames=n) for n in (48000, 48000, 1600)]
+        line = ("Linux AAC edits: 97600 stereo frames at 48000 Hz including lead-in. "
+                "Last file 00003.mp4 presents 1600 frames. Use a player that supports MP4 edit lists.")
+        self.assertEqual(verify_report(line, edits), 97600)
+        for wrong in ("", line+"\n"+line, line.replace("1600", "1344"), line.replace("97600", "96000"),
+                      line.replace("00003", "00002"), line.replace("48000", "44100")):
+            with self.assertRaises(ValueError):
+                verify_report(wrong, edits)
+        with self.assertRaises(ValueError):
+            verify_report(line, edits[:2])
+
     def test_trim_only_decoder_padding(self):
         from retry_edits import trim
         data = [1.] * 3200

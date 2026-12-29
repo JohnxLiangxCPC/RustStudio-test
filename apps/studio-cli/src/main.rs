@@ -1015,6 +1015,14 @@ fn stop_report_preserves_the_five_second_limit() {
 // Inspect each attempt before recovery replaces its control. Keep the
 // typed I/O error intact for source-specific advice and retry decisions.
 fn report_interruption(control: &Control) {
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    if let Some(report) = control.linux_aac_edit_report() {
+        eprintln!("{report}");
+    }
     if let Some(pictures) = control.picture_use() {
         eprintln!("{pictures}");
     }
@@ -1784,6 +1792,10 @@ fn main() -> ExitCode {
                                     // A replacement owns fresh counters. Never use the
                                     // original control to summarize a successful retry.
                                     report_saved_stop(current);
+                                    #[cfg(all(target_os = "linux", feature = "linux-codecs", feature = "linux-pipewire"))]
+                                    if let Some(report) = current.linux_aac_edit_report() {
+                                        println!("{report}");
+                                    }
                                     if let Some(pictures) = current.picture_use() {
                                         println!("{pictures}");
                                     }

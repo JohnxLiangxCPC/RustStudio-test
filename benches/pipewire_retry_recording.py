@@ -897,7 +897,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if snapshot(folder) != preserved or hashlib.sha256(first.read_bytes()).digest() != saved:
                     raise ValueError("published segment changed")
                 row.update(retry_report(text, fps))
-                text = text.partition("Retry after ")[2]
+                initial_text, _, text = text.partition("Retry after ")
                 row["stage"] = "decode-first"
                 row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited)
             if relink:
@@ -917,6 +917,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 retry=not standalone, history=row.get("tail_history", False), edited=edited)
             if not standalone:
                 row["budget"] = retry_budget(row, fps)
+                if edited:
+                    from retry_edits import verify_report
+                    row["presented"] = [verify_report(initial_text, row["initial"]["edits"]),
+                                        verify_report(text, row["retry"]["edits"])]
+                elif "Linux AAC edits:" in initial_text or "Linux AAC edits:" in text:
+                    raise ValueError("unexpected AAC edit report")
                 if relink:
                     row["commands"] = retry_commands(clients, routes, row)
             if profile:

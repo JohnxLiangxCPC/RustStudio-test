@@ -1,7 +1,7 @@
 name: Check recovered Linux MP4 with synthetic PipeWire inputs
 on:
   push:
-    branches: [probe/linux-retry-edited-cuts-20261229]
+    branches: [ci/linux-edited-publication-20261229]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Verify edited retry segments with and without a second dual input outage
+      - name: Match interrupted and recovered AAC edit reports to independently decoded files
         shell: bash
         run: |
           docker run --rm \
@@ -45,8 +45,8 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for mode in "" "--relink --cut both --parallel-channels" "--relink --cut both --parallel-channels --mic-first"; do
-                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --aac-edits $mode || result=1
+              for mode in "" "--aac-edits"; do
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --relink --cut both --parallel-channels $mode || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
@@ -59,16 +59,11 @@ jobs:
           prefix = "::notice::RECORD "
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
-          assert len(rows) == 6 and all(r["stage"] == "complete" and r["aac_edits"] for r in rows)
-          assert len({(r["fps"],r.get("mic_first")) for r in rows}) == 6
+          assert len(rows) == 4 and all(r["stage"] == "complete" for r in rows)
+          assert len({(r["fps"],r.get("aac_edits",False)) for r in rows}) == 4
           for r in rows:
-              summary = {k:r.get(k) for k in ("fps", "mic_first", "submitted", "remaining", "budget", "gaps")}
+              summary = {k:r.get(k) for k in ("fps", "aac_edits", "submitted", "remaining", "budget", "presented")}
               for name in ("initial", "retry"):
-                  summary[name] = r[name]["edits"]
-                  assert len(summary[name]) >= 2 and all(s["seeks"] for s in summary[name])
-              if r["relink"]:
-                  summary["stereo"] = r["retry"]["stereo"]
-                  summary["edges"] = r["retry"]["edges"]
-                  summary["relink"] = r["retry"]["relink"]
-              print("::notice::EDITS " + json.dumps(summary, separators=(",", ":")))
+                  summary[name] = {k:r[name].get(k) for k in ("segments","pictures","edits")}
+              print("::notice::PUB " + json.dumps(summary, separators=(",", ":")))
           PY

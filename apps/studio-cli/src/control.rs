@@ -424,6 +424,30 @@ impl Control {
         self.0.commands.aac_edits
     }
 
+    /// Inspect only confirmed files after the writer has joined. An edited
+    /// track plays for exactly the video duration, including the black lead.
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn linux_aac_edit_report(&self) -> Option<String> {
+        if !self.linux_aac_edits() {
+            return None;
+        }
+        let progress = self.0.publication.get()?;
+        let segments = progress.completed_segments();
+        let frames = progress.published_video_ticks();
+        let span = progress.published_audio_span(0..frames)?;
+        if span.last.get() != segments || span.frames != frames {
+            return None;
+        }
+        Some(format!(
+            "Linux AAC edits: {frames} stereo frames at 48000 Hz including lead-in. Last file {segments:05}.mp4 presents {} frames. Use a player that supports MP4 edit lists.",
+            span.end
+        ))
+    }
+
     /// Keep an explicit software slice request across retries, including a
     /// user-requested change to 30 fps. Tracing remains per attempt.
     #[cfg(all(
@@ -1461,6 +1485,58 @@ impl Control {
 
 #[cfg(test)]
 use studio_platform::Yuv420Layout::Nv12;
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "linux-codecs",
+    feature = "linux-pipewire"
+))]
+#[test]
+fn edited_retry_reports_only_its_own_presented_audio() {
+    use std::num::NonZeroU32;
+    use studio_media::codec::Track;
+
+    let root = tempfile::tempdir().unwrap();
+    for mode in crate::RecordingMode::ALL {
+        let first = Control(Arc::new(Shared {
+            mode,
+            ..Default::default()
+        }))
+        .with_linux_aac_edits()
+        .unwrap();
+        let retry = first.next_attempt();
+        assert_eq!(retry.linux_aac_edit_report(), None);
+        let step = i64::from(mode.ticks_per_frame());
+        let frames = mode.fps() + mode.fps() / 30;
+        let segments = crate::record_with_progress(
+            &root.path().join(mode.name()),
+            NonZeroU32::MIN,
+            &retry,
+            |mut session| {
+                session.header(&[0, 0, 1, 0x67, 66, 0, 31, 0, 0, 1, 0x68, 0x80])?;
+                let mut audio = 0;
+                for i in 0..frames {
+                    let pts = i64::from(i) * step;
+                    session.push(Track::Video, pts, vec![0, 0, 1, 0x65, 1])?;
+                    while audio < pts + step {
+                        session.push(Track::Audio, audio, vec![1])?;
+                        audio += 1024;
+                    }
+                }
+                session.finish(frames)
+            },
+        )
+        .unwrap();
+        assert_eq!(segments, 2);
+        assert_eq!(first.linux_aac_edit_report(), None);
+        assert_eq!(
+            retry.linux_aac_edit_report().as_deref(),
+            Some(
+                "Linux AAC edits: 49600 stereo frames at 48000 Hz including lead-in. Last file 00002.mp4 presents 1600 frames. Use a player that supports MP4 edit lists."
+            )
+        );
+    }
+}
 
 #[test]
 fn published_gap_follows_the_aac_cut_and_ignores_unsaved_samples() {
