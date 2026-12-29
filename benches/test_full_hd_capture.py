@@ -1,0 +1,54 @@
+"""Validate the Full HD stream layout and bounded scheduling interval."""
+import copy
+import unittest
+from unittest.mock import patch
+
+import full_hd_capture as hd
+
+
+class MinuteTests(unittest.TestCase):
+    def test_segment_starts_on_keyframe_at_native_size(self):
+        info = dict(streams=[dict(codec_name="h264", width=1920, height=1080, time_base="1/48000"),
+                             dict(codec_name="aac", channels=2, sample_rate="48000", nb_frames="1",
+                                  time_base="1/48000")],
+                    packets=[dict(stream_index=i, pts=0, dts=0, duration=d, flags="K_")
+                             for i, d in enumerate((1600, 1024))])
+        self.assertEqual(hd.validate_tracks(info, 1), dict(video_packets=1, audio_packets=1))
+        for collection, i, key, value in (("streams", 0, "width", 1280), ("streams", 1, "channels", 1),
+                                          ("packets", 0, "flags", "__"), ("packets", 1, "pts", 10)):
+            bad = copy.deepcopy(info)
+            bad[collection][i][key] = value
+            with self.assertRaises(ValueError):
+                hd.validate_tracks(bad, 1)
+        with self.assertRaises(ValueError):
+            hd.validate_tracks(info, 2)
+
+    def test_only_count_cycles_between_worker_samples(self):
+        graph = {name: (i, 100+i) for i, name in enumerate(("Dummy-Driver", *hd.NODES))}
+        first, last = (10, 20, (0, 0, 1)), (57_000_000_020, 57_000_000_040, (20, 5, 4))
+        rows = []
+        for i, stamp in enumerate((19, 20, 56_000_000_020, last[0]+1)):
+            rows.extend([dict(type="info", count=i), dict(type="clock", id=0, duration=256,
+                                                         nsec=stamp, rate="1/48000")])
+            for name in hd.NODES:
+                rows.append(dict(type="follower", name=name, id=graph[name][0], xrun_count=i))
+        report = hd.observe(rows, graph, first, last, 256)
+        self.assertEqual((report["xruns"], report["cycles"], report["slices"]), ([1, 1], 2, 3))
+        for i, key, value in [(5, "duration", 128), (6, "id", 3), (9, "nsec", 30)]:
+            bad = copy.deepcopy(rows)
+            bad[i][key] = value
+            with self.assertRaises(ValueError):
+                hd.observe(bad, graph, first, last, 256)
+
+    @patch("full_hd_capture.verify_worker", return_value=dict(mean_ms=1, over_budget=0,
+           max_queue_ms=1, slowest_index=1, slowest_ms=2, video_ms=1, audio_ms=1, mux_ms=0))
+    @patch("full_hd_capture.take_report")
+    def test_mixer_union_counts_each_frame_once(self, timing, worker):
+        timing.return_value = dict(system=128, microphone=256, both=64, repeats=3, peak_ms=8, over=0)
+        text = ("PipeWire 1080p30: 1800 output frames, 3 repeated, 1 capture queue drops,\n"
+                "PipeWire source: 1920x1080 RGB, 1801 conversions")
+        self.assertEqual(hd.recording(text)["missing"], 320)
+        with self.assertRaises(ValueError):
+            hd.recording(text.replace("1800", "1799"))
+        with self.assertRaises(ValueError):
+            hd.recording(text.replace("1920x1080", "1280x720"))

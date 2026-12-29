@@ -1,0 +1,240 @@
+"""One minute of 1080p30 recording from isolated PipeWire video and stereo tones."""
+import argparse
+from array import array
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess as sp
+import tempfile
+import time
+
+from linux_encoder import verify_worker
+from pipewire_retry_recording import (VIDEO, capture_task, inventory, take_report, worker_intervals)
+from recording_content import check_boundaries, check_timeline, check_video, probe, tone_level
+from worker_trace_pair import NODES, PORTS, REMOTE, counters, sample, stop, wait_for
+
+SECONDS = 60
+SEGMENT = 10
+FPS = 30
+RATE = 48000
+
+
+def validate_tracks(info, frames):
+    video, audio = info["streams"]
+    if ((video["codec_name"], video["width"], video["height"]) != ("h264", 1920, 1080)
+            or (audio["codec_name"], audio["channels"], int(audio["sample_rate"])) != ("aac", 2, RATE)):
+        raise ValueError("unexpected recording format")
+    first = next(p for p in info["packets"] if p["stream_index"] == 0)
+    if "K" not in first["flags"]:
+        raise ValueError("missing video keyframe")
+    segment = dict(video_packets=frames, audio_packets=int(audio["nb_frames"]))
+    check_timeline(info, segment)
+    return segment
+
+
+def verify_files(folder):
+    files = inventory(folder, False)
+    # The black VisualOn lead adds one picture after the last whole cut.
+    expected = [SEGMENT * FPS] * (SECONDS // SEGMENT) + [1]
+    segments = []
+    for i, (path, frames) in enumerate(zip(files, expected, strict=True)):
+        segment = validate_tracks(probe(path, "-show_streams", "-show_packets"), frames)
+        segments.append(segment)
+        cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path]
+        luma = sp.check_output(cmd + ["-vf", "scale=16:9:flags=area", "-pix_fmt", "gray",
+                                      "-fps_mode", "passthrough", "-f", "rawvideo", "-"], timeout=30)
+        check_video(luma, frames, i == 0)
+        pcm = array("f")
+        pcm.frombytes(sp.check_output(cmd + ["-f", "f32le", "-"], timeout=15))
+        if len(pcm) != 2 * segment["audio_packets"] * 1024:
+            raise ValueError("incorrect decoded stereo length")
+        if frames > 1:
+            # A mid-segment check is independent of AAC history at file starts.
+            start = len(pcm)//4
+            for channel in (0, 1):
+                samples = pcm[2*start+channel:2*(start+4800):2]
+                if any(tone_level(samples, hz) < .005 for hz in (440, 660)):
+                    raise ValueError("missing decoded test tone")
+    check_boundaries(segments)
+    return segments
+
+
+def recording(text):
+    timing = take_report(text, FPS, SECONDS)
+    report, = re.findall(r"^PipeWire 1080p30: (\d+) output frames, (\d+) repeated, "
+                         r"(\d+) capture queue drops,", text, re.M)
+    frames, repeats, drops = map(int, report)
+    count, = re.findall(r"^PipeWire source: 1920x1080 \w+, (\d+) conversions", text, re.M)
+    missing = timing["system"] + timing["microphone"] - timing["both"]
+    if (not int(count) or frames != FPS*SECONDS or repeats != timing["repeats"]
+            or not 0 <= missing <= SECONDS*RATE):
+        raise ValueError("inconsistent Full HD capture counters")
+    worker = verify_worker(text, SECONDS, fps=FPS)
+    return dict(conversions=int(count), drops=drops, repeats=repeats, frames=frames,
+                missing=missing, system=timing["system"], microphone=timing["microphone"],
+                both=timing["both"], peak_wake_ms=timing["peak_ms"], late_slots=timing["over"],
+                encoder={k: worker[k] for k in ("mean_ms", "over_budget", "max_queue_ms",
+                                                "slowest_index", "slowest_ms", "video_ms",
+                                                "audio_ms", "mux_ms")})
+
+
+def observe(records, graph, first, last, quantum):
+    for row in records:
+        if row.get("type") == "clock" and first[1] <= row["nsec"] <= last[0]:
+            if row["duration"] != quantum or row["id"] != graph["Dummy-Driver"][0]:
+                raise ValueError("unexpected audio period or driver")
+        elif row.get("type") == "follower" and row["name"] in NODES:
+            if row["id"] != graph[row["name"]][0]:
+                raise ValueError("changed capture follower")
+    ticks = counters(records, first[1], last[0])
+    (span, cpu, wait, slices), = worker_intervals([first, last])
+    if ticks["span_ns"] < (SECONDS-5)*10**9 or not slices:
+        raise ValueError("insufficient profiler coverage")
+    return dict(cycles=ticks["cycles"], xruns=[ticks["system"], ticks["microphone"]],
+                span_us=span//1000, graph_us=ticks["span_ns"]//1000,
+                cpu_us=cpu//1000, wait_us=wait//1000, slices=slices)
+
+
+def trial(cli, portal, pattern, quantum, report):
+    from native_priority import recorder_error
+    with ExitStack() as stack:
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        video_dir = root / "video"
+        video_dir.mkdir(mode=0o700)
+
+        def start(cmd, env, **options):
+            proc = sp.Popen(cmd, cwd=root, env=env, **options)
+            stack.callback(stop, proc)
+            return proc
+
+        def run(env, *args):
+            return sp.check_output(args, cwd=root, env=env, text=True, timeout=5)
+
+        def nodes(env):
+            return {obj["info"]["props"]["node.name"]: (obj["id"], obj["info"]["props"]["object.serial"])
+                    for obj in json.loads(run(env, "pw-dump")) if obj["type"] == "PipeWire:Interface:Node"}
+
+        def server(directory, config, remote):
+            env = dict(os.environ, XDG_RUNTIME_DIR=str(directory), XDG_CONFIG_HOME=str(directory),
+                       PIPEWIRE_REMOTE=remote, PIPEWIRE_RUNTIME_DIR=str(directory), LC_ALL="C")
+            daemon = start(["pipewire", "-c", config], env, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            wait_for(daemon, (directory / remote).is_socket)
+            return env
+
+        def link(left, right):
+            for side in ("FL", "FR"):
+                run(audio, "pw-link", left+"_"+side, right+"_"+side)
+
+        report["stage"] = "servers"
+        config = root / "audio.conf"
+        marker = "{ name = libpipewire-module-metadata }"
+        template = Path(__file__).with_name("pipewire-audio.conf").read_text()
+        if template.count(marker) != 1:
+            raise ValueError("unexpected audio configuration")
+        config.write_text(template.replace(marker, marker+"\n    { name = libpipewire-module-profiler }"))
+        audio = server(root, config, REMOTE)
+        run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(quantum))
+        config = root / "video.conf"
+        config.write_text("\n".join(s for s in VIDEO.read_text().splitlines() if "videotestsrc" not in s)+"\n")
+        if "studio-mock" in config.read_text():
+            raise ValueError("conflicting video fixture")
+        video = server(video_dir, config, "pipewire-0")
+        with socket.socket(socket.AF_UNIX) as fd:
+            fd.connect(str(video_dir / "pipewire-0"))
+            source = start([pattern, "1080p30"], video, stdin=fd, stdout=sp.PIPE, text=True)
+        node = wait_for(source, lambda: nodes(video).get("studio-mock"))[0]
+        report["stage"] = "playback"
+        tone = root / "tone.wav"
+        run(audio, "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+            "sine=frequency=660:sample_rate=48000:duration=100", "-ac", "2", tone)
+        player = start(["pw-play", "--target", "0", tone], audio)
+        player_id = wait_for(player, lambda: nodes(audio).get("pw-play"))[0]
+        run(audio, "pw-cli", "set-param", str(player_id), "PortConfig", PORTS.replace("Input", "Output"))
+        link("pw-play:output", "test-output:playback")
+        raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+        profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, stdout=raw, stderr=sp.DEVNULL)
+        folder = root / "segments"
+        log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+        report["stage"] = "links"
+        proc = start(["dbus-run-session", "--", portal, cli, str(node), str(SECONDS),
+                      "trace-segments", folder, str(SEGMENT), "1080p30"], audio, stdout=log, stderr=log)
+        try:
+            def ready():
+                available = nodes(audio)
+                return available if set(NODES) <= available.keys() else None
+
+            graph = wait_for(proc, ready)
+            for name in NODES:
+                run(audio, "pw-cli", "set-param", str(graph[name][0]), "PortConfig", PORTS)
+            link("test-output:monitor", "ruststudio-system:input")
+            link("tone-mic:capture", "ruststudio-mic:input")
+
+            def ports(flag, name):
+                return [s.strip() for s in run(video, "pw-link", flag).splitlines()
+                        if s.strip().startswith(name+":")]
+
+            target, = wait_for(proc, lambda: ports("-i", "ruststudio-probe"))
+            origin, = ports("-o", "studio-mock")
+            run(video, "pw-link", origin, target)
+            report["stage"] = "recording"
+            task = capture_task(json.loads(run(audio, "pw-dump")), graph)
+            mask = os.sched_getaffinity(0)
+            report["allowed"] = len(mask)
+            with task.open("rb", buffering=0) as handle:
+                points = []
+                epoch = time.monotonic()
+                for second in (1, SECONDS-2):
+                    try:
+                        proc.wait(timeout=max(0, epoch+second-time.monotonic()))
+                    except sp.TimeoutExpired:
+                        if os.sched_getaffinity(int(task.parent.name)) != mask:
+                            raise ValueError("capture affinity changed")
+                        points.append(sample(handle))
+                    else:
+                        raise RuntimeError("early recorder exit")
+            if proc.wait(timeout=18) or player.poll() is not None:
+                raise RuntimeError("recording or playback failed")
+        finally:
+            if proc.poll() not in (None, 0):
+                log.seek(0)
+                report["failure"] = recorder_error(proc.returncode, log.read())
+        report["stage"] = "counters"
+        log.seek(0)
+        report["capture"] = recording(log.read())
+        output, _ = source.communicate(timeout=4)
+        match = re.fullmatch(r"slots=(\d+) frames=(\d+) busy=(\d+)\s*", output)
+        if source.returncode or not match:
+            raise ValueError("missing producer counters")
+        slots, frames, busy = map(int, match.groups())
+        if not frames or frames + busy > slots:
+            raise ValueError("invalid producer counters")
+        report["production"] = dict(slots=slots, frames=frames, busy=busy, skipped=slots-frames-busy)
+        profiler.send_signal(signal.SIGINT)
+        if profiler.wait(timeout=5):
+            raise RuntimeError("profiler failed")
+        raw.seek(0)
+        report["stage"] = "profile"
+        report["worker"] = observe(json.load(raw), graph, *points, quantum)
+        report["stage"] = "decoding"
+        report["files"] = verify_files(folder)
+        report["stage"] = "complete"
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("cli", "portal", "pattern"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("--quantum", type=int, choices=(128, 256, 512), default=256)
+    parser.add_argument("--require-complete-audio", action="store_true")
+    args = parser.parse_args()
+    result = dict(quantum=args.quantum)
+    try:
+        trial(*(p.resolve(strict=True) for p in (args.cli, args.portal, args.pattern)), args.quantum, result)
+    finally:
+        print(json.dumps(result, separators=(",", ":")), flush=True)
+    if args.require_complete_audio and result["capture"]["missing"]:
+        raise SystemExit("incomplete audio")
