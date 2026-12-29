@@ -587,6 +587,10 @@ def trial(binary, row):
                 raise RuntimeError("profiler exit")
             raw.seek(0)
             compare(output, row, json.load(raw), lower, upper)
+        if "stall" in row or event == "repeat":
+            from stall_profile import verify_waits
+            row["stage"] = "worker-waits"
+            verify_waits(output, diagnostics, row)
         if pulses:
             row["stage"] = "calibration"
             check_pulses(output, row)

@@ -98,7 +98,54 @@ fn gap_timing(out: &mut impl Write, name: &str, input: &EndpointStats) -> io::Re
     writeln!(
         out,
         "{name} timestamp gaps ({gaps}) with late intervals at dequeue only ({dequeue}), delivery only ({delivery}), both ({both}) or neither ({neither}). {check}"
-    )
+    )?;
+    if let Some(intervals) = input.dispatch.graph.gap_waits() {
+        write_gap_waits(out, name, gaps, intervals)?;
+    }
+    Ok(())
+}
+
+// Only time spent runnable but off CPU is counted. A stopped process can
+// miss several packets while accumulating little or no runnable wait.
+fn write_gap_waits(
+    out: &mut impl Write,
+    name: &str,
+    gaps: u64,
+    intervals: impl Iterator<Item = (u64, Option<u64>)>,
+) -> io::Result<()> {
+    let mut traced = 0;
+    let mut measured = 0;
+    let mut long = 0;
+    let mut peak = None;
+    for (index, (frames, wait)) in intervals.enumerate() {
+        traced += 1;
+        let Some(ns) = wait.filter(|_| frames > 0) else {
+            continue;
+        };
+        measured += 1;
+        if u128::from(ns) * u128::from(studio_media::SAMPLE_RATE)
+            >= u128::from(frames) * 1_000_000_000
+        {
+            long += 1;
+        }
+        if peak.is_none_or(|(_, highest)| ns > highest) {
+            peak = Some((index, ns));
+        }
+    }
+    if traced > gaps || gaps == 0 {
+        return Ok(());
+    }
+    write!(
+        out,
+        "{name} capture worker runnable wait measured at {measured} of {traced} traced gaps ({gaps} total). "
+    )?;
+    match peak {
+        Some((index, ns)) => writeln!(
+            out,
+            "Peak {ns} ns at gap {index}. Wait reached one packet period in {long} measured intervals."
+        ),
+        None => writeln!(out, "Wait unavailable."),
+    }
 }
 
 pub(super) fn write(
@@ -328,6 +375,36 @@ mod tests {
             gap_timing(&mut out, "System audio", &input).unwrap();
             assert!(out.is_empty());
         }
+    }
+
+    #[test]
+    fn gap_waits_keep_original_indices_first_ties_and_fractional_periods() {
+        let mut out = Vec::new();
+        let waits = [
+            (480, None),
+            (512, Some(10_666_666)),
+            (512, Some(10_666_667)),
+            (480, Some(10_000_000)),
+            (1024, Some(10_666_667)),
+            (0, Some(u64::MAX)),
+        ];
+        write_gap_waits(&mut out, "Microphone", 8, waits.into_iter()).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Microphone capture worker runnable wait measured at 4 of 6 traced gaps (8 total). Peak 10666667 ns at gap 2. Wait reached one packet period in 2 measured intervals.\n"
+        );
+    }
+
+    #[test]
+    fn gap_waits_distinguish_missing_samples_from_measured_zero() {
+        let render = |count, wait| {
+            let mut out = Vec::new();
+            write_gap_waits(&mut out, "System audio", count, [(480, wait)].into_iter()).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert!(render(1, None).ends_with("Wait unavailable.\n"));
+        assert!(render(1, Some(0)).contains("Peak 0 ns at gap 0."));
+        assert!(render(0, Some(1)).is_empty());
     }
 
     #[test]

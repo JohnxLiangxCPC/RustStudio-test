@@ -60,6 +60,36 @@ def local_edges(text, name, jumps, ticks, mixed, skipped=()):
     return edges, dict(counts)
 
 
+def verify_waits(output, diagnostics, row):
+    for name, label in (("system", "System audio"), ("microphone", "Microphone")):
+        prefix = f"{label} capture worker runnable wait measured at "
+        lines = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
+        track = row[name]
+        if prefix in output:
+            raise ValueError("scheduler hint on stdout")
+        if "timing" not in track:
+            if lines:
+                raise ValueError("unexpected scheduler hint")
+            continue
+        edges = track.get("edges")
+        if edges is None:
+            edges, _ = local_edges(output, name, track["jumps"], {}, set())
+            track["wait_ns"] = [edge["wait_ns"] for edge in edges]
+        samples = [(i, e["wait_ns"], span[0])
+                   for i, (e, span) in enumerate(zip(edges, track["intervals_ns"], strict=True))
+                   if e["wait_ns"] is not None]
+        expected = f'{prefix}{len(samples)} of {len(edges)} traced gaps ({track["jumps"]} total). '
+        if samples:
+            index, peak, _ = max(samples, key=lambda item: item[1])
+            long = sum(ns * 48000 >= frames * 1_000_000_000 for _, ns, frames in samples)
+            expected += (f"Peak {peak} ns at gap {index}. "
+                         f"Wait reached one packet period in {long} measured intervals.")
+        else:
+            expected += "Wait unavailable."
+        if lines != [expected]:
+            raise ValueError("incorrect capture scheduling advice")
+
+
 def compare(output, row, records, lower, upper):
     matched = {}
     skipped = []

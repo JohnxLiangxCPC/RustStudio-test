@@ -316,6 +316,16 @@ impl Stats {
         }
     }
 
+    /// Keep every trace index, including intervals without two scheduler samples.
+    pub(super) fn gap_waits(&self) -> Option<impl Iterator<Item = (u64, Option<u64>)> + '_> {
+        let trace = self.trace.as_ref()?;
+        Some(
+            trace
+                .iter()
+                .map(|gap| (gap.prior_frames, gap.scheduler.map(|s| s.runnable_wait_ns))),
+        )
+    }
+
     pub(super) fn enable_trace(&mut self) {
         self.trace = Some(Vec::with_capacity(MAX_GAPS));
         self.zero_packets = ZeroTrace::enabled();

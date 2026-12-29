@@ -1,7 +1,7 @@
-name: Match CLI gaps to PipeWire follower xruns and shared mixer loss
+name: Verify capture worker scheduling hints against individual dispatches
 on:
   push:
-    branches: [probe/pipewire-stall-edges-20261229]
+    branches: [ci/pipewire-traced-waits-20261229]
 permissions:
   contents: read
 env:
@@ -24,9 +24,11 @@ jobs:
         run: |
           python3 -B -m unittest discover -s benches -p test_probe_relink.py
           python3 -B -m unittest discover -s benches -p test_worker_trace_pair.py
+      - name: Check timing and scheduling advice
+        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire audio_probe::advice
       - name: Build Linux probe
         run: python3 .github/cargo-check.py build --locked -p studio-cli --bin studio-cli --features linux-pipewire
-      - name: Compare control, probe stop and daemon stop
+      - name: Verify per-input waits after repeated and terminal interruptions
         shell: bash
         run: |
           docker run --rm \
@@ -38,6 +40,6 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --profile-stalls
+              python3 -B /bench/probe_relink.py /probe --repeat --trace-fixed
             ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 6
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 7
