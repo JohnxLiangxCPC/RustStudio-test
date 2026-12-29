@@ -195,7 +195,38 @@ def native_span(text, index, raw, source="microphone"):
                 empty=empty_span(neutral, reasons[1], raw["prior"], raw["frames"]))
 
 
-def return_payload(text, source, index, before, after, raw):
+def one_sided_run(rows, first, total, ticks, source):
+    """Follow the same silent channel up to the next two-sided raw delivery."""
+    mask = rows[first]["mask"]
+    start = rows[first]["start"]
+    end = start
+    first_cycle = rows[first]["cycle"]
+    sequence = first
+    previous = None
+    while sequence in rows:
+        current = rows[sequence]
+        cycle = current["cycle"]
+        if current["mask"] != mask or mask not in (1, 2) or current["start"] != end:
+            raise ValueError("changed silent channel or discontinuous return")
+        if previous is not None and current["previous"] != f"{previous} offset 0":
+            raise ValueError("wrong preceding return cycle")
+        following = re.fullmatch(r"(\d+) offset 0", current["next"])
+        if not following or sequence+1 >= total:
+            raise ValueError("no contiguous successor for silent channel")
+        successor = int(following[1])
+        if successor <= cycle or (sequence+1 in rows and rows[sequence+1]["cycle"] != successor):
+            raise ValueError("wrong following return cycle")
+        end += current["frames"]
+        previous = cycle
+        sequence += 1
+    # Full retention and a recorded successor establish that the next
+    # delivery had no all-zero side. Its tone level is measured separately.
+    interval = match_cycles(ticks, first_cycle, successor, source)
+    return dict(packets=sequence-first, frames=end-start, cycle_frames=successor-first_cycle,
+                xruns=interval["xruns"], absent_frames=interval["absent_frames"])
+
+
+def return_payload(text, source, index, before, after, raw, *, ticks=None):
     """Match zero-channel PCM by packet sequence, never by a nearby timestamp."""
     packet, = re.findall(rf"^{source} gap native: {index} packet (\d+) driver ", text, re.M)
     retained, = re.findall(rf"^{source} zero packets: (\d+) retained, 0 omitted$", text, re.M)
@@ -204,6 +235,7 @@ def return_payload(text, source, index, before, after, raw):
     if len(positions) != int(retained) or len(cycles) != len(positions):
         raise ValueError("incomplete zero-channel trace")
     found = dict(zero_channels=0)
+    rows = {}
     previous = -1
     for i, (position, clock) in enumerate(zip(positions, cycles, strict=True)):
         row = re.fullmatch(rf"{i} starts (-?\d+) for ([1-9]\d*) frames, channels ([123])"
@@ -213,6 +245,8 @@ def return_payload(text, source, index, before, after, raw):
         if not row or not cycle or int(cycle[1]) <= previous:
             raise ValueError("invalid zero-channel packet order")
         previous = int(cycle[1])
+        rows[previous] = dict(start=int(row[1]), frames=int(row[2]), mask=int(row[3]),
+                              cycle=int(cycle[2]), previous=cycle[3], next=cycle[4])
         if previous != int(packet):
             continue
         if (int(row[1]) != raw["start"] + raw["frames"] or int(cycle[2]) != after
@@ -238,6 +272,9 @@ def return_payload(text, source, index, before, after, raw):
             if found.get("clock") not in (None, match[5]):
                 raise ValueError("conflicting clock decisions for first packet")
             found.update(clock=match[5], late_bins=bins)
+    if ticks is not None and found["zero_channels"] in (1, 2):
+        total, = re.findall(rf"^{source} input: (\d+) packets,", text, re.M)
+        found["run"] = one_sided_run(rows, int(packet), int(total), ticks, source)
     return found
 
 
@@ -329,7 +366,7 @@ def packet_pair(text, raw, ticks, records, source="microphone", *, clients=None)
     if clients is not None:
         result["ports"] = return_timing(clients, ticks, after, source)
     result.update(dequeue_ns=dequeue, delivery_ns=delivery,
-                  payload=return_payload(text, source, index, before, after, raw),
+                  payload=return_payload(text, source, index, before, after, raw, ticks=ticks),
                   native=native_span(text, index, raw, source),
                   followers=follower_edges(records, ticks, before, after, source))
     return result
@@ -712,6 +749,8 @@ def check_staggered_return(text, row):
         raise ValueError("clock acceptance of first packet not established")
     end = raw["start"] + raw["frames"]
     delays = {}
+    residual = {}
+    run = packet["run"]
     for mode in ("independent", "continuous"):
         edge = row["standalone"]["edges"][mode][name]
         if edge["end"] != end:
@@ -721,8 +760,9 @@ def check_staggered_return(text, row):
         if frames <= 0 or late["center_delta"] <= early["center_delta"]:
             raise ValueError(f"{mode} decoding did not confirm the delayed port")
         delays[mode] = frames
+        residual[mode] = late["center_delta"] - early["center_delta"] - run["frames"]
     return dict(source=name, delayed=slow, clock_evidence="packet" if clock else "no_rejections",
-                rejected_frames=int(rejected), extra_frames=delays)
+                rejected_frames=int(rejected), extra_frames=delays, center_minus_raw=residual)
 
 
 def connect_channels(ports, connect, parallel, delay):

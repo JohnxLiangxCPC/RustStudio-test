@@ -156,6 +156,28 @@ microphone gap handoff: 0 prior producer 5 ns consumer 10 ns, next held 40 ns pr
             with self.subTest(field=a), self.assertRaises(ValueError):
                 read(trace.replace(a, b))
 
+    def test_silent_side_ends_at_the_first_contiguous_two_sided_delivery(self):
+        raw = input_gap(self.text, self.gap)
+        ticks = [dict(stamp=i*10000000, duration=480, inputs={"ruststudio-mic": int(i > 5)})
+                 for i in range(5, 8)]
+        text = self.text.replace("0 retained", "2 retained") + """
+microphone zero packet: 0 starts 46240 for 480 frames, channels 1
+microphone zero cycles: 0 packet 3 cycle 2400, previous 480 offset 1440, next 2880 offset 0
+microphone zero packet: 1 starts 46720 for 480 frames, channels 1
+microphone zero cycles: 1 packet 4 cycle 2880, previous 2400 offset 0, next 3360 offset 0"""
+        def read(log):
+            return return_payload(log, "microphone", 0, 480, 2400, raw, ticks=ticks)["run"]
+
+        self.assertEqual(read(text), dict(packets=2, frames=960, cycle_frames=960, xruns=1, absent_frames=0))
+        ticks[-1]["inputs"] = {}
+        self.assertIsNone(read(text)["xruns"])
+        for old, new in (("46720", "46721"), ("next 2880", "next 2879"),
+                         ("previous 2400", "previous 2399"), ("next 3360 offset 0", "next none"),
+                         ("46720 for 480 frames, channels 1", "46720 for 480 frames, channels 2"),
+                         ("10 packets", "5 packets"), ("3360 offset 0", "3360 offset 1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                read(text.replace(old, new))
+
     def test_post_gap_clock_is_taken_from_next_packet(self):
         raw = input_gap(self.text, self.gap)
         def read(text):
@@ -338,7 +360,7 @@ Shared mix gap: 0 starts 42600 for 5600 frames"""
 class StaggeredReturn(unittest.TestCase):
     def setUp(self):
         self.text = "system packet sizes: 96000 raw frames, 0 rejected frames, min 256, max 512, 3 changes"
-        self.packet = dict(zero_channels=1, clock=None, frames=512)
+        self.packet = dict(zero_channels=1, clock=None, frames=512, run=dict(frames=1536))
         edges = {mode: dict(system=dict(end=7600, left=dict(center_delta=1488, aligned_delay=1440),
                                       right=dict(center_delta=-48, aligned_delay=0)))
                  for mode in ("independent", "continuous")}
@@ -346,7 +368,12 @@ class StaggeredReturn(unittest.TestCase):
                         input=dict(start=1000, frames=6600), standalone=dict(edges=edges))
 
     def test_acceptance_requires_packet_status_or_zero_rejections(self):
-        self.assertEqual(check_staggered_return(self.text, self.row)["clock_evidence"], "no_rejections")
+        report = check_staggered_return(self.text, self.row)
+        self.assertEqual(report["clock_evidence"], "no_rejections")
+        self.assertEqual(report["center_minus_raw"], dict(independent=0, continuous=0))
+        self.packet["run"]["frames"] += 32
+        report = check_staggered_return(self.text, self.row)
+        self.assertEqual(report["center_minus_raw"], dict(independent=-32, continuous=-32))
         text = self.text.replace(" 0 rejected", " 512 rejected")
         with self.assertRaisesRegex(ValueError, "acceptance"):
             check_staggered_return(text, self.row)
