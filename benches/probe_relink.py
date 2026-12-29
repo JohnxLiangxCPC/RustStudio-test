@@ -194,6 +194,53 @@ def check_shared_spans(output, row):
             raise ValueError("incorrect longest gap")
 
 
+def relink_edges(output, name, track, cycles, mixed):
+    """Keep a separate clock and scheduler observation for every input jump."""
+    from pipewire_cycles import ticks
+    from pipewire_retry_recording import FOLLOWER, match_cycles, native_span
+    from stall_profile import local_edges
+
+    clocks = {ticks(c["stamp"]): c for c in cycles}
+    if len(clocks) != len(cycles):
+        raise ValueError("ambiguous relink clock")
+    counts = {t: c["inputs"].get(FOLLOWER[name]) for t, c in clocks.items()}
+    edges, totals = local_edges(output, name, track["jumps"], counts, mixed)
+    if totals["ambiguous"] or totals["unmatched"]:
+        raise ValueError("unexplained shared frames during relink")
+    pairs = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing \d+ input frames$", output, re.M)
+    drivers = re.findall(rf"^{name} gap native: (\d+) packet \d+ driver (unknown|\d+),", output, re.M)
+    for i, (edge, pair, native, interval) in enumerate(zip(
+            edges, pairs, drivers, track["intervals_ns"], strict=True)):
+        before, after = map(int, pair)
+        if int(native[0]) != i:
+            raise ValueError("misordered native gap")
+        driver = None if native[1] == "unknown" else int(native[1])
+        raw = dict(driver=driver, frames=edge["frames"], prior=interval[0])
+        boundary = native_span(output, i, raw, name)
+        bracket = match_cycles(cycles, before, after, name)
+        if bracket["xruns"] != edge["xrun_delta"]:
+            raise ValueError("conflicting xrun observations")
+        edge.update(periods=[clocks[t]["duration"] for t in (before, after)],
+                    driver_step=driver, cycle_step=after-before, absent=bracket["absent_frames"],
+                    visible=len(bracket["visible"]), empty=boundary["empty"],
+                    reasons=boundary["reasons"][1])
+    return edges
+
+
+def profile_relinks(output, row, records, lower, upper, nodes):
+    from probe_drivers import verify
+    from stall_profile import shared_frames
+    # A disconnected follower can disappear without stopping the driver.
+    options = dict(separate="shared", switch=True)
+    observed = verify(records, lower, upper, nodes, options)
+    mixed = shared_frames(output)
+    for name in ROUTES:
+        track = row[name]
+        track["edges"] = relink_edges(output, name, track, observed[name], mixed)
+        track["xruns"] = options["drivers"][name]["xruns"]
+        track["quanta"] = options["drivers"][name]["quanta"]
+
+
 def check_combined(output, diagnostics, row):
     """Use the two complete loss ranges to check the distinct frame count."""
     shared, = re.findall(r"^Both inputs missing: (\d+) stereo frames$", output, re.M)
@@ -475,7 +522,7 @@ def trial(binary, row):
 
         row["stage"] = "daemon"
         config = Path(__file__).with_name("pipewire-audio.conf").resolve()
-        profiling = "stall" in row or "separate" in row
+        profiling = "stall" in row or "separate" in row or row.get("profile_dual")
         if profiling:
             marker = "{ name = libpipewire-module-metadata }"
             text = config.read_text()
@@ -605,6 +652,9 @@ def trial(binary, row):
                 raise ValueError("source changed during channel trial")
         elif event == "dual-repeat":
             row["stage"] = "dual-repeat"
+            if row.get("profile_dual"):
+                before = snapshot()
+                lower = time.monotonic_ns()
             first = ROUTES[row["first"]]
             second, = (route for route in ROUTES.values() if route != first)
             time.sleep(.65)
@@ -615,7 +665,7 @@ def trial(binary, row):
                     link(*second, "-d")
                     time.sleep(hold)
                     link(*second)
-                    time.sleep(.12)
+                    time.sleep(row.get("settle_ms", 120) / 1000)
                 link(*first)
             else:
                 for a, b in ((first, second), (second, first)):
@@ -629,6 +679,15 @@ def trial(binary, row):
                     time.sleep(.18)
             if graph() != initial:
                 raise ValueError("changed graph after repeated dual cuts")
+            if row.get("profile_dual"):
+                time.sleep(.35)
+                upper = time.monotonic_ns()
+                if snapshot().get("Dummy-Driver") != before.get("Dummy-Driver"):
+                    raise ValueError("driver changed during relink")
+                profile.send_signal(signal.SIGINT)
+                if profile.wait(timeout=3):
+                    raise RuntimeError("profiler exit")
+                raw.seek(0)
         elif event == "dual":
             row["stage"] = "dual"
             time.sleep(.85)
@@ -812,7 +871,10 @@ def trial(binary, row):
                 raise RuntimeError("profiler exit")
             raw.seek(0)
             compare(output, row, json.load(raw), lower, upper, pause)
-        if "stall" in row or event == "repeat":
+        if row.get("profile_dual"):
+            row["stage"] = "profile-relinks"
+            profile_relinks(output, row, json.load(raw), lower, upper, before)
+        if "stall" in row or event == "repeat" or row.get("profile_dual"):
             from stall_profile import verify_waits
             row["stage"] = "worker-waits"
             verify_waits(output, diagnostics, row)
@@ -835,6 +897,7 @@ if __name__ == "__main__":
     mode.add_argument("--continuity", type=int, choices=(5, 3600))
     mode.add_argument("--profile-stalls", action="store_true")
     mode.add_argument("--tails", action="store_true")
+    mode.add_argument("--profile-dual", action="store_true", help="match each repeated gap to driver cycles")
     mode.add_argument("--dual-repeat", action="store_true", help="two shared gaps in a single probe")
     mode.add_argument("--dual", action="store_true", help="overlapping and separate input cuts")
     mode.add_argument("--repeat", action="store_true")
@@ -877,6 +940,12 @@ if __name__ == "__main__":
     elif args.pulses:
         rows = [dict(event="pulses", fixed=True, cut=cut, trace_fixed=trace, hold_ms=120)
                 for trace in (False, True) for cut in (None, "system", "microphone")]
+    elif args.profile_dual:
+        rows = [dict(cut="both", event="dual-repeat", first=source, shape="split", settle_ms=settle,
+                     fixed=True, trace_fixed=True, profile_dual=True)
+                for settle in (80, 100, 120, 140, 160) for source in ROUTES]
+        rows.extend(dict(cut="both", event="dual-repeat", first=source, shape="cross",
+                         fixed=True, trace_fixed=True, profile_dual=True) for source in ROUTES)
     elif args.dual_repeat:
         rows = [dict(cut="both", event="dual-repeat", first=source, shape=shape,
                      fixed=True, trace_fixed=True)

@@ -13,6 +13,45 @@ def edge(index, dequeue, delivery, frames=480):
             f"next held 300 ns producer 400 ns consumer {receive} ns\n")
 
 
+class RelinkProfileTests(unittest.TestCase):
+    def setUp(self):
+        self.output = """system gap position: 0 starts 700 for 480 frames
+system gap cycles: 480 to 1440, missing 480 input frames
+system gap native: 0 packet 2 driver 960, available 0 to 0, discontinuity false to false, reasons none to none, empty none
+system gap dispatch: 0 elapsed 900 ns, CPU 40 ns, runnable wait 0 ns, timeslices 2
+system gap position: 1 starts 3000 for 480 frames
+system gap cycles: 1920 to 2880, missing 480 input frames
+system gap native: 1 packet 5 driver 960, available 0 to 0, discontinuity false to true, reasons none to empty_sized, empty 1 chunks 480 frames at 0
+system gap dispatch: 1 unavailable"""
+        self.cycles = [dict(stamp=n*10_000_000, duration=480,
+                            inputs={} if n == 2 else {"ruststudio-system": int(n >= 3)})
+                       for n in range(1, 7)]
+
+    def edges(self):
+        from probe_relink import relink_edges
+        track = dict(jumps=2, intervals_ns=[[480, 900, 900], [480, 800, 800]])
+        return relink_edges(self.output, "system", track, self.cycles, set(range(3000, 3200)))
+
+    def test_separate_xruns_absence_and_empty_declarations(self):
+        a, b = self.edges()
+        self.assertEqual((a["xrun_delta"], a["absent"], a["wait_ns"], a["shared"]), (1, 480, 0, 0))
+        self.assertEqual((b["xrun_delta"], b["absent"], b["wait_ns"], b["shared"]), (0, 0, None, 200))
+        self.assertEqual((b["visible"], b["empty"]["overlap"]), (1, 480))
+
+    def test_absent_endpoint_is_unknown(self):
+        self.cycles[0]["inputs"] = {}
+        self.assertIsNone(self.edges()[0]["xrun_delta"])
+
+    def test_missing_cycle_or_duplicate_clock_is_not_an_absent_follower(self):
+        self.cycles.append(self.cycles[-1])
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.edges()
+        self.cycles.pop()
+        del self.cycles[1]
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.edges()
+
+
 class SharedTraceTests(unittest.TestCase):
     def setUp(self):
         self.row = dict(first="system", shape="split", affected=[27000, 18000, 0, 9000],
