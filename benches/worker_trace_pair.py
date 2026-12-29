@@ -370,7 +370,39 @@ def link_losses(text, steps, mix, indices):
         routes.append((mixed, rises))
     if len(routes[0][0] & routes[1][0]) != mix["both"]:
         raise ValueError("shared positions disagree")
-    result["both_rise"] = len(routes[0][1] & routes[1][1])
+    shared = routes[0][0] & routes[1][0]
+    common = routes[0][1] & routes[1][1]
+    result["both_rise"] = len(common)
+    # Match SharedGaps::longest, including the first of equally long runs.
+    longest = range(0)
+    for first in sorted(pos for pos in shared if pos - 1 not in shared):
+        end = first + 1
+        while end in shared:
+            end += 1
+        if end - first > len(longest):
+            longest = range(first, end)
+    result["longest"] = dict(frames=len(longest), both_rise=len(common.intersection(longest)))
+    return result
+
+
+def capture_window(records, steps, text, mix):
+    """Extend only the profiler comparison. Do not extrapolate /proc reads."""
+    if not all(steps.values()) or any(s.after <= s.before for track in steps.values() for s in track):
+        raise ValueError("non-increasing packet clocks")
+    first = min(track[0].before for track in steps.values())
+    last = max(track[-1].after for track in steps.values())
+    # Invert tick_index exactly, including every nanosecond that rounds to
+    # either endpoint so a duplicate clock cannot become a unique match.
+    def boundary(tick):
+        return (tick * 1_000_000_000 - 500_000_000 + 47999) // 48000
+
+    indices = {}
+    profile = counters(records, boundary(first), boundary(last + 1) - 1, steps, matched=indices)
+    result = dict(cycles=profile["cycles"], span_ns=profile["span_ns"],
+                  links=link_losses(text, steps, mix, indices))
+    for name, track in steps.items():
+        result[name] = dict(edges=len(track), matched=profile["cadence"][name]["matched"],
+                            xruns=profile[name], waits=wait_edges(indices[name], track))
     return result
 
 
@@ -573,6 +605,7 @@ def measure(binary, row, *, mix_check=False):
                     row["aac_source_line"] = int(site[1])
             raise RuntimeError("probe failed")
         matched = {}
+        records = None
         row["xruns"] = None
         if profile.poll() is None:
             profile.send_signal(signal.SIGINT)
@@ -580,7 +613,8 @@ def measure(binary, row, *, mix_check=False):
                 if profile.wait(timeout=3):
                     raise ValueError("profiler exit")
                 raw.seek(0)
-                row["xruns"] = counters(json.load(raw), lower, upper, steps, matched=matched)
+                records = json.load(raw)
+                row["xruns"] = counters(records, lower, upper, steps, matched=matched)
             except (ValueError, KeyError, TypeError, AttributeError, sp.TimeoutExpired) as error:
                 row["profiler"] = type(error).__name__
         else:
@@ -598,9 +632,16 @@ def measure(binary, row, *, mix_check=False):
             row["mix"] = parse_mix(text)
             verify_mix(row["mix"], row["mode"])
             row["links"] = link_losses(text, steps, row["mix"], matched if row["xruns"] else {})
+            if records is not None:
+                try:
+                    row["capture_window"] = capture_window(records, steps, text, row["mix"])
+                except (ValueError, KeyError, TypeError, AttributeError) as error:
+                    row["capture_window_error"] = type(error).__name__
             if env.get("RUSTSTUDIO_PRIVATE_MIX_AAC") == "1":
                 row["stage"] = "loopback"
                 row["aac"] = parse_loopback(text, row["mix"])
+                if row["aac"]["gap"] != row["links"]["longest"]["frames"]:
+                    raise ValueError("different decoded and observed gaps")
             row["deadlines"] = parse_deadlines(text, row["mode"])
             row["lookahead"] = parse_lookahead(text, row["deadlines"])
             row["origin"] = parse_origin(text, row["deadlines"], row["lookahead"])

@@ -2,7 +2,7 @@
 import tempfile
 import unittest
 
-from worker_trace_pair import (NODES, Step, cadence, counters, frame_count, link_losses, match_edges,
+from worker_trace_pair import (NODES, Step, cadence, capture_window, counters, frame_count, link_losses, match_edges,
                                parse_audio, parse_deadlines, parse_lookahead, parse_loopback, parse_mix, parse_origin,
                                placement, read_steps, tick_index, verify_mix, wait_edges)
 
@@ -55,6 +55,31 @@ class WorkerTracePair(unittest.TestCase):
                     line.replace("2560", "0"), line + "\n" + line):
             with self.subTest(text=bad), self.assertRaises(ValueError):
                 parse_loopback(bad, mix)
+
+    def test_outer_clocks_and_duplicate_rounded_endpoint(self):
+        records = []
+        for n, stamp in enumerate([9999999, 10000000, 20000000, 30000001]):
+            row = cycle(n, (n, n))
+            row[1]["nsec"] = stamp
+            records.extend(row)
+        track = [Step(480, 960, 480, 10, 0, None), Step(960, 1440, 480, 10, 0, 11000000)]
+        tracks = dict(system=track, microphone=track)
+        text = "mix-start 0\n" + "".join(
+            f"raw-gap {k} 0 50\nraw-gap {k} 1 100\nmix-gap {k} 50 60\nmix-gap {k} 100 110\n"
+            for k in tracks)
+        mix = dict(frames=480, system=20, microphone=20, both=20)
+        result = capture_window(records, tracks, text, mix)
+        self.assertEqual(result["system"]["matched"], 1)
+        self.assertEqual(result["links"]["both_rise"], 10)
+        self.assertEqual(result["links"]["longest"], dict(frames=10, both_rise=0))
+        full = capture_window(records[4:], tracks, text, mix)
+        self.assertEqual(full["links"]["longest"], dict(frames=10, both_rise=10))
+        self.assertEqual(full["system"]["matched"], 2)
+        self.assertEqual(full["system"]["waits"]["full"]["gap_rises"], 1)
+        with self.assertRaises(ValueError):
+            capture_window(records[:8] + records[12:], tracks, text, mix)
+        with self.assertRaises(ValueError):
+            capture_window(records, dict(tracks, system=track + [Step(1440, 20, 480, 0, 0, None)]), text, mix)
 
     def test_delta_inside_both_reads(self):
         data = cycle(0, (0, 0)) + cycle(1, (3, 1)) + cycle(2, (3, 3)) + cycle(3, (9, 9))

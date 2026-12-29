@@ -1,7 +1,7 @@
-name: Decode generated PipeWire mixes at observed xrun positions
+name: Compare profiler coverage at both ends of captured audio
 on:
   push:
-    branches: [probe/pipewire-mix-aac-20261229]
+    branches: [probe/pipewire-all-edges-20261229]
 
 permissions:
   contents: read
@@ -51,18 +51,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 ffmpeg util-linux pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
               echo "::notice::Runtime $(dpkg-query -W pipewire-bin)"
               pw-profiler --help 2>&1 | grep -q -- "-J" || { echo "::error::Missing JSON profiler"; exit 1; }
-              python3 -B /bench/worker_trace_pair.py /probe --mix-check
-              python3 -B /bench/worker_trace_pair.py /probe --placement --mix-check --pause-control
               python3 -B /bench/worker_trace_pair.py /probe --worker-nice --mix-check
-            ' | sed -u 's/^::notice::PAIR /PAIR /' | tee "$RUNNER_TEMP/pairs"
-          grep '^PAIR ' "$RUNNER_TEMP/pairs" | cut -c6- > "$RUNNER_TEMP/rows"
-          jq -es 'length == 21 and all(.[]; .stage == "complete" and .xruns and .aac and .deadlines and .links)' "$RUNNER_TEMP/rows"
-      - name: Isolated controls
-        shell: bash
-        run: sed -n '1,4p' "$RUNNER_TEMP/rows" | sed 's/^/::notice::PAIR /'
-      - name: CPU placement
-        shell: bash
-        run: sed -n '5,13p' "$RUNNER_TEMP/rows" | sed 's/^/::notice::PAIR /'
-      - name: Capture priority
-        shell: bash
-        run: sed -n '14,21p' "$RUNNER_TEMP/rows" | sed 's/^/::notice::PAIR /'
+            ' | tee "$RUNNER_TEMP/pairs"
+          grep '^::notice::PAIR ' "$RUNNER_TEMP/pairs" | cut -d ' ' -f2- > "$RUNNER_TEMP/rows"
+          jq -es 'length == 8 and all(.[]; .stage == "complete" and .capture_window and .xruns and .aac and .wait_edges)' "$RUNNER_TEMP/rows"
