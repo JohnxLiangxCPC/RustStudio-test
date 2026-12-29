@@ -24,21 +24,26 @@ jobs:
         shell: bash
         run: |
           set -eo pipefail
-          cargo test --locked --release -p desktop --features linux-recording --no-run --message-format=json |
+          cargo test --locked --release -p desktop --bin desktop --features linux-recording --no-run --message-format=json |
             tee "$RUNNER_TEMP/desktop.jsonl" |
-            jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/binary" || {
+            jq -r 'select(.reason=="compiler-artifact" and .target.name=="desktop" and .executable!=null) | .executable' > "$RUNNER_TEMP/binary" || {
                 jq -r 'select(.reason=="compiler-message" and .message.level=="error") | "::error::"+.message.message' "$RUNNER_TEMP/desktop.jsonl"
                 exit 1
             }
-          test "$(wc -l < "$RUNNER_TEMP/binary")" -eq 1 || { echo "::error::Missing or multiple test executables"; exit 1; }
-          test -x "$(cat "$RUNNER_TEMP/binary")" || { echo "::error::Test file not executable"; exit 1; }
+          jq -r 'select(.reason=="compiler-artifact" and .executable!=null) | "::notice::Built \(.target.name) kind=\(.target.kind) test=\(.profile.test)"' "$RUNNER_TEMP/desktop.jsonl"
+          while read -r exe; do
+            if test -x "$exe" && "$exe" --list --exact lite_session | grep -F "lite_session: test"; then
+              echo "$exe" > "$RUNNER_TEMP/lite-binary"
+            fi
+          done < "$RUNNER_TEMP/binary"
+          test -s "$RUNNER_TEMP/lite-binary" || { echo "::error::No desktop executable listed lite_session"; exit 1; }
       - name: Compile the test portal
         run: python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
       - name: Check both clipboard actions and decode both first files
         shell: bash
         run: |
           docker run --rm \
-            -v "$(cat "$RUNNER_TEMP/binary"):/cli:ro" \
+            -v "$(cat "$RUNNER_TEMP/lite-binary"):/cli:ro" \
             -v "$PWD/target/release/examples/test_portal:/portal:ro" \
             -v "$PWD/benches:/project/benches:ro" \
             -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
@@ -47,4 +52,8 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends fonts-dejavu-core libfontconfig1 libxkbcommon0 libx11-6 libxcb1 libwayland-client0 libgl1 python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               python3 -B /project/benches/pipewire_retry_recording.py 2>&1 || exit 1
-            '
+            ' 2>&1 | tee "$RUNNER_TEMP/lite.log" || {
+              grep -E '(^ {2}File "/project|^[A-Za-z]+Error|^E: |^docker:|^ModuleNotFoundError)' "$RUNNER_TEMP/lite.log" | sed -E 's@/tmp/[^ ]+@<temp>@g;s/^/::error::/' | cut -c1-200
+              exit 1
+            }
+          test "$(grep -c '^::notice::LITE ' "$RUNNER_TEMP/lite.log")" -eq 2
