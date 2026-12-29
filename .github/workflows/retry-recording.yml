@@ -1,7 +1,7 @@
 name: Trace Full HD packet gaps and xrun observations
 on:
   push:
-    branches: [probe/hd-loss-clock-20261229]
+    branches: [probe/hd-clock-trials-20261229]
 permissions:
   contents: read
 env:
@@ -57,7 +57,7 @@ jobs:
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          grep '^{' "$RUNNER_TEMP/results" | jq -cs 'to_entries[] | .key+1 as $run | .value | {run:$run,quantum,stage,failure,external,capture,worker,cycles}' | sed 's/^/::notice::HDTRACE /' || failed=1
+          grep '^{' "$RUNNER_TEMP/results" | jq -cs 'to_entries[] | (.key+1) as $run | .value | {run:$run,quantum,stage,failure,external,capture,worker,cycles}' | sed 's/^/::notice::HDTRACE /' || failed=1
           test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
