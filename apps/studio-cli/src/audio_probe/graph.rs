@@ -148,6 +148,7 @@ struct Interval {
     after_return: Duration,
     prior_frames: u64,
     scheduler: Option<DispatchTiming>,
+    worker_cpu: Option<(Duration, [Duration; 2])>,
     native_poll: Option<NativePollTiming>,
 }
 
@@ -785,6 +786,11 @@ impl Stats {
                 missing: timestamp - length,
                 prior_frames: length,
                 scheduler: current.scheduler_since(&prior),
+                worker_cpu: current
+                    .scheduler
+                    .zip(prior.scheduler)
+                    .filter(|_| current.dispatch > prior.dispatch)
+                    .and_then(|(next, prev)| next.worker_cpu_since(prev)),
                 native_poll: current.poll_since(&prior),
                 dispatch: [prior.dispatch, current.dispatch],
                 prior_delivery: prior.delivered,
@@ -1050,6 +1056,18 @@ impl Stats {
                 }
                 write!(out, "{name} gap dispatch: {index} ")?;
                 write_scheduler(out, interval.scheduler)?;
+                write!(out, "{name} gap worker: {index} ")?;
+                if let Some((cpu, [lower, upper])) = interval.worker_cpu {
+                    writeln!(
+                        out,
+                        "CPU {} ns in {} to {} ns",
+                        cpu.as_nanos(),
+                        lower.as_nanos(),
+                        upper.as_nanos()
+                    )?;
+                } else {
+                    writeln!(out, "unavailable")?;
+                }
                 write!(out, "{name} gap poll: {index} ")?;
                 match interval.native_poll {
                     Some(poll) => {
@@ -1547,6 +1565,7 @@ mod tests {
                 "gap buffer: 1 prior 480 frames",
                 "gap handoff: 1 prior producer",
                 "gap dispatch: 1 unavailable",
+                "gap worker: 1 unavailable",
                 "gap polls: 2 pairs",
                 "gap poll: 1 unavailable",
                 "dequeue: 0 late intervals",

@@ -64,6 +64,8 @@ pub struct DispatchSample {
     dispatched: i32,
     poll_start: Instant,
     iteration_end: Instant,
+    // Existing thread clock read, bracketed by iteration_end and sample_start.
+    poll_end_cpu: Option<Duration>,
     sample_start: Instant,
     #[cfg(feature = "linux-pipewire-verify")]
     sample_cpu_limit: Option<Duration>,
@@ -415,6 +417,7 @@ impl DispatchSample {
             dispatched: 0,
             poll_start: at,
             iteration_end: at,
+            poll_end_cpu: None,
             sample_start: at,
             #[cfg(feature = "linux-pipewire-verify")]
             sample_cpu_limit: None,
@@ -588,6 +591,27 @@ impl DispatchSample {
         ])
     }
 
+    /// Thread CPU and elapsed time bounds between two pre-schedstat clock reads.
+    /// Use only distinct polls of the same worker. Scheduler counters can lag
+    /// and have different endpoints, so do not subtract their wait time here.
+    pub fn worker_cpu_since(self, prior: Self) -> Option<(Duration, [Duration; 2])> {
+        if self.poll_number <= prior.poll_number
+            || self.poll_number == u64::MAX
+            || prior.iteration_end > prior.sample_start
+            || prior.sample_start > prior.at
+            || prior.at > self.poll_start
+            || self.poll_start > self.iteration_end
+            || self.iteration_end > self.sample_start
+            || self.sample_start > self.at
+        {
+            return None;
+        }
+        let cpu = self.poll_end_cpu?.checked_sub(prior.poll_end_cpu?)?;
+        let lower = self.iteration_end.duration_since(prior.sample_start);
+        let upper = self.sample_start.duration_since(prior.iteration_end);
+        (!upper.is_zero() && cpu <= upper).then_some((cpu, [lower, upper]))
+    }
+
     /// Compare successive packets from one endpoint on the same worker.
     /// Two packets returned by the same poll have no distinct observations.
     pub fn since(self, prior: Self) -> Option<DispatchTiming> {
@@ -604,6 +628,41 @@ impl DispatchSample {
             timeslices: slices.checked_sub(old_slices)?,
         })
     }
+}
+
+#[test]
+fn worker_cpu_uses_both_clock_brackets_and_keeps_zero_distinct() {
+    let base = Instant::now();
+    let ns = Duration::from_nanos;
+    let reading = |index, start, end, cpu| DispatchSample {
+        poll_number: index,
+        poll_start: base + ns(start),
+        iteration_end: base + ns(start + 1),
+        sample_start: base + ns(end),
+        poll_end_cpu: Some(ns(cpu)),
+        ..DispatchSample::mock(base + ns(end + 1), [0; 3])
+    };
+    let prior = reading(1, 2, 7, 20);
+    for delta in [0, 5, 14, 18, 21] {
+        let next = reading(4, 20, 24, 20 + delta);
+        assert_eq!(
+            next.worker_cpu_since(prior),
+            Some((ns(delta), [ns(14), ns(21)]))
+        );
+    }
+    let mut next = reading(2, 20, 24, 30);
+    for invalid in [
+        reading(1, 20, 24, 30),
+        reading(u64::MAX, 20, 24, 30),
+        reading(2, 6, 24, 30),
+        reading(2, 20, 20, 30),
+        reading(2, 20, 24, 19),
+        reading(2, 20, 24, 42),
+    ] {
+        assert_eq!(invalid.worker_cpu_since(prior), None);
+    }
+    next.poll_end_cpu = None;
+    assert_eq!(next.worker_cpu_since(prior), None);
 }
 
 #[test]
@@ -1711,6 +1770,7 @@ impl Pending {
                     dispatched,
                     poll_start,
                     iteration_end,
+                    poll_end_cpu,
                     sample_start,
                     #[cfg(feature = "linux-pipewire-verify")]
                     sample_cpu_limit,

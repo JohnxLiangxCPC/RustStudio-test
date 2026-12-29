@@ -1,10 +1,13 @@
-name: Compare packet returns with controls outside complete xrun runs
+name: Check capture thread CPU bounds in the Linux workspace
 on:
   push:
-    branches: [probe/replay-native-return-boundaries-20261229]
+    branches: [probe/native-worker-cpu-20261229]
 permissions:
   contents: read
-  checks: read
+env:
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
   retry:
     runs-on: ubuntu-24.04
@@ -13,55 +16,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify timings and loss partitions
+      - name: Install Linux development libraries
+        timeout-minutes: 4
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Run workspace tests and confirm the worker clock regression ran
         shell: bash
         run: |
-          cd benches
-          python3 -B -m unittest test_native_references test_native_cycles test_native_capture test_residence_stages test_native_priority test_native_priority_report test_probe_drivers.DriverTests 2>&1 | tee "$RUNNER_TEMP/checks" || {
-            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-      - name: Read the complete synthetic recording batch
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/162723225617/annotations?per_page=100" > "$RUNNER_TEMP/data.json"
-      - name: Reconcile original counter totals with both sides of every comparison
-        shell: bash
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import json, sys, subprocess
-          from pathlib import Path
-          root=Path(sys.argv[1])
-          import base64, gzip
-          notices = json.loads((root/"data.json").read_text())
-          pieces = sorted([n["message"].split() for n in notices if n["message"].startswith("TRIAL ")],
-                          key=lambda p: int(p[1]))
-          assert pieces and all(int(p[1]) == i and int(p[2]) == len(pieces) for i,p in enumerate(pieces))
-          rows=json.loads(gzip.decompress(base64.b64decode("".join(p[3] for p in pieces),validate=True)))
-          assert len(rows)==32
-          for fps in (30,60):
-              for reference in (False,True):
-                  group=[r for r in rows if r["fps"]==fps and ("reference_ms" in r)==reference]
-                  path=root/"group.jsonl"
-                  path.write_text("".join(json.dumps(r)+"\n" for r in group))
-                  flags=["--pause-reference"] if reference else []
-                  args=[sys.executable,"-B","benches/native_priority_report.py","--fps",str(fps),*flags,"--wakes",str(path)]
-                  proc=subprocess.run(args,capture_output=True,text=True)
-                  if proc.returncode not in (0,1) or not proc.stdout:
-                      print("::error::"+proc.stderr.splitlines()[-1][:190])
-                      sys.exit(1)
-                  report=json.loads(proc.stdout)
-                  assert proc.returncode==int(any("error" in r for r in group))
-                  returns=[(r["number"],name,v["first"],v["returned"],v["wake_ns"],v["above_both"])
-                           for r in report["wakes"] for name in ("system","microphone") for v in r[name]["returns"]]
-                  print(f"::notice::RETURN {fps} {reference} {returns}")
-                  totals=[]
-                  for k,name in enumerate(("system","microphone")):
-                      values=[v for r in report["wakes"] if "error" not in r for v in r[name]["groups"].values()]
-                      summary=[sum(v[key] for v in values) for key in ("changes","increments","measured","paired","above_both")]
-                      assert summary[1]==sum(r["xruns"][k] for r in group if "error" not in r)
-                      totals.append(summary)
-                  print(f"::notice::fps {fps} reference {reference} rejected {[r['number'] for r in group if 'error' in r]} totals {totals}")
-          PY
+          python3 .github/cargo-check.py test --locked --workspace --all-features | tee "$RUNNER_TEMP/workspace"
+          grep -F 'worker_cpu_uses_both_clock_brackets_and_keeps_zero_distinct ... ok' "$RUNNER_TEMP/workspace" | sed 's/^/::notice::/'
+          grep -F 'interrupted_gaps_keep_signed_offsets_and_worker_observations ... ok' "$RUNNER_TEMP/workspace" | sed 's/^/::notice::/'
