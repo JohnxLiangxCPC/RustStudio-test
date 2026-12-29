@@ -256,7 +256,8 @@ def linux_tail_report(rows, result):
     """Rebuild a Linux interruption hint from whole published AAC packets."""
     counts = result.get("audio_packets_by_file")
     segments = result["segments"]
-    if (not result["interrupted"] or "aac_leading_frames" in result or not counts
+    if (not result["interrupted"] or not result.get("partial")
+            or "aac_leading_frames" in result or not counts
             or not 1 <= segments <= MAX_AUDIO_SEGMENTS or len(counts) != segments
             or min(counts) < 1 or sum(counts) != result.get("audio_packets")):
         raise ValueError("Expected an interrupted, unedited Linux recording with indexed AAC")
@@ -341,6 +342,8 @@ def match_failure(output, result, *, platform=None):
             # A counted drain saves all submissions. Older partial reports
             # without a producer count cannot identify the unsaved boundary.
             submitted = pictures["submitted"] if pictures else published
+            if submitted == published and "reported_aac_tail" in evidence:
+                raise ValueError("Unexpected AAC review interval without unconfirmed submissions")
             check_mixed_tail(evidence, published, submitted, result["profile"])
     if retry:
         evidence["encoder_retry"] = retry

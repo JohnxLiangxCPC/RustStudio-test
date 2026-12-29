@@ -45,6 +45,16 @@ class EditReport(unittest.TestCase):
             self.assertNotIn("reported_aac_tail", verify(log, media))
             self.assertEqual(verify(log+tail, media)["reported_aac_tail"],
                              dict(frames=256, last_file="00002.mp4", start=47872, end=48128))
+            saved = media["captured_frames"]
+            pictures = f"Source pictures: {saved} submitted, repeats 0\n"
+            with self.assertRaises(ValueError):
+                verify(log+pictures+tail, media)
+            drained = (log.split("MP4 segment 3")[0] +
+                       f"Recording stopped early. Saved all {saved} submitted frames.\n")
+            with self.assertRaises(ValueError):
+                verify(drained+tail, dict(media, partial=None))
+            pending = pictures.replace(str(saved), str(saved + 1))
+            self.assertEqual(verify(log+pending+tail, media)["reported_aac_tail"]["frames"], 256)
             for bad in (tail.replace("47872", "48000"), tail.replace("48128", "96256"),
                         tail.replace("256 stereo", "128 stereo"), tail.replace("00002", "00003"),
                         tail+"\n"+tail, edits+"\n"+tail, tail[:20]):

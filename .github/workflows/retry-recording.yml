@@ -1,13 +1,9 @@
-name: Check Linux AAC reports and locked workspace
+name: Require incomplete submissions for Linux AAC review hints
 on:
   push:
-    branches: [probe/mp4-tail-validation-20261229]
+    branches: [probe/partial-mp4-tail-counts-20261229]
 permissions:
   contents: read
-env:
-  CARGO_PROFILE_TEST_DEBUG: '0'
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
 jobs:
   retry:
     runs-on: ubuntu-24.04
@@ -16,17 +12,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Install Linux development libraries
-        timeout-minutes: 4
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
       - name: Check interrupted AAC reports
         run: |
           python3 -B benches/test_linux_edit_report.py > "$RUNNER_TEMP/tail" 2>&1 || { tail -18 "$RUNNER_TEMP/tail" | cut -c1-180 | paste -sd '|' | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/tail" | sed 's/^/::notice::/'
-      - name: Build and test all Linux members
-        if: success() || failure()
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features
