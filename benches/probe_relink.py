@@ -1129,6 +1129,9 @@ def trial(binary, row):
         rejected = (pulses and row.get("stall") == "pressure" and row.get("worker_nice") == 19
                     and cli.returncode == 1)
         if cli.returncode and not rejected:
+            panic = re.search(r"panicked at ([a-zA-Z0-9_./:-]+):", diagnostics)
+            if panic:
+                raise RuntimeError(f"probe panicked at {panic[1][-72:]}")
             raise RuntimeError("probe failed")
         if event == "channels":
             check_channels(output, diagnostics, row)
