@@ -187,6 +187,25 @@ class UnilateralLoss(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "incorrect recording wait"):
                 check_recording_waits(invalid, set(), exclusive, self.edges)
 
+    def test_short_wait_peak_matches_dispatch_and_excludes_ambiguous_frames(self):
+        from pipewire_retry_recording import check_recording_waits
+        self.edges["system"] = [dict(self.edge, start=position, frames=2, wait_ns=100)
+                                for position in (4, 2, 0, 0)]
+        prefix = "".join(f"system gap dispatch: {i} elapsed {ms}000000 ns, CPU 20 ns, runnable wait 100 ns, timeslices 1\n"
+                         for i, ms in enumerate((25, 25, 60, 70)))
+        text = (prefix+"System audio capture wait overlap for 6 single-input missing frames. "
+                "At least one packet period 0, shorter 4, unmeasured 0, ambiguous timestamp gap 2, "
+                "no timestamp gap 0.\n"
+                "System audio longest dispatch interval spanning at least two packet periods with short runnable "
+                "wait during single-input loss occurred at gap 0, elapsed 25000000 ns, CPU 20 ns, runnable wait 100 ns. "
+                "Check for capture pauses and compare PipeWire xrun counters.\n")
+        exclusive = dict(system=set(range(6)), microphone=set())
+        self.assertEqual(check_recording_waits(text, set(), exclusive, self.edges), 1)
+        for altered in (text.replace("gap 0,", "gap 1,"), text.rsplit("System audio longest", 1)[0],
+                        prefix+text, text.replace("wait 100 ns", "wait 99 ns")):
+            with self.assertRaises(ValueError):
+                check_recording_waits(altered, set(), exclusive, self.edges)
+
     def test_unique_ambiguous_and_unmatched_ranges_are_separate(self):
         self.edge.update(frames=300, window="unmatched", xrun_delta=None, wait_ns=None)
         self.edge.pop("aligned")

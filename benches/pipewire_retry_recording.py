@@ -207,25 +207,45 @@ def check_recording_waits(text, shared, exclusive, edges):
     from probe_pressure import locate_gap
 
     lines = [line for line in text.splitlines()
-             if "capture wait overlap" in line or "zero runnable wait covered" in line]
+             if "capture wait overlap" in line or "zero runnable wait covered" in line
+             or "longest dispatch interval" in line]
     expected = []
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
+        dispatch = {}
+        for index, elapsed, runtime, wait in re.findall(
+                rf"^{name} gap dispatch: (\d+) elapsed (\d+) ns, CPU (\d+) ns, runnable wait (\d+) ns, timeslices \d+$",
+                text, re.M):
+            i = int(index)
+            if i in dispatch or i >= len(edges[name]) or edges[name][i]["wait_ns"] != int(wait):
+                raise ValueError("inconsistent recording dispatch")
+            dispatch[i] = int(elapsed), int(runtime)
         for kind, positions in (("single-input", exclusive[name]), ("shared", shared)):
             if not positions:
                 continue
             counts = Counter()
+            short = set()
             for pos in positions:
                 match = locate_gap(edges[name], pos)
                 key = match["status"]
                 if key == "unique":
                     key = match["waited_period"] if match["prior_frames"] else None
-                    if key is False and match["wait_ns"] == 0:
-                        counts["zero"] += 1
+                    if key is False:
+                        short.add(match["index"])
+                        counts["zero"] += match["wait_ns"] == 0
                 counts[key] += 1
             expected.append(f"{label} capture wait overlap for {len(positions)} {kind} missing frames. "
                             f"At least one packet period {counts[True]}, shorter {counts[False]}, "
                             f"unmeasured {counts[None]}, ambiguous timestamp gap {counts['ambiguous']}, "
                             f"no timestamp gap {counts['unmatched']}.")
+            delayed = [i for i in short if i in dispatch and
+                       dispatch[i][0]*48000 >= edges[name][i]["prior_frames"]*2_000_000_000]
+            if delayed:
+                i = max(delayed, key=lambda j: (dispatch[j][0], -j))
+                elapsed, runtime = dispatch[i]
+                expected.append(f"{label} longest dispatch interval spanning at least two packet periods with "
+                                f"short runnable wait during {kind} loss occurred at gap {i}, elapsed {elapsed} ns, "
+                                f"CPU {runtime} ns, runnable wait {edges[name][i]['wait_ns']} ns. "
+                                "Check for capture pauses and compare PipeWire xrun counters.")
             if counts["zero"]:
                 expected.append(f"{label} zero runnable wait covered {counts['zero']} of {counts[False]} "
                                 f"{kind} missing frames in the shorter group. Check PipeWire xrun counters "
@@ -268,6 +288,9 @@ def unilateral_losses(text, take, shared, edges, *, check_waits=False):
     result = dict(windows=windows)
     if check_waits:
         result["wait_reports"] = check_recording_waits(text, shared, exclusive, edges)
+        result["advice_peaks"] = [[label, kind, int(i), int(elapsed), int(cpu), int(wait)]
+            for label, kind, i, elapsed, cpu, wait in re.findall(
+                r"^(System audio|Microphone) longest dispatch interval .* during (single-input|shared) loss occurred at gap (\d+), elapsed (\d+) ns, CPU (\d+) ns, runnable wait (\d+) ns\.", text, re.M)]
         result["zero_counts"] = [[label, int(frames), int(shorter), kind] for label, frames, shorter, kind in
             re.findall(r"^(System audio|Microphone) zero runnable wait covered (\d+) of (\d+) (shared|single-input) ", text, re.M)]
     for name, positions in exclusive.items():
