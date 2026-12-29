@@ -15,6 +15,7 @@ def output(fps):
     return f"""Retry requires the original PipeWire microphone.
 Software preflight: first
 Recording interrupted: PipeWire microphone stopped delivering audio
+Linux retry budget at {fps} fps: {fps-fps//30} saved, {1+fps//30} unconfirmed, {fps-1} unused by whole-second rounding, up to {3*fps} new frames.
 Retry after {fps+1} submitted frames, up to 3 s.
 Software preflight: second
 Playout start: 10.000 ms of common audio lead applied, first deadline in {40+1000/fps:.3f} ms
@@ -32,6 +33,14 @@ class Retry(unittest.TestCase):
         for fps in (30, 60):
             row = retry_report(output(fps), fps)
             self.assertEqual((row["remaining"], row["submitted"], row["microphone"]), (3, fps+1, 10))
+
+    def test_incorrect_budget_or_duplicate(self):
+        budget, = [line for line in output(30).splitlines() if line.startswith("Linux retry budget")]
+        for old, new in [("30 fps:", "60 fps:"), ("2 unconfirmed", "1 unconfirmed"),
+                         ("29 unused", "30 unused"), ("90 new", "89 new"),
+                         (budget, ""), (budget, budget+"\n"+budget)]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                retry_report(output(30).replace(old, new), 30)
 
     def test_inconsistent_reports(self):
         for old, new in [("up to 3", "up to 4"), ("73.333", "66.667"), ("wake: slot 4", "wake: slot 7"),
@@ -299,11 +308,11 @@ class RetryCoverage(unittest.TestCase):
     def test_playable_excludes_partial_and_rounding(self):
         for fps in (30, 60):
             row = dict(initial=dict(pictures=fps-fps//30), retry=dict(pictures=3*fps),
-                       submitted=fps+1, remaining=3)
+                       submitted=fps+1, remaining=3, saved=fps-fps//30)
             self.assertEqual(retry_budget(row, fps), dict(unpublished=1+fps//30,
                              rounding=fps-1, playable=4*fps-fps//30))
             for invalid in (dict(submitted=fps), dict(submitted=2*fps+1),
-                            dict(initial=dict(pictures=fps+2)), dict(retry=dict(pictures=3*fps-1))):
+                            dict(saved=fps), dict(initial=dict(pictures=fps+2)), dict(retry=dict(pictures=3*fps-1))):
                 with self.assertRaises(ValueError):
                     retry_budget(dict(row, **invalid), fps)
 

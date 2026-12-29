@@ -891,6 +891,64 @@ fn windows_report_uses_submitted_frames_and_excludes_cancelled_runs() {
     );
 }
 
+// Report only after the interrupted worker has joined. The confirmed
+// submission timeline excludes codec lead-in and unfinished segments.
+#[cfg(target_os = "linux")]
+fn linux_retry_budget(
+    mode: RecordingMode,
+    submitted: u32,
+    published_ticks: Option<u64>,
+    seconds: u32,
+    remaining: u32,
+) -> Option<String> {
+    let fps = mode.fps();
+    let step = u64::from(mode.ticks_per_frame());
+    let ticks = published_ticks?;
+    if submitted == 0 || remaining == 0 || !ticks.is_multiple_of(step) {
+        return None;
+    }
+    let saved = u32::try_from(ticks / step).ok()?;
+    let unconfirmed = submitted.checked_sub(saved)?;
+    let retry = remaining.checked_mul(fps)?;
+    let charged = seconds.checked_mul(fps)?.checked_sub(retry)?;
+    let rounding = charged.checked_sub(submitted)?;
+    (rounding < fps).then(|| {
+        format!(
+            "Linux retry budget at {fps} fps: {saved} saved, {unconfirmed} unconfirmed, {rounding} unused by whole-second rounding, up to {retry} new frames."
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn retry_budget_separates_unconfirmed_pictures_from_whole_second_rounding() {
+    for mode in RecordingMode::ALL {
+        let fps = mode.fps();
+        let saved = fps - fps / 30;
+        let ticks = u64::from(saved) * u64::from(mode.ticks_per_frame());
+        for submitted in [fps - 1, fps, fps + 1] {
+            let remaining = 5 - submitted.div_ceil(fps);
+            let report = linux_retry_budget(mode, submitted, Some(ticks), 5, remaining).unwrap();
+            assert_eq!(
+                report,
+                format!(
+                    "Linux retry budget at {fps} fps: {saved} saved, {} unconfirmed, {} unused by whole-second rounding, up to {} new frames.",
+                    submitted - saved,
+                    (fps - submitted % fps) % fps,
+                    remaining * fps
+                )
+            );
+        }
+        assert!(linux_retry_budget(mode, 1, Some(0), 5, 4).is_some());
+        assert!(linux_retry_budget(mode, 1, None, 5, 4).is_none());
+        assert!(linux_retry_budget(mode, 1, Some(ticks), 5, 4).is_none());
+        assert!(linux_retry_budget(mode, fps, Some(ticks + 1), 5, 4).is_none());
+        assert!(linux_retry_budget(mode, fps, Some(ticks), 5, 3).is_none());
+        assert!(linux_retry_budget(mode, fps, Some(ticks), 1, 0).is_none());
+        assert!(linux_retry_budget(mode, fps, Some(ticks), u32::MAX, 4).is_none());
+    }
+}
+
 // A retry has its own duration and output directory. Assess each attempt
 // before capture, even if the original request spanned several segments.
 fn segment_notice(limit: u32, segment: std::num::NonZeroU32) -> String {
@@ -1691,6 +1749,13 @@ fn main() -> ExitCode {
                                 let microphone = if same_microphone { "pinned or first selected" } else { "default" };
                                 eprintln!("Retrying at {} after {} submitted frames, up to {remaining} s in {}. Select a source to record system audio and the {microphone} microphone, or cancel.", control.profile().name(), control.frames(), path.display());
                                 return;
+                            }
+                            #[cfg(target_os = "linux")]
+                            if let Some(report) = linux_retry_budget(
+                                control.mode(), control.frames(), control.published_submission_frames(),
+                                seconds.get(), remaining,
+                            ) {
+                                eprintln!("{report}");
                             }
                             #[cfg(windows)]
                             if let Some(report) = control.windows_recovery_report(

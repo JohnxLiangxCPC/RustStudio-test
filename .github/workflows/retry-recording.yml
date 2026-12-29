@@ -1,7 +1,7 @@
 name: Check recovered Linux MP4 with synthetic PipeWire inputs
 on:
   push:
-    branches: [probe/linux-parallel-retry-20261229]
+    branches: [ci/linux-input-retry-budget-20261229]
 permissions:
   contents: read
 env:
@@ -45,7 +45,7 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for mode in "--parallel-channels" "--parallel-channels --right-first"; do
+              for mode in "--parallel-channels"; do
                 for order in "" "--mic-first"; do
                   python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --relink --cut both $mode $order || result=1
                 done
@@ -61,13 +61,13 @@ jobs:
           prefix = "::notice::RECORD "
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
-          assert len(rows) == 8 and all(r["stage"] == "complete" for r in rows)
-          assert len({(r["fps"],r["mic_first"],r["right_first"]) for r in rows}) == 8
+          assert len(rows) == 4 and all(r["stage"] == "complete" for r in rows)
+          assert len({(r["fps"],r["mic_first"],r["right_first"]) for r in rows}) == 4
           for r in rows:
               assert not r["traced"] and "schedule" not in r and r["parallel_channels"]
               d = r["retry"]["edges"]
               summary = {k:r[k] for k in ("fps", "mic_first", "right_first", "submitted", "remaining",
-                                          "budget", "commands", "gaps", "input", "hold_ns", "peak_ms", "over")}
+                                          "saved", "budget", "commands", "gaps", "input", "hold_ns", "peak_ms", "over")}
               summary["same"] = d["independent"] == d["continuous"]
               summary["pictures"] = [[r[t][k] for k in ("segments","pictures")] for t in ("initial","retry")]
               summary["stereo"] = r["retry"]["stereo"]

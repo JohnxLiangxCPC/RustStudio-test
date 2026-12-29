@@ -376,7 +376,7 @@ def retry_budget(row, fps):
     recovered = row["retry"]["pictures"]
     unpublished = row["submitted"] - published
     rounding = (SECONDS - row["remaining"]) * fps - row["submitted"]
-    if (published <= 0 or unpublished < 0 or not 0 <= rounding < fps
+    if (published != row["saved"] or published <= 0 or unpublished < 0 or not 0 <= rounding < fps
             or recovered <= 0 or recovered != row["remaining"] * fps):
         raise ValueError("inconsistent retry picture budget")
     return dict(unpublished=unpublished, rounding=rounding, playable=published+recovered)
@@ -472,7 +472,14 @@ def retry_report(text, fps):
             or remaining != SECONDS-(submitted+fps-1)//fps):
         raise ValueError("incorrect retry duration")
 
-    return take_report(after, fps, remaining, submitted)
+    budget, = re.findall(
+        r"^Linux retry budget at (\d+) fps: (\d+) saved, (\d+) unconfirmed, "
+        r"(\d+) unused by whole-second rounding, up to (\d+) new frames\.$", before, re.M)
+    rate, saved, unconfirmed, rounding, new = map(int, budget)
+    if ("Linux retry budget" in after or rate != fps or saved + unconfirmed != submitted
+            or new != remaining * fps or submitted + rounding + new != SECONDS * fps):
+        raise ValueError("inconsistent CLI retry budget")
+    return dict(take_report(after, fps, remaining, submitted), saved=saved)
 
 
 def take_report(after, fps, remaining, submitted=None):
