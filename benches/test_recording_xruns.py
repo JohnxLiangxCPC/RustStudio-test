@@ -90,16 +90,16 @@ microphone gap dispatch: 0 unavailable"""
         self.assertNotIn("1000000010", json.dumps(samples))
 
     def test_repeated_signal_is_not_a_fresh_wake_even_when_status_changes(self):
-        from recording_xruns import follower_samples
+        from recording_xruns import follower_report
 
         def observation(t, signal, status="finished"):
-            return dict(stamp=t, duration=480, followers={"node": dict(
+            return dict(stamp=t, duration=480, inputs={"node": 0}, followers={"node": dict(
                 status=status, signal=signal, awake=signal+10, finish=signal+40)})
 
         rows = [observation(1, 10_000_020, "triggered"), observation(10_000_001, 10_000_020),
                 observation(20_000_001, 10_000_019), observation(30_000_001, 20_000_000),
                 observation(40_000_001, 50_000_001), observation(50_000_001, 50_000_002)]
-        samples = follower_samples(rows, "node", [dict(start=2, end=3), dict(start=3, end=4)])
+        samples, _ = follower_report(rows, "node", [dict(start=2, end=3), dict(start=3, end=4)])
         self.assertEqual([s["cycle"] for s in samples], [1, 2, 3, 4, 5])
         self.assertEqual([s["signal_state"] for s in samples],
                          ["repeated", "reversed", "early", "late", "current"])
@@ -140,12 +140,47 @@ microphone gap dispatch: 0 unavailable"""
         self.assertIsNone(last["wake_ns"])
         self.assertIsNone(last["work_ns"])
         self.records[29].update(awake=1_010_000_012, finish=1_010_000_014)
-        from recording_xruns import follower_samples, profiles
+        from recording_xruns import follower_report, profiles
 
         node = "ruststudio-mic"
         del self.records[19]
         rows = profiles(self.records)[node]
-        samples = follower_samples(rows, node, [dict(start=0, end=2)])
+        samples, _ = follower_report(rows, node, [dict(start=0, end=2)])
         self.assertEqual(samples[-1]["signal_state"], "early")
         self.assertIsNone(samples[-1]["wake_ns"])
         self.assertIsNone(samples[-1]["signal_in_cycle_ns"])
+
+    def test_no_rises_still_has_a_wake_distribution(self):
+        for i, wait in enumerate((7, 0, 21)):
+            signal = 1_000_000_010+i*10_000_000
+            self.records[4+10*i].update(status="finished", signal=signal, awake=signal+wait, finish=signal+wait)
+        system = report(self.trace, self.records)["system"]
+        self.assertEqual(system["follower_samples"], [])
+        self.assertEqual(system["wake_stats"], {
+            "flat": dict(observations=2, measured=2, p50_ns=0, p95_ns=21, peak_ns=21),
+            "rise": dict(observations=0, measured=0, p50_ns=None, p95_ns=None, peak_ns=None),
+            "unpaired": dict(observations=1, measured=1, p50_ns=7, p95_ns=7, peak_ns=7)})
+
+    def test_count_observations_not_increments_and_keep_stale_wakes_out(self):
+        self.records[19].update(status="triggered", signal=1_000_000_005,
+                                awake=1_000_000_004, finish=1_000_000_006)
+        self.records[29].update(status="finished", signal=1_010_000_010,
+                                awake=1_010_000_012, finish=1_010_000_014, xrun_count=92)
+        mic = report(self.trace, self.records)["microphone"]
+        self.assertEqual(mic["xruns"], 17)
+        self.assertEqual(mic["wake_stats"]["rise"],
+                         dict(observations=2, measured=1, p50_ns=2, p95_ns=2, peak_ns=2))
+        self.records[16]["duration"] = 240
+        stats = report(self.trace, self.records)["microphone"]["wake_stats"]
+        self.assertEqual(stats["unpaired"]["observations"], 2)
+        self.assertEqual(stats["rise"]["measured"], 0)
+        del self.records[19]
+        stats = report(self.trace, self.records)["microphone"]["wake_stats"]
+        self.assertEqual(stats["unpaired"]["observations"], 3)
+        self.assertEqual(stats["flat"]["observations"], 0)
+
+    def test_nearest_rank_at_exact_percentile_boundary(self):
+        from recording_xruns import wake_stats
+        stats = wake_stats(24, list(range(20, 0, -1)))
+        self.assertEqual(stats, dict(observations=24, measured=20, p50_ns=10, p95_ns=19, peak_ns=20))
+        self.assertEqual(wake_stats(21, list(range(21)))["p95_ns"], 19)

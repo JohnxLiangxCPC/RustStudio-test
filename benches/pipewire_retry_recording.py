@@ -1795,6 +1795,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         raise ValueError("offline check failed " + check.stderr.splitlines()[-1][-128:])
                     saved = json.loads(check.stdout)
                     row["saved_xruns"] = []
+                    row["wake_stats"] = []
                     row["followers"] = []
                     row["change_ends"] = []
                     for name in ("system","microphone"):
@@ -1829,6 +1830,37 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         assert len(stamps)==entry["cycles"]
                         lengths = {r["nsec"]:r["duration"] for r in records if r.get("type")=="clock" and
                                    r["id"]==outer["profiles"][name]["driver"]}
+                        # Independent raw-profile calculation, including flat cycles away from losses.
+                        from math import ceil
+                        reads = {"flat":[], "rise":[], "unpaired":[]}
+                        high = 0
+                        for j,stamp in enumerate(stamps):
+                            obs = raw_samples.get(stamp)
+                            prev = stamps[j-1] if j else None
+                            before = raw_samples.get(prev)
+                            exact = bool(before and obs and round(stamp*48000/1e9)-round(prev*48000/1e9)==lengths[prev])
+                            group = "unpaired"
+                            if exact:
+                                group = "flat" if obs["xrun_count"]==before["xrun_count"] else "rise"
+                            reads[group].append(None)
+                            if not obs or obs.get("status") not in ("triggered","finished"):
+                                continue
+                            mark = obs["signal"]
+                            if mark<=high:
+                                continue
+                            high=mark
+                            anchor = stamp if mark>=stamp else prev if exact else None
+                            if anchor is None or not anchor<=mark<anchor+lengths[anchor]*10**9/48000:
+                                continue
+                            if obs["awake"]>=mark:
+                                reads[group][-1] = obs["awake"]-mark
+                        for group,values in reads.items():
+                            valid = sorted(v for v in values if v is not None)
+                            n = len(valid)
+                            q = lambda pct: valid[ceil(n*pct/100)-1] if n else None
+                            assert entry["wake_stats"][group]==dict(observations=len(values),measured=n,
+                                p50_ns=q(50),p95_ns=q(95),peak_ns=q(100)), "wrong wake distribution"
+                        row["wake_stats"].append(entry["wake_stats"])
                         for observation in samples:
                             at = stamps[observation["cycle"]]
                             item = raw_samples.get(at)

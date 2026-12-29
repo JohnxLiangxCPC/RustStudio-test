@@ -61,58 +61,86 @@ def profiles(records):
     return result
 
 
-def follower_samples(cycles, node, changes):
-    """Retain observations at each counter edge and one row on either side."""
+def follower_observation(cycles, node, i, previous):
+    cycle = cycles[i]
+    item = cycle["followers"].get(node)
+    status = item.get("status") if item else None
+    timed = status in ("triggered", "finished")
+    signal = unsigned(item, "signal") if timed else 0
+    state = follower_state(item) if item else "absent"
+    sample = dict(cycle=i, state=state, finished=status == "finished" if timed else None,
+                  signal_ns=None, signal_state="unknown", signal_in_cycle_ns=None,
+                  wake_ns=None, work_ns=None)
+    if not signal or not cycle["stamp"]:
+        return sample
+    offset = sample["signal_ns"] = signal - cycle["stamp"]
+    if signal <= previous:
+        sample["signal_state"] = "repeated" if signal == previous else "reversed"
+        return sample
+    if offset < 0:
+        # The profiler can publish a follower from the previous cycle.
+        # Require both observed bounds and the previous actual quantum.
+        # Never move the counter change to the signal's cycle.
+        sample["signal_state"] = "early"
+        if not i:
+            return sample
+        prior = cycles[i-1]
+        offset = signal - prior["stamp"]
+        if (node not in prior["followers"] or not prior["stamp"] or offset < 0
+                or ticks(cycle["stamp"]) - ticks(prior["stamp"]) != prior["duration"]
+                or offset * 48000 >= prior["duration"] * 1_000_000_000):
+            return sample
+        sample["signal_state"] = "previous"
+    elif offset * 48000 >= cycle["duration"] * 1_000_000_000:
+        sample["signal_state"] = "late"
+        return sample
+    else:
+        sample["signal_state"] = "current"
+    sample["signal_in_cycle_ns"] = offset
+    if state in ("ordered", "finish_before_wake"):
+        sample["wake_ns"] = item["awake"] - signal
+    if state == "ordered" and status == "finished":
+        sample["work_ns"] = item["finish"] - item["awake"]
+    return sample
+
+
+def wake_stats(observations, wakes):
+    """Nearest-rank percentiles over qualified wakes only, including measured zeros."""
+    wakes.sort()
+    n = len(wakes)
+    return dict(observations=observations, measured=n,
+                p50_ns=wakes[(n-1)//2] if n else None,
+                p95_ns=wakes[(95*n-1)//100] if n else None,
+                peak_ns=wakes[-1] if n else None)
+
+
+def follower_report(cycles, node, changes):
+    """Summarize every cycle but retain individual samples only around counter rises."""
     selected = {i for c in changes for i in (c["start"]-1, c["start"], c["end"], c["end"]+1)}
     samples = []
+    counts = dict(flat=0, rise=0, unpaired=0)
+    wakes = {key: [] for key in counts}
     latest = 0
     for i, cycle in enumerate(cycles):
-        item = cycle["followers"].get(node)
-        status = item.get("status") if item else None
-        timed = status in ("triggered", "finished")
-        signal = unsigned(item, "signal") if timed else 0
-        # Include unselected rows when detecting old snapshots. A signal
-        # observed again with a new status is still the same signal.
-        previous = latest
-        latest = max(latest, signal)
-        if i not in selected:
-            continue
-        state = follower_state(item) if item else "absent"
-        sample = dict(cycle=i, state=state, finished=status == "finished" if timed else None,
-                      signal_ns=None, signal_state="unknown", signal_in_cycle_ns=None,
-                      wake_ns=None, work_ns=None)
-        samples.append(sample)
-        if not signal or not cycle["stamp"]:
-            continue
-        offset = sample["signal_ns"] = signal - cycle["stamp"]
-        if signal <= previous:
-            sample["signal_state"] = "repeated" if signal == previous else "reversed"
-            continue
-        if offset < 0:
-            # The profiler can publish a follower from the previous cycle.
-            # Require both observed bounds and the previous actual quantum.
-            # Never move the counter change to the signal's cycle.
-            sample["signal_state"] = "early"
-            if not i:
-                continue
+        sample = follower_observation(cycles, node, i, latest)
+        # A late signal may recur as an apparently current one in the next row.
+        if sample["signal_ns"] is not None:
+            latest = max(latest, cycle["stamp"] + sample["signal_ns"])
+        if i in selected:
+            samples.append(sample)
+        # Group by the observation carrying the counter, even when the
+        # associated signal came from the preceding period.
+        group = "unpaired"
+        if i:
             prior = cycles[i-1]
-            offset = signal - prior["stamp"]
-            if (node not in prior["followers"] or not prior["stamp"] or offset < 0
-                    or ticks(cycle["stamp"]) - ticks(prior["stamp"]) != prior["duration"]
-                    or offset * 48000 >= prior["duration"] * 1_000_000_000):
-                continue
-            sample["signal_state"] = "previous"
-        elif offset * 48000 >= cycle["duration"] * 1_000_000_000:
-            sample["signal_state"] = "late"
-            continue
-        else:
-            sample["signal_state"] = "current"
-        sample["signal_in_cycle_ns"] = offset
-        if state in ("ordered", "finish_before_wake"):
-            sample["wake_ns"] = item["awake"] - signal
-        if state == "ordered" and status == "finished":
-            sample["work_ns"] = item["finish"] - item["awake"]
-    return samples
+            a, b = prior["inputs"].get(node), cycle["inputs"].get(node)
+            if (a is not None and b is not None
+                    and ticks(cycle["stamp"]) - ticks(prior["stamp"]) == prior["duration"]):
+                group = "rise" if b > a else "flat"
+        counts[group] += 1
+        if sample["wake_ns"] is not None:
+            wakes[group].append(sample["wake_ns"])
+    return samples, {key: wake_stats(count, wakes[key]) for key, count in counts.items()}
 
 
 def report(text, records):
@@ -137,8 +165,9 @@ def report(text, records):
             a, b = int(before), int(after)
             edge["window"] = "matched" if a < b and a in counts and b in counts else "unmatched"
         timeline = counter_timeline(cycles, node, pairs, edges, total)
+        samples, stats = follower_report(cycles, node, timeline["changes"])
         result[name] = dict(cycles=len(cycles), xruns=total, gaps=edges, counter_timeline=timeline,
-                            follower_samples=follower_samples(cycles, node, timeline["changes"]))
+                            follower_samples=samples, wake_stats=stats)
     return result
 
 
