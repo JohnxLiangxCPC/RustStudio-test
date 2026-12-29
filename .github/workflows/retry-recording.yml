@@ -1,7 +1,7 @@
-name: Check split mixer losses on a separate driver clock
+name: Check per-second pulse loss on the mixer clock
 on:
   push:
-    branches: [probe/mixer-clock-windows-20261229]
+    branches: [probe/mixer-pulse-seconds-20261229]
 permissions:
   contents: read
 env:

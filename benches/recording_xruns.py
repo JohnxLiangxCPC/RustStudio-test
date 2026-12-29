@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from audio_gaps import mix_losses, shared_gap, shared_trace
+from mix_buckets import RATE, loss_buckets, loss_windows, per_second_rows
 from pipewire_cycles import follower_state, ticks
 from probe_drivers import unsigned
 from probe_pressure import counter_timeline
@@ -161,6 +162,30 @@ def follower_report(cycles, node, changes):
     return samples, {key: wake_stats(count, wakes[key]) for key, count in counts.items()}
 
 
+def pulse_loss_report(text, total, inputs, losses, both, peak):
+    """Compare coverage only. Marker pairing and drift need the full pulse report."""
+    prefixes = [key for key in ("Pulse second", "Rejected pulse second")
+                if re.search(rf"^{key}", text, re.M)]
+    if not prefixes:
+        return None
+    seconds = (total + RATE - 1) // RATE
+    if len(prefixes) != 1 or seconds > 28800:
+        raise ValueError("mixed or oversized pulse traces")
+    rejected = prefixes[0] == "Rejected pulse second"
+    rows, shared = per_second_rows(text, prefixes[0], seconds, markers=rejected)
+    if rejected:
+        rows = [(left, right) for left, _, right, _ in rows]
+    result = dict(mixed_frames=total, both_missing=both, longest_shared_gap=peak)
+    checked = {}
+    for name, track in inputs.items():
+        result[name] = dict(track, mix_losses=losses[name])
+        checked[name] = losses[name]["complete"]
+    buckets = loss_buckets(result, rows, shared)
+    checked["both"] = shared is not None and all(checked.values())
+    return dict(trace="rejected" if rejected else "regular", seconds=seconds,
+                positions_checked=checked, windows=list(loss_windows(buckets, total)))
+
+
 def mixer_report(text, tracks):
     """Join only mixer-confirmed losses to raw jumps. Work per boundary, never per frame."""
     names = ("system", "microphone")
@@ -188,6 +213,8 @@ def mixer_report(text, tracks):
     common = shared_trace(text, both, total, peak)
     losses = mix_losses(text, inputs, both, total, check_longest=False, shared=peak, allow_unclassified=True)
     summary = dict(system_only=left-both, microphone_only=right-both, shared=both, ranges=None)
+    if pulse := pulse_loss_report(text, total, inputs, losses, both, peak):
+        summary["pulse_loss"] = pulse
     if not all(losses[name]["complete"] for name in names):
         return total, summary
 

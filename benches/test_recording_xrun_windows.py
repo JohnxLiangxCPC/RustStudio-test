@@ -164,3 +164,65 @@ system gap dispatch: 1 unavailable"""
         row = windows.report(text, self.rows)["mix_windows"][0]
         self.assertEqual(row["groups"][1]["system"], dict(match="ambiguous", xrun=None, wait=None))
         self.assertEqual(sum(g["frames"] for g in row["groups"]), 20)
+
+    def pulse_log(self, *, rejected=False, shared=True):
+        head = self.text.split("system:")[0] + """system: 143988/144000 aligned frames, missing 12
+microphone: 143992/144000 aligned frames, missing 8
+Both inputs missing: 4 stereo frames
+system mix losses: unavailable
+system mix ranges: 2 spans
+system mix range: 47996 for 8 frames
+system mix range: 96004 for 4 frames
+microphone mix losses: 2 spans
+microphone mix loss: 47998 for 4 frames, observed
+microphone mix loss: 96000 for 4 frames, unseen
+"""
+        rows = []
+        for i, (a, b, both) in enumerate([(4, 2, 2), (4, 2, 2), (4, 4, 0)]):
+            if rejected:
+                row = f"Rejected pulse second {i}: system missing {a}, markers 1, microphone missing {b}, markers 0"
+            else:
+                row = f"Pulse second {i}: system missing {a}, microphone missing {b}"
+            rows.append(row + (f", both missing {both}" if shared else ""))
+        return head + "\n".join(rows)
+
+    def test_pulse_counts_cross_check_ranges_even_without_packet_history(self):
+        for rejected in (True, False):
+            result = windows.report(self.pulse_log(rejected=rejected), self.rows)
+            pulse = result["mix_loss"]["pulse_loss"]
+            self.assertEqual(pulse["trace"], "rejected" if rejected else "regular")
+            self.assertEqual(pulse["seconds"], 3)
+            self.assertEqual(pulse["positions_checked"], dict(system=True, microphone=True, both=True))
+            self.assertEqual(pulse["windows"], [dict(start=0, end=144000,
+                missing=dict(system=12, microphone=8, both=4), any_missing=16,
+                peak_shared_second=dict(second=0, frames=2))])
+            self.assertEqual(result["mix_windows"][0]["shared"], 4)
+            self.assertEqual(recording_xruns.report(self.pulse_log(rejected=rejected), self.rows)["mix_loss"],
+                             result["mix_loss"])
+
+    def test_equal_totals_with_the_wrong_second_or_intersection_are_rejected(self):
+        text = self.pulse_log()
+        shifted = text.replace("second 0: system missing 4", "second 0: system missing 3").replace(
+            "second 1: system missing 4", "second 1: system missing 5")
+        moved = text.replace("both missing 2", "both missing 1", 1).replace("both missing 0", "both missing 1")
+        for bad in (shifted, moved, text.replace("second 1", "second 0"), text.split("\nPulse second 2")[0],
+                    text.replace(", both missing 0", ""), text+"\nRejected pulse second 0: invalid",
+                    text.replace("both missing 0", "both missing 3")):
+            with self.assertRaises(ValueError):
+                windows.report(bad, self.rows)
+
+    def test_legacy_seconds_never_infer_simultaneous_loss(self):
+        pulse = windows.report(self.pulse_log(shared=False), self.rows)["mix_loss"]["pulse_loss"]
+        self.assertEqual(pulse["positions_checked"], dict(system=True, microphone=True, both=False))
+        self.assertEqual(pulse["windows"], [dict(start=0, end=144000, missing=dict(system=12, microphone=8))])
+
+    def test_incomplete_input_checks_only_the_available_positions(self):
+        text = self.pulse_log()
+        text = text[:text.index("system mix ranges:")] + text[text.index("microphone mix losses:"):]
+        result = windows.report(text, self.rows)
+        self.assertIsNone(result["mix_windows"])
+        pulse = result["mix_loss"]["pulse_loss"]
+        self.assertEqual(pulse["positions_checked"], dict(system=False, microphone=True, both=False))
+        self.assertEqual(pulse["windows"][0]["any_missing"], 16)
+        with self.assertRaises(ValueError):
+            windows.report(text.replace("microphone missing 4", "microphone missing 3"), self.rows)

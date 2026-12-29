@@ -5,11 +5,12 @@ import json
 from pathlib import Path
 import re
 
+from mix_buckets import RATE, WINDOW_SECONDS
 from recording_xruns import (NODES, gap_edges, gap_history, mixer_report, observe_wake,
                              profile_cycles, ticks, wake_stats)
 
 
-WINDOW = 300 * 48000
+WINDOW = WINDOW_SECONDS * RATE
 MAX_RECORD = 1 << 20
 SPACE = re.compile(r"[ \n\r\t]*")
 
