@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from linux_encoder import verify_worker
 from pipewire_retry_recording import (VIDEO, capture_task, inventory, take_report, worker_intervals)
 from recording_content import check_boundaries, check_timeline, check_video, probe, tone_level
-from worker_trace_pair import NODES, PORTS, REMOTE, counters, sample, stop, wait_for
+from worker_trace_pair import NODES, PORTS, REMOTE, ProfileBreak, counters, sample, stop, wait_for
 
 SECONDS = 60
 SEGMENT = 10
@@ -241,20 +241,38 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if profiler.wait(timeout=5):
             raise RuntimeError("profiler failed")
         raw.seek(0)
-        report["stage"] = "profile"
+        finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause)
+
+
+def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause):
+    """Check the files even when the profiler cannot prove cycle continuity."""
+    report["stage"] = "profile"
+    try:
         records = json.load(raw)
-        report["worker"] = observe(records, graph, *points, quantum)
-        if trace_cycles or reference_pause:
+        worker = observe(records, graph, *points, quantum)
+        report["worker"] = worker
+        if trace_cycles:
             from full_hd_cycles import summarize
             from full_hd_dispatch import verify_short_waits
             report["stage"] = "cycles"
-            report["cycles"] = summarize(text, records, report["worker"], points[0][1], points[1][0],
+            report["cycles"] = summarize(text, records, worker, points[0][1], points[1][0],
                                          SECONDS * RATE, graph["Dummy-Driver"][0], pause=pause)
             verify_short_waits(text, report["cycles"])
-        del records
+    except ProfileBreak as error:
+        # The input samples delimit the inner interval, independent of
+        # whether the graph clock or the profiler sequence went backwards.
+        report["discontinuity"] = dict(offset_ns=error.before - points[0][1],
+                                       clock_step_ns=error.after - error.before,
+                                       sequence_step=error.step)
+        raise
+    finally:
+        # On a second failure Python retains the original profile error as
+        # context. A successful decode must not clear a failed profile.
+        stage = report["stage"]
         report["stage"] = "decoding"
         report["files"] = verify_files(folder)
-        report["stage"] = "complete"
+        report["stage"] = stage
+    report["stage"] = "complete"
 
 
 if __name__ == "__main__":

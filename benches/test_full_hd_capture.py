@@ -1,5 +1,7 @@
 """Validate the Full HD stream layout and bounded scheduling interval."""
 import copy
+import io
+import json
 import unittest
 from unittest.mock import patch
 
@@ -56,3 +58,39 @@ class MinuteTests(unittest.TestCase):
             hd.recording(text.replace("VideoFormat::RGB", "VideoFormat::RGBA"))
         with self.assertRaises(ValueError):
             hd.recording(text.replace("VideoFormat::RGB", "RGB"))
+
+
+class InterruptedProfile(unittest.TestCase):
+    @patch("full_hd_capture.verify_files", return_value=[{"video_packets": 300}])
+    def test_decode_still_runs_and_profiling_still_fails(self, verify):
+        graph = {name: (i, i+10) for i, name in enumerate(("Dummy-Driver", *hd.NODES))}
+        points = [(100, 120, (0, 0, 0)), (60_000_000_120, 60_000_000_140, (1, 1, 1))]
+        for step, delta in [(2, 1000), (1, -20)]:
+            rows = []
+            for index, stamp in [(5, 1000), (5+step, 1000+delta)]:
+                rows.extend([dict(type="info", count=index),
+                             dict(type="clock", id=0, duration=128, nsec=stamp, rate="1/48000")])
+                for name in hd.NODES:
+                    rows.append(dict(type="follower", name=name, id=graph[name][0], xrun_count=index))
+            report = dict(capture=dict(missing=128))
+            with self.assertRaises(hd.ProfileBreak):
+                hd.finish(report, "folder", io.StringIO(json.dumps(rows)), graph, points, 128, "", True, None)
+            self.assertEqual(report, dict(stage="profile", capture=dict(missing=128), files=verify.return_value,
+                                         discontinuity=dict(offset_ns=880, clock_step_ns=delta, sequence_step=step)))
+        self.assertEqual(verify.call_count, 2)
+
+    @patch("full_hd_capture.observe", return_value=dict(cycles=30))
+    @patch("full_hd_capture.verify_files")
+    def test_valid_profile_with_good_and_bad_decodes(self, verify, observe):
+        for broken in (False, True):
+            report = {}
+            verify.side_effect = ValueError("bad MP4") if broken else None
+            args = (report, "folder", io.StringIO("[]"), {}, [None, None], 256, "", False, None)
+            if broken:
+                with self.assertRaisesRegex(ValueError, "bad MP4"):
+                    hd.finish(*args)
+            else:
+                hd.finish(*args)
+            self.assertEqual(report["stage"], "decoding" if broken else "complete")
+            self.assertEqual(report["worker"], observe.return_value)
+            self.assertNotIn("discontinuity", report)
