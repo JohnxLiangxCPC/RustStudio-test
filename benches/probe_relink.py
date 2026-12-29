@@ -203,6 +203,30 @@ def check_pulses(output, row):
         raise ValueError("incorrect calibration summary")
 
 
+def check_rejected(output, diagnostics, row):
+    if (row["exit"] != 1 or "Input pulses:" in output or "Pulse pair " in output
+            or "Pulse second " in output):
+        raise ValueError("invalid calibration published a comparison")
+    if row["fault"] == "mask":
+        if "Incomplete or ambiguous pulse train" not in diagnostics:
+            raise ValueError("missing pulse rejection")
+        check(output, diagnostics, row)
+        rows = [tuple(map(int, values)) for values in re.findall(
+            r"^Rejected pulse second (\d+): system missing (\d+), markers (\d+), "
+            r"microphone missing (\d+), markers (\d+)(?:, both missing 0)?$", output, re.M)]
+        row["detectors"] = rows
+        loss = 144000 - row["continuous_tail"] - row["gap_start"]
+        middle = (1, loss, 0, 0, 1) if row["cut"] == "system" else (1, 0, 1, loss, 0)
+        if rows != [(0, 0, 1, 0, 1), middle, (2, 0, 1, 0, 1)]:
+            raise ValueError("unexpected independent marker counts")
+    else:
+        phrase = ("The microphone route changed." if row["fault"] == "replace"
+                  else "Check the original microphone source,")
+        if phrase not in diagnostics or (output and not output.startswith("Interrupted pulse probe:")):
+            raise ValueError("expected identity failure without a completed report")
+        row["interrupted_prefix"] = bool(output)
+
+
 def trial(binary, row):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
@@ -257,7 +281,7 @@ def trial(binary, row):
                        and v["info"]["props"].get("pipewire.sec.pid") == cli.pid]
             if len(clients) != 1 or graph() != initial or cli.poll() is not None:
                 raise ValueError("expected the private probe client")
-            client, source = str(clients[0]), str(initial["tone-mic"][0])
+            client, source = str(clients[0]), str(initial["markers" if pulses else "tone-mic"][0])
             run("pw-cli", "--", "permissions", client, source, "-----")
             # The probe can exit before a second pw-cli could read back the permissions.
             # Verify the expected denial through the probe's typed error instead.
@@ -304,7 +328,17 @@ def trial(binary, row):
         event = row.get("event")
         source_lost = event in ("hide", "hide-unlinked", "remove")
         late = event in ("remove", "hide-unlinked")
-        if row.get("side"):
+        if row.get("fault") in ("replace", "hide"):
+            row["stage"] = row["fault"]
+            # Even if the three markers have already arrived, the original
+            # source must remain verifiable until probe shutdown.
+            time.sleep(2.65)
+            if row["fault"] == "replace":
+                link(mic, ROUTES["microphone"][1], "-d")
+                challenge_route()
+            else:
+                hide_source()
+        elif row.get("side"):
             row["stage"] = "channel"
             time.sleep(.95)
             ports = [port + "_" + row["side"] for port in ROUTES[row["route"]]]
@@ -358,7 +392,7 @@ def trial(binary, row):
             challenge_route()
         elif row["cut"]:
             row["stage"] = "relink"
-            time.sleep(.95)
+            time.sleep(1.30 if row.get("fault") == "mask" else .95)
             route = ROUTES[row["cut"]]
             if pulses and row["cut"] == "microphone":
                 route = (mic, route[1])
@@ -378,6 +412,11 @@ def trial(binary, row):
         row["exit"] = cli.returncode
         if ("Keeping the first microphone" in diagnostics) != row.get("fixed", False):
             raise ValueError("unexpected pin policy")
+        if row.get("fault"):
+            row["stage"] = "rejection"
+            check_rejected(output, diagnostics, row)
+            row["stage"] = "complete"
+            return
         if late:
             row["elapsed_ms"] = round((time.monotonic() - start) * 1000)
         if row.get("fixed") and (source_lost or event in ("conflict", "replace")):
@@ -432,12 +471,18 @@ if __name__ == "__main__":
     mode.add_argument("--tails", action="store_true")
     mode.add_argument("--repeat", action="store_true")
     mode.add_argument("--pulses", action="store_true")
+    mode.add_argument("--reject-pulses", action="store_true")
     parser.add_argument("--trace-fixed", action="store_true",
                         help="trace gaps on probes that must keep their first microphone")
     args = parser.parse_args()
     if args.trace_fixed and not (args.identity or args.repeat):
         parser.error("--trace-fixed requires --identity or --repeat")
-    if args.pulses:
+    if args.reject_pulses:
+        rows = [dict(event="pulses", fixed=True, cut=cut, trace_fixed=trace, hold_ms=300, fault=fault)
+                for trace in (False, True)
+                for fault, cut in (("mask", "system"), ("mask", "microphone"),
+                                   ("replace", "microphone"), ("hide", "microphone"))]
+    elif args.pulses:
         rows = [dict(event="pulses", fixed=True, cut=cut, trace_fixed=trace, hold_ms=120)
                 for trace in (False, True) for cut in (None, "system", "microphone")]
     elif args.repeat:
