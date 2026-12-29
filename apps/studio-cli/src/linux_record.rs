@@ -191,21 +191,46 @@ pub fn synthetic_with(
     profile: impl Into<RecordingMode>,
     hardware: Option<Backend>,
 ) -> io::Result<()> {
-    run_trial(path, profile.into(), hardware, false)
+    run_trial(path, profile.into(), hardware, false, 2)
 }
 
 pub fn scheduler_trial(path: &Path, profile: RecordingMode) -> io::Result<()> {
-    run_trial(path, profile, None, true)
+    run_trial(path, profile, None, true, 2)
 }
 
-fn run_trial(
+/// Encode one flash and a stereo pulse per second without starting capture.
+pub fn run_trial(
     path: &Path,
     profile: RecordingMode,
     hardware: Option<Backend>,
     scheduler: bool,
+    seconds: u32,
 ) -> io::Result<()> {
-    let frames = profile.fps() * 2;
-    let session = RecordingSession::diagnostic_for(path, profile)?;
+    run_segmented_trial(path, profile, hardware, scheduler, seconds, None)
+}
+
+/// An optional MP4 rotation interval never resets the shared FLV encoder.
+pub fn run_segmented_trial(
+    path: &Path,
+    profile: RecordingMode,
+    hardware: Option<Backend>,
+    scheduler: bool,
+    seconds: u32,
+    segment_seconds: Option<std::num::NonZeroU32>,
+) -> io::Result<()> {
+    if !(1..=studio_platform::linux_codecs::hardware::MAX_SECONDS).contains(&seconds)
+        || (scheduler && hardware.is_some())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid encoder trial options",
+        ));
+    }
+    let frames = profile.fps() * seconds;
+    let session = match segment_seconds {
+        Some(interval) => RecordingSession::diagnostic_segmented(path, interval, profile)?,
+        None => RecordingSession::diagnostic_for(path, profile)?,
+    };
     session.preflight(frames + lead_frames(profile), available_space)?;
     let name = hardware.map_or("openh264enc", Backend::factory);
     let mut encoder = if scheduler {

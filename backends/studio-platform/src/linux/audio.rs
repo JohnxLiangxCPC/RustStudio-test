@@ -1,10 +1,7 @@
 //! Explicit default playback monitor and microphone on the desktop audio graph.
 //! Audio permissions are independent of the ScreenCast portal's video socket.
-#[cfg(feature = "linux-pipewire-verify")]
-mod callback;
-#[cfg(feature = "linux-pipewire-verify")]
-#[doc(hidden)]
-pub use callback::{CopyTiming, FirstCallback, HoldCpu};
+// This public snapshot only includes the shipping PipeWire backend.
+// Keep external module declarations limited to sources present in this tree.
 mod dispatch;
 mod event_wait;
 pub use event_wait::NativePollPhases;
@@ -12,11 +9,7 @@ mod empty;
 mod failure;
 mod pcm;
 mod pin;
-#[cfg(feature = "linux-pipewire-verify")]
-mod planar;
 mod reasons;
-#[cfg(feature = "linux-pipewire-verify")]
-mod storage;
 pub use dispatch::{
     BetweenPolls, DispatchHistory, DispatchKey, DispatchOverflowTiming, DispatchSample,
     DispatchTiming, DispatchWatch, DualInput, EarlierPolls, EmptyOutcomes, EmptyPolls, FirstBatch,

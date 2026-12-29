@@ -75,7 +75,8 @@ pub use control::{
 pub use linux_av::{probe as probe_av, probe_mode as probe_av_mode};
 #[cfg(all(target_os = "linux", feature = "linux-codecs"))]
 pub use linux_record::{
-    check_encoder as check_linux_encoder, scheduler_trial as test_linux_scheduler,
+    check_encoder as check_linux_encoder, run_segmented_trial as test_linux_segments,
+    run_trial as test_linux_duration, scheduler_trial as test_linux_scheduler,
     synthetic as test_linux, synthetic_for as test_linux_for, synthetic_with as test_linux_with,
 };
 use std::{io, num::NonZeroU32, path::Path};
