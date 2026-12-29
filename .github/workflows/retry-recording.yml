@@ -1,7 +1,7 @@
-name: Check exact mixer summary at 256 frames against pre-gain input masks
+name: Check unpinned capture across two graph periods
 on:
   push:
-    branches: [probe/mixer-interrupted-exact-256-20261229]
+    branches: [probe/unpinned-mp4-mix-20261229]
 permissions:
   contents: read
 env:
@@ -33,25 +33,22 @@ jobs:
           cargo test --locked --release -p studio-cli --all-features --lib --no-run --message-format=json |
             jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/binary"
           test "$(wc -l < "$RUNNER_TEMP/binary")" -eq 1
-      - name: Check file and input energy at 256 frames
+      - name: Compare unpinned capture with and without x264
         shell: bash
         run: |
           docker run --rm -v "$(cat "$RUNNER_TEMP/binary"):/probe:ro" -v "$PWD/benches:/bench:ro" debian:trixie-slim sh -ec '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-tools gstreamer1.0-libav
-            python3 -B /bench/cut_pressure.py /probe --quantum 256 --profile-retries 2 > /tmp/results 2>&1 || {
+            python3 -B /bench/cut_pressure.py /probe --unpinned --profile-retries 2 > /tmp/results 2>&1 || {
               grep "^REJECT " /tmp/results | paste -sd "|" | sed "s/^/::notice::/" || true
               tail -18 /tmp/results | cut -c1-215 | paste -sd "|" | sed "s/^/::error::/"
               exit 1
             }
-            test "$(grep -c "^MATCH " /tmp/results)" -eq 32
+            test "$(grep -c "^UNPINNED " /tmp/results)" -eq 64
             if grep -q "^REJECT " /tmp/results; then
               grep -E "^(REJECT|DISCARD) " /tmp/results | paste -sd "|" | sed "s/^/::notice::/"
             fi
-            grep "^MATCH " /tmp/results >/tmp/accepted
-            python3 -B /bench/cut_pressure_report.py /tmp/accepted >/tmp/summary || exit 1
-            tr -d "[:space:]" </tmp/summary | sed "s/^/::notice::SUMMARY /"
-            echo
-            grep "^MATCH " /tmp/results | paste -d "|" - - - - | sed "s/^/::notice::/"
+            grep "^UNPINNED " /tmp/results >/tmp/accepted
+            grep "^UNPINNED " /tmp/results | paste -d "|" - - - - - - - - | sed "s/^/::notice::/"
           '

@@ -1,4 +1,4 @@
-"""Run matched MP4 interruptions with an independent, CPU-pinned synthetic H.264 load."""
+"""Run matched MP4 interruptions with optional synthetic H.264 pressure."""
 import argparse
 from contextlib import ExitStack
 import os
@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 import subprocess as sp
 import tempfile
+from uuid import uuid4
 
 from pipewire_pin_retry import trial
 from worker_trace_pair import ProfileBreak, frame_count, group_delta, group_sample, stop, wait_for
@@ -26,16 +27,30 @@ def cases():
 
 
 class Load:
-    def __init__(self, stack, index, shared, quantum):
+    def __init__(self, stack, index, shared, quantum, *, unpinned=False):
         self.quantum = quantum
-        cpus = sorted(os.sched_getaffinity(0))
+        self.allowed = os.sched_getaffinity(0)
+        cpus = sorted(self.allowed)
         if len(cpus) < 2:
             raise ValueError("two allowed CPUs required")
-        self.capture = cpus[index]
-        self.external = cpus[index if shared else 1 - index]
+        self.unpinned = unpinned
+        if unpinned:
+            # In the free scheduling matrix the second flag instead switches
+            # external load off/on. Never restrict the inherited CPU mask.
+            self.capture = self.external = self.allowed
+            self.placement = f"allowed={len(cpus)}"
+            if not shared:
+                self.encoder = None
+                return
+            prefix = []
+        else:
+            capture, external = cpus[index], cpus[index if shared else 1 - index]
+            self.capture, self.external = {capture}, {external}
+            self.placement = f"cpus={capture}/{external}"
+            prefix = ["taskset", "-c", str(external)]
         self.progress = stack.enter_context(tempfile.TemporaryFile())
         self.encoder = sp.Popen([
-            "taskset", "-c", str(self.external), "ffmpeg", "-nostdin", "-loglevel", "error",
+            *prefix, "ffmpeg", "-nostdin", "-loglevel", "error",
             "-nostats", "-stats_period", "0.1", "-progress", "pipe:1", "-re",
             "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30",
             "-an", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2",
@@ -51,10 +66,13 @@ class Load:
         if (cli.poll() is not None or worker != self.worker
                 or worker.parent != Path(f"/proc/{cli.pid}/task")
                 or int(worker.name) == cli.pid
-                or os.sched_getaffinity(int(worker.name)) != {self.capture}
-                or os.sched_getaffinity(cli.pid) != os.sched_getaffinity(0)
-                or self.encoder.poll() is not None
-                or any(os.sched_getaffinity(int(t.name)) != {self.external} for t in self.handles)):
+                or os.sched_getaffinity(int(worker.name)) != self.capture
+                or os.sched_getaffinity(cli.pid) != self.allowed
+                or os.sched_getaffinity(0) != self.allowed):
+            raise ValueError("capture worker placement changed")
+        if self.encoder is not None and (
+                self.encoder.poll() is not None
+                or any(os.sched_getaffinity(int(t.name)) != self.external for t in self.handles)):
             raise ValueError("capture worker or external encoder placement changed")
 
     def begin(self, cli, worker):
@@ -63,18 +81,24 @@ class Load:
                 or os.sched_getaffinity(int(worker.name)) != os.sched_getaffinity(0)):
             raise ValueError("unexpected initial capture worker")
         self.worker = worker
-        os.sched_setaffinity(int(worker.name), {self.capture})
+        if not self.unpinned:
+            os.sched_setaffinity(int(worker.name), self.capture)
         self.check(cli, worker)
+        if self.encoder is None:
+            return
         self.initial = group_sample(self.tasks, self.handles)
         self.frames = frame_count(self.progress)
 
     def end(self, cli, worker):
         self.check(cli, worker)
+        if self.encoder is None:
+            self.summary = f"{self.placement} encoded=0 load_us=0"
+            return
         frames = frame_count(self.progress) - self.frames
         totals = group_delta(self.initial, group_sample(self.tasks, self.handles))
         if frames <= 0 or totals["cpu_ns"] <= 0:
             raise ValueError("external encoder did not advance")
-        self.summary = (f"cpus={self.capture}/{self.external} encoded={frames} "
+        self.summary = (f"{self.placement} encoded={frames} "
                         f"load_us={totals['cpu_ns']//1000}")
 
 
@@ -111,18 +135,19 @@ def first_jumps(rows, metrics, policy):
     return "/".join(str(n) for side in ("0", "1") for n in spans.get(side, (0,)*4))
 
 
-def record_case(binary, quantum, case):
+def record_case(binary, quantum, case, *, unpinned=False):
     rate, policy, edited, queued, shared, index = case
     mode = "queued-mp4" if queued else "interrupted-mp4"
     with ExitStack() as stack:
-        load = Load(stack, index, shared, quantum)
+        load = Load(stack, index, shared, quantum, unpinned=unpinned)
         row, metrics, jumps = trial(
             binary, policy, mode, rate=rate, edited=edited, profile_cuts=True, load=load)
         check_count(rate, policy, queued, row, metrics)
         metrics += " first=" + first_jumps(jumps, metrics, policy)
         if quantum is not None:
             metrics += f" quantum={quantum}"
-        return f"MATCH {rate} {policy} {edited} {int(queued)} {int(shared)} {load.summary} {metrics}"
+        tag = "UNPINNED" if unpinned else "MATCH"
+        return f"{tag} {rate} {policy} {edited} {int(queued)} {int(shared)} {load.summary} {metrics}"
 
 
 def matched_block(block, run, retries, log):
@@ -145,18 +170,35 @@ def matched_block(block, run, retries, log):
             return lines
 
 
+def blocks(quantum, unpinned):
+    plan = list(cases())
+    for i in range(0, len(plan), 4):
+        # Alternate which period runs first for each rate/event/edit block.
+        order = (128, 256) if i % 8 == 0 else (256, 128)
+        periods = order if unpinned else (quantum,)
+        for period in periods:
+            yield period, plan[i:i+4]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--quantum", type=int, choices=(128, 256, 512),
-                        help="set and verify the private graph period in 48 kHz frames")
+    placement = parser.add_mutually_exclusive_group()
+    placement.add_argument("--unpinned", action="store_true",
+                           help="compare no load and extra x264 at 128 and 256 frames without pinning")
+    placement.add_argument("--quantum", type=int, choices=(128, 256, 512),
+                           help="set and verify the private graph period in 48 kHz frames")
     parser.add_argument("--profile-retries", type=int, choices=(0, 1, 2), default=0,
                         help="repeat a whole quartet after a discontinuous profiler clock")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    plan = list(cases())
-    for i in range(0, len(plan), 4):
-        group = matched_block(plan[i:i+4], lambda case: record_case(binary, args.quantum, case),
-                              args.profile_retries, sys.stderr)
-        for result in group:
+    batch = uuid4().hex if args.unpinned else None
+    for i, (quantum, block) in enumerate(blocks(args.quantum, args.unpinned)):
+        def run(case):
+            return record_case(binary, quantum, case, unpinned=args.unpinned)
+
+        group = matched_block(block, run, args.profile_retries, sys.stderr)
+        for j, result in enumerate(group):
+            if batch:
+                result += f" batch={batch} index={4*i+j}"
             print(result, flush=True)

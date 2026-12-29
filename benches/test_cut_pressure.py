@@ -2,9 +2,11 @@
 from collections import Counter
 from io import StringIO
 from itertools import product
+from pathlib import Path
 import unittest
+from unittest.mock import Mock, patch
 
-from cut_pressure import cases, check_count, first_jumps, matched_block
+from cut_pressure import Load, blocks, cases, check_count, first_jumps, matched_block
 from worker_trace_pair import ProfileBreak
 
 
@@ -52,6 +54,32 @@ class MatchedCuts(unittest.TestCase):
             counts = Counter((q, s) for _, _, _, q, s, _ in trials[pos::4])
             self.assertEqual(set(counts.values()), {2})
         self.assertEqual(Counter(row[-1] for row in trials), {0: 16, 1: 16})
+
+    def test_unpinned_load_and_queue_pairs_use_both_periods(self):
+        plan = list(blocks(None, True))
+        self.assertEqual([q for q, _ in plan], [128, 256, 256, 128]*4)
+        for q in (128, 256):
+            self.assertEqual([case for period, group in plan if period == q for case in group],
+                             list(cases()))
+        self.assertEqual([q for q, _ in blocks(512, False)], [512]*8)
+
+    @patch("cut_pressure.os.sched_setaffinity")
+    @patch("cut_pressure.os.sched_getaffinity", return_value={1, 3})
+    @patch("cut_pressure.sp.Popen")
+    def test_baseline_preserves_mask_without_starting_encoder(self, popen, affinity, pin):
+        worker = Path("/proc/12/task/13")
+        cli = Mock(pid=12)
+        cli.poll.return_value = None
+        baseline = Load(None, 0, False, 128, unpinned=True)
+        with patch.object(Path, "read_bytes", return_value=b"pipewire-audio"):
+            baseline.begin(cli, worker)
+        baseline.end(cli, worker)
+        self.assertEqual(baseline.summary, "allowed=2 encoded=0 load_us=0")
+        affinity.side_effect = lambda task: {3} if task == 13 else {1, 3}
+        with self.assertRaisesRegex(ValueError, "placement changed"):
+            baseline.end(cli, worker)
+        pin.assert_not_called()
+        popen.assert_not_called()
 
     def test_frame_and_mix_counts_follow_the_same_cut(self):
         for fps, event, _, full, _, _ in cases():
