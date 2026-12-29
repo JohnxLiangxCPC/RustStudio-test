@@ -259,6 +259,18 @@ fn write_native_poll(
                     work.timeout_ns,
                     work.interrupted
                 )?;
+                if let Some(skips) = work.callback_skips() {
+                    write!(out, ", route callbacks")?;
+                    for skip in skips {
+                        write!(out, " {skip}")?;
+                    }
+                }
+                if let Some([[a, b], [c, d], [e, f]]) = work.spa_wall_ns() {
+                    write!(
+                        out,
+                        ", intervening SPA before/wait {a}/{b} {c}/{d} {e}/{f} ns"
+                    )?;
+                }
             }
             write!(out, ", first callback ")?;
             match poll.until_first_process {

@@ -29,6 +29,10 @@ def collect_polls(text, name, edges, buffers, handoffs, *, include_earlier):
         earlier = earlier_polls(poll) if include_earlier else None
         if earlier and "callback" in earlier:
             earlier["callback"]["before_first_ns"] = work["before_callback_ns"]
+            # One entry per callback-bearing iteration, including peer-only
+            # work. Missing route observations cannot identify a local skip.
+            if "route_callbacks" in poll:
+                earlier["callback"]["routes"] = poll["route_callbacks"]
         results.append((sample, earlier))
     return results
 

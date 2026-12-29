@@ -93,6 +93,8 @@ def native_poll_timing(line, name, index, elapsed, *, previous_frames=None, labe
                          r"(?:, elapsed callback polls (?P<callback_wall>[0-9]{1,20}) ns "
                          r"\(before first (?P<callback_prefix>[0-9]{1,20}) ns\), timeout polls (?P<timeout_wall>[0-9]{1,20}) ns"
                          r"(?:, interrupted (?P<interrupted>[0-9]{1,20}))?"
+                         r"(?:, route callbacks(?P<route>(?: [a-z_+]{1,128}){1,8}))?"
+                         r"(?:, intervening SPA before/wait (?P<spa>(?:[0-9]{1,10}/[0-9]{1,10} ){3})ns)?"
                          r")?)?)?"
                          r"(?:, first callback (?P<entry>unavailable|[0-9]{1,20} ns)"
                          r"(?:, callback relative to cycle (?P<low>-?[0-9]{1,19}) to (?P<high>-?[0-9]{1,19}) ns)?)?", line)
@@ -123,6 +125,11 @@ def native_poll_timing(line, name, index, elapsed, *, previous_frames=None, labe
                                               timeout_ns=int(match["timeout_wall"]))
         if match["interrupted"] is not None:
             result["intervening_work"]["interrupted"] = int(match["interrupted"])
+        if match["route"] is not None:
+            result["route_callbacks"] = match["route"].split()
+        if match["spa"] is not None:
+            times = [int(v) for v in match["spa"].replace("/", " ").split()]
+            result["intervening_work"].update(zip(POLL_SPA_KEYS, times, strict=True))
     if (entry := match["entry"]) is not None:
         result.update(until_first_process_ns=None, process_to_dequeue_ns=None)
         if entry != "unavailable":
@@ -184,6 +191,36 @@ POLL_CPU_FIELDS = {"callback_poll_cpu_ns", "timeout_cpu_ns"}
 POLL_SPLIT_FIELDS = POLL_CPU_FIELDS | {"callback_poll_ns", "timeout_ns", "before_callback_ns"}
 
 
+POLL_SPA_KEYS = tuple(f"{kind}_{phase}_ns" for kind in ("callback", "timeout", "other")
+                      for phase in ("before_wait", "wait"))
+POLL_SPA_FIELDS = POLL_SPLIT_FIELDS | set(POLL_SPA_KEYS)
+POLL_FIELDS = POLL_SPA_FIELDS | {"interrupted"}
+
+
+CALLBACK_FLAGS = ("inactive", "no_buffer", "header_skip", "zero_size", "empty_zero",
+                  "empty_sized", "chunk_corrupt", "no_clock", "before_reset", "multiple")
+
+
+def validate_route_callbacks(entries, count):
+    """One union per callback-bearing iteration, including peer-only iterations."""
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 8 or len(entries) != count:
+        raise ValueError("inconsistent route callback count")
+    for entry in entries:
+        if entry in ("peer", "peer_empty", "peer_pcm"):
+            continue
+        if not isinstance(entry, str) or not 1 <= len(entry) <= 128:
+            raise ValueError("invalid route callback")
+        parts = entry.removesuffix("+peer_pcm").split("+")
+        if parts == ["multiple"] or parts != [key for key in CALLBACK_FLAGS if key in parts]:
+            raise ValueError("invalid route callback flags")
+        # A skipped planar buffer can report both planes. Inactive, no
+        # buffer, header, clock and reset exits are mutually exclusive.
+        if len(parts) > 1 and "multiple" not in parts and (
+                set(parts) - {"zero_size", "empty_zero", "empty_sized", "chunk_corrupt"}
+                or len(set(parts) - {"chunk_corrupt"}) > 2):
+            raise ValueError("incompatible route callback flags")
+
+
 def validate_intervening_work(poll):
     work = poll.get("intervening_work")
     required = {"with_callback", "timeouts", "cpu_ns"}
@@ -191,11 +228,13 @@ def validate_intervening_work(poll):
     if (type(count) is not int or not 0 <= count < 2**64 or type(elapsed) is not int or not 0 <= elapsed < 2**64
             or not isinstance(work, dict) or set(work) not in (
                 required, required | POLL_CPU_FIELDS, required | POLL_SPLIT_FIELDS,
-                required | POLL_SPLIT_FIELDS | {"interrupted"})
+                required | POLL_SPA_FIELDS, required | POLL_SPLIT_FIELDS | {"interrupted"}, required | POLL_FIELDS)
             or any(type(v) is not int or not 0 <= v < 2**64 for v in work.values())
             or work["with_callback"] + work["timeouts"] + work.get("interrupted", 0) > count
             or work["cpu_ns"] > elapsed):
         raise ValueError("invalid intervening poll work")
+    if "route_callbacks" in poll:
+        validate_route_callbacks(poll["route_callbacks"], work["with_callback"])
     if "callback_poll_cpu_ns" in work:
         callback, timeout = work["callback_poll_cpu_ns"], work["timeout_cpu_ns"]
         other = count - work["with_callback"] - work["timeouts"]
@@ -210,6 +249,14 @@ def validate_intervening_work(poll):
                     or work["before_callback_ns"] > callbacks_ns or not other and other_ns
                     or not work["with_callback"] and callbacks_ns or not work["timeouts"] and timeouts_ns):
                 raise ValueError("inconsistent intervening elapsed split")
+            if "callback_wait_ns" in work:
+                # Callback hook pairs end at first process, other pairs at
+                # the post-poll reading. Do not allow time from a later phase.
+                if (not count or any(work[k] >= 2**32 - 1 for k in POLL_SPA_KEYS)
+                        or work["callback_before_wait_ns"] + work["callback_wait_ns"] > work["before_callback_ns"]
+                        or work["timeout_before_wait_ns"] + work["timeout_wait_ns"] > timeouts_ns
+                        or work["other_before_wait_ns"] + work["other_wait_ns"] > other_ns):
+                    raise ValueError("inconsistent intervening SPA split")
 
 
 def earlier_polls(poll):
@@ -235,6 +282,9 @@ def earlier_polls(poll):
             # EINTR is a subset of the unclassified returns. The elapsed
             # split is only for the group, not for each individual return.
             row["interrupted"] = work.get("interrupted")
+        if "callback_wait_ns" in work:
+            before, wait = work[kind + "_before_wait_ns"], work[kind + "_wait_ns"]
+            row.update(before_ns=before, wait_ns=wait, after_ns=walls[kind] - before - wait)
         result[kind] = row
     return result
 

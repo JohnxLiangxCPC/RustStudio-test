@@ -76,6 +76,25 @@ class CycleLoss(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 observe(text.replace(old, new))
 
+    def test_earlier_callback_routes_and_event_wait_are_independent(self):
+        from test_native_dispatch import POLL
+        text = LOG.replace("microphone gap poll: 0 unavailable", POLL.replace(
+            "system", "microphone").replace("before final poll 60", "before final poll 24999899"))
+        for route in ("peer_pcm", "peer_empty", "no_buffer+peer_pcm"):
+            sample = text.replace("interrupted 1", f"interrupted 1, route callbacks {route}, "
+                                  "intervening SPA before/wait 2/12 1/24 0/5 ns")
+            earlier = observe(sample)["gaps"][0]["dispatch"]["earlier"]
+            self.assertEqual(earlier["callback"]["routes"], [route])
+            self.assertEqual(earlier["callback"]["wait_ns"], 12)
+            self.assertEqual(earlier["callback"]["after_ns"], 6)
+            self.assertEqual(earlier["timeout"]["wait_ns"], 24)
+            self.assertEqual(earlier["other"]["wait_ns"], 5)
+        for wrong in ("peer_pcm peer_empty", "inactive+no_buffer", "unknown"):
+            with self.assertRaises(ValueError):
+                observe(sample.replace("no_buffer+peer_pcm", wrong))
+        with self.assertRaises(ValueError):
+            observe(sample.replace("2/12", "2/14"))
+
     def test_earlier_poll_missing_measurement_and_empty_group(self):
         self.assertIsNone(observe()["gaps"][0]["dispatch"]["earlier"])
         text = LOG.replace("poll: 0 unavailable", (
