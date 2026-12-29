@@ -325,6 +325,44 @@ def capture_priority(task, nice, *, apply=False):
         raise ValueError("unexpected recording priority")
 
 
+def pause_recorder(task, session, portal, cli, milliseconds):
+    """Pause only the private recorder child. The PipeWire daemons keep running."""
+    if milliseconds not in (55, 95):
+        raise ValueError("unsupported recorder pause")
+    recorder = task.parents[2]
+    pid = int(recorder.name)
+    fd = os.pidfd_open(pid)
+    try:
+        def parent(process):
+            return int(re.search(r"^PPid:\s+(\d+)$", (process / "status").read_text(), re.M)[1])
+
+        service = recorder.parent / str(parent(recorder))
+        if (parent(service) != session.pid or session.poll() is not None
+                or not (service / "exe").samefile(portal) or not (recorder / "exe").samefile(cli)
+                or (task.parent / "comm").read_bytes().strip() != b"pipewire-audio"):
+            raise ValueError("unexpected recording process tree")
+        start = time.monotonic_ns()
+        try:
+            signal.pidfd_send_signal(fd, signal.SIGSTOP)
+            status = task.parent / "status"
+            while not re.search(r"^State:\s+T\b", status.read_text(), re.M):
+                if time.monotonic_ns()-start >= 50_000_000:
+                    raise RuntimeError("capture task did not stop")
+                time.sleep(.001)
+            confirmed = time.monotonic_ns()
+            time.sleep(milliseconds / 1000)
+            if not re.search(r"^State:\s+T\b", status.read_text(), re.M):
+                raise RuntimeError("capture task resumed early")
+            end = time.monotonic_ns()
+        finally:
+            signal.pidfd_send_signal(fd, signal.SIGCONT)
+        if not milliseconds*1_000_000 <= end-confirmed <= end-start < 200_000_000:
+            raise RuntimeError("unexpected recorder pause duration")
+        return dict(request_ms=milliseconds, confirmation_ns=confirmed-start, observed_ns=end-confirmed)
+    finally:
+        os.close(fd)
+
+
 def recording_pressure(attempt):
     """Use the same two blocks as the pulse probe, without changing the recorder's driver."""
     from probe_pressure import cases
@@ -1597,6 +1635,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if split is not None:
                     split.append(sample(handle))
                 clients = restore_links(routes, row, reconnect)
+            elif "pause_ms" in row:
+                row["stage"] = "pause"
+                row["pause"] = pause_recorder(task, proc, portal, cli, row["pause_ms"])
+                row["stage"] = "schedule"
             elif profile:
                 time.sleep(.12)
             if profile:
@@ -1740,6 +1782,8 @@ if __name__ == "__main__":
     parser.add_argument("portal", type=Path)
     parser.add_argument("--relink", action="store_true", help="briefly disconnect an audio input on retry")
     parser.add_argument("--profile", action="store_true", help="observe retry xrun and worker counters")
+    parser.add_argument("--recorder-pause-ms", type=int, choices=(55, 95),
+                        help="briefly suspend only the test CLI during idle pressure trial 1 or 8")
     controls = parser.add_mutually_exclusive_group()
     controls.add_argument("--pressure-trial", type=int, choices=range(1, 9),
                           help="continuous recording with pinned capture and optional external encoder")
@@ -1772,6 +1816,8 @@ if __name__ == "__main__":
     parser.add_argument("--link-observer", type=Path,
                         help="time first active callbacks for both inputs on the private traced graph")
     args = parser.parse_args()
+    if args.recorder_pause_ms and args.pressure_trial not in (1, 8):
+        parser.error("--recorder-pause-ms requires idle --pressure-trial 1 or 8")
     continuous = args.trace_continuous is not None or args.pressure_trial is not None
     if continuous and (args.relink or args.profile or args.trace_take or args.stop_on_retry
                        or args.final_collision or args.cancel_retry):
@@ -1808,6 +1854,8 @@ if __name__ == "__main__":
         row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take or continuous, stage="start")
         if args.pressure_trial is not None:
             row.update(recording_pressure(args.pressure_trial))
+            if args.recorder_pause_ms:
+                row["pause_ms"] = args.recorder_pause_ms
         elif continuous:
             row["worker_nice"] = args.trace_continuous
         if args.final_collision:

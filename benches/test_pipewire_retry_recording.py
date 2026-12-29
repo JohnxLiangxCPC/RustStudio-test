@@ -211,6 +211,56 @@ class UnilateralLoss(unittest.TestCase):
                 self.parse()
 
 
+class RecorderPause(unittest.TestCase):
+    def run_pause(self, fail=False, parent=41, states=None):
+        from unittest.mock import Mock, patch
+        import pipewire_retry_recording as recording
+        with tempfile.TemporaryDirectory() as root:
+            tree = Path(root)
+            service, child = tree / "42", tree / "43"
+            task = child / "task" / "44"
+            service.mkdir()
+            task.mkdir(parents=True)
+            for proc, ppid in [(service, parent), (child, 42)]:
+                (proc / "status").write_text(f"PPid:\t{ppid}\n")
+                (proc / "exe").touch()
+            (task / "comm").write_bytes(b"pipewire-audio\n")
+            (task / "status").write_text("State:\tT (stopped)\n")
+            session = Mock(pid=41)
+            session.poll.return_value = None
+
+            def delay(_):
+                if fail:
+                    raise InterruptedError()
+                if states:
+                    (task / "status").write_text(states)
+
+            with (patch.object(recording.os, "pidfd_open", return_value=55),
+                  patch.object(recording.os, "close") as self.close,
+                  patch.object(recording.signal, "pidfd_send_signal") as self.send,
+                  patch.object(recording.time, "monotonic_ns", side_effect=[0, 5000, 55_005_000]),
+                  patch.object(recording.time, "sleep", side_effect=delay)):
+                return recording.pause_recorder(task/"schedstat", session, service/"exe", child/"exe", 55)
+
+    def test_wait_from_confirmation_and_resume_even_on_error(self):
+        import signal
+        from unittest.mock import call
+        self.assertEqual(self.run_pause(), dict(request_ms=55, confirmation_ns=5000, observed_ns=55_000_000))
+        expected = [call(55, signal.SIGSTOP), call(55, signal.SIGCONT)]
+        self.assertEqual(self.send.call_args_list, expected)
+        for options, error in ((dict(fail=True), InterruptedError), (dict(states="State: R"), RuntimeError)):
+            with self.assertRaises(error):
+                self.run_pause(**options)
+            self.assertEqual(self.send.call_args_list, expected)
+            self.close.assert_called_once_with(55)
+
+    def test_reject_other_session_before_signalling(self):
+        with self.assertRaisesRegex(ValueError, "process tree"):
+            self.run_pause(parent=40)
+        self.send.assert_not_called()
+        self.close.assert_called_once_with(55)
+
+
 class PressureControl(unittest.TestCase):
     def test_plan_reverses_both_placement_and_priority(self):
         from pipewire_retry_recording import recording_pressure

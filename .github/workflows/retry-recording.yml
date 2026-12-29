@@ -1,7 +1,7 @@
-name: Verify subsets of recording loss at measured zero runnable wait
+name: Compare capture wait and xrun changes while the private recorder is stopped
 on:
   push:
-    branches: [probe/verify-live-zero-waits-20261229]
+    branches: [probe/recorder-stop-clock-20261229]
 permissions:
   contents: read
 env:
@@ -46,8 +46,10 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for trial in 1 2 3 4 5 6 7 8; do
-                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --pressure-trial "$trial" --aac-edits || result=1
+              for item in 1:0 1:55 1:95 8:95 8:55 8:0; do
+                set --
+                if [ "${item#*:}" != 0 ]; then set -- --recorder-pause-ms "${item#*:}"; fi
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --pressure-trial "${item%:*}" --aac-edits "$@" || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -59,6 +61,7 @@ jobs:
           summaries = []
           for r in rows:
               brief = {k:r.get(k) for k in ("attempt","mode","fps","worker_nice","stage","reason","error","capture_cpu","encoder_cpu","external_frames","system","microphone","both","repeats","peak_ms")}
+              brief["pause"] = r.get("pause")
               take = r.get("standalone",{})
               sched = r.get("schedule",{})
               brief["weak"] = take.get("weak")
@@ -69,6 +72,7 @@ jobs:
                   brief["span"] = sum(x[0] for x in sched["worker"])
                   report = sched["continuous"]
                   brief["joint"] = report["shared_scheduling"]
+                  brief["edges"] = [[{k:e.get(k) for k in ("start","frames","prior_frames","wait_ns","xrun_delta","aligned","shared")} for e in report[n]["edges"]][:5] for n in ("system","microphone")]
                   for name in ("system","microphone"):
                       track = report[name]
                       brief[name+"_detail"] = [sum(sched[name]["xruns"]), track["jumps"],track["expired"],track["holes"],track["underrun"],track.get("refresh",{}).get("covered",0)]
@@ -89,7 +93,7 @@ jobs:
               summaries.append(brief)
           for i in range(0,len(summaries),2):
               print("::notice::WAITREPORT " + json.dumps(summaries[i:i+2],separators=(",",":")))
-          assert [(r["attempt"],r["fps"]) for r in rows] == [(i,f) for i in range(1,9) for f in (30,60)]
+          assert [(r["attempt"],r.get("pause_ms",0),r["fps"]) for r in rows] == [(i,p,f) for i,p in ((1,0),(1,55),(1,95),(8,95),(8,55),(8,0)) for f in (30,60)]
           assert all(r["stage"]=="complete" for r in rows)
           assert rows[0]["capture_cpu"] != rows[-1]["capture_cpu"]
           for r in rows:
@@ -98,6 +102,8 @@ jobs:
               else:
                   assert (r["capture_cpu"]==r["encoder_cpu"]) == (r["mode"]=="shared")
                   assert r["external_frames"]>0
+              if "pause_ms" in r:
+                  assert r["pause"]["observed_ns"]>=r["pause_ms"]*1_000_000
               assert r["standalone"]["pictures"]==2*r["fps"]
               assert r["standalone"]["windows"]>0 and r["standalone"]["segments"]>=2
               assert r["traced"] and not r["relink"]
