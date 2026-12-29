@@ -90,6 +90,7 @@ fn late_fills_jumps_and_partial_reads_match_absolute_positions() {
                     }
                     gaps.runs += u64::from(gaps.current_frames == 0);
                     gaps.current_frames += 1;
+                    gaps.latest_run = Some((index + 1 - gaps.current_frames, gaps.current_frames));
                     if gaps.current_frames > gaps.longest_frames {
                         gaps.longest_frames = gaps.current_frames;
                         gaps.longest_start = Some(index + 1 - gaps.current_frames);

@@ -215,6 +215,10 @@ fn retain_complete_windows_across_resets_and_ignore_rejected_packets() {
     assert_eq!(
         clock.rate_stats(),
         RateStats {
+            resets: studio_core::audio::ClockResets {
+                marked: 1,
+                ..Default::default()
+            },
             interrupted_frames: 480,
             ..stats
         }
@@ -245,6 +249,10 @@ fn count_only_completed_windows_when_packet_sizes_vary() {
     assert_eq!(
         clock.rate_stats(),
         RateStats {
+            resets: studio_core::audio::ClockResets {
+                forward: 1,
+                ..Default::default()
+            },
             interrupted_frames: 10_000,
             pending_frames: 5_000,
             ..stats
