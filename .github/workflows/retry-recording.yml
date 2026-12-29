@@ -1,7 +1,7 @@
-name: Check edited Linux MP4s against identical AAC restart controls
+name: Compare shared CPU pressure with pinned Linux audio during recording
 on:
   push:
-    branches: [ci/linux-continuous-edited-aac-20261229]
+    branches: [probe/linux-continuous-encoder-load-20261229]
 permissions:
   contents: read
 env:
@@ -44,10 +44,10 @@ jobs:
             debian:trixie-slim sh -ec '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+              apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for nice in 0 19 19 0; do
-                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-continuous "$nice" --aac-edits || result=1
+              for trial in 1 2 3 4 5 6 7 8; do
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --pressure-trial "$trial" --aac-edits || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -57,17 +57,30 @@ jobs:
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
           for r in rows:
-              brief = {k:r.get(k) for k in ("fps","worker_nice","stage","reason","error","system","microphone","both")}
+              brief = {k:r.get(k) for k in ("attempt","mode","fps","worker_nice","stage","reason","error","capture_cpu","encoder_cpu","external_frames","system","microphone","both","repeats","peak_ms")}
               take = r.get("standalone",{})
-              brief["windows"] = take.get("weak_positions")
-              brief["edits"] = take.get("edits")
-              brief["presented"] = r.get("presented")
-              for n,h in take.get("history",{}).items():
-                  brief[n] = dict(cuts=[[c[k] for k in ("start","frames","first_peak","rest_peak","rms")] for c in h["cuts"]],
-                                  weak=[[w["start"],w["independent"],w["continuous"]] for w in h["weak_positions"]])
-              print("::notice::EDITHISTORY " + json.dumps(brief,separators=(",",":")))
-          assert len(rows)==8 and all(r["stage"]=="complete" for r in rows)
+              sched = r.get("schedule",{})
+              brief["weak"] = take.get("weak")
+              windows = take.get("weak_positions",[])
+              brief["overlap"] = [len(windows),sum(w["shared_frames"]>0 for w in windows),sum(w["shared_frames"] for w in windows)]
+              if sched:
+                  brief["wait"] = sum(x[2] for x in sched["worker"])
+                  brief["span"] = sum(x[0] for x in sched["worker"])
+                  report = sched["continuous"]
+                  brief["joint"] = report["shared_scheduling"]
+                  for name in ("system","microphone"):
+                      track = report[name]
+                      brief[name+"_detail"] = [sum(sched[name]["xruns"]), track["jumps"],track["expired"],track["holes"],track["underrun"],track.get("refresh",{}).get("covered",0)]
+              print("::notice::RECPRESSURE " + json.dumps(brief,separators=(",",":")))
+          assert [(r["attempt"],r["fps"]) for r in rows] == [(i,f) for i in range(1,9) for f in (30,60)]
+          assert all(r["stage"]=="complete" for r in rows)
+          assert rows[0]["capture_cpu"] != rows[-1]["capture_cpu"]
           for r in rows:
+              if r["mode"]=="idle":
+                  assert r["encoder_cpu"] is None
+              else:
+                  assert (r["capture_cpu"]==r["encoder_cpu"]) == (r["mode"]=="shared")
+                  assert r["external_frames"]>0
               assert r["standalone"]["pictures"]==2*r["fps"]
               assert r["standalone"]["windows"]>0 and r["standalone"]["segments"]>=2
               assert r["traced"] and not r["relink"]

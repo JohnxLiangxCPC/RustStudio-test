@@ -137,6 +137,44 @@ class WeakPositions(unittest.TestCase):
                 weak_positions(self.audio, self.segments, set())
 
 
+class PressureControl(unittest.TestCase):
+    def test_plan_reverses_both_placement_and_priority(self):
+        from pipewire_retry_recording import recording_pressure
+
+        block = [("idle", 0), ("separate", 0), ("shared", 0), ("shared", 19)]
+        for i, (mode, nice) in enumerate(block + block[::-1], 1):
+            self.assertEqual(recording_pressure(i), dict(attempt=i, mode=mode, worker_nice=nice))
+        for attempt in (0, 9):
+            with self.assertRaises(ValueError):
+                recording_pressure(attempt)
+
+    def test_pin_only_capture_and_check_every_external_thread(self):
+        from unittest.mock import Mock, patch
+        from pipewire_retry_recording import pressure_placement
+
+        task = Path("/proc/10/task/11/schedstat")
+        cpus = {0: {0, 1}, 10: {0, 1}, 11: {0, 1}, 20: {1}, 21: {1}}
+        encoder = Mock(pid=20)
+        encoder.poll.return_value = None
+        load = ((0, 1), object(), encoder)
+        with (patch("os.sched_getaffinity", side_effect=cpus.__getitem__),
+              patch("os.sched_setaffinity", side_effect=cpus.__setitem__) as pin,
+              patch.object(Path, "read_bytes", return_value=b"pipewire-audio"),
+              patch.object(Path, "iterdir", return_value=[Path("20"), Path("21")])):
+            pressure_placement(task, load, apply=True)
+            pressure_placement(task, load)
+            pin.assert_called_once_with(11, {0})
+            with self.assertRaisesRegex(ValueError, "already pinned"):
+                pressure_placement(task, load, apply=True)
+            cpus[21] = {0, 1}
+            with self.assertRaisesRegex(ValueError, "external encoder"):
+                pressure_placement(task, load)
+            pressure_placement(task, ((0, 0), None, None))
+            cpus[11] = {1}
+            with self.assertRaisesRegex(ValueError, "capture placement"):
+                pressure_placement(task, load)
+
+
 class ContinuousRecording(unittest.TestCase):
     def setUp(self):
         self.take = dict(both=32, system=32, microphone=32, mix_frames=96000, fps=60, retry_frames=120)

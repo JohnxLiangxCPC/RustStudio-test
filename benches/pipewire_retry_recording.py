@@ -217,6 +217,39 @@ def capture_priority(task, nice, *, apply=False):
         raise ValueError("unexpected recording priority")
 
 
+def recording_pressure(attempt):
+    """Use the same two blocks as the pulse probe, without changing the recorder's driver."""
+    from probe_pressure import cases
+    trials = cases()
+    if not 1 <= attempt <= len(trials):
+        raise ValueError("invalid recording pressure trial")
+    return {k: trials[attempt-1][k] for k in ("attempt", "mode", "worker_nice")}
+
+
+def pressure_placement(task, load, *, apply=False):
+    """Pin only the verified audio worker. Leave the recorder's own encoder unrestricted."""
+    (capture, external), progress, encoder = load
+    tid = int(task.parent.name)
+    allowed = os.sched_getaffinity(0)
+    if (not {capture, external} <= allowed or os.sched_getaffinity(int(task.parents[2].name)) != allowed
+            or tid == int(task.parents[2].name) or (task.parent / "comm").read_bytes().strip() != b"pipewire-audio"):
+        raise ValueError("unexpected recording CPU set or worker")
+    if apply:
+        if os.sched_getaffinity(tid) != allowed:
+            raise ValueError("capture already pinned")
+        os.sched_setaffinity(tid, {capture})
+    if os.sched_getaffinity(tid) != {capture}:
+        raise ValueError("capture placement changed")
+    if encoder is None:
+        if progress is not None:
+            raise ValueError("unexpected encoder progress")
+        return
+    threads = list((Path("/proc") / str(encoder.pid) / "task").iterdir())
+    if (encoder.poll() is not None or not threads or
+            any(os.sched_getaffinity(int(t.name)) != {external} for t in threads)):
+        raise ValueError("external encoder placement changed")
+
+
 def schedule(records, graph, points, relink, *, traced=None, cut="microphone", clients=None, split=None,
              link_events=None, continuous=None):
     """Use observed counter edges bracketing the commands, including absent cycles."""
@@ -1276,6 +1309,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             return {o["info"]["props"]["node.name"]: (o["id"], o["info"]["props"]["object.serial"])
                     for o in json.loads(run(env, "pw-dump")) if o["type"] == "PipeWire:Interface:Node"}
 
+        pressure = "attempt" in row
+        if pressure:
+            from probe_pressure import prepare
+            from worker_trace_pair import frame_count
+            row["stage"] = "load"
+            load = prepare(row, stack, root)
+            cpus, progress, encoder = load
+            row["capture_cpu"] = cpus[0]
+            row["encoder_cpu"] = cpus[1] if encoder else None
         row["stage"] = "servers"
         audio = server(config, root, REMOTE)
         if row.get("fixed_quantum"):
@@ -1413,6 +1455,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 task = capture_task(objects, graph)
                 if "worker_nice" in row:
                     capture_priority(task, row["worker_nice"], apply=True)
+                if pressure:
+                    pressure_placement(task, load, apply=True)
                 if observer:
                     row["stage"] = "observe-links"
                     original_links = capture_links(objects, graph)
@@ -1421,6 +1465,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 handle = stack.enter_context(task.open("rb", buffering=0))
                 time.sleep(max(0, origin + .67 - time.monotonic()))
                 points = [sample(handle)]
+                if pressure and encoder:
+                    first_count = frame_count(progress)
                 time.sleep(max(0, origin + .92 - time.monotonic()))
                 points.append(sample(handle))
             elif relink:
@@ -1446,6 +1492,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if profile:
                 points.append(sample(handle))
                 time.sleep(.25)
+                if pressure and encoder:
+                    row["external_frames"] = frame_count(progress) - first_count
+                    if row["external_frames"] <= 0:
+                        raise ValueError("no encoder progress during worker samples")
                 points.append(sample(handle))
                 objects = json.loads(run(audio, "pw-dump"))
                 if observer:
@@ -1460,6 +1510,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     raise ValueError("changed capture worker")
                 if "worker_nice" in row:
                     capture_priority(task, row["worker_nice"])
+                if pressure:
+                    pressure_placement(task, load)
             if relink:
                 if nodes(audio)["tone-mic"] != mic:
                     raise ValueError("microphone replaced during relink")
@@ -1478,6 +1530,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["stage"] = "finish"
             if proc.wait(timeout=20) != int(collision):
                 raise RuntimeError("recorder failed")
+            if pressure and encoder:
+                if encoder.poll() is not None:
+                    raise ValueError("external encoder stopped during recording")
+                stop(encoder)
             if player.poll() is not None:
                 raise ValueError("playback stopped during recording")
             log.seek(0)
@@ -1567,8 +1623,11 @@ if __name__ == "__main__":
     parser.add_argument("portal", type=Path)
     parser.add_argument("--relink", action="store_true", help="briefly disconnect an audio input on retry")
     parser.add_argument("--profile", action="store_true", help="observe retry xrun and worker counters")
-    parser.add_argument("--trace-continuous", type=int, choices=(0, 19),
-                        help="record both routes without relinking at capture worker nice 0 or 19")
+    controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--pressure-trial", type=int, choices=range(1, 9),
+                          help="continuous recording with pinned capture and optional external encoder")
+    controls.add_argument("--trace-continuous", type=int, choices=(0, 19),
+                          help="record both routes without relinking at capture worker nice 0 or 19")
     parser.add_argument("--trace-take", action="store_true",
                         help="trace a separate two-second recording with profiler and brief relink")
     parser.add_argument("--hold-ms", type=int, choices=(110, 120, 145),
@@ -1596,7 +1655,7 @@ if __name__ == "__main__":
     parser.add_argument("--link-observer", type=Path,
                         help="time first active callbacks for both inputs on the private traced graph")
     args = parser.parse_args()
-    continuous = args.trace_continuous is not None
+    continuous = args.trace_continuous is not None or args.pressure_trial is not None
     if continuous and (args.relink or args.profile or args.trace_take or args.stop_on_retry
                        or args.final_collision or args.cancel_retry):
         parser.error("--trace-continuous runs a separate uninterrupted recording")
@@ -1630,7 +1689,9 @@ if __name__ == "__main__":
     failures = 0
     for fps in (30, 60):
         row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take or continuous, stage="start")
-        if continuous:
+        if args.pressure_trial is not None:
+            row.update(recording_pressure(args.pressure_trial))
+        elif continuous:
             row["worker_nice"] = args.trace_continuous
         if args.final_collision:
             row["final_collision"] = True
