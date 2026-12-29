@@ -108,7 +108,7 @@ mod tests {
         assert!(out.is_empty());
         assert!(
             boundary(
-                &mut [0; 1][..],
+                &mut &mut [0_u8; 1][..],
                 "Microphone",
                 "short guard",
                 10,
