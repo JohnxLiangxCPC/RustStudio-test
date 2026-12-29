@@ -13,13 +13,26 @@ from probe_drivers import verify
 from worker_trace_pair import NODES
 
 
+def check_relink(side, before, during, after):
+    """Require the same three unaffected links and a fresh microphone link."""
+    other = {"FL": "FR", "FR": "FL"}[side]
+    original = before["microphone"]
+    if (before["system"] != during["system"] or before["system"] != after["system"]
+            or during["microphone"] != {other: original[other]}
+            or after["microphone"][other] != original[other]
+            or after["microphone"][side] == original[side]):
+        raise ValueError("unexpected capture link replacement")
+
+
 def capture_phases(records, graph, points):
     from pipewire_retry_recording import worker_intervals
 
-    if len(points) != 4:
-        raise ValueError("expected worker samples around one disconnect")
-    phases = worker_intervals(points)
     labels = ("connected", "disconnect", "disconnected")
+    if len(points) == 8:
+        labels = ("connected", "unlink", "single", "relink", "restored", "disconnect", "disconnected")
+    elif len(points) != 4:
+        raise ValueError("expected worker samples bracketing each link change")
+    phases = worker_intervals(points)
     bounds = [(a[1], b[0]) for a, b in zip(points, points[1:])]
     options = dict(separate="shared", switch=True)
     cycles = verify(records, bounds[0][0], bounds[-1][1], graph, options, sequence=True)
@@ -37,8 +50,10 @@ def capture_phases(records, graph, points):
         for label, (start, end) in zip(labels, bounds, strict=True):
             inside = [t for t in ticks if start <= t["stamp"] <= end]
             counts = [t["inputs"][node] for t in inside if node in t["inputs"]]
-            if label == "connected" and (len(counts) < 2 or len(counts) != len(inside)):
-                raise ValueError("incomplete connected baseline")
+            if label in ("connected", "single", "restored") and (len(counts) < 2 or len(counts) != len(inside)):
+                raise ValueError(f"incomplete {label} phase")
+            if label in ("unlink", "relink") and len(counts) != len(inside):
+                raise ValueError("capture follower disappeared during link change")
             if label == "disconnected" and len(inside) < 2:
                 raise ValueError("missing post-command driver cycles")
             # Do not bridge absent observations. An increase over such an
@@ -101,6 +116,37 @@ def compare_zero_tail(start, zeros, preceding):
         out[side] = dict(windows=windows, weak_full=full, weak_partial=partial,
                          weak_outside=len(ends)-full-partial)
     return out
+
+
+def channel_recovery(attempt, port):
+    """Find one isolated weak run with at least 50 ms of tone on each side in time."""
+    side = {"FL": "left", "FR": "right"}[port]
+    if attempt["other_mic_loss"] or attempt["system_loss"]:
+        raise ValueError("additional missing input during the single-channel trial")
+    # Reserve the final 50 ms for the two terminal unlink commands. Do
+    # not guess where a PipeWire command falls on the AAC timeline.
+    if max(attempt["zero_frames"].values()) >= 2400:
+        raise ValueError("terminal zero run may extend into the recovery window")
+    start = attempt["gap_start"]
+    limit = (start-2400)//480
+    indices = []
+    for key, distances in attempt["preceding_frames"].items():
+        for distance in distances:
+            end = start-distance
+            if end % 480 or not 480 <= end <= start:
+                raise ValueError("invalid decoded window position")
+            if end//480 > limit:
+                continue
+            if key != "microphone_"+side:
+                raise ValueError("unexpected weak tone on an unaffected channel")
+            indices.append(end//480-1)
+    if len(indices) < 5 or indices != list(range(indices[0], indices[-1]+1)):
+        raise ValueError("expected one sustained single-channel interruption")
+    begin, end = indices[0], indices[-1]+1
+    if begin < 5 or limit-end < 5:
+        raise ValueError("missing sustained baseline or recovery")
+    return dict(side=side, weak_start=begin*480, recovered_at=end*480,
+                weak_windows=end-begin, restored_windows=limit-end)
 
 
 def read_attempts(text):
@@ -170,13 +216,21 @@ def main():
                         help="disconnect this microphone channel first on both attempts")
     parser.add_argument("--channel-gap-ms", type=int, choices=(0, 42), default=0,
                         help="pause between channel commands to expose a one-sided interval")
+    parser.add_argument("--temporary-cut", choices=("FL", "FR"),
+                        help="unlink this microphone side for 120 ms and restore it before terminal loss")
     args = parser.parse_args()
+    if args.temporary_cut and args.channel_gap_ms:
+        parser.error("the temporary cut requires adjacent terminal disconnect commands")
     delays = (680, 550) if args.reverse else (550, 680)
     row = dict(low_priority=args.low_priority, first_channel=args.first_channel,
-               channel_gap_ms=args.channel_gap_ms)
+               channel_gap_ms=args.channel_gap_ms, temporary_cut=args.temporary_cut)
     trial(args.desktop_test.resolve(strict=True), args.portal.resolve(strict=True), 30, row,
           profile=True, lite_delays=delays)
     for index, (delay, attempt) in enumerate(zip(delays, row["attempts"], strict=True), 1):
+        if args.temporary_cut:
+            if "restored" not in attempt["schedule"]["worker"]:
+                raise ValueError("missing single-channel scheduling phases")
+            attempt["recovery"] = channel_recovery(attempt, args.temporary_cut)
         nice = 19 if args.low_priority == index else 0
         data = dict(attempt=index, delay_ms=delay, nice=nice, first=args.first_channel,
                     channel_gap_ms=args.channel_gap_ms, **attempt)

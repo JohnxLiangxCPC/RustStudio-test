@@ -2,7 +2,8 @@
 from copy import deepcopy
 import unittest
 
-from lite_retry_schedule import compare_zero_tail, pair_schedules, read_attempts, tone_overlap
+from lite_retry_schedule import (capture_phases, channel_recovery, check_relink, compare_zero_tail,
+                                 pair_schedules, read_attempts, tone_overlap)
 
 
 def observation(base, serial, wait):
@@ -42,6 +43,48 @@ class RetrySchedule(unittest.TestCase):
     def setUp(self):
         self.observations = [observation(0, 51, 7), observation(200, 57, 2)]
         self.data = [*profile(0, 45), *profile(200, 0)]
+
+    def test_only_the_disconnected_port_may_change(self):
+        system = dict(FL=1, FR=2)
+        before = dict(system=system, microphone=dict(FL=3, FR=4))
+        during = dict(system=system, microphone=dict(FL=3))
+        after = dict(system=system, microphone=dict(FL=3, FR=5))
+        check_relink("FR", before, during, after)
+        for missing, final in ((before, after), (during, before), (during, dict(after, system=dict(FL=6, FR=2))),
+                               (during, dict(after, microphone=dict(FL=7, FR=5)))):
+            with self.assertRaises(ValueError):
+                check_relink("FR", before, missing, final)
+
+    def test_single_channel_phases_require_a_visible_capture_follower(self):
+        graph = self.observations[0][0]
+        points = [(t, t+1, (i*10, i, i)) for i, t in enumerate((0, 20, 24, 44, 48, 69, 73, 120))]
+        records = list(profile(0, 0))
+        records.insert(next(i for i, r in enumerate(records) if r.get("count") == 7),
+                       dict(type="follower", name="ruststudio-mic", id=3, xrun_count=1))
+        result = capture_phases(records, graph, points)
+        self.assertEqual(result["microphone"]["phases"]["single"]["xruns"], 1)
+        self.assertEqual(result["worker"]["restored"]["wait_ns"], 1)
+        with self.assertRaises(ValueError):
+            capture_phases(list(profile(0, 0)), graph, points)
+
+    def test_recovery_uses_whole_windows_outside_the_final_guard(self):
+        start = 20*480+79
+        def trial(indices, **changes):
+            row = dict(gap_start=start, other_mic_loss=0, system_loss=0, zero_frames=dict(left=512, right=0),
+                       preceding_frames=dict(microphone_left=[start-(i+1)*480 for i in indices]))
+            return dict(row, **changes)
+
+        take = trial([5, 6, 7, 8, 9, 19])
+        self.assertEqual(channel_recovery(take, "FL"),
+                         dict(side="left", weak_start=2400, recovered_at=4800, weak_windows=5, restored_windows=5))
+        with self.assertRaises(ValueError):
+            channel_recovery(take, "FR")
+        for bad in (trial([]), trial(range(4, 10)), trial(range(5, 11)), trial([5, 6, 7, 9, 10]),
+                    dict(take, system_loss=1), dict(take, other_mic_loss=1),
+                    dict(take, zero_frames=dict(left=2400, right=0)),
+                    dict(take, preceding_frames=dict(take["preceding_frames"], system_right=[79+480*7]))):
+            with self.assertRaises(ValueError):
+                channel_recovery(bad, "FL")
 
     def test_fresh_counters_and_unobserved_edges(self):
         first, second = pair_schedules(self.data, self.observations)

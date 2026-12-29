@@ -1701,7 +1701,7 @@ def connect_channels(ports, connect, parallel, delay):
     return {a: first, b: timed(b)}
 
 
-def capture_links(objects, graph):
+def capture_links(objects, graph, *, missing_mic=None):
     """Map each private input port to the serial of its active link, independent of reused IDs."""
     ports = {o["id"]: o["info"]["props"]["port.name"] for o in objects
              if o["type"] == "PipeWire:Interface:Port"}
@@ -1711,10 +1711,11 @@ def capture_links(objects, graph):
         output_node = graph[source.split(":")[0]][0]
         incoming = [o["info"] for o in objects if o["type"] == "PipeWire:Interface:Link"
                     and o["info"]["input-node-id"] == input_node]
-        if len(incoming) != 2:
-            raise ValueError("expected two capture links")
+        sides = [s for s in ("FL", "FR") if not (name == "microphone" and s == missing_mic)]
+        if len(incoming) != len(sides):
+            raise ValueError("unexpected number of capture links")
         pair = {}
-        for side in ("FL", "FR"):
+        for side in sides:
             matches = [link for link in incoming if link["output-node-id"] == output_node
                        and ports[link["input-port-id"]] == target.split(":")[1]+"_"+side
                        and ports[link["output-port-id"]] == source.split(":")[1]+"_"+side]
@@ -1722,7 +1723,7 @@ def capture_links(objects, graph):
                 raise ValueError(f"missing active {name} {side} link")
             pair[side] = int(matches[0]["props"]["object.serial"])
         result[name] = pair
-    if len({s for pair in result.values() for s in pair.values()}) != 4:
+    if len({s for pair in result.values() for s in pair.values()}) != 4 - int(missing_mic is not None):
         raise ValueError("ambiguous capture link serials")
     return result
 
@@ -1964,9 +1965,39 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     capture_priority(task, nice, apply=True)
                     with task.open("rb", buffering=0) as handle:
                         points = [sample(handle)]
-                        time.sleep(delay/1000)
-                        points.append(sample(handle))
                         source, target = ROUTES["microphone"]
+                        if temporary := row.get("temporary_cut"):
+                            from lite_retry_schedule import check_relink
+
+                            def links(missing=None):
+                                objects = json.loads(run(audio, "pw-dump"))
+                                return capture_links(objects, graph, missing_mic=missing)
+
+                            def until(start_ns, milliseconds):
+                                remaining = start_ns + milliseconds*1_000_000 - time.monotonic_ns()
+                                if remaining <= 0:
+                                    raise ValueError("missed temporary cut schedule")
+                                time.sleep(remaining/1e9)
+
+                            ports = (source+"_"+temporary, target+"_"+temporary)
+                            time.sleep(.09)
+                            before = links()
+                            until(points[0][1], 180)
+                            points.append(sample(handle))
+                            run(audio, "pw-link", "-d", *ports)
+                            points.append(sample(handle))
+                            time.sleep(.06)
+                            during = links(temporary)
+                            until(points[-1][1], 120)
+                            points.append(sample(handle))
+                            run(audio, "pw-link", *ports)
+                            points.append(sample(handle))
+                            time.sleep(.07)
+                            check_relink(temporary, before, during, links())
+                            until(points[0][1], delay)
+                        else:
+                            time.sleep(delay/1000)
+                        points.append(sample(handle))
                         sides = ("FR", "FL") if row["first_channel"] == "FR" else ("FL", "FR")
                         for index, side in enumerate(sides):
                             if index and row["channel_gap_ms"]:
