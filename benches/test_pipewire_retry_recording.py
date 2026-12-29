@@ -688,6 +688,37 @@ Shared mix gap: 0 starts 42600 for 5600 frames"""
             align(audio, gap, "both")
 
 
+class ChannelAdvice(unittest.TestCase):
+    def test_single_gap_requires_matching_source_mask_clock_and_pre_gain_reading(self):
+        from pipewire_retry_recording import check_channel_advice
+        report = ("Microphone had all-zero channels in the first packet after a timestamp gap. "
+                  "Retained traces show left only 1, right only 0, both channels 0. First match at gap 0. "
+                  "Input clock decisions for these packets were 1 accepted, 0 rejected and 0 unknown. "
+                  "If unexpected, check the input links for each channel.\n"
+                  "Microphone longest confirmed one-sided return after a traced gap measured 512 "
+                  "all-zero frames on the left channel (gap 0, packet count 1). "
+                  "The next raw packet had nonzero samples on both channels.\n")
+        packet = dict(zero_channels=1, clock="accepted", run=dict(frames=512, packets=1))
+        self.assertEqual(check_channel_advice(report, "microphone", packet), 2)
+        packet["pre_gain"] = dict(left=500, right=0, both=2, neither=4, missing=5, unchecked=1)
+        complete = report + ("Microphone pre-gain readings at the raw return positions after gap 0 had "
+                             "500 left-only zeros, 0 right-only zeros, 2 both zero, 4 neither zero, "
+                             "5 missing and 1 unchecked frames.\n")
+        self.assertEqual(check_channel_advice(complete, "microphone", packet), 3)
+        for bad in (report, complete*2, complete.replace("Microphone", "System audio"),
+                    complete.replace("1 accepted", "0 accepted"), complete.replace("left channel", "right channel"),
+                    complete.replace("1 unchecked", "0 unchecked")):
+            with self.assertRaisesRegex(ValueError, "channel return"):
+                check_channel_advice(bad, "microphone", packet)
+
+    def test_no_advice_for_stereo_return(self):
+        from pipewire_retry_recording import check_channel_advice
+        packet = dict(zero_channels=0)
+        self.assertEqual(check_channel_advice("System audio capture wait overlap", "system", packet), 0)
+        with self.assertRaisesRegex(ValueError, "channel return"):
+            check_channel_advice("System audio longest confirmed one-sided return", "system", packet)
+
+
 class StaggeredReturn(unittest.TestCase):
     def setUp(self):
         self.text = "system packet sizes: 96000 raw frames, 0 rejected frames, min 256, max 512, 3 changes"

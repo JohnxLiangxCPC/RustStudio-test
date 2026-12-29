@@ -1,7 +1,7 @@
-name: Compare stereo tone recovery on edited and unedited single-route recordings
+name: Verify channel return diagnostics with parallel and staggered input links
 on:
   push:
-    branches: [probe/linux-stereo-return-windows-20261229]
+    branches: [ci/linux-recording-return-channels-20261229]
 permissions:
   contents: read
 env:
@@ -46,11 +46,14 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for layout in plain edited edited plain; do
-                set --
-                if [ "$layout" = edited ]; then set -- --aac-edits; fi
+              for order in parallel left right parallel; do
+                case "$order" in
+                  parallel) set -- --parallel-channels ;;
+                  left) set -- --channel-delay-ms 32 ;;
+                  right) set -- --channel-delay-ms 32 --right-first ;;
+                esac
                 for source in system microphone; do
-                  python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut "$source" "$@" || result=1
+                  python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --aac-edits --cut "$source" "$@" || result=1
                 done
               done
               exit "$result"
@@ -68,6 +71,11 @@ jobs:
           reports = []
           for r in rows:
               info = {k:r.get(k) for k in ("cut","fps","stage","reason","error","aac_edits","presented")}
+              info["advice"] = r.get("schedule",{}).get("channel_advice")
+              info["packet"] = r.get("schedule",{}).get("pair",{}).get("payload")
+              info["right_first"] = r.get("right_first")
+              info["delay"] = r.get("channel_delay_ms")
+              info["staggered"] = r.get("staggered")
               take = r.get("standalone",{})
               side = r["cut"]
               if single := r.get("schedule",{}).get("unilateral"):
@@ -77,11 +85,19 @@ jobs:
                   info["peaks"] = [e["peak"] for e in take.get("edits",[])]
               reports.append(info)
           for i in range(0,len(reports),2):
-              print("::notice::RETURNLEVEL " + json.dumps(reports[i:i+2],separators=(",",":")))
+              print("::notice::CHANRETURN " + json.dumps(reports[i:i+2],separators=(",",":")))
           assert len(rows)==16 and all(r["stage"]=="complete" for r in rows)
-          assert [(bool(r.get("aac_edits")),r["cut"],r["fps"]) for r in rows] == [(edit,n,f) for edit in (False,True,True,False) for n in ("system","microphone") for f in (30,60)]
+          assert [(r["channel_delay_ms"],r["right_first"],r["cut"],r["fps"]) for r in rows] == [(delay,right,n,f) for delay,right in ((0,False),(32,False),(32,True),(0,False)) for n in ("system","microphone") for f in (30,60)]
           for r in rows:
               take = r["standalone"]
+              packet = r["schedule"]["pair"]["payload"]
+              assert r.get("aac_edits") and r["schedule"]["channel_advice"] in (0,1,2,3)
+              if r["channel_delay_ms"]:
+                  assert packet["zero_channels"] == (1 if r["right_first"] else 2)
+                  assert r["schedule"]["channel_advice"] == 3
+                  assert packet["clock"]=="accepted" and packet["run"]["frames"]>0
+              elif not packet["zero_channels"]:
+                  assert r["schedule"]["channel_advice"]==0
               if r.get("aac_edits"):
                   assert r["presented"] == 97600 and all(e["peak"]<=0.001 and e["seeks"] for e in take["edits"])
               else:

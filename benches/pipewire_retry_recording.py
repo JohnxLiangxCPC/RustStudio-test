@@ -405,6 +405,9 @@ def schedule(records, graph, points, relink, *, traced=None, cut="microphone", c
         edges = {name: tracks[name]["edges"] for name in ROUTES}
         shared = shared_frames(text, single_take["mix_frames"])
         result["unilateral"] = unilateral_losses(text, single_take, shared, edges, check_waits=True)
+        # Only a single jump makes the widest gap the sole possible match.
+        if len(edges[cut]) == 1 and sum(map(len, edges.values())) == 1:
+            result["channel_advice"] = check_channel_advice(text, cut, result["pair"]["payload"])
     if link_events is not None:
         log, initial, final, before_cut = link_events
         pairs = result["pairs"]
@@ -1251,6 +1254,41 @@ def take_report(after, fps, remaining, submitted=None, *, early=False):
     if result["both"] > min(result["system"], result["microphone"]):
         raise ValueError("impossible shared loss")
     return result
+
+
+def check_channel_advice(text, source, packet):
+    """Check exactly one traced jump, including the case of no all-zero channel."""
+    label = {"system": "System audio", "microphone": "Microphone"}[source]
+    markers = ("had all-zero channels in the first packet", "longest confirmed one-sided return",
+               "pre-gain readings at the raw return positions")
+    lines = [line for line in text.splitlines() if any(marker in line for marker in markers)]
+    expected = []
+    mask = packet["zero_channels"]
+    if mask:
+        state = packet.get("clock")
+        if mask not in (1, 2, 3) or state not in ("accepted", "rejected", None):
+            raise ValueError("invalid return channel or input clock")
+        expected.append(
+            f"{label} had all-zero channels in the first packet after a timestamp gap. "
+            f"Retained traces show left only {int(mask==1)}, right only {int(mask==2)}, "
+            f"both channels {int(mask==3)}. First match at gap 0. Input clock decisions for these packets "
+            f"were {int(state=='accepted')} accepted, {int(state=='rejected')} rejected and "
+            f"{int(state is None)} unknown. If unexpected, check the input links for each channel.")
+    if mask in (1, 2):
+        run = packet["run"]
+        side = "left" if mask == 1 else "right"
+        expected.append(
+            f"{label} longest confirmed one-sided return after a traced gap measured {run['frames']} "
+            f"all-zero frames on the {side} channel (gap 0, packet count {run['packets']}). "
+            "The next raw packet had nonzero samples on both channels.")
+        if read := packet.get("pre_gain"):
+            expected.append(
+                f"{label} pre-gain readings at the raw return positions after gap 0 had "
+                f"{read['left']} left-only zeros, {read['right']} right-only zeros, {read['both']} both zero, "
+                f"{read['neither']} neither zero, {read['missing']} missing and {read['unchecked']} unchecked frames.")
+    if lines != expected:
+        raise ValueError("incorrect channel return advice")
+    return len(lines)
 
 
 def check_staggered_return(text, row):

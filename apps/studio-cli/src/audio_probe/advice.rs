@@ -1,4 +1,4 @@
-//! Follow-up checks for completed standalone PipeWire probes only.
+//! Follow-up checks for completed PipeWire probes and traced recording returns.
 use super::EndpointStats;
 use std::io::{self, Write};
 use studio_core::audio::{GapStats, LateFrames};
@@ -268,6 +268,33 @@ fn silent_returns(
     Ok(())
 }
 
+/// Report raw packets and verified pre-gain readings separately. An accepted
+/// clock alone does not establish what reached the recording.
+pub(super) fn channel_return(
+    out: &mut impl Write,
+    name: &str,
+    input: &EndpointStats,
+) -> io::Result<()> {
+    silent_returns(out, name, input.dispatch.graph.silent_returns())?;
+    if let Some(run) = input.dispatch.graph.longest_silent_return() {
+        writeln!(
+            out,
+            "{name} longest confirmed one-sided return after a traced gap measured {} all-zero frames on the {} channel (gap {}, packet count {}). The next raw packet had nonzero samples on both channels.",
+            run.frames, run.side, run.gap, run.packets
+        )?;
+        if let Some([neither, left, right, both, missing, unchecked]) =
+            input.dispatch.graph.silent_return_read(&run)
+        {
+            writeln!(
+                out,
+                "{name} pre-gain readings at the raw return positions after gap {} had {left} left-only zeros, {right} right-only zeros, {both} both zero, {neither} neither zero, {missing} missing and {unchecked} unchecked frames.",
+                run.gap
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn write(
     out: &mut impl Write,
     request: AudioLatency,
@@ -287,23 +314,7 @@ pub(super) fn write(
     for (index, name) in ["System audio", "Microphone"].into_iter().enumerate() {
         let gap = &gaps[index];
         let input = &stats[index];
-        silent_returns(out, name, input.dispatch.graph.silent_returns())?;
-        if let Some(run) = input.dispatch.graph.longest_silent_return() {
-            writeln!(
-                out,
-                "{name} longest confirmed one-sided return after a traced gap measured {} all-zero frames on the {} channel (gap {}, packet count {}). The next raw packet had nonzero samples on both channels.",
-                run.frames, run.side, run.gap, run.packets
-            )?;
-            if let Some([neither, left, right, both, missing, unchecked]) =
-                input.dispatch.graph.silent_return_read(&run)
-            {
-                writeln!(
-                    out,
-                    "{name} pre-gain readings at the raw return positions after gap {} had {left} left-only zeros, {right} right-only zeros, {both} both zero, {neither} neither zero, {missing} missing and {unchecked} unchecked frames.",
-                    run.gap
-                )?;
-            }
-        }
+        channel_return(out, name, input)?;
         if gap.expired > 0 {
             writeln!(
                 out,
