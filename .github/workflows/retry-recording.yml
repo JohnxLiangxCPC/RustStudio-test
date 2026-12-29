@@ -1,77 +1,40 @@
-name: Compare encoder scheduling priorities on the same CPU as audio capture
+name: Verify matched audio and encoder priority comparisons
 on:
   push:
-    branches: [probe/pressure-encoder-nice-20261229]
+    branches: [probe/replay-encoder-nice-20261229]
 permissions:
   contents: read
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
+  checks: read
 jobs:
-  relink:
+  replay:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check interval validation
+      - name: Check paired differences and reject invalid evidence
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_probe_pressure_placement test_probe_pressure test_recording_xruns test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/tests" || {
+          python3 -B -m unittest test_encoder_priority_report test_probe_pressure_placement 2>&1 | tee "$RUNNER_TEMP/tests" || {
             tail -14 "$RUNNER_TEMP/tests" | cut -c1-170 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Install PipeWire build libraries
-        timeout-minutes: 4
+          grep '^Ran 13 tests' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Read only the priority trial notices from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          opts=(-o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
-          sudo apt-get "${opts[@]}" update -qq
-          sudo apt-get "${opts[@]}" install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
-      - name: Build CLI
-        run: python3 .github/cargo-check.py build --release --locked -p studio-cli --features linux-pipewire --bin studio-cli
-      - name: Verify both inputs with calibrated pulses
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/162693390703/annotations?per_page=100" \
+            --jq '[.[] | .message | select(startswith("NICE ")) | .[5:] | fromjson[]] | sort_by(.attempt) | .[] | @json' > "$RUNNER_TEMP/rows"
+          test "$(wc -l < "$RUNNER_TEMP/rows")" -eq 24
+      - name: Check both CPUs and all periods
         shell: bash
         run: |
-          result=0
-          docker run --rm \
-            -v "$PWD/target/release/studio-cli:/cli:ro" \
-            -v "$PWD/benches:/bench:ro" \
-            debian:trixie-slim sh -ec '
-              apt-get update -qq
-              apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_pressure_placement.py --encoder-priority /cli
-            ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
-              tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-              result=1
-            }
-          python3 - "$RUNNER_TEMP/results" <<'PY'
-          import json, sys
-          with open(sys.argv[1]) as f:
-              rows = [json.loads(line) for line in f if line.startswith("{")]
-          for i in range(0,len(rows),3):
-              print("::notice::NICE " + json.dumps(rows[i:i+3],separators=(",",":")))
-          assert len(rows)==24 and not any("error" in row for row in rows)
-          expected = {(slot,q,n) for slot in (0,1) for q in (128,256,512) for n in (None,0,10,19)}
-          assert {(r["worker_slot"], r["pressure_quantum"], r.get("encoder_nice")) for r in rows} == expected
-          for row in rows:
-              assert row["worker_nice"] == 0
-              if row["mode"] == "idle":
-                  assert "encoder_nice" not in row and row["encoder_slot"] is None
-              else:
-                  assert row["mode"] == "shared" and row["encoder_slot"] == row["worker_slot"]
-                  assert row["encoded_frames"] > 0 and row["encoder_nice"] in (0,10,19)
-              assert row["calibration"]==("rejected" if row["exit"]==1 else "regular")
-              loss = row["missing"]
-              assert row["any_missing"] == loss["system"]+loss["microphone"]-loss["both"]
-              if row["exit"]==1 or row["stage"]=="trace-limit":
-                  assert "peak_change" not in row
-              for name,groups in row["xrun_intervals"].items():
-                  assert groups["worker"]["xruns"]==row["worker_xruns"][name]
-                  assert sum(g["xruns"] for g in groups.values())==row["probe_xruns"][name]
-          PY
-          exit "$result"
+          python3 -B benches/encoder_priority_report.py "$RUNNER_TEMP/rows" > "$RUNNER_TEMP/report" 2>&1 || {
+            tail -8 "$RUNNER_TEMP/report" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          sed 's/^/::notice::PRIORITY /' "$RUNNER_TEMP/report"
