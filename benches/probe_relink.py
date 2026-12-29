@@ -626,6 +626,8 @@ def trial(binary, row):
         command = [binary, "probe-audio", "--system-and-mic", "--seconds", str(seconds)]
         if row.get("fixed"):
             command.append("--same-microphone")
+            if "capture_frames" in row:
+                command.extend(["--audio-frames", str(row["capture_frames"])])
         if pulses:
             command.append("--trace-pulses")
         if row.get("trace_fixed") or row.get("event") == "repeat":
@@ -686,6 +688,12 @@ def trial(binary, row):
             from probe_pressure import measure
             row["stage"] = "pressure"
             before = snapshot()
+            if "capture_frames" in row:
+                nodes = [v["info"]["props"] for v in json.loads(run("pw-dump"))
+                         if v["type"] == "PipeWire:Interface:Node" and v["info"]["props"]["node.name"] in NODES]
+                request = f'{row["capture_frames"]}/48000'
+                if len(nodes) != 2 or any(node.get("node.latency") != request for node in nodes):
+                    raise ValueError("capture latency request missing on a pinned input")
             lower, upper = measure(cli, row, load)
             if graph() != initial or snapshot().get("Dummy-Driver") != before["Dummy-Driver"]:
                 raise ValueError("changed source or driver during pressure")
@@ -988,6 +996,8 @@ if __name__ == "__main__":
     mode.add_argument("--clock-phase", action="store_true")
     mode.add_argument("--continuity", type=int, choices=(5, 3600))
     mode.add_argument("--profile-stalls", action="store_true")
+    mode.add_argument("--pressure-periods", action="store_true",
+                      help="compare pinned 960, 1024 and 2048 frame requests on the encoder CPU")
     mode.add_argument("--profile-pressure", action="store_true",
                       help="compare two connected inputs with idle, separate and shared encoder placement")
     mode.add_argument("--tails", action="store_true")
@@ -1018,6 +1028,9 @@ if __name__ == "__main__":
                 for group in ("shared", "microphone", "system")]
     elif args.continuity:
         rows = [dict(seconds=args.continuity, fixed=True, cut=None)]
+    elif args.pressure_periods:
+        from probe_pressure import periods
+        rows = periods()
     elif args.profile_pressure:
         from probe_pressure import cases
         rows = cases()

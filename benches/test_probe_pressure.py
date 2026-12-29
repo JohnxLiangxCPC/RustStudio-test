@@ -5,6 +5,15 @@ from worker_trace_pair import placement
 
 
 class ConnectedPressure(unittest.TestCase):
+    def test_pinned_request_pairs(self):
+        from probe_pressure import periods
+
+        rows = periods()
+        pairs = [(r["capture_frames"], r["worker_nice"]) for r in rows]
+        self.assertEqual(set(pairs[:6]), {(n, nice) for n in (960, 1024, 2048) for nice in (0, 19)})
+        self.assertEqual(pairs[6:], pairs[:6][::-1])
+        self.assertTrue(all(r["fixed"] and r["trace_fixed"] and r["mode"] == "shared" for r in rows))
+
     def test_cpu_roles_reverse_between_blocks(self):
         rows = cases()
         self.assertEqual(len(rows), 8)

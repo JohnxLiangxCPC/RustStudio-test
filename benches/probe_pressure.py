@@ -8,7 +8,7 @@ import tempfile
 from pipewire_cycles import ticks
 from probe_drivers import verify
 from stall_profile import local_edges, shared_frames
-from worker_trace_pair import frame_count, observe, placement, stop, wait_for, worker
+from worker_trace_pair import frame_count, latency_trials, observe, placement, stop, wait_for, worker
 
 
 def cases():
@@ -18,9 +18,16 @@ def cases():
             for i, (mode, nice) in enumerate(block + block[::-1], 1)]
 
 
+def periods():
+    return [dict(stall="pressure", fixed=True, trace_fixed=True, cut=None, mode="shared",
+                 worker_nice=nice, capture_frames=frames, attempt=i)
+            for i, (frames, nice) in enumerate(latency_trials(), 1)]
+
+
 def prepare(row, stack, root):
     mode = row["mode"]
-    cpus = placement(os.sched_getaffinity(0), "shared" if mode == "idle" else mode, row["attempt"])
+    cpus = placement(os.sched_getaffinity(0), "shared" if mode == "idle" else mode, row["attempt"],
+                     block_size=6 if "capture_frames" in row else 4)
     if mode == "idle":
         return cpus, None, None
     progress = stack.enter_context(tempfile.TemporaryFile())

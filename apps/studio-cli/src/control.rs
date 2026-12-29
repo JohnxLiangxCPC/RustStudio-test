@@ -21,7 +21,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use studio_core::{audio::RecentLoss, recording::RecordingProgress};
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-use studio_platform::linux::audio::{DispatchWatch, MicrophonePin};
+use studio_platform::linux::audio::{AudioLatency, DispatchWatch, MicrophonePin};
 #[cfg(all(target_os = "macos", feature = "macos-capture"))]
 use studio_platform::macos::MicrophonePin;
 #[cfg(windows)]
@@ -159,6 +159,8 @@ pub struct Control(Arc<Shared>);
 
 #[derive(Default)]
 struct Commands {
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    audio_latency: AudioLatency,
     #[cfg(all(
         target_os = "linux",
         feature = "linux-codecs",
@@ -285,9 +287,15 @@ impl Control {
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-    pub(crate) fn fixed_microphone_probe() -> Self {
+    pub fn audio_latency(&self) -> AudioLatency {
+        self.0.commands.audio_latency
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn fixed_microphone_probe(audio_latency: AudioLatency) -> Self {
         Self(Arc::new(Shared {
             commands: Arc::new(Commands {
+                audio_latency,
                 microphone: Some(Arc::new(MicrophonePin::require_continuous_presence())),
                 ..Default::default()
             }),

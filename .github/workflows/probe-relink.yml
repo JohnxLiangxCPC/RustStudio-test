@@ -1,7 +1,7 @@
-name: Measure connected synthetic capture with and without encoder contention
+name: Verify pinned microphone capture latency requests under encoder load
 on:
   push:
-    branches: [probe/linux-connected-xrun-coverage-20261229]
+    branches: [ci/linux-fixed-probe-periods-20261229]
 permissions:
   contents: read
 env:
@@ -41,7 +41,7 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 ffmpeg util-linux pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /cli --profile-pressure
+              python3 -B /bench/probe_relink.py /cli --pressure-periods
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1
@@ -51,14 +51,14 @@ jobs:
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
           for r in rows:
-              summary = {key:r.get(key) for key in ("mode","attempt","worker_nice","stage","error","reason","encoded_frames","worker","shared_frames")}
+              summary = {key:r.get(key) for key in ("mode","attempt","capture_frames","worker_nice","stage","error","reason","encoded_frames","worker","shared_frames")}
               for name in ("system","microphone"):
                   t = r.get(name,{})
                   summary[name] = {key:t.get(key) for key in ("jumps","expired","holes","underrun","shared","profile")}
                   summary[name]["pressure"] = t.get("pressure")
                   summary[name]["empty_overlap"] = t.get("empty_overlap")
-              print("::notice::WINDOW " + json.dumps(summary,separators=(",",":")))
-          assert len(rows) == 8 and all(r["stage"] == "complete" for r in rows)
+              print("::notice::LATENCY " + json.dumps(summary,separators=(",",":")))
+          assert len(rows) == 12 and all(r["stage"] == "complete" for r in rows)
           for row in rows:
               for name in ("system","microphone"):
                   t = row[name]

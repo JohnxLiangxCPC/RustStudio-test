@@ -30,13 +30,32 @@ pub fn run(seconds: u32) -> std::io::Result<()> {
 /// Pin the first directly connected microphone for this probe alone.
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub fn run_fixed_microphone(seconds: u32) -> std::io::Result<()> {
-    fixed_probe(seconds, |_| {}, None)
+    run_fixed_with_latency(seconds, Default::default(), false)
 }
 
 /// Keep the same microphone identity checks while collecting the normal gap trace.
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub fn trace_fixed_microphone(seconds: u32) -> std::io::Result<()> {
-    fixed_probe(seconds, Inputs::enable_gap_trace, None)
+    run_fixed_with_latency(seconds, Default::default(), true)
+}
+
+/// Keep source identity checks while comparing the recording latency options.
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+pub fn run_fixed_with_latency(
+    seconds: u32,
+    latency: studio_platform::linux::audio::AudioLatency,
+    trace: bool,
+) -> std::io::Result<()> {
+    fixed_probe(
+        seconds,
+        latency,
+        |inputs| {
+            if trace {
+                inputs.enable_gap_trace();
+            }
+        },
+        None,
+    )
 }
 
 /// Trace a calibrated pulse train without switching to a different microphone.
@@ -45,6 +64,7 @@ pub fn trace_fixed_pulses(seconds: u32, gaps: bool) -> std::io::Result<()> {
     let pulses = pulses::Comparison::traced(seconds)?;
     fixed_probe(
         seconds,
+        Default::default(),
         |inputs| {
             if gaps {
                 inputs.enable_gap_trace();
@@ -57,10 +77,11 @@ pub fn trace_fixed_pulses(seconds: u32, gaps: bool) -> std::io::Result<()> {
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 fn fixed_probe(
     seconds: u32,
+    latency: studio_platform::linux::audio::AudioLatency,
     configure: impl FnOnce(&mut Inputs),
     pulses: Option<pulses::Comparison>,
 ) -> std::io::Result<()> {
-    let control = crate::Control::fixed_microphone_probe();
+    let control = crate::Control::fixed_microphone_probe(latency);
     eprintln!("Keeping the first microphone for this probe only. A new probe selects again.");
     run_with(seconds, &control, configure, pulses)
 }
@@ -179,7 +200,7 @@ fn run_with(
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     let _ = advice::write(
         &mut std::io::stderr().lock(),
-        studio_platform::linux::audio::AudioLatency::default(),
+        control.audio_latency(),
         &report.stats,
         &report.gaps,
         &report.late,
@@ -960,12 +981,10 @@ impl Inputs {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub fn open(control: &crate::Control) -> std::io::Result<Self> {
         Ok(Self {
-            devices: match control.microphone_pin() {
-                Some(pin) => {
-                    studio_platform::linux::audio::DualInput::open_fixed_microphone(pin.clone())
-                }
-                None => studio_platform::linux::audio::DualInput::open(),
-            }?,
+            devices: studio_platform::linux::audio::DualInput::open_with_latency(
+                control.microphone_pin().cloned(),
+                control.audio_latency(),
+            )?,
             progress: Default::default(),
             buffers: Default::default(),
             #[cfg(feature = "linux-codecs")]
