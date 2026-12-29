@@ -4,7 +4,7 @@ import unittest
 
 from worker_trace_pair import (NODES, Step, cadence, capture_window, counters, frame_count, group_delta, link_losses, match_edges,
                                parse_audio, parse_deadlines, parse_lookahead, parse_loopback, parse_mix, parse_origin,
-                               placement, read_steps, tick_index, verify_mix, wait_edges)
+                               latency_trials, placement, read_steps, tick_index, verify_mix, wait_edges)
 
 
 def cycle(index, runs):
@@ -91,6 +91,16 @@ class WorkerTracePair(unittest.TestCase):
                     (101, 104, {**end[2], 3: (1, 2)})]:
             with self.subTest(snapshot=bad), self.assertRaises(ValueError):
                 group_delta(start, bad)
+
+    def test_latency_requests_cross_both_priorities_and_cpus(self):
+        trials = latency_trials()
+        self.assertEqual(trials[:6], trials[6:][::-1])
+        cases = set()
+        for i, (frames, nice) in enumerate(trials, 1):
+            worker, encoder = placement({3, 7}, "shared", i, block_size=6)
+            self.assertEqual(worker, encoder)
+            cases.add((frames, nice, worker))
+        self.assertEqual(cases, {(f, n, c) for f in (960, 1024, 2048) for n in (0, 19) for c in (3, 7)})
 
     def test_delta_inside_both_reads(self):
         data = cycle(0, (0, 0)) + cycle(1, (3, 1)) + cycle(2, (3, 3)) + cycle(3, (9, 9))

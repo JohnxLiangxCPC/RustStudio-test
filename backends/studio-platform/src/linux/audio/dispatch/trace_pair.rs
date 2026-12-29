@@ -125,7 +125,13 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
     };
     let control = mix_mode.as_deref() == Some("idle");
     let mut mixer = mix_mode.map(|_| mix::Mix::private_trial());
-    let mut input = DualInput::open_with_latency(None, AudioLatency::Frames960)?;
+    let latency = match std::env::var("RUSTSTUDIO_PRIVATE_CAPTURE_FRAMES").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("960") => AudioLatency::Frames960,
+        Ok("1024") => AudioLatency::Frames1024,
+        Ok("2048") => AudioLatency::Frames2048,
+        _ => panic!("invalid capture latency"),
+    };
+    let mut input = DualInput::open_with_latency(None, latency)?;
     let mut ready = [false; 2];
     let start = Instant::now();
     while ready.contains(&false) || start.elapsed() < Duration::from_millis(400) {
@@ -177,6 +183,7 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
         polls += 1;
     }
     input.shutdown()?;
+    println!("capture-request {}", latency as u32);
     println!("pair polls {polls} peak_other_ns {}", peak.as_nanos());
     for (name, t) in ["system", "microphone"].into_iter().zip(tracks) {
         println!(

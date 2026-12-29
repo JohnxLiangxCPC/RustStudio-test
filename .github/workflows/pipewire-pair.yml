@@ -1,7 +1,7 @@
-name: Measure encoder service and PipeWire capture waits
+name: Compare three PipeWire audio latency requests under load
 on:
   push:
-    branches: [probe/pipewire-encoder-service-20261229]
+    branches: [probe/pipewire-latency-20261229]
 
 permissions:
   contents: read
@@ -51,14 +51,13 @@ jobs:
               apt-get install -y --no-install-recommends python3 ffmpeg util-linux pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
               echo "::notice::Runtime $(dpkg-query -W pipewire-bin)"
               pw-profiler --help 2>&1 | grep -q -- "-J" || { echo "::error::Missing JSON profiler"; exit 1; }
-              python3 -B /bench/worker_trace_pair.py /probe --worker-nice --mix-check
-              python3 -B /bench/worker_trace_pair.py /probe --isolate-worker --mix-check
+              python3 -B /bench/worker_trace_pair.py /probe --latency-sweep --mix-check
             ' | sed -u 's/^::notice::PAIR /PAIR /' | tee "$RUNNER_TEMP/pairs"
           grep '^PAIR ' "$RUNNER_TEMP/pairs" | cut -c6- > "$RUNNER_TEMP/rows"
-          jq -es 'length == 16 and all(.[]; .stage == "complete" and .capture_window and .xruns and .aac and .wait_edges and .encoder.cpu_ns > 0 and .encoder.outer_ns <= .worker.inner_ns)' "$RUNNER_TEMP/rows"
-      - name: Shared CPU at both priorities
+          jq -es 'length == 12 and all(.[]; .stage == "complete" and .capture_window and .xruns and .aac and .wait_edges and .encoder.cpu_ns > 0 and .encoder.outer_ns <= .worker.inner_ns)' "$RUNNER_TEMP/rows"
+      - name: First CPU
         shell: bash
-        run: head -8 "$RUNNER_TEMP/rows" | jq -c 'del(.lookahead,.origin,.deadlines)' | sed 's/^/::notice::PAIR /'
-      - name: Shared and separate CPU at nice 19
+        run: head -6 "$RUNNER_TEMP/rows" | jq -c 'del(.xruns.gaps,.wait_edges,.capture_window.system.waits,.capture_window.microphone.waits,.lookahead,.links)' | sed 's/^/::notice::PAIR /'
+      - name: Second CPU
         shell: bash
-        run: tail -8 "$RUNNER_TEMP/rows" | jq -c 'del(.lookahead,.origin,.deadlines)' | sed 's/^/::notice::PAIR /'
+        run: tail -6 "$RUNNER_TEMP/rows" | jq -c 'del(.xruns.gaps,.wait_edges,.capture_window.system.waits,.capture_window.microphone.waits,.lookahead,.links)' | sed 's/^/::notice::PAIR /'

@@ -99,7 +99,14 @@ def frame_count(progress):
     return int(frames[-1]) if frames else 0
 
 
-def placement(allowed, mode, attempt):
+def latency_trials():
+    # Reverse the entire block after switching logical CPU. Keep the
+    # encoder and capture worker together throughout both blocks.
+    first = [(960, 0), (1024, 19), (2048, 0), (960, 19), (1024, 0), (2048, 19)]
+    return first + first[::-1]
+
+
+def placement(allowed, mode, attempt, *, block_size=4):
     # Reverse logical CPU roles in the second block. Each worker stays on
     # one CPU throughout a block, only the encoder's placement changes.
     if mode not in ("shared", "separate"):
@@ -107,7 +114,7 @@ def placement(allowed, mode, attempt):
     if len(allowed) < 2:
         raise ValueError("placement requires two logical CPUs")
     pair = sorted(allowed)[:2]
-    index = (attempt - 1) // 4
+    index = (attempt - 1) // block_size
     return pair[index], pair[index if mode == "shared" else 1 - index]
 
 
@@ -593,7 +600,10 @@ def measure(binary, row, *, mix_check=False):
                 run("pw-link", source + "_" + channel, dest + "_" + channel)
 
         progress = encoder = None
-        cpus = placement(os.sched_getaffinity(0), row["mode"], row["attempt"])
+        request = row.get("capture_frames", 960)
+        env["RUSTSTUDIO_PRIVATE_CAPTURE_FRAMES"] = str(request)
+        cpus = placement(os.sched_getaffinity(0), row["mode"], row["attempt"],
+                         block_size=6 if "capture_frames" in row else 4)
         if row["mode"] == "encode" or cpus:
             row["stage"] = "encoder"
             progress = stack.enter_context(tempfile.TemporaryFile())
@@ -632,6 +642,8 @@ def measure(binary, row, *, mix_check=False):
         code = probe.wait(timeout=12 if env.get("RUSTSTUDIO_PRIVATE_MIX_AAC") == "1" else 6)
         output.seek(0)
         text = output.read()
+        if "capture_frames" in row and re.findall(r"capture-request (\d+)", text) != [str(request)]:
+            raise ValueError("capture request mismatch")
         row.update(parse_audio(text))
         steps = read_steps(text, row)
         if progress and encoder.poll() is not None:
@@ -692,6 +704,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     parser.add_argument("--mix-check", action="store_true",
                         help="check corrected mixing and playout deadlines alone or with --placement")
+    modes.add_argument("--latency-sweep", action="store_true",
+                       help="compare all three audio latency requests at both capture priorities")
     modes.add_argument("--isolate-worker", action="store_true",
                        help="alternate shared and separate encoder CPUs with capture nice 19")
     modes.add_argument("--worker-nice", action="store_true",
@@ -712,6 +726,9 @@ def main():
     if args.load_comparison:
         first = [("idle", False), ("encode", False), ("encode", True), ("idle", True)]
         trials = first + first[::-1] + [("pause", True)]
+    elif args.latency_sweep:
+        settings = latency_trials()
+        trials = [("shared", True)] * len(settings)
     elif args.worker_nice:
         trials = [("shared", True)] * 8
     elif args.mix_check and not (args.placement or args.isolate_worker):
@@ -723,7 +740,9 @@ def main():
             trials.append(("pause", True))
     for index, (mode, trace) in enumerate(trials, 1):
         row = dict(attempt=index, mode=mode, trace=trace)
-        if args.isolate_worker:
+        if args.latency_sweep:
+            row["capture_frames"], row["worker_nice"] = settings[index - 1]
+        elif args.isolate_worker:
             row["worker_nice"] = 19
         elif args.worker_nice:
             row["worker_nice"] = (0, 19, 19, 0, 19, 0, 0, 19)[index - 1]
