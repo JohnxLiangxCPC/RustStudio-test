@@ -344,9 +344,10 @@ def dropout(text, report, source="microphone"):
         rf"^{source} missing frames: expired (\d+), holes (\d+), underrun (\d+)$", after, re.M)[0])
     late, = re.findall(rf"^{source} late after underrun: (\d+) frames,", after, re.M)
     start, length, late = map(int, (start, length, late))
+    total = report.get("mix_frames", report["remaining"]*48000)
     if (expired+holes+underrun != report[source] or late > underrun
             or not 4800 <= length <= report[source]
-            or start < 4800 or start+length > report["remaining"]*48000-4800):
+            or start < 4800 or start+length > total-4800):
         raise ValueError(f"invalid {source} outage or insufficient surrounding audio")
     return dict(start=start, length=length, expired=expired, holes=holes, underrun=underrun, late=late)
 
@@ -355,7 +356,7 @@ def combined_gap(text, row, gaps, traced):
     """Require one loss interval per route in this controlled overlapping cut."""
     from audio_gaps import incomplete_gap, shared_gap, shared_loss_totals, shared_trace
 
-    total = row["remaining"] * 48000
+    total = row.get("mix_frames", row["remaining"]*48000)
     if any(gaps[k]["length"] != row[k] for k in ROUTES):
         raise ValueError("additional loss outside the controlled cut")
     left = [gaps[k]["start"] for k in ROUTES]
@@ -412,10 +413,15 @@ def retry_budget(row, fps):
     recovered = row["retry"]["pictures"]
     unpublished = row["submitted"] - published
     rounding = (SECONDS - row["remaining"]) * fps - row["submitted"]
+    unused = row["remaining"] * fps - recovered
     if (published != row["saved"] or published <= 0 or unpublished < 0 or not 0 <= rounding < fps
-            or recovered <= 0 or recovered != row["remaining"] * fps):
+            or recovered <= 0 or unused < 0 or bool(unused) != row.get("stop_on_retry", False)
+            or recovered != row.get("retry_frames", recovered)):
         raise ValueError("inconsistent retry picture budget")
-    return dict(unpublished=unpublished, rounding=rounding, playable=published+recovered)
+    budget = dict(unpublished=unpublished, rounding=rounding, playable=published+recovered)
+    if unused:
+        budget["stopped_early"] = unused
+    return budget
 
 
 def retry_tail(audio, segments):
@@ -580,7 +586,7 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
     return result
 
 
-def retry_report(text, fps):
+def retry_report(text, fps, *, early=False):
     """Check the new take against its own duration, not the first partial take."""
     if any(f"{name} gap trace:" in text for name in ROUTES):
         raise ValueError("unexpected tracing during retry scenario")
@@ -605,10 +611,12 @@ def retry_report(text, fps):
     if ("Linux retry budget" in after or rate != fps or saved + unconfirmed != submitted
             or new != remaining * fps or submitted + rounding + new != SECONDS * fps):
         raise ValueError("inconsistent CLI retry budget")
-    return dict(take_report(after, fps, remaining, submitted), saved=saved)
+    if "Stop to final MP4" in before:
+        raise ValueError("unexpected stop on the interrupted attempt")
+    return dict(take_report(after, fps, remaining, submitted, early=early), saved=saved)
 
 
-def take_report(after, fps, remaining, submitted=None):
+def take_report(after, fps, remaining, submitted=None, *, early=False):
     def one(pattern):
         matches = re.findall("^" + pattern, after, re.M)
         if len(matches) != 1:
@@ -621,7 +629,16 @@ def take_report(after, fps, remaining, submitted=None):
     slots, over, rate, peak, slot, audio = one(
         r"Playout wake: (\d+) slots, mean [\d.]+ ms late, (\d+) over 1/(\d+) s, peak ([\d.]+) ms at slot (\d+)"
         r" \(before poll [\d.]+ ms late, audio poll ([\d.]+) ms,")
-    if int(slots) != remaining*fps or int(rate) != fps or int(slot) >= int(slots) or int(over) > int(slots):
+    from segment_tools import check_stop, stop_timing
+    timing = stop_timing(after)
+    recorded = int(slots)
+    if early:
+        check_stop(timing)
+        if not fps < recorded < remaining*fps or recorded % 3:
+            raise ValueError("invalid early stop boundary")
+    elif timing or recorded != remaining*fps:
+        raise ValueError("unexpected stop or duration")
+    if int(rate) != fps or int(slot) >= recorded or int(over) > recorded:
         raise ValueError("retry playout slots")
     submitted_again, repeats = map(int, one(r"Source pictures: (\d+) submitted, repeats (\d+)"))
     if submitted_again != int(slots) or repeats >= submitted_again:
@@ -633,9 +650,10 @@ def take_report(after, fps, remaining, submitted=None):
         raise ValueError("wrong peak audio poll")
     result = dict(remaining=remaining, submitted=submitted, repeats=repeats, lead_ms=lead, first_due_ms=due,
                   peak_ms=float(peak), slot=int(slot), over=int(over), audio_poll_ms=float(audio))
+    result.update(timing, retry_frames=recorded, mix_frames=recorded*(48000//fps))
     for name in ("system", "microphone"):
         got, total, lost = map(int, one(rf"{name}: (\d+)/(\d+) aligned frames, missing (\d+)"))
-        if got+lost != total or total != remaining*48000:
+        if got+lost != total or total != result["mix_frames"]:
             raise ValueError("wrong retry audio budget")
         result[name] = lost
     result["both"] = int(one(r"Both inputs missing: (\d+) stereo frames"))
@@ -732,8 +750,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             config = root / "profile.conf"
             config.write_text(template.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
 
-        def start(args, env, log=sp.DEVNULL):
-            proc = sp.Popen(args, cwd=root, env=env, stdin=sp.DEVNULL, stdout=log, stderr=log)
+        def start(args, env, log=sp.DEVNULL, *, stdin=sp.DEVNULL):
+            proc = sp.Popen(args, cwd=root, env=env, stdin=stdin, stdout=log, stderr=log)
+            if proc.stdin:
+                stack.callback(proc.stdin.close)
             stack.callback(stop, proc)
             return proc
 
@@ -789,9 +809,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         scenario = "trace-segments" if standalone else "retry-fixed-mic"
         if edited:
             scenario = "retry-fixed-mic-edits"
+        early = row.get("stop_on_retry", False)
+        if early:
+            scenario += "-stop"
         seconds = 2 if standalone else SECONDS
         proc = start(["dbus-run-session", "--", portal, cli, str(pattern), str(seconds),
-                      scenario, folder, "1", f"720p{fps}"], audio, log)
+                      scenario, folder, "1", f"720p{fps}"], audio, log, stdin=sp.PIPE if early else sp.DEVNULL)
 
         def wait(read, seconds=10):
             end = time.monotonic() + seconds
@@ -881,6 +904,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if relink:
                 if nodes(audio)["tone-mic"] != mic:
                     raise ValueError("microphone replaced during relink")
+            if early:
+                row["stage"] = "stop-retry"
+                wait((root / "recovered" / "00001.mp4").is_file)
+                time.sleep(.35)
+                proc.stdin.write(b"\n")
+                proc.stdin.flush()
             row["stage"] = "finish"
             if proc.wait(timeout=20):
                 raise RuntimeError("recorder failed")
@@ -896,7 +925,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             else:
                 if snapshot(folder) != preserved or hashlib.sha256(first.read_bytes()).digest() != saved:
                     raise ValueError("published segment changed")
-                row.update(retry_report(text, fps))
+                row.update(retry_report(text, fps, early=early))
                 initial_text, _, text = text.partition("Retry after ")
                 row["stage"] = "decode-first"
                 row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited)
@@ -913,7 +942,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             output = folder if standalone else root / "recovered"
             row["stage"] = "decode"
             row["standalone" if standalone else "retry"] = inspect(
-                output, fps, row["remaining"] * fps, gap=row.get("gap"), cut=cut, gaps=row.get("gaps"),
+                output, fps, row["retry_frames"], gap=row.get("gap"), cut=cut, gaps=row.get("gaps"),
                 retry=not standalone, history=row.get("tail_history", False), edited=edited)
             if not standalone:
                 row["budget"] = retry_budget(row, fps)
@@ -968,7 +997,11 @@ if __name__ == "__main__":
                         help="compare AAC decoder history in the final file of a dual-input retry")
     parser.add_argument("--aac-edits", action="store_true",
                         help="verify edited retry MP4s against their video cuts and continuous AAC")
+    parser.add_argument("--stop-on-retry", action="store_true",
+                        help="send Enter after the first recovered segment and check finalization time")
     args = parser.parse_args()
+    if args.stop_on_retry and args.trace_take:
+        parser.error("--stop-on-retry requires a second take")
     if args.aac_edits and (args.trace_take or args.tail_history):
         parser.error("--aac-edits requires a retry without --tail-history")
     if args.tail_history and not (args.relink and args.cut == "both"):
@@ -988,6 +1021,8 @@ if __name__ == "__main__":
     failures = 0
     for fps in (30, 60):
         row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take, stage="start")
+        if args.stop_on_retry:
+            row["stop_on_retry"] = True
         if args.aac_edits:
             row["aac_edits"] = True
         if row["relink"]:

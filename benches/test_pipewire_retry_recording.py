@@ -34,6 +34,25 @@ class Retry(unittest.TestCase):
             row = retry_report(output(fps), fps)
             self.assertEqual((row["remaining"], row["submitted"], row["microphone"]), (3, fps+1, 10))
 
+    def test_early_stop_uses_only_submitted_slots_and_actual_mix_duration(self):
+        for fps in (30, 60):
+            frames = 3*fps//2
+            text = (output(fps).replace(f"{3*fps} slots", f"{frames} slots")
+                    .replace(f"{3*fps} submitted", f"{frames} submitted")
+                    .replace("144000", "72000").replace("143990", "71990")
+                    + "\nStop to final MP4: 5000.000 ms")
+            row = retry_report(text, fps, early=True)
+            self.assertEqual((row["retry_frames"], row["mix_frames"]), (frames, 72000))
+            row.update(stop_on_retry=True, initial=dict(pictures=row["saved"]), retry=dict(pictures=frames))
+            self.assertEqual(retry_budget(row, fps)["stopped_early"], frames)
+            with self.assertRaises(ValueError):
+                retry_report(text, fps)
+            for bad in (text.replace("5000.000", "5000.001"), text.split("\nStop to")[0],
+                        text.replace("72000", "144000"), text.replace(f"{frames} slots", f"{frames-1} slots"),
+                        "Stop to final MP4: 1.000 ms\n"+text):
+                with self.assertRaises(ValueError):
+                    retry_report(bad, fps, early=True)
+
     def test_incorrect_budget_or_duplicate(self):
         budget, = [line for line in output(30).splitlines() if line.startswith("Linux retry budget")]
         for old, new in [("30 fps:", "60 fps:"), ("2 unconfirmed", "1 unconfirmed"),

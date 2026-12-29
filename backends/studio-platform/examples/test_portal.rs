@@ -235,6 +235,8 @@ fn main() -> std::process::ExitCode {
                 | "retry-policy-default"
                 | "retry-fixed-mic"
                 | "retry-fixed-mic-edits"
+                | "retry-fixed-mic-stop"
+                | "retry-fixed-mic-edits-stop"
                 | "retry-wrong-mic"
                 | "retry-missing-mic"
                 | "retry-system"
@@ -452,7 +454,7 @@ fn main() -> std::process::ExitCode {
         if retry || scenario == "audio-server-fixed" {
             let output = Path::new(destination.as_ref().unwrap()).with_file_name("recovered");
             command.arg("--retry-output").arg(output);
-            if scenario == "retry-fixed-mic-edits" {
+            if scenario == "retry-fixed-mic-edits" || scenario == "retry-fixed-mic-edits-stop" {
                 command.arg("--aac-edits");
             }
             if matches!(
@@ -461,6 +463,8 @@ fn main() -> std::process::ExitCode {
                     "audio-server-fixed"
                         | "retry-fixed-mic"
                         | "retry-fixed-mic-edits"
+                        | "retry-fixed-mic-stop"
+                        | "retry-fixed-mic-edits-stop"
                         | "retry-wrong-mic"
                         | "retry-missing-mic"
                         | "retry-policy-fixed"
@@ -469,7 +473,10 @@ fn main() -> std::process::ExitCode {
                 command.arg("--same-microphone");
             }
         }
-        if scenario == "stop" || scenario == "stop-full-hd" {
+        if matches!(
+            scenario.to_str(),
+            Some("stop" | "stop-full-hd" | "retry-fixed-mic-stop" | "retry-fixed-mic-edits-stop")
+        ) {
             command.arg("--stop-on-enter");
         }
     }
