@@ -491,6 +491,7 @@ struct Dispatch {
     accepted: Option<AcceptedPacket>,
     graph: graph::Stats,
     native: InputStamps,
+    late_gap_at_both: u64,
     longest: std::time::Duration,
     backlog: u64,
     peak_available: u32,
@@ -1098,6 +1099,8 @@ impl Inputs {
             // Use one arrival instant for handoff and delivery. Diagnostic
             // processing between the two must not look like a late packet.
             let delivered = Instant::now();
+            let native_before = self.stats[i].dispatch.native.late_gaps;
+            let delivery_before = self.stats[i].stamps.late_gaps;
             self.stats[i].dispatch.observe(&packet, delivered);
             observe(i, &packet);
             self.stats[i].observe_at(
@@ -1108,6 +1111,11 @@ impl Inputs {
                 delivered,
                 packet.dequeued,
             );
+            if self.stats[i].dispatch.native.late_gaps > native_before
+                && self.stats[i].stamps.late_gaps > delivery_before
+            {
+                self.stats[i].dispatch.late_gap_at_both += 1;
+            }
             if let Some(stamp) = self.stats[i].latest {
                 self.progress[i].observe(stamp, Instant::now());
             }

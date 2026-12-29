@@ -67,6 +67,40 @@ pub(super) fn last_gap(
     }
 }
 
+// Count the two observations of each raw timestamp jump once. The mixer
+// can conceal a jump or lose frames at a different point in the probe.
+fn gap_timing(out: &mut impl Write, name: &str, input: &EndpointStats) -> io::Result<()> {
+    let native = &input.dispatch.native;
+    let delivered = &input.stamps;
+    let gaps = delivered.gaps;
+    if gaps == 0 || native.gaps != gaps || native.packets != delivered.packets {
+        return Ok(());
+    }
+    let both = input.dispatch.late_gap_at_both;
+    let (Some(dequeue), Some(delivery)) = (
+        native.late_gaps.checked_sub(both),
+        delivered.late_gaps.checked_sub(both),
+    ) else {
+        return Ok(());
+    };
+    let Some(neither) = gaps
+        .checked_sub(native.late_gaps)
+        .and_then(|n| n.checked_sub(delivery))
+    else {
+        return Ok(());
+    };
+    let check = match (native.late_gaps > 0, delivery > 0) {
+        (true, true) => "Compare capture scheduling and handoff to the mixer.",
+        (true, false) => "Check source continuity and PipeWire callback scheduling.",
+        (false, true) => "Check handoff to the mixer and consumer scheduling.",
+        (false, false) => "Check source timestamps and routing.",
+    };
+    writeln!(
+        out,
+        "{name} timestamp gaps ({gaps}) with late intervals at dequeue only ({dequeue}), delivery only ({delivery}), both ({both}) or neither ({neither}). {check}"
+    )
+}
+
 pub(super) fn write(
     out: &mut impl Write,
     request: AudioLatency,
@@ -100,6 +134,9 @@ pub(super) fn write(
                 "{name}: {} frames were beyond the available audio at read time. Check late arrivals and CPU load.",
                 gap.underrun
             )?;
+        }
+        if gap.holes > 0 || gap.expired > 0 || gap.underrun > 0 {
+            gap_timing(out, name, input)?;
         }
         if gap.holes == 0 {
             continue;
@@ -227,6 +264,61 @@ mod tests {
         let both = report(Frames960, &[input(512, HOLE), input(512, HOLE)], [hole; 2]);
         assert_eq!(both.matches("Try a 1024-frame").count(), 1);
         assert_eq!(both.matches("inside the buffered interval").count(), 2);
+    }
+
+    #[test]
+    fn late_gap_counts_distinguish_coincidence_from_separate_intervals() {
+        let mut tracks = [EndpointStats::default(), EndpointStats::default()];
+        let clean = GapStats::default();
+        let loss = GapStats {
+            underrun: 480,
+            ..clean
+        };
+        for (dequeue, delivery, both, counts, hint) in [
+            (1, 1, 1, [0, 0, 1, 1], "PipeWire callback"),
+            (1, 1, 0, [1, 1, 0, 0], "Compare capture"),
+            (0, 2, 0, [0, 2, 0, 0], "consumer scheduling"),
+            (0, 0, 0, [0, 0, 0, 2], "source timestamps"),
+        ] {
+            let mic = &mut tracks[1];
+            mic.stamps.packets = 3;
+            mic.dispatch.native.packets = 3;
+            mic.stamps.gaps = 2;
+            mic.dispatch.native.gaps = 2;
+            mic.dispatch.native.late_gaps = dequeue;
+            mic.stamps.late_gaps = delivery;
+            mic.dispatch.late_gap_at_both = both;
+            let text = report(Frames960, &tracks, [clean, loss]);
+            let [d, m, b, n] = counts;
+            assert!(text.contains(&format!(
+                "Microphone timestamp gaps (2) with late intervals at dequeue only ({d}), delivery only ({m}), both ({b}) or neither ({n})."
+            )));
+            assert!(text.contains(hint));
+            assert!(!report(Frames960, &tracks, [loss, clean]).contains("timestamp gaps"));
+        }
+    }
+
+    #[test]
+    fn incomplete_or_impossible_pairs_do_not_produce_timing_advice() {
+        let mut input = EndpointStats::default();
+        input.stamps.packets = 4;
+        input.stamps.gaps = 2;
+        input.stamps.late_gaps = 1;
+        for (packets, gaps, late, both) in [
+            (3, 2, 1, 0),
+            (4, 1, 1, 0),
+            (4, 2, 2, 0),
+            (4, 2, 0, 1),
+            (4, 2, 2, 2),
+        ] {
+            input.dispatch.native.packets = packets;
+            input.dispatch.native.gaps = gaps;
+            input.dispatch.native.late_gaps = late;
+            input.dispatch.late_gap_at_both = both;
+            let mut out = Vec::new();
+            gap_timing(&mut out, "System audio", &input).unwrap();
+            assert!(out.is_empty());
+        }
     }
 
     #[test]

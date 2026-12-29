@@ -73,6 +73,34 @@ def repeated_gaps(output, row, name, missing, runs, offsets):
     return last, tail
 
 
+def check_gap_timing(output, diagnostics, name, label, stats, missing):
+    prefix = f"{label} timestamp gaps ("
+    lines = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
+    jumps = stats["jumps"]
+    if prefix in output or len(lines) != int(bool(missing and jumps)):
+        raise ValueError("unexpected timestamp advice")
+    if not lines:
+        return
+    match = re.fullmatch(
+        rf"{label} timestamp gaps \((\d+)\) with late intervals at dequeue only \((\d+)\), "
+        r"delivery only \((\d+)\), both \((\d+)\) or neither \((\d+)\)\. (.+)", lines[0])
+    if not match:
+        raise ValueError("invalid timestamp advice")
+    count, dequeue, delivery, both, neither = map(int, match.groups()[:5])
+    stats["timing"] = [dequeue, delivery, both, neither]
+    if count != jumps or sum(stats["timing"]) != jumps:
+        raise ValueError("timestamp gap counts do not reconcile")
+    for stage, single in (("dequeue", dequeue), ("delivery", delivery)):
+        observed, = re.findall(rf"^{name} {stage}: \d+ late intervals, (\d+) with timestamp gaps,",
+                               output, re.M)
+        if single + both != int(observed):
+            raise ValueError(f"{stage} gap timing disagrees with counters")
+    hint = {(True, True): "Compare capture", (True, False): "PipeWire callback",
+            (False, True): "consumer scheduling", (False, False): "source timestamps"}
+    if hint[bool(dequeue + both), bool(delivery)] not in match[6]:
+        raise ValueError("unexpected timing advice")
+
+
 def check(output, diagnostics, row):
     expected = []
     tails = []
@@ -98,6 +126,7 @@ def check(output, diagnostics, row):
         if row.get("trace_fixed"):
             if output.splitlines().count(f"{name} gap trace: {stamps[0]} intervals, 0 omitted") != 1:
                 raise ValueError("missing or incomplete gap trace")
+        check_gap_timing(output, diagnostics, name, label, row[name], missing)
         if missing != int(total[1]) or int(total[0]) + missing != 144000:
             raise ValueError("mix counters do not reconcile")
         for value, phrase in ((expired, "were older"), (holes, "were missing inside"),
