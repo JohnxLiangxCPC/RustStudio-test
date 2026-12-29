@@ -246,11 +246,12 @@ def recovery_edges(pcm, frames, ends):
     # 41 consecutive windows cover 50 ms from first start to last end.
     required = 1 + 4 * SHORT // hop
     for name, end in ends.items():
-        if name not in ("system", "microphone") or type(end) is not int or not 3*SHORT <= end <= frames-5*SHORT:
+        if name not in ("system", "microphone") or type(end) is not int or not 4*SHORT <= end <= frames-5*SHORT:
             raise ValueError("invalid tone recovery reference")
-        offsets = range(end - 2*SHORT - SHORT//2, min(end + 10*SHORT, frames) - SHORT + 1, hop)
+        offsets = range(end - 3*SHORT - SHORT//2, min(end + 10*SHORT, frames) - SHORT + 1, hop)
         channels = stereo_windows(pcm, offsets)
         left, right = (channels[side][name] for side in ("left", "right"))
+        # Check the quiet baseline before the other tone can restart inside a window.
         if "1" in left[:10] + right[:10]:
             raise ValueError(f"expected quiet {name} before recovery")
         strong = "".join("1" if a == b == "1" else "0" for a, b in zip(left, right, strict=True))
