@@ -1,6 +1,6 @@
 import unittest
 
-from probe_relink import check_gap_timing, trace_intervals
+from probe_relink import check_shared_spans, check_gap_timing, trace_intervals
 
 
 def edge(index, dequeue, delivery, frames=480):
@@ -11,6 +11,31 @@ def edge(index, dequeue, delivery, frames=480):
             f"next dequeue {after} ns after return\n"
             f"system gap handoff: {index} prior producer 250 ns consumer 4000000 ns, "
             f"next held 300 ns producer 400 ns consumer {receive} ns\n")
+
+
+class SharedTraceTests(unittest.TestCase):
+    def setUp(self):
+        self.row = dict(first="system", shape="split", affected=[90, 60, 0, 30],
+                        system=dict(spans=[[20, 110]]), microphone=dict(spans=[[30, 40], [60, 80]]))
+        self.output = ("Shared mix trace: 2 intervals, 0 omitted\n"
+                       "Shared mix gap: 0 starts 30 for 10 frames\n"
+                       "Shared mix gap: 1 starts 60 for 20 frames\n"
+                       "Longest shared gap: 20 stereo frames from 60 at 48000 Hz\n"
+                       "Longest gap on one or both inputs: 90 stereo frames from 20 at 48000 Hz")
+
+    def test_both_overlaps_contribute(self):
+        check_shared_spans(self.output, self.row)
+        self.assertEqual(self.row["shared"], [(30, 40), (60, 80)])
+
+    def test_reject_incomplete_or_shifted_trace(self):
+        for old, new in (("0 omitted", "1 omitted"), ("starts 30", "starts 31"), ("from 60", "from 30")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                check_shared_spans(self.output.replace(old, new), self.row)
+
+    def test_reject_only_last_overlap(self):
+        self.row["affected"] = [100, 70, 10, 20]
+        with self.assertRaisesRegex(ValueError, "two shared gaps"):
+            check_shared_spans(self.output, self.row)
 
 
 class IntervalTests(unittest.TestCase):
