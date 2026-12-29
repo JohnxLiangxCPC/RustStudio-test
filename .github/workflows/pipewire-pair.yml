@@ -24,14 +24,25 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev pipewire-bin pipewire libpipewire-0.3-modules libspa-0.2-modules
           echo "::notice::PipeWire $(pkg-config --modversion libpipewire-0.3) on $(rustc --version)"
-          pw-profiler --help || true
+          if pw-profiler --help 2>&1 | grep -q -- '-J'; then echo "::notice::Profiler JSON supported"; else echo "::notice::Profiler JSON unavailable"; fi
       - name: Test audio dispatch and timestamp edges
         run: |
           rustfmt --edition 2024 --check backends/studio-platform/src/linux/audio/dispatch/trace_pair.rs
           python3 .github/cargo-check.py test --release --locked -p studio-platform --features linux-pipewire --lib linux::audio
-      - name: Compare ordinary and traced workers
+      - name: Check profiler and libtest parsers
+        shell: bash
         run: |
-          python3 -B -m unittest discover -s benches -p test_worker_trace_pair.py
-          binary=$(find target/release/deps -maxdepth 1 -type f -name 'studio_platform-*' -executable -print -quit)
-          test -n "$binary"
-          python3 -B benches/worker_trace_pair.py "$binary"
+          python3 -B -m unittest discover -v -s benches -p test_worker_trace_pair.py 2>&1 | while IFS= read -r line; do echo "::notice::$line"; done
+      - name: Locate the Cargo unit test executable
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          cargo test --release --locked -p studio-platform --features linux-pipewire --lib --no-run --message-format=json |
+            jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/binary"
+          test "$(wc -l < "$RUNNER_TEMP/binary")" -eq 1
+          test -x "$(cat "$RUNNER_TEMP/binary")"
+      - name: Compare ordinary and traced workers
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          python3 -B benches/worker_trace_pair.py "$(cat "$RUNNER_TEMP/binary")" 2> >(sed 's/^/::error::/' >&2)
