@@ -324,6 +324,19 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                 )
                 .unwrap();
             }
+            let packets = graph.gap_packets;
+            if packets.covers(timing.gaps) {
+                write!(
+                    report,
+                    "\nRaw gap widths  ·  {name}  ·  Prior packet {} to {} frames  ·  One packet length {}, exact multiples of two or more {}, other {}",
+                    packets.minimum_prior_frames,
+                    packets.maximum_prior_frames,
+                    packets.one,
+                    packets.multiple,
+                    packets.other
+                )
+                .unwrap();
+            }
         }
         if let Some(t) = timing.dequeue {
             write!(
@@ -348,6 +361,45 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_packet_comparisons_require_complete_per_input_counts() {
+        use studio_recorder::{GapPackets, GraphGaps, InputDiagnostics, InputTiming};
+        let report = |sizes| {
+            let input = InputDiagnostics {
+                timing: Some(InputTiming {
+                    gaps: 4,
+                    widest_frames: 1024,
+                    graph: Some(GraphGaps {
+                        gap_packets: sizes,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let mut text = String::new();
+            append_timing(&mut text, "Microphone", &input);
+            text
+        };
+        let mut packets = GapPackets {
+            minimum_prior_frames: 128,
+            maximum_prior_frames: 512,
+            one: 2,
+            multiple: 1,
+            other: 1,
+        };
+        assert!(report(packets).contains(
+            "Raw gap widths  ·  Microphone  ·  Prior packet 128 to 512 frames  ·  One packet length 2, exact multiples of two or more 1, other 1"
+        ));
+        for one in [0, 1, 3, u64::MAX] {
+            assert!(!report(GapPackets { one, ..packets }).contains("Raw gap widths"));
+        }
+        for minimum in [0, 513] {
+            packets.minimum_prior_frames = minimum;
+            assert!(!report(packets).contains("Raw gap widths"));
+        }
+    }
     use crate::{draw, egui, retry::click_text};
 
     #[test]
@@ -424,6 +476,7 @@ mod tests {
                     driver_matches: 2,
                     unmarked: 3,
                     unmapped: 1,
+                    ..Default::default()
                 }),
             }),
             ..Default::default()

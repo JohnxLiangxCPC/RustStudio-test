@@ -496,6 +496,7 @@ pub(super) struct Stats {
     driver_jumps: u64,
     driver_with_gap: u64,
     driver_matches: u64,
+    gap_packets: crate::GapPackets,
     unmarked: u64,
     unmapped: u64,
     cycle_matches: u64,
@@ -522,6 +523,7 @@ pub(super) struct SilentReturn {
 impl Stats {
     pub(super) fn snapshot(&self) -> crate::GraphGaps {
         crate::GraphGaps {
+            gap_packets: self.gap_packets,
             driver_matches: self.driver_matches,
             unmarked: self.unmarked,
             unmapped: self.unmapped,
@@ -906,6 +908,7 @@ impl Stats {
         }
         // The flag on the following packet describes the break. Count every
         // forward gap, including those beyond the optional interval trace.
+        self.gap_packets.observe(length, timestamp - length);
         self.unmarked += u64::from(!current.native.reasons.marked());
         if let Some(trace) = &mut self.trace
             && trace.len() < MAX_GAPS
@@ -1113,6 +1116,18 @@ impl Stats {
                 gaps - trace.len() as u64
             )?;
             writeln!(out, "{name} gap positions: {} from mix start", trace.len())?;
+            let packets = self.gap_packets;
+            if packets.covers(gaps) {
+                writeln!(
+                    out,
+                    "{name} gap widths: prior packet {} to {} frames, one length {}, multiple lengths {}, other {}",
+                    packets.minimum_prior_frames,
+                    packets.maximum_prior_frames,
+                    packets.one,
+                    packets.multiple,
+                    packets.other
+                )?;
+            }
             if let Some(summary) = &self.ready_pairs {
                 summary.write(out, name)?;
             }
@@ -2316,6 +2331,41 @@ mod tests {
     }
 
     #[test]
+    fn gap_widths_use_the_prior_input_size_even_when_the_returning_size_changes() {
+        for traced in [false, true] {
+            let mut stats = Stats::default();
+            if traced {
+                stats.enable_trace();
+            }
+            for (first, size) in [
+                (0, 128),
+                (256, 256),
+                (1024, 512),
+                (1664, 64),
+                (1824, 64),
+                (0, 64),
+            ] {
+                stats.observe(time(first, first * 2), first, size);
+            }
+            let sizes = stats.snapshot().gap_packets;
+            assert_eq!(
+                (sizes.minimum_prior_frames, sizes.maximum_prior_frames),
+                (128, 512)
+            );
+            assert_eq!((sizes.one, sizes.multiple, sizes.other), (1, 1, 1));
+            assert!(sizes.covers(3));
+            assert!(!sizes.covers(4));
+            let mut out = Vec::new();
+            stats.write_report(&mut out, "system", 3, 0).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert_eq!(
+                text.contains("system gap widths: prior packet 128 to 512 frames, one length 1, multiple lengths 1, other 1"),
+                traced
+            );
+        }
+    }
+
+    #[test]
     fn trace_only_forward_input_gaps_and_bound_storage_without_losing_totals() {
         let mut stats = Stats::default();
         stats.observe(time(2000, 100), 0, 480);
@@ -2328,6 +2378,7 @@ mod tests {
             stats.observe(time(2000 + i * 960, 100 + i * 1920), 2112 + i * 960, 480);
         }
         assert_eq!(stats.snapshot().unmarked, 70);
+        assert_eq!(stats.snapshot().gap_packets.one, 70);
         let trace = stats.trace.unwrap();
         assert_eq!(trace.len(), MAX_GAPS);
         assert_eq!(

@@ -93,8 +93,54 @@ pub struct DequeueTiming {
     pub peak_buffers: u32,
 }
 
+/// Widths of forward timestamp gaps relative to the last raw packet
+/// on the same input. A match does not establish a driver period or xrun.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GapPackets {
+    pub minimum_prior_frames: u64,
+    pub maximum_prior_frames: u64,
+    pub one: u64,
+    /// Exact multiples of at least two prior packet lengths.
+    pub multiple: u64,
+    pub other: u64,
+}
+
+impl GapPackets {
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn observe(&mut self, prior: u64, width: u64) {
+        if prior == 0 || width == 0 {
+            return;
+        }
+        if self.minimum_prior_frames == 0 || prior < self.minimum_prior_frames {
+            self.minimum_prior_frames = prior;
+        }
+        self.maximum_prior_frames = self.maximum_prior_frames.max(prior);
+        if width == prior {
+            self.one += 1;
+        } else if width.is_multiple_of(prior) {
+            self.multiple += 1;
+        } else {
+            self.other += 1;
+        }
+    }
+
+    /// Suppress incomplete observations when the raw gap count is known.
+    pub fn covers(&self, gaps: u64) -> bool {
+        gaps > 0
+            && self.minimum_prior_frames > 0
+            && self.minimum_prior_frames <= self.maximum_prior_frames
+            && (gaps > 1 || self.minimum_prior_frames == self.maximum_prior_frames)
+            && self
+                .one
+                .checked_add(self.multiple)
+                .and_then(|v| v.checked_add(self.other))
+                == Some(gaps)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GraphGaps {
+    pub gap_packets: GapPackets,
     /// Forward timestamp gaps whose next input packet carried no discontinuity marker.
     pub unmarked: u64,
     /// Gaps with a matching driver jump, within the 2 ms timestamp tolerance.
