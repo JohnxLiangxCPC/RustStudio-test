@@ -394,6 +394,35 @@ impl Stats {
         }
     }
 
+    /// Only the next delivery describes skipped buffers. Use the first
+    /// widest interval, even if a later reset reuses the same positions.
+    pub(super) fn widest_empty_overlap(
+        &self,
+        gaps: u64,
+        raw: std::ops::Range<u64>,
+        mix: std::ops::Range<u64>,
+    ) -> Option<(u64, u64)> {
+        let trace = self.trace.as_ref()?;
+        if trace.len() as u64 != gaps {
+            return None;
+        }
+        let width = raw.end.checked_sub(raw.start)?;
+        let gap = trace.iter().find(|gap| gap.missing == width)?;
+        let next = gap.native[1];
+        if gap.first_missing != raw.start || !next.reasons.has_empty_chunk() {
+            return None;
+        }
+        let EmptySpan::Positioned { first, frames, .. } = next.empty_span else {
+            return None;
+        };
+        let left = raw.start.max(first);
+        let right = raw.end.min(first.saturating_add(frames));
+        Some((
+            right.saturating_sub(left),
+            right.min(mix.end).saturating_sub(left.max(mix.start)),
+        ))
+    }
+
     /// Keep every trace index, including intervals without two scheduler samples.
     pub(super) fn gap_waits(&self) -> Option<impl Iterator<Item = (u64, Option<u64>)> + '_> {
         let trace = self.trace.as_ref()?;
@@ -1170,6 +1199,49 @@ fn describe(gap: Option<Gap>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_overlap_clips_to_the_widest_gap_and_then_to_the_mix() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        stats.observe(time(0, 0), 0, 480);
+        let mut after = Stats::test_boundary(time(1440, 1440), 1440, 480);
+        after.native.reasons = GapReasons::EMPTY_SIZED;
+        after.native.empty_span = EmptySpan::Positioned {
+            first: 928,
+            frames: 800,
+            chunks: 1,
+        };
+        stats.observe_boundary(after);
+        assert_eq!(
+            stats.widest_empty_overlap(1, 480..1440, 960..1200),
+            Some((512, 240))
+        );
+        assert_eq!(
+            stats.widest_empty_overlap(1, 480..1440, 0..480),
+            Some((512, 0))
+        );
+        assert_eq!(stats.widest_empty_overlap(2, 480..1440, 0..480), None);
+        assert_eq!(stats.widest_empty_overlap(1, 481..1441, 0..480), None);
+    }
+
+    #[test]
+    fn later_empty_declaration_cannot_replace_a_first_tie() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        stats.observe(time(0, 0), 0, 480);
+        stats.observe(time(960, 960), 960, 480);
+        let mut after = Stats::test_boundary(time(1920, 1920), 1920, 480);
+        after.native.reasons = GapReasons::EMPTY_SIZED;
+        after.native.empty_span = EmptySpan::Positioned {
+            first: 1440,
+            frames: 480,
+            chunks: 1,
+        };
+        stats.observe_boundary(after);
+        assert_eq!(stats.widest_empty_overlap(2, 480..960, 480..960), None);
+        assert_eq!(stats.widest_empty_overlap(2, 1440..1920, 1440..1920), None);
+    }
 
     #[test]
     fn late_pairs_keep_adjacent_packet_deltas_and_rejections() {

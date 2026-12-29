@@ -13,6 +13,23 @@ def edge(index, dequeue, delivery, frames=480):
             f"next held 300 ns producer 400 ns consumer {receive} ns\n")
 
 
+class EmptyAdviceTests(unittest.TestCase):
+    def test_clip_to_both_ranges_and_keep_first_tie(self):
+        from probe_relink import empty_advice
+
+        output = ("system gap position: 0 starts -120 for 960 frames\n"
+                  "system gap position: 1 starts 900 for 960 frames\n"
+                  "system gap native: 0 packet 3 driver 1440, empty 1 chunks 600 frames at 448")
+        line = ("System audio PipeWire empty buffers covered 512 of 960 frames in the widest input gap. "
+                "Of those, 152 also fell in the longest mix gap.")
+        args = ("system", "System audio", ("-120", "0"), 960, 480)
+        self.assertEqual(empty_advice(output, line, *args), [512, 152])
+        self.assertIsNone(empty_advice(output.replace("native: 0", "native: 1"), "", *args))
+        for bad in ("", line.replace("152", "480"), line+"\n"+line):
+            with self.assertRaises(ValueError):
+                empty_advice(output, bad, *args)
+
+
 class ReturnReadTests(unittest.TestCase):
     def test_pre_gain_positions_include_unread_and_missing_frames(self):
         line = ("System audio pre-gain readings at the raw return positions after gap 3 had "

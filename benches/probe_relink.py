@@ -321,6 +321,35 @@ def check_combined(output, diagnostics, row):
     row["affected"] = [affected, system-both, mic-both, both]
 
 
+def empty_advice(output, diagnostics, name, label, offsets, width, length):
+    """Independently intersect the next packet declaration with both reported ranges."""
+    prefix = f"{label} PipeWire empty buffers covered "
+    actual = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
+    expected = []
+    result = None
+    if "none" not in offsets and width and length:
+        raw, mix = map(int, offsets)
+        positions = re.findall(rf"^{name} gap position: (\d+) starts (-?\d+) for (\d+) frames$", output, re.M)
+        if positions:
+            index, start, frames = max(positions, key=lambda v: int(v[2]))
+            if (int(start), int(frames)) != (raw, width):
+                raise ValueError("widest input gap disagrees with positions")
+            spans = re.findall(rf"^{name} gap native: {index} .*?, empty \d+ chunks (\d+) frames at (-?\d+)$",
+                               output, re.M)
+            if spans:
+                (size, offset), = spans
+                at = raw + int(offset)
+                left, right = max(at, raw), min(at+int(size), raw+width)
+                declared = max(0, right-left)
+                shared = max(0, min(right, mix+length)-max(left, mix))
+                result = [declared, shared]
+                expected.append(f"{prefix}{declared} of {width} frames in the widest input gap. "
+                                f"Of those, {shared} also fell in the longest mix gap.")
+    if actual != expected or prefix in output:
+        raise ValueError("incorrect PipeWire empty buffer advice")
+    return result
+
+
 def check(output, diagnostics, row):
     expected = []
     tails = []
@@ -359,6 +388,9 @@ def check(output, diagnostics, row):
                               f"gap spans {width} frames and overlaps {overlap} of them.")
         if prefix in output or messages != comparison:
             raise ValueError("input and mix gap overlap advice disagrees with offsets")
+        empty = empty_advice(output, diagnostics, name, label, offsets, int(stamps[1]), int(runs[1]))
+        if empty is not None:
+            row[name]["empty_overlap"] = empty
         check_gap_timing(output, diagnostics, name, label, row[name], missing)
         if missing != int(total[1]) or int(total[0]) + missing != 144000:
             raise ValueError("mix counters do not reconcile")

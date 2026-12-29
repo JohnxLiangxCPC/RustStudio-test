@@ -194,7 +194,19 @@ fn gap_overlap(
     writeln!(
         out,
         "{name} lost {length} frames in its longest mix gap. The widest input timestamp gap spans {width} frames and overlaps {overlap} of them."
-    )
+    )?;
+    if let Some((declared, shared)) =
+        input
+            .dispatch
+            .graph
+            .widest_empty_overlap(stamps.gaps, raw..raw_end, mix..mix_end)
+    {
+        writeln!(
+            out,
+            "{name} PipeWire empty buffers covered {declared} of {width} frames in the widest input gap. Of those, {shared} also fell in the longest mix gap."
+        )?;
+    }
+    Ok(())
 }
 
 /// Count each affected position once, even when both inputs dropped there.
