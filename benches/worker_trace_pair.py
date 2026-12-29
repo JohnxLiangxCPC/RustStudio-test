@@ -106,6 +106,15 @@ def latency_trials():
     return first + first[::-1]
 
 
+def channel_load_trials():
+    # Keep the worker on the same logical CPU within each pair. Alternate
+    # order and exercise one microphone and one monitor channel on each CPU.
+    routes = ("system-FL", "microphone-FR", "microphone-FL", "system-FR")
+    modes = ("shared", "separate")
+    return [(route, mode) for i, route in enumerate(routes)
+            for mode in (modes if i % 2 == 0 else modes[::-1])]
+
+
 def placement(allowed, mode, attempt, *, block_size=4):
     # Reverse logical CPU roles in the second block. Each worker stays on
     # one CPU throughout a block, only the encoder's placement changes.
@@ -756,6 +765,8 @@ def main():
                         help="check corrected mixing and playout deadlines alone or with --placement")
     modes.add_argument("--channel-mix", action="store_true",
                        help="compare mixed and MP4-decoded signal during a single link cut")
+    modes.add_argument("--channel-load", action="store_true",
+                       help="compare each transient speaker cut with shared and separate H.264 load")
     modes.add_argument("--latency-sweep", action="store_true",
                        help="compare all three audio latency requests at both capture priorities")
     modes.add_argument("--isolate-worker", action="store_true",
@@ -775,7 +786,12 @@ def main():
         parser.error("--mix-check cannot be combined with --load-comparison")
     failed = False
     trials = [("idle", trace) for trace in (False, True, True, False)]
-    if args.channel_mix:
+    if args.channel_load:
+        args.mix_check = True
+        pairs = channel_load_trials()
+        trials = [(mode, True) for _, mode in pairs]
+        channels = [(route, False) for route, _ in pairs]
+    elif args.channel_mix:
         args.mix_check = True
         from channel_mix import ROUTES
         channels = [(None, False)] + [(name, sustained) for name in ROUTES for sustained in (False, True)]
@@ -797,7 +813,7 @@ def main():
             trials.append(("pause", True))
     for index, (mode, trace) in enumerate(trials, 1):
         row = dict(attempt=index, mode=mode, trace=trace)
-        if args.channel_mix:
+        if args.channel_mix or args.channel_load:
             row["channel"], row["sustained"] = channels[index - 1]
         if args.latency_sweep:
             row["capture_frames"], row["worker_nice"] = settings[index - 1]
@@ -811,7 +827,10 @@ def main():
                 KeyError, AttributeError) as error:
             failed = True
             row["error"] = type(error).__name__
-        if args.channel_mix:
+        if args.channel_mix or args.channel_load:
+            if args.channel_load and row.get("capture_window"):
+                window = row["capture_window"]
+                row["capture_xruns"] = [window[name]["xruns"] for name in ("system", "microphone")]
             for key in ("deadlines", "origin", "links", "lookahead", "capture_window"):
                 row.pop(key, None)
             if row.get("xruns"):

@@ -269,6 +269,20 @@ class WorkerTracePair(unittest.TestCase):
 
 
 class ChannelMix(unittest.TestCase):
+    def test_channel_placement_pairs(self):
+        from worker_trace_pair import channel_load_trials
+        from channel_mix import ROUTES
+        rows = channel_load_trials()
+        self.assertCountEqual(rows, [(name, mode) for name in ROUTES for mode in ("shared", "separate")])
+        for i in range(0, len(rows), 2):
+            first, second = rows[i:i+2]
+            self.assertEqual(first[0], second[0])
+            a, b = [placement({5, 7}, rows[j][1], j+1) for j in (i, i+1)]
+            self.assertEqual(a[0], b[0])
+            self.assertNotEqual(a[1], b[1])
+            self.assertEqual(first[1], "shared" if i % 4 == 0 else "separate")
+
+
     def test_reject_wrong_speaker_missing_tail_and_late_recovery(self):
         from channel_mix import compare
 
