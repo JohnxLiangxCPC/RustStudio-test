@@ -1356,6 +1356,10 @@ mod tests {
             ] {
                 stats.observe_packet(
                     &Packet {
+                        header: Default::default(),
+                        queue: Default::default(),
+                        matches_native: None,
+                        order: None,
                         graph: time(first, ticks),
                         first_sample: first,
                         endpoint: Endpoint::Microphone,
@@ -1410,6 +1414,13 @@ mod tests {
             stats.observe(time(i * 960, i * 960), i * 960, 480);
         }
         stats.trace.as_mut().unwrap()[1].native_poll = Some(NativePollTiming {
+            poll_request_ms: 10,
+            intervening_time: None,
+            intervening_work: None,
+            previous_publication: None,
+            first_process_cpu: None,
+            phases: None,
+            input_after_first: None,
             intervening_polls: 2,
             before_final_poll: Duration::from_nanos(17),
             until_dequeue: Duration::ZERO,

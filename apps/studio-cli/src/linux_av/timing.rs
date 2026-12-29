@@ -60,6 +60,7 @@ impl Consumer {
                 before,
                 transfer,
                 resume,
+                ..
             } => {
                 let input = match first {
                     FirstBatch::System => "system",
@@ -664,6 +665,7 @@ fn clock_input_age_and_empty_poll_window_follow_the_rejected_picture() {
     );
     assert!(!timing.to_string().contains("Clock dispatch"));
     let mut empty = EmptyPolls {
+        outcomes: Default::default(),
         count: 20,
         scheduler: Some(DispatchTiming {
             elapsed: ms(210),
@@ -744,6 +746,7 @@ fn first_delivery_stays_with_its_poll_and_only_paired_samples_are_reported() {
         budget: Duration::from_millis(10),
         outcome: WaitOutcome::Published {
             first: FirstBatch::Microphone,
+            first_packets: [0, 1],
             before: Duration::from_millis(5),
             transfer: Duration::from_micros(10),
             resume: Duration::from_micros(6990),

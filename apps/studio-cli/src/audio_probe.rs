@@ -1693,6 +1693,10 @@ fn audio_handoff_is_distinct_from_dequeue_lateness() {
     let mut delivered = InputStamps::default();
     for (sample, ms, available) in [(0, 0, 1), (480, 10, 0), (1440, 30, 0)] {
         let packet = Packet {
+            header: Default::default(),
+            queue: Default::default(),
+            matches_native: None,
+            order: None,
             graph: Default::default(),
             first_sample: sample,
             endpoint: Endpoint::System,
