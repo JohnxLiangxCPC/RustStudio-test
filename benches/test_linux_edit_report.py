@@ -155,3 +155,76 @@ Interrupted input coverage: 96000 mixed, 0 preroll, 480 incomplete, longest 480 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from segment_tools import lite_retry_mix_ranges
+
+
+MIC_STALL = "PipeWire microphone stopped delivering audio"
+# Only exercise report parsing here. The separate live job handles native media.
+verify_original_take = verify_retained_segment = interrupted_mix = publication_duration = verify_interruption = None
+
+
+def split_lite_attempts(output):
+    first, marker, second = output.partition("\nLite finished first attempt.\n")
+    if (not marker or marker in second or first.count("Lite first failure: ") != 1
+            or "Lite first failure: " in second or "Lite saved " in first):
+        raise ValueError("expected a single Lite retry boundary")
+    return first, second
+
+
+def verify_lite_double_loss(folder, replacement, output, error, original):
+    before, marker, failure = output.partition("Lite second failure: ")
+    first, retry = split_lite_attempts(before)
+    directories = [line for line in failure.splitlines() if line.startswith("Recording directory: ")]
+    if (not marker or marker in failure or not failure.startswith(MIC_STALL)
+            or "Lite saved " in output or "Lite retry saved in " in output
+            or directories != [f"Recording directory: {replacement}"]
+            or folder == replacement or set(folder.parent.iterdir()) != {folder, replacement}):
+        raise ValueError("unexpected Lite second microphone failure")
+    previous = verify_original_take(folder, before, error, original, "lite-retry-loss")
+    interrupted_mix(failure, "lite-retry-loss")
+    publication_duration(failure, "720p30", 1, 30)
+    current = verify_retained_segment(replacement)
+    verify_interruption(replacement, "720p30", failure, microphone=True)
+    lite_retry_mix_ranges(first, retry, failure, previous[0]["video_packets"], current[0]["video_packets"])
+    print("Lite preserved both failure reports and playable microphone interruptions.")
+
+
+class PairedClipboard(unittest.TestCase):
+    def test_two_lite_losses_must_keep_distinct_directories_and_reports(self):
+        with (TemporaryDirectory() as root, patch("test_linux_edit_report.verify_original_take") as check_old,
+              patch("test_linux_edit_report.verify_retained_segment") as decode, patch("test_linux_edit_report.interrupted_mix"),
+              patch("test_linux_edit_report.publication_duration"), patch("test_linux_edit_report.verify_interruption") as check_new):
+            old = Path(root) / "first"
+            new = Path(root) / "second"
+            old.mkdir()
+            new.mkdir()
+            check_old.return_value = decode.return_value = [dict(video_packets=30)]
+            first = "Lite first failure: interrupted\nLite finished first attempt.\nLite retained earlier\n"
+            second = f"PipeWire microphone stopped delivering audio\nRecording directory: {new}\n"
+            output = first + "Lite second failure: " + second
+            verify_lite_double_loss(old, new, output, "workers", {})
+            check_old.assert_called_once_with(old, first, "workers", {}, "lite-retry-loss")
+            check_new.assert_called_once_with(new, "720p30", second, microphone=True)
+            copied = ("Lite copied Published mix (48000 Hz, end excluded): 0..46400 of 73920 stereo frames, "
+                      "27520 after the published range\n")
+            details = ("Interrupted mix (48 kHz, before volume). May include unsaved audio.\n"
+                       "Microphone missing 480 frames (10 ms), longest 10 ms at 00:00:00.500\n"
+                       "Interrupted input coverage: 73920 mixed, 0 preroll, 480 incomplete, "
+                       "longest 480 from 24000 at 48000 Hz\n")
+            retry = copied.replace("73920", "81120").replace("27520", "34720")
+            paired = (copied+first.replace("interrupted\n", "interrupted\n"+details)+retry
+                      +"Lite second failure: "+second+details.replace("73920", "81120"))
+            verify_lite_double_loss(old, new, paired, "workers", {})
+            for bad in (paired.replace(retry, copied), paired.replace(copied, ""), paired.replace(retry, "")):
+                with self.assertRaises(ValueError):
+                    verify_lite_double_loss(old, new, bad, "workers", {})
+
+            for invalid in (first, output.replace(str(new), str(old)), output + second,
+                            output + "Lite saved 36 frames\n", output.replace("microphone", "video")):
+                with self.assertRaises(ValueError):
+                    verify_lite_double_loss(old, new, invalid, "workers", {})
