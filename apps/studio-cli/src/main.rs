@@ -1799,22 +1799,23 @@ fn main() -> ExitCode {
         #[cfg(all(target_os = "linux", feature = "linux-codecs"))]
         [cmd, path, options @ ..] if cmd == "test-encode-linux" => {
             let path = Path::new(path);
-            let Some((profile, hardware, scheduler)) = encoders::diagnostic_options(options)
-                .filter(|_| {
-                    path.file_name().is_some()
-                        && !path.as_os_str().as_encoded_bytes().starts_with(b"--")
-                })
-            else {
+            let Some(trial) = encoders::diagnostic_options(options).filter(|_| {
+                path.file_name().is_some()
+                    && !path.as_os_str().as_encoded_bytes().starts_with(b"--")
+            }) else {
                 eprintln!(
-                    "Expected a new directory, optional --profile 720p30|720p60|1080p30|1080p60 and optional --trace-scheduler or --require vah264enc|vah264lpenc|nvh264enc."
+                    "Expected a new directory, optional --seconds 1..=60, optional --segment-seconds N, optional --profile 720p30|720p60|1080p30|1080p60 and optional --trace-scheduler or --require vah264enc|vah264lpenc|nvh264enc."
                 );
                 return ExitCode::from(2);
             };
-            if scheduler {
-                studio_recorder::test_linux_scheduler(path, profile)
-            } else {
-                studio_recorder::test_linux_with(path, profile, hardware)
-            }
+            studio_recorder::test_linux_segments(
+                path,
+                trial.profile,
+                trial.hardware,
+                trial.scheduler,
+                trial.seconds.unwrap_or(2),
+                trial.segment_seconds,
+            )
         }
         [cmd, mode, path] if cmd == "test-segments-windows" => {
             let Some(profile) = recording_profile(mode) else {
@@ -2025,7 +2026,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: studio-cli mock <new-output-directory> | preview-obs <collection.json> <scene-index> <new.png> [--canvas WIDTHxHEIGHT] [--image SOURCE FILE]... [--text-image SOURCE FILE]... [--video-image SOURCE FILE]... [--placeholder-image SOURCE FILE]... [--game-image SOURCE FILE]... [--media-image SOURCE FILE]... [--browser-image SOURCE FILE]... [--skip-browser SOURCE]... [--asset-root DIR [--use-matches] [--match SOURCE RELATIVE_PATH]...] | inspect-obs <collection.json> [--canvas WIDTHxHEIGHT] [--asset-root DIRECTORY] [--repairs | --repairs-json | --save-repairs NEW.json | --summary-json | --list-images | --scene-audio INDEX | --scene-video INDEX | --scene-preview INDEX | --source-uses ID] | probe-macos-access [--request] | probe-macos-mic-access [--request] | probe-macos-source | probe-portal [--no-cursor] | probe-video [--no-cursor] | probe-video --seconds N [--nv12 720p30|1080p30] [--no-cursor] | probe-video --software [--seconds N] [--no-cursor] | probe-av <seconds> --system-audio [--microphone [--nv12 720p30|1080p30 | --compare-pulses]] [--no-cursor] | probe-av <seconds> --software --system-and-mic [--no-cursor] [--profile 720p30|720p60|1080p30|1080p60] | probe-audio --microphone [--seconds N] | probe-audio --system-and-mic [--seconds N [--trace-gaps | --compare-delays | --compare-pulses | --trace-pulses]] | probe-encoders [--require <encoder> <profile> [--seconds 1..=60] [--sample <new-file.h264>]] | test-h264-macos <720p30|1080p30> <new-file.h264> [--require-hardware] | test-aac-macos <new-file.aac> | test-encode-macos <720p30|1080p30> <new-output-directory> [--require-hardware] | test-segments-macos <720p30|1080p30> <new-output-directory> [--require-hardware] | check-encode-linux [--profile 720p30|720p60|1080p30|1080p60] [--require vah264enc|vah264lpenc|nvh264enc] | test-encode-linux <new-output-directory> [--profile 720p30|720p60|1080p30|1080p60] [--trace-scheduler | --require vah264enc|vah264lpenc|nvh264enc] | test-encode-windows <new-output-directory> | test-segments-windows <720p30|1080p30> <new-output-directory> | record-macos <new-output-directory> <seconds> --system-and-mic [--profile 720p30|1080p30] [--no-cursor] [--require-hardware] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory> [--same-microphone]] | record-linux <new-output-directory> <seconds> (--software | --require vah264enc|vah264lpenc|nvh264enc) --system-and-mic [--slices 2|4] [--trace-gaps [--encoder-nice 0|5]] [--no-cursor] [--profile 720p30|720p60|1080p30|1080p60] [--segment-seconds N] [--stop-on-enter] [(--retry-output <new-directory> | --retry-at-30fps <new-directory>) [--same-microphone]] | record-windows <new-output-directory> <seconds> --software --system-and-mic [--no-cursor] [--profile 720p30|1080p30] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory> [--same-microphone]]"
+                "Usage: studio-cli mock <new-output-directory> | preview-obs <collection.json> <scene-index> <new.png> [--canvas WIDTHxHEIGHT] [--image SOURCE FILE]... [--text-image SOURCE FILE]... [--video-image SOURCE FILE]... [--placeholder-image SOURCE FILE]... [--game-image SOURCE FILE]... [--media-image SOURCE FILE]... [--browser-image SOURCE FILE]... [--skip-browser SOURCE]... [--asset-root DIR [--use-matches] [--match SOURCE RELATIVE_PATH]...] | inspect-obs <collection.json> [--canvas WIDTHxHEIGHT] [--asset-root DIRECTORY] [--repairs | --repairs-json | --save-repairs NEW.json | --summary-json | --list-images | --scene-audio INDEX | --scene-video INDEX | --scene-preview INDEX | --source-uses ID] | probe-macos-access [--request] | probe-macos-mic-access [--request] | probe-macos-source | probe-portal [--no-cursor] | probe-video [--no-cursor] | probe-video --seconds N [--nv12 720p30|1080p30] [--no-cursor] | probe-video --software [--seconds N] [--no-cursor] | probe-av <seconds> --system-audio [--microphone [--nv12 720p30|1080p30 | --compare-pulses]] [--no-cursor] | probe-av <seconds> --software --system-and-mic [--no-cursor] [--profile 720p30|720p60|1080p30|1080p60] | probe-audio --microphone [--seconds N] | probe-audio --system-and-mic [--seconds N [--trace-gaps | --compare-delays | --compare-pulses | --trace-pulses]] | probe-encoders [--require <encoder> <profile> [--seconds 1..=60] [--sample <new-file.h264>]] | test-h264-macos <720p30|1080p30> <new-file.h264> [--require-hardware] | test-aac-macos <new-file.aac> | test-encode-macos <720p30|1080p30> <new-output-directory> [--require-hardware] | test-segments-macos <720p30|1080p30> <new-output-directory> [--require-hardware] | check-encode-linux [--profile 720p30|720p60|1080p30|1080p60] [--require vah264enc|vah264lpenc|nvh264enc] | test-encode-linux <new-output-directory> [--seconds 1..=60] [--segment-seconds N] [--profile 720p30|720p60|1080p30|1080p60] [--trace-scheduler | --require vah264enc|vah264lpenc|nvh264enc] | test-encode-windows <new-output-directory> | test-segments-windows <720p30|1080p30> <new-output-directory> | record-macos <new-output-directory> <seconds> --system-and-mic [--profile 720p30|1080p30] [--no-cursor] [--require-hardware] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory> [--same-microphone]] | record-linux <new-output-directory> <seconds> (--software | --require vah264enc|vah264lpenc|nvh264enc) --system-and-mic [--slices 2|4] [--trace-gaps [--encoder-nice 0|5]] [--no-cursor] [--profile 720p30|720p60|1080p30|1080p60] [--segment-seconds N] [--stop-on-enter] [(--retry-output <new-directory> | --retry-at-30fps <new-directory>) [--same-microphone]] | record-windows <new-output-directory> <seconds> --software --system-and-mic [--no-cursor] [--profile 720p30|1080p30] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory> [--same-microphone]]"
             );
             return ExitCode::from(2);
         }
