@@ -16,6 +16,21 @@ ROUTES = {"system": ("test-output:monitor", "ruststudio-system:input"),
           "microphone": ("tone-mic:capture", "ruststudio-mic:input")}
 
 
+def read_refresh(output, row):
+    """Count only frames actually covered by the nonblocking pre-read exchange."""
+    from lite_shutdown import probe_coverage, refresh_report
+
+    totals, outcomes = refresh_report(output)
+    for name, summary in totals.items():
+        if name not in outcomes:
+            raise ValueError("missing refresh outcomes")
+        track = row[name]
+        missing = sum(track[k] for k in ("expired", "holes", "underrun"))
+        resets, = re.findall(rf"^{name}: .* resyncs (\d+), rejected ", output, re.M)
+        probe_coverage(summary, outcomes[name], 144000, missing, int(resets), {})
+        track["pre_mix_refresh"] = dict(**summary, outcomes=outcomes[name])
+
+
 def return_span(output, source, first, start, mask):
     """Only the consecutive zero deliveries beginning at this gap belong to the return."""
     retained, = re.findall(rf"^{source} zero packets: (\d+) retained, 0 omitted$", output, re.M)
@@ -1141,6 +1156,8 @@ def trial(binary, row):
             from stall_reads import annotate
             row["stage"] = "read-timing"
             annotate(output, row)
+            row["stage"] = "pre-mix-refresh"
+            read_refresh(output, row)
             if "drain" in row:
                 (block, held, drain), = re.findall(r"^Consumer stall: block (\d+) for (\d+) ns, drain (true|false)$", output, re.M)
                 row.update(block=int(block), held_ns=int(held))
@@ -1230,7 +1247,7 @@ if __name__ == "__main__":
                                    ("replace", "microphone"), ("hide", "microphone"))]
     elif args.pulse_consumer:
         rows = [dict(event="pulses", stall="pressure", fixed=True, trace_fixed=True,
-                     cut=None, capture_frames=960, mode="idle", worker_nice=0,
+                     cut=None, capture_frames=960, mode="shared", worker_nice=0,
                      hold_ms=hold, drain=drain, reads=True, attempt=i)
                 for i, (hold, drain) in enumerate(((55, False), (55, True), (75, True),
                                                    (75, False), (95, False), (95, True)), 1)]

@@ -13,6 +13,39 @@ def edge(index, dequeue, delivery, frames=480):
             f"next held 300 ns producer 400 ns consumer {receive} ns\n")
 
 
+class ReadRefreshTests(unittest.TestCase):
+    def setUp(self):
+        self.track = dict(expired=0, holes=224, underrun=32)
+        self.output = ("system: 143744/144000 aligned frames, missing 256, peak 0, "
+                       "discontinuities 0, resyncs 1, rejected 0\n"
+                       "system pre-mix refresh: 2 attempts, 1 extensions, 256 of 512 pending frames covered\n"
+                       "system forward restart: 1 extensions, 256 of 480 pending frames covered\n"
+                       "system refresh outcome: exchanged 1 attempts, 480 pending frames\n"
+                       "system refresh outcome: no_needed_packets 1 attempts, 32 pending frames\n")
+
+    def parse(self, output):
+        from probe_relink import read_refresh
+        read_refresh(output, dict(system=self.track))
+
+    def test_forward_jump_does_not_credit_skipped_prefix(self):
+        self.parse(self.output)
+        summary = self.track["pre_mix_refresh"]
+        self.assertEqual(summary["covered"], 256)
+        self.assertEqual(summary["outcomes"]["no_needed_packets"]["pending"], 32)
+
+    def test_no_attempts_need_no_summary(self):
+        self.parse("")
+        self.assertNotIn("pre_mix_refresh", self.track)
+
+    def test_requires_matching_outcomes_resets_and_losses(self):
+        for text in ("".join(self.output.splitlines(True)[:2]),
+                     self.output.replace("resyncs 1", "resyncs 0"),
+                     self.output.replace("256 of", "255 of"),
+                     self.output.replace("480 pending", "481 pending").replace("512 pending", "513 pending")):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.parse(text)
+
+
 class PressurePulseTests(unittest.TestCase):
     def test_advice_omits_ambiguous_gaps_and_preserves_measured_zero(self):
         from probe_relink import verify_boundary_advice

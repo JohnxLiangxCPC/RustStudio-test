@@ -157,6 +157,9 @@ fn run_with(
     let mut stall = std::env::var("RUSTSTUDIO_TEST_CONSUMER_MS")
         .ok()
         .map(|s| s.parse::<u64>().unwrap());
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    let refresh = inputs.levels.test_clock.is_some()
+        && (stall.is_none() || std::env::var_os("RUSTSTUDIO_TEST_DRAIN").is_some());
     let launched = Instant::now();
     let total = u64::from(seconds) * 100;
     let mut blocks = 0;
@@ -173,10 +176,7 @@ fn run_with(
                 let begin = Instant::now();
                 std::thread::sleep(Duration::from_millis(ms));
                 let resumed = Instant::now();
-                let drain = std::env::var_os("RUSTSTUDIO_TEST_DRAIN").is_some();
-                if drain {
-                    inputs.poll_until(Some(resumed))?;
-                }
+                let drain = refresh;
                 inputs.levels.test_clock.as_mut().unwrap().stall =
                     Some((blocks, resumed.duration_since(begin).as_nanos(), drain));
             }
@@ -184,6 +184,11 @@ fn run_with(
             while blocks < total && clock.elapsed() >= Duration::from_millis(50 + blocks * 10) {
                 let offset = blocks * FRAMES as u64;
                 if let Some(pulses) = &mut pulses {
+                    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                    if refresh {
+                        let start = first + offset;
+                        inputs.refresh_before_mix(start..start + FRAMES as u64)?;
+                    }
                     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
                     pulses.begin_mix(first + offset, offset);
                     inputs.levels.sum_observed(
@@ -1202,18 +1207,64 @@ impl Inputs {
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn refresh_before_mix(
+        &mut self,
+        read: std::ops::Range<u64>,
+    ) -> std::io::Result<Option<studio_platform::linux::audio::PollTiming>> {
+        let plan = match Refresh::plan(
+            &read,
+            self.buffers.each_ref().map(|b| b.corrected_end()),
+            self.stats.each_ref().map(|s| s.dispatch.accepted),
+        ) {
+            Ok(plan) => plan,
+            Err(_) => {
+                return Ok(None);
+            }
+        };
+        self.receive(None, Some((plan, &read)), |_, _| {})
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     fn poll_observed(
         &mut self,
         deadline: Option<std::time::Instant>,
-        mut observe: impl FnMut(usize, &studio_platform::linux::audio::Packet<'_>),
+        observe: impl FnMut(usize, &studio_platform::linux::audio::Packet<'_>),
     ) -> std::io::Result<(Option<u64>, studio_platform::linux::audio::PollTiming)> {
+        let timing = self
+            .receive(deadline, None, observe)?
+            .expect("ordinary audio poll always exchanges");
+        Ok((self.latest(), timing))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    fn receive(
+        &mut self,
+        deadline: Option<std::time::Instant>,
+        refresh: Option<(Refresh, &std::ops::Range<u64>)>,
+        mut observe: impl FnMut(usize, &studio_platform::linux::audio::Packet<'_>),
+    ) -> std::io::Result<Option<studio_platform::linux::audio::PollTiming>> {
         use std::time::Instant;
-        use studio_platform::linux::audio::Endpoint;
-        let timing = self.devices.poll_timed_until(deadline, |packet| {
+        use studio_platform::linux::audio::{Endpoint, Packet};
+        let trace_empty = true;
+        let mut restarts = [None; 2];
+        let mut expected = refresh
+            .as_ref()
+            .map(|(plan, _)| plan.windows.each_ref().map(|w| Some(w.start)));
+        let consume = |packet: Packet<'_>| {
             let i = match packet.endpoint {
                 Endpoint::System => 0,
                 Endpoint::Microphone => 1,
             };
+            // Only the first packet per input may start a new sequence.
+            // Preserve its native flag and exclude the skipped prefix from coverage.
+            if let Some(next) = expected.as_mut().and_then(|ends| ends[i].take())
+                && packet.first_sample > next
+            {
+                restarts[i] = Some(test_refresh::Restart {
+                    first: packet.first_sample,
+                    marked: packet.discontinuity,
+                });
+            }
             // Use one arrival instant for handoff and delivery. Diagnostic
             // processing between the two must not look like a late packet.
             let delivered = Instant::now();
@@ -1234,9 +1285,47 @@ impl Inputs {
             if let Some(stamp) = self.stats[i].latest {
                 self.progress[i].observe(stamp, Instant::now());
             }
-        })?;
+        };
+        let timing = if let Some((plan, read)) = refresh {
+            use studio_platform::linux::audio::RefreshResult;
+            let allowed = plan.restart_windows(read);
+            let (result, _) = self.devices.try_poll_staggered_observed(
+                plan.windows,
+                plan.needed,
+                allowed,
+                trace_empty,
+                consume,
+            )?;
+            if let Some(clock) = &mut self.levels.test_clock {
+                let traces = &mut clock.refresh;
+                let (skip, deferred) = match result {
+                    RefreshResult::Exchanged(timing) => (None, timing.deferred),
+                    RefreshResult::Skipped(reason) => (Some(reason), None),
+                };
+                for (i, trace) in traces.iter_mut().enumerate() {
+                    let end = plan.before[i];
+                    if deferred == Some([Endpoint::System, Endpoint::Microphone][i]) {
+                        trace.deferred(read, end);
+                        continue;
+                    }
+                    trace.refreshed(
+                        read,
+                        end,
+                        self.buffers[i].corrected_end().unwrap_or(end),
+                        skip,
+                        restarts[i],
+                    );
+                }
+            }
+            match result {
+                RefreshResult::Exchanged(timing) => timing,
+                RefreshResult::Skipped(_) => return Ok(None),
+            }
+        } else {
+            self.devices.poll_timed_until(deadline, consume)?
+        };
         check_pipewire_progress(&self.progress, Instant::now())?;
-        Ok((self.latest(), timing))
+        Ok(Some(timing))
     }
 
     #[cfg(windows)]
@@ -2249,6 +2338,85 @@ fn only_accepted_audio_replaces_clock_delivery_even_on_a_backward_reset() {
     assert_eq!(stats.rejected, 1);
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+struct Refresh {
+    before: [u64; 2],
+    windows: [std::ops::Range<u64>; 2],
+    needed: [bool; 2],
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PlanSkip {
+    NoClock,
+    Empty,
+    EndsReached,
+    NoAccepted,
+    Overflow,
+    UnsafeWindow,
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+impl Refresh {
+    fn restart_windows(&self, read: &std::ops::Range<u64>) -> [std::ops::Range<u64>; 2] {
+        // A forward jump larger than the clock tolerance starts a fresh
+        // sequence even without a marker. Never replace corrected PCM or
+        // consume a future sequence just to advance the end.
+        std::array::from_fn(|i| {
+            let next = self.windows[i].start;
+            let forward = next.saturating_add(studio_core::audio::TIMESTAMP_TOLERANCE + 1);
+            let start = read.start.max(forward).max(self.before[i]);
+            start..read.end.max(start)
+        })
+    }
+
+    fn plan(
+        read: &std::ops::Range<u64>,
+        ends: [Option<u64>; 2],
+        accepted: [Option<AcceptedPacket>; 2],
+    ) -> Result<Self, PlanSkip> {
+        let [Some(a), Some(b)] = ends else {
+            return Err(PlanSkip::NoClock);
+        };
+        if read.is_empty() {
+            return Err(PlanSkip::Empty);
+        }
+        let needed = [a < read.end, b < read.end];
+        if !needed.contains(&true) {
+            return Err(PlanSkip::EndsReached);
+        }
+        let mut windows = [0..0, 0..0];
+        for ((window, packet), end) in windows.iter_mut().zip(accepted).zip([a, b]) {
+            let packet = packet.ok_or(PlanSkip::NoAccepted)?;
+            let next = packet
+                .start
+                .checked_add(packet.frames)
+                .ok_or(PlanSkip::Overflow)?;
+            *window = extension_window(next, end, read.start).ok_or(PlanSkip::UnsafeWindow)?;
+        }
+        Ok(Self {
+            before: [a, b],
+            windows,
+            needed,
+        })
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+fn extension_window(next: u64, corrected: u64, first: u64) -> Option<std::ops::Range<u64>> {
+    // Use at most half of the 200 ms timeline. At the 1000 ppm rate limit
+    // that leaves ample room for both phase error and five corrected frames.
+    // Defer inputs near a clock reset to the regular poll.
+    let limit = u64::from(studio_media::SAMPLE_RATE) / 10;
+    if next.abs_diff(corrected) > studio_core::audio::TIMESTAMP_TOLERANCE / 2 {
+        return None;
+    }
+    Some(next..next.min(first).checked_add(limit)?)
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+mod test_refresh;
+
 // Three-second fixture only. Intersect shared losses after the last read.
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod test_clock {
@@ -2258,6 +2426,7 @@ mod test_clock {
     type Arrival = (std::ops::Range<u64>, bool, [Instant; 3]);
     type Read = (Instant, (u64, u64));
     pub(super) struct Clock {
+        pub(super) refresh: [super::test_refresh::Trace; 2],
         pub(super) stall: Option<(u64, u128, bool)>,
         packets: [Vec<Arrival>; 2],
         pub(super) reads: [Vec<Read>; 2],
@@ -2265,6 +2434,7 @@ mod test_clock {
     impl Clock {
         pub(super) fn new() -> Self {
             Self {
+                refresh: Default::default(),
                 stall: None,
                 packets: std::array::from_fn(|_| Vec::with_capacity(1024)),
                 reads: std::array::from_fn(|_| Vec::with_capacity(300)),
@@ -2283,6 +2453,7 @@ mod test_clock {
             let (gaps, omitted) = levels.shared.trace().unwrap();
             assert_eq!(omitted, 0);
             for (i, name) in ["system", "microphone"].into_iter().enumerate() {
+                self.refresh[i].print(name);
                 assert_eq!(self.reads[i].len(), 300);
                 let mut lines = Vec::new();
                 for (id, (span, ok, times)) in self.packets[i].iter().enumerate() {

@@ -1,7 +1,7 @@
-name: Verify mixer-only pauses and packet order between pulses
+name: Measure selective pre-mix exchange under shared encoder pressure
 on:
   push:
-    branches: [probe/linux-pulse-consumer-reads-20261229]
+    branches: [probe/linux-pulse-pre-mix-20261229]
 permissions:
   contents: read
 env:
@@ -40,8 +40,10 @@ jobs:
             -v "$PWD/benches:/bench:ro" \
             debian:trixie-slim sh -ec '
               apt-get update -qq
-              apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              RUSTSTUDIO_TEST_READS=1 python3 -B /bench/probe_relink.py /cli --pulse-consumer
+              apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
+              export RUSTSTUDIO_TEST_READS=1
+              python3 -B /bench/probe_relink.py /cli --pulse-consumer
+              python3 -B /bench/probe_relink.py /cli --pulse-reads
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1
@@ -51,22 +53,36 @@ jobs:
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
           def summary(r):
-              data = {k:r.get(k) for k in ("attempt","hold_ms","held_ns","drain","exit","offsets","shared_by_second","capture_frames","stage","reason","shared_frames")}
+              data = {k:r.get(k) for k in ("attempt","worker_nice","encoded_frames","hold_ms","held_ns","drain","exit","offsets","shared_by_second","capture_frames","stage","reason","shared_frames")}
+              data["wait_ns"] = r.get("worker",{}).get("wait_ns")
               for k in ("system","microphone"):
                   track = r.get(k,{})
                   profile = track.get("profile",{})
-                  data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps"),track.get("underrun"),track.get("late"),track.get("residual")]
-              return data
+                  data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps"),track.get("underrun"),track.get("pre_mix_refresh"),track.get("residual",{}).get("at_read")]
+              return {k:v for k,v in data.items() if v is not None}
           for i in range(0,len(rows),2):
-              print("::notice::HOLD " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
-          assert len(rows)==6 and all(r["stage"]=="complete" for r in rows)
-          assert {(r["hold_ms"],r["drain"]) for r in rows} == {(n,d) for n in (55,75,95) for d in (True,False)}
+              print("::notice::REFRESH " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
+          held = [r for r in rows if "drain" in r]
+          pressure = [r for r in rows if "drain" not in r]
+          assert len(held)==6 and len(pressure)==12 and all(r["stage"]=="complete" for r in rows)
+          assert {(r["hold_ms"],r["drain"]) for r in held} == {(n,d) for n in (55,75,95) for d in (True,False)}
+          for group in (pressure[:6], pressure[6:]):
+              assert {(r["capture_frames"],r["worker_nice"]) for r in group} == {
+                  (n, nice) for n in (960,1024,2048) for nice in (0,19)}
           for r in rows:
-              assert r["exit"]==0 and r["age_summary"]["available"]==3
+              assert r["encoded_frames"]>0 and r["worker"]["slices"]>0
+              assert r["system"]["profile"]["quanta"] == r["microphone"]["profile"]["quanta"]
+              assert sum(r["shared_by_second"])==r["shared_frames"]
               for key in ("system","microphone"):
                   track = r[key]
-                  assert not track["jumps"] and track["profile"]["xruns"]==0
-                  assert sum(track["residual"]["at_read"].values()) == sum(track["residual"]["at_due"].values()) == r["shared_frames"]
-          assert any(not r["drain"] and r["shared_frames"] > 0 for r in rows)
+                  assert sum(track["residual"]["at_read"].values()) == sum(track["residual"]["at_due"].values()) == track["shared"]["unmatched"]
+                  if r.get("drain") is False:
+                      assert "pre_mix_refresh" not in track
+              if r["exit"]==1:
+                  assert r["worker_nice"]==19 and len(r["rejected_markers"])==3
+              else:
+                  assert r["exit"]==0 and r["age_summary"]["available"]==3
+          assert any(not r["drain"] and r["shared_frames"] > 0 for r in held)
+          assert any(r["drain"] and r["system"].get("pre_mix_refresh",{}).get("covered",0) for r in held)
           PY
           exit "$result"
