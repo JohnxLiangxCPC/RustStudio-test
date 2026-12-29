@@ -571,6 +571,7 @@ microphone zero cycles: 1 packet 4 cycle 2880, previous 2400 offset 0, next 3360
         pair = packet_pair(self.text, raw, self.ticks, self.records)
         self.assertEqual(pair.pop("native")["empty"], {"status": "none"})
         self.assertEqual(pair.pop("payload"), {"zero_channels": 0})
+        self.assertEqual(pair.pop("prior"), {"zero_channels": 0, "frames": 480})
         self.assertEqual(pair.pop("followers")[1], [1440, "unknown", None])
         self.assertEqual(pair, dict(interior=3, visible=[3], absent_frames=960, outside=0,
                                     endpoints=[True, True], xruns=4,
