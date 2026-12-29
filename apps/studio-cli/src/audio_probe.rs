@@ -517,8 +517,6 @@ impl Dispatch {
         now: std::time::Instant,
     ) {
         self.graph.observe_packet(packet, now);
-        self.native
-            .observe(packet.first_sample, packet.samples.len(), packet.dequeued);
         self.longest = self.longest.max(now.duration_since(packet.dequeued));
         self.backlog += u64::from(packet.available > 0);
         self.peak_available = self.peak_available.max(packet.available);
@@ -627,7 +625,17 @@ impl EndpointStats {
             self.shortest = length;
         }
         self.longest = self.longest.max(length);
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        let previous = (self.dispatch.native.late_gaps, self.stamps.late_gaps);
         self.stamps.observe(first, samples.len(), delivered);
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        {
+            let native = &mut self.dispatch.native;
+            native.observe(first, samples.len(), dequeued);
+            if native.late_gaps > previous.0 && self.stamps.late_gaps > previous.1 {
+                self.dispatch.late_gap_at_both += 1;
+            }
+        }
         self.gaps += u64::from(discontinuity);
         if let Some(reading) = buffer.push(first, samples, discontinuity) {
             self.resyncs += u64::from(reading.reset && self.latest.is_some());
@@ -1099,8 +1107,6 @@ impl Inputs {
             // Use one arrival instant for handoff and delivery. Diagnostic
             // processing between the two must not look like a late packet.
             let delivered = Instant::now();
-            let native_before = self.stats[i].dispatch.native.late_gaps;
-            let delivery_before = self.stats[i].stamps.late_gaps;
             self.stats[i].dispatch.observe(&packet, delivered);
             observe(i, &packet);
             self.stats[i].observe_at(
@@ -1111,11 +1117,6 @@ impl Inputs {
                 delivered,
                 packet.dequeued,
             );
-            if self.stats[i].dispatch.native.late_gaps > native_before
-                && self.stats[i].stamps.late_gaps > delivery_before
-            {
-                self.stats[i].dispatch.late_gap_at_both += 1;
-            }
             if let Some(stamp) = self.stats[i].latest {
                 self.progress[i].observe(stamp, Instant::now());
             }
@@ -1870,6 +1871,7 @@ fn audio_handoff_is_distinct_from_dequeue_lateness() {
         };
         let now = start + Duration::from_millis(35);
         dispatch.observe(&packet, now);
+        dispatch.native.observe(sample, 480, packet.dequeued);
         delivered.observe(sample, 480, now);
     }
     assert_eq!(dispatch.native.late_gaps, 1);

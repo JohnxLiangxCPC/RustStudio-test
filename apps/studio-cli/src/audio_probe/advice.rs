@@ -135,18 +135,18 @@ pub(super) fn write(
                 gap.underrun
             )?;
         }
+        if gap.holes > 0 {
+            writeln!(
+                out,
+                "{name}: {} frames were missing inside the buffered interval. Check the input connection and capture timing.",
+                gap.holes
+            )?;
+        }
         if gap.holes > 0 || gap.expired > 0 || gap.underrun > 0 {
             gap_timing(out, name, input)?;
         }
-        if gap.holes == 0 {
-            continue;
-        }
-        writeln!(
-            out,
-            "{name}: {} frames were missing inside the buffered interval. Check the input connection and capture timing.",
-            gap.holes
-        )?;
-        if !suggested
+        if gap.holes > 0
+            && !suggested
             && let Some(larger) = next
             && input.stamps.gaps > 0
             && input.stamps.packets >= 2
@@ -268,26 +268,35 @@ mod tests {
 
     #[test]
     fn late_gap_counts_distinguish_coincidence_from_separate_intervals() {
-        let mut tracks = [EndpointStats::default(), EndpointStats::default()];
+        use std::time::{Duration, Instant};
         let clean = GapStats::default();
         let loss = GapStats {
             underrun: 480,
             ..clean
         };
-        for (dequeue, delivery, both, counts, hint) in [
-            (1, 1, 1, [0, 0, 1, 1], "PipeWire callback"),
-            (1, 1, 0, [1, 1, 0, 0], "Compare capture"),
-            (0, 2, 0, [0, 2, 0, 0], "consumer scheduling"),
-            (0, 0, 0, [0, 0, 0, 2], "source timestamps"),
+        // All cases have two equal timestamp gaps. A 12 ms interval
+        // is still on time for 480 frames, while 13 ms is late.
+        for (times, counts, hint) in [
+            ([(13, 18), (25, 30)], [0, 0, 1, 1], "PipeWire callback"),
+            ([(13, 17), (25, 30)], [1, 1, 0, 0], "Compare capture"),
+            ([(12, 18), (24, 31)], [0, 2, 0, 0], "consumer scheduling"),
+            ([(12, 17), (24, 29)], [0, 0, 0, 2], "source timestamps"),
         ] {
-            let mic = &mut tracks[1];
-            mic.stamps.packets = 3;
-            mic.dispatch.native.packets = 3;
-            mic.stamps.gaps = 2;
-            mic.dispatch.native.gaps = 2;
-            mic.dispatch.native.late_gaps = dequeue;
-            mic.stamps.late_gaps = delivery;
-            mic.dispatch.late_gap_at_both = both;
+            let mut tracks = [EndpointStats::default(), EndpointStats::default()];
+            let mut buffer = Default::default();
+            let start = Instant::now();
+            for (stamp, (dequeued, delivered)) in
+                [0, 960, 1920].into_iter().zip([(0, 5), times[0], times[1]])
+            {
+                tracks[1].observe_at(
+                    &mut buffer,
+                    stamp,
+                    &[[0.0; 2]; 480],
+                    false,
+                    start + Duration::from_millis(delivered),
+                    start + Duration::from_millis(dequeued),
+                );
+            }
             let text = report(Frames960, &tracks, [clean, loss]);
             let [d, m, b, n] = counts;
             assert!(text.contains(&format!(
@@ -340,7 +349,8 @@ mod tests {
         ] {
             for pair in [[other, hole], [hole, other]] {
                 let text = report(Frames960, &tracks, pair);
-                assert_eq!(text.lines().count(), 2);
+                assert_eq!(text.matches("timestamp gaps (1)").count(), 2);
+                assert_eq!(text.matches("frames were").count(), 2);
                 assert!(!text.contains("Try"));
                 assert_eq!(text.contains("older than"), other.expired == 30);
                 assert_eq!(text.contains("at read time"), other.underrun == 60);
