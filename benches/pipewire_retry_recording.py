@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess as sp
 import signal
+import shutil
 import struct
 import tempfile
 import time
@@ -672,6 +673,54 @@ def cancel_report(text, fps):
     return before, dict(submitted=submitted, remaining=remaining, saved=saved)
 
 
+def collision_report(text, fps, folder):
+    before, after, submitted, remaining, saved = retry_attempts(text, fps)
+    message = ("MP4 segment 2 failed while publishing 00002.mp4. "
+               "00002.partial.mp4 was finalized and synced.")
+    if (after.count(message) != 1 or "may be unplayable" in after or "Recovery completed" in text
+            or "Stop to final MP4" in after or f"Recording directory: {folder}" not in after
+            or re.findall(r"^Published MP4.*$", after, re.M) != ["Published MP4: 00001.mp4"]
+            or re.findall(r"^Published video .*$", after, re.M) !=
+            [f"Published video 720p{fps} segments=1 duration_ms=1000"]):
+        raise ValueError("incorrect final publication failure")
+    count, = re.findall(r"^Source pictures: (\d+) submitted, repeats ", after, re.M)
+    frames = int(count)
+    if not fps < frames < remaining*fps or frames % 3:
+        raise ValueError("collision outside early stop boundary")
+    return before, after, dict(submitted=submitted, remaining=remaining, saved=saved, retry_frames=frames)
+
+
+def inspect_collision(text, folder, fps, row, first_digest, edited):
+    """Decode copies of the synced files without renaming or counting the unpublished one."""
+    before, after, report = collision_report(text, fps, folder)
+    row.update(report)
+    files = snapshot(folder)
+    if (set(files) != {"00001.mp4", "00002.mp4", "00002.partial.mp4"}
+            or any(p.is_symlink() for p in folder.iterdir()) or files["00001.mp4"] != first_digest
+            or (folder / "00002.mp4").read_bytes() != b"existing"):
+        raise ValueError("unexpected files after collision")
+    original = folder.with_name("first")
+    row["initial"] = inspect(original, fps, row["submitted"], interrupted=True, edited=edited)
+    if row["initial"]["pictures"] != row["saved"]:
+        raise ValueError("incorrect initial picture count")
+    copies = folder.with_name("verification")
+    copies.mkdir()
+    shutil.copyfile(folder / "00001.mp4", copies / "00001.mp4")
+    shutil.copyfile(folder / "00002.partial.mp4", copies / "00002.mp4")
+    decoded = inspect(copies, fps, row["retry_frames"], edited=edited)
+    if decoded["segments"] != 2 or snapshot(folder) != files:
+        raise ValueError("unexpected change during verification")
+    row["decoded_copies"] = decoded
+    row["confirmed_pictures"] = fps - fps//30
+    row["unpublished_pictures"] = decoded["pictures"] - row["confirmed_pictures"]
+    if edited:
+        from retry_edits import verify_report
+        row["presented"] = [verify_report(before, row["initial"]["edits"]),
+                            verify_report(after, decoded["edits"][:1])]
+    elif "Linux AAC edits:" in text:
+        raise ValueError("unexpected AAC edit report")
+
+
 def retained_files(folder):
     replacement = folder.with_name("recovered")
     if replacement.exists() or replacement.is_symlink():
@@ -878,7 +927,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         scenario = "trace-segments" if standalone else "retry-fixed-mic"
         if edited:
             scenario = "retry-fixed-mic-edits"
-        early = row.get("stop_on_retry", False)
+        collision = row.get("final_collision", False)
+        early = row.get("stop_on_retry", False) or collision
         if early:
             scenario += "-stop"
         cancel = row.get("cancel_retry", False)
@@ -1006,11 +1056,17 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if early:
                 row["stage"] = "stop-retry"
                 wait((root / "recovered" / "00001.mp4").is_file)
+                if collision:
+                    output = root / "recovered"
+                    wait((output / "00002.partial.mp4").is_file)
+                    first_digest = hashlib.sha256((output / "00001.mp4").read_bytes()).digest()
+                    with (output / "00002.mp4").open("xb") as occupied:
+                        occupied.write(b"existing")
                 time.sleep(.35)
                 proc.stdin.write(b"\n")
                 proc.stdin.flush()
             row["stage"] = "finish"
-            if proc.wait(timeout=20):
+            if proc.wait(timeout=20) != int(collision):
                 raise RuntimeError("recorder failed")
             if player.poll() is not None:
                 raise ValueError("playback stopped during recording")
@@ -1024,6 +1080,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             else:
                 if snapshot(folder) != preserved or hashlib.sha256(first.read_bytes()).digest() != saved:
                     raise ValueError("published segment changed")
+                if collision:
+                    row["stage"] = "verify-collision"
+                    inspect_collision(text, output, fps, row, first_digest, edited)
+                    row["stage"] = "complete"
+                    return
                 row.update(retry_report(text, fps, early=early))
                 initial_text, _, text = text.partition("Retry after ")
                 row["stage"] = "decode-first"
@@ -1100,7 +1161,12 @@ if __name__ == "__main__":
                         help="send Enter after the first recovered segment and check finalization time")
     parser.add_argument("--cancel-retry", action="store_true",
                         help="cancel the replacement picker after hashing the interrupted output")
+    parser.add_argument("--final-collision", action="store_true",
+                        help="occupy the second replacement filename before sending Enter")
     args = parser.parse_args()
+    if args.final_collision and (args.stop_on_retry or args.trace_take or args.relink or args.profile
+                                 or args.cancel_retry):
+        parser.error("--final-collision runs a separate early stop trial")
     if args.cancel_retry and (args.stop_on_retry or args.trace_take or args.relink or args.profile):
         parser.error("--cancel-retry cannot record or profile a replacement")
     if args.stop_on_retry and args.trace_take:
@@ -1124,6 +1190,8 @@ if __name__ == "__main__":
     failures = 0
     for fps in (30, 60):
         row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take, stage="start")
+        if args.final_collision:
+            row["final_collision"] = True
         if args.cancel_retry:
             row["cancel_retry"] = True
         if args.stop_on_retry:

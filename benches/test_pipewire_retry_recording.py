@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 from recording_content import LEAD_IN, recovery_edges
-from pipewire_retry_recording import (align, cancel_report, retained_files, check_staggered_return, combined_gap, connect_channels,
+from pipewire_retry_recording import (align, cancel_report, check_staggered_return, collision_report,
+                                      combined_gap, connect_channels, retained_files,
                                       dropout, follower_edges, input_gap, inventory, native_span, return_timing,
                                       packet_pair, restore_links, retry_report, return_payload, schedule,
                                       retry_budget, retry_commands, retry_tail, stereo_bookends, tail_error)
@@ -29,6 +30,23 @@ Recovery completed separately."""
 
 
 class Retry(unittest.TestCase):
+    def test_collision_is_a_failure_even_when_the_partial_file_was_synced(self):
+        for fps in (30, 60):
+            text = output(fps).split("Playout start:")[0] + f"""Source pictures: {3*fps//2} submitted, repeats 0
+Published video 720p{fps} segments=1 duration_ms=1000
+Recording directory: recovered
+Published MP4: 00001.mp4
+MP4 segment 2 failed while publishing 00002.mp4. 00002.partial.mp4 was finalized and synced."""
+            folder = Path("recovered")
+            _, _, row = collision_report(text, fps, folder)
+            self.assertEqual(row["retry_frames"], 3*fps//2)
+            for bad in (text.replace("segments=1", "segments=2"), text.replace("00001.mp4", "00002.mp4"),
+                        text.replace("was finalized and synced", "may be unplayable"),
+                        text + "\nRecovery completed separately.", text + "\nStop to final MP4: 1 ms",
+                        text.replace(f"{3*fps//2} submitted", f"{3*fps} submitted")):
+                with self.assertRaises(ValueError):
+                    collision_report(bad, fps, folder)
+
     def test_cancelled_picker_cannot_report_a_replacement(self):
         for fps in (30, 60):
             msg = "Recording recovery cancelled. No replacement recording created."
