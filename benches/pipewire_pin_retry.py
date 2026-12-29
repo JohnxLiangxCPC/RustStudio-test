@@ -86,7 +86,7 @@ def compare_mix(trace, coverage):
     return [end-first, counts(sa, sm), counts(ma, mm), counts(sa & ma, sm & mm)]
 
 
-def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=False):
+def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=False, hold=False):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         env = dict(os.environ, XDG_RUNTIME_DIR=str(root), PIPEWIRE_RUNTIME_DIR=str(root),
@@ -121,6 +121,8 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
 
         daemon = start()
         args = [binary, "--mix" if mixing else "--profile"] if profile else [binary]
+        if hold:
+            args.append("--hold-consumer")
         cli = sp.Popen(args, cwd=root, env=env, stdin=sp.PIPE, stdout=sp.PIPE, text=True)
         stack.callback(stop, cli)
         rows = []
@@ -226,6 +228,11 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
                     partial = int(count)
                     if label != "partial" or partial < 4096 or nodes() != graph:
                         raise ValueError("missing partial delivery on the original graph")
+                    if hold:
+                        worker, = [path.parent for path in Path(f"/proc/{cli.pid}/task").glob("*/comm")
+                                   if path.read_bytes().strip() == b"pipewire-audio"]
+                        # Leave at least two periods queued on the live worker.
+                        time.sleep(.045)
                     if event in ("route-first", "hide-first"):
                         queue_conflicts(graph, event, side)
                     elif event == "hide":
@@ -234,6 +241,10 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
                         run("pw-cli", "destroy", str(before.pop("tone-mic")[0]))
                     else:
                         raise ValueError("unknown interruption")
+                    if hold:
+                        wait_for(cli, lambda: not worker.exists() and not set(NODES).intersection(nodes()))
+                        cli.stdin.write("refresh\n")
+                        cli.stdin.flush()
                 elif expected == "unverified":
                     hide_mic(graph, client_id())
                 else:
@@ -245,7 +256,14 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
                     time.sleep(pause_ms / 1000)
                 finally:
                     cli.send_signal(signal.SIGCONT)
-            state, bound, (system, mic), trace, coverage = json.loads(reply())
+            response = reply()
+            queued = None
+            if hold and event:
+                label, a, b, response = response.split(" ", 3)
+                queued = [int(a), int(b)]
+                if label != "queued" or min(queued) <= 480:
+                    raise ValueError("missing terminal queue evidence")
+            state, bound, (system, mic), trace, coverage = json.loads(response)
             if (coverage is not None) != (mixing and measure):
                 raise ValueError("unexpected mix on a rejected or unmeasured stream")
             if state != expected or bound is not True:
@@ -278,6 +296,8 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
 
             if event:
                 rows[-1].update(event=event, partial=partial)
+                if queued is not None:
+                    rows[-1]["queued"] = queued
 
         if conflicts:
             attempt(policy)
@@ -338,9 +358,13 @@ if __name__ == "__main__":
                       help="withdraw visibility or remove the mic during one-sided delivery")
     mode.add_argument("--conflicts", action="store_true",
                       help="queue a foreign route and loss of visibility in both orders")
+    mode.add_argument("--hold-consumer", action="store_true",
+                      help="refresh a loaded queue only after the capture worker has exited")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    if args.conflicts:
+    if args.hold_consumer:
+        trial(binary, "continuous", False, False, interrupt_channel=True, hold=True)
+    elif args.conflicts:
         trial(binary, "continuous", False, False, conflicts=True)
     elif args.interrupt_channel:
         trial(binary, "continuous", True, False, interrupt_channel=True)

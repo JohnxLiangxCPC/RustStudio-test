@@ -51,7 +51,7 @@ fn partial_delivery_requires_contiguous_packets_and_signal_on_the_other_side() {
 fn main() -> std::io::Result<()> {
     use std::{
         env,
-        io::{self, BufRead, Write},
+        io::{self, Write},
         sync::Arc,
         time::{Duration, Instant},
     };
@@ -59,6 +59,54 @@ fn main() -> std::io::Result<()> {
 
     // cycle, first sample, frame count, runnable wait since the previous packet.
     type Trace = [Vec<(u64, u64, usize, Option<u64>)>; 2];
+
+    // Pause only the consumer. The native worker keeps validating and
+    // enqueuing packets up to the interruption on the disposable graph.
+    fn resume_after_exit(input: &mut DualInput, ends: [u64; 2], partial: usize) -> io::Result<()> {
+        let mut command = String::new();
+        println!("partial {partial}");
+        io::stdout().flush()?;
+        io::stdin().read_line(&mut command)?;
+        if command.trim_end() != "refresh" {
+            return Err(io::Error::other("missing refresh after worker exit"));
+        }
+
+        let queued = || ends.map(|first| first..first + 9_600);
+        let before = input
+            .probe_queued_extension(queued())?
+            .ok_or_else(|| io::Error::other("worker still owns the queue"))?;
+        if before.iter().any(|&frames| frames <= 480) {
+            return Err(io::Error::other(
+                "insufficient queued audio for a window rejection",
+            ));
+        }
+        // A live worker would reject this ten-millisecond exchange as too
+        // large. A terminated one must report its original failure instead.
+        let error = match input.try_poll_staggered_observed(
+            ends.map(|first| first..first + 480),
+            [true; 2],
+            [0..0, 0..0],
+            true,
+            |_| panic!("delivered stale audio"),
+        ) {
+            Ok((result, _)) => {
+                return Err(io::Error::other(format!(
+                    "terminal refresh lost failure: {result:?}"
+                )));
+            }
+            Err(error) => error,
+        };
+        if input.probe_queued_extension(queued())? != Some(before)
+            || input.shutdown_with_pending()?.is_some()
+        {
+            return Err(io::Error::other(
+                "failed refresh consumed or released pending audio",
+            ));
+        }
+        // Prefix the normal result so the controller reads one complete line.
+        print!("queued {} {} ", before[0], before[1]);
+        Err(error)
+    }
 
     fn attempt(
         pin: Arc<MicrophonePin>,
@@ -76,6 +124,7 @@ fn main() -> std::io::Result<()> {
         };
         let mut trace = trace;
         let mut previous = [None; 2];
+        let mut ends = [0; 2];
         let start = Instant::now();
         let mut signal = [false; 2];
         let mut ready = false;
@@ -113,6 +162,7 @@ fn main() -> std::io::Result<()> {
                 if let Some(m) = mix.as_mut() {
                     m.push(i, packet.first_sample, packet.samples, packet.discontinuity);
                 }
+                ends[i] = packet.first_sample + packet.samples.len() as u64;
                 frames[i] += packet.samples.len();
                 signal[i] |= packet
                     .samples
@@ -130,6 +180,9 @@ fn main() -> std::io::Result<()> {
                 }
             }
             if !reported && partial.frames >= 4096 {
+                if env::args().nth(1).as_deref() == Some("--hold-consumer") {
+                    return resume_after_exit(&mut input, ends, partial.frames);
+                }
                 println!("partial {}", partial.frames);
                 io::stdout().flush()?;
                 reported = true;
@@ -150,9 +203,13 @@ fn main() -> std::io::Result<()> {
     let mixing = mode.as_deref() == Some("--mix");
     let profile = mixing || mode.as_deref() == Some("--profile");
     let mut pin = Arc::new(MicrophonePin::default());
-    for command in io::stdin().lock().lines() {
+    loop {
+        let mut command = String::new();
+        if io::stdin().read_line(&mut command)? == 0 {
+            break;
+        }
         let mut interrupt = None;
-        match command?.as_str() {
+        match command.trim_end() {
             "fresh" => pin = Arc::new(MicrophonePin::default()),
             "continuous" => pin = Arc::new(MicrophonePin::require_continuous_presence()),
             "retry" => assert!(pin.is_bound()),
