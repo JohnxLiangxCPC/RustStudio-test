@@ -81,6 +81,15 @@ def trial(binary, row):
             for side in ("FL", "FR"):
                 run("pw-link", *options, source + "_" + side, destination + "_" + side)
 
+        def challenge_route():
+            # The capture port may close while pw-link is still negotiating.
+            result = sp.run(["pw-link", "tone-player:capture_FL", "ruststudio-mic:input_FL"],
+                            cwd=root, env=dict(env, LC_ALL="C"), capture_output=True, timeout=3)
+            row["link_exit"] = result.returncode
+            if result.returncode and (result.returncode != 255 or
+                                      result.stderr.strip() != b"failed to link ports: Invalid argument"):
+                result.check_returncode()
+
         def hide_source():
             objects = json.loads(run("pw-dump"))
             clients = [v["id"] for v in objects if v["type"] == "PipeWire:Interface:Client"
@@ -102,14 +111,27 @@ def trial(binary, row):
         command = [binary, "probe-audio", "--system-and-mic", "--seconds", "3"]
         if row.get("fixed"):
             command.append("--same-microphone")
-        cli = sp.Popen(command,
-                       env=env, cwd=root, text=True, stdout=sp.PIPE, stderr=sp.PIPE)
-        stack.callback(stop, cli)
-        initial = wait_for(cli, graph)
-        for name in NODES:
-            run("pw-cli", "set-param", str(initial[name][0]), "PortConfig", PORTS)
-        for route in ROUTES.values():
-            link(*route)
+
+        def open_probe(source):
+            cli = sp.Popen(command, env=env, cwd=root, text=True, stdout=sp.PIPE, stderr=sp.PIPE)
+            stack.callback(stop, cli)
+            nodes = wait_for(cli, graph)
+            for name in NODES:
+                run("pw-cli", "set-param", str(nodes[name][0]), "PortConfig", PORTS)
+            link(*ROUTES["system"])
+            link(source + ":capture", ROUTES["microphone"][1])
+
+            def active():
+                links = [v["info"] for v in json.loads(run("pw-dump"))
+                         if v["type"] == "PipeWire:Interface:Link" and v["info"]["state"] == "active"]
+                return all(sum(edge["output-node-id"] == nodes[name][0] and
+                               edge["input-node-id"] == nodes[target][0] for edge in links) == 2
+                           for name, target in zip(("test-output", source), NODES, strict=True))
+
+            wait_for(cli, active)
+            return cli, nodes
+
+        cli, initial = open_probe("tone-mic")
         event = row.get("event")
         if event == "hide":
             row["stage"] = event
@@ -118,7 +140,7 @@ def trial(binary, row):
         elif event == "conflict":
             row["stage"] = event
             time.sleep(.95)
-            run("pw-link", "tone-player:capture_FL", "ruststudio-mic:input_FL")
+            challenge_route()
         elif row["cut"]:
             row["stage"] = "relink"
             time.sleep(.95)
@@ -127,7 +149,7 @@ def trial(binary, row):
             time.sleep(row["hold_ms"] / 1000)
             if event == "replace":
                 # The first changed channel must stop the probe. Its other port may already be gone.
-                run("pw-link", "tone-player:capture_FL", "ruststudio-mic:input_FL")
+                challenge_route()
             elif event == "switch":
                 link("tone-player:capture", route[1])
             else:
@@ -149,6 +171,21 @@ def trial(binary, row):
             if (cli.returncode != 1 or output or row["reason"] !=
                     ("unverified" if event == "hide" else "route")):
                 raise ValueError("probe did not reject the changed input as expected")
+            row["stage"] = "reopen"
+            # Keep the same daemon. A new command can select a different source,
+            # or use the original one after the restricted client disconnects.
+            source = "tone-mic" if event == "hide" else "tone-player"
+            wait_for(daemon, lambda: graph() is None)
+            fresh, latest = open_probe(source)
+            if any(initial[n][1] == latest[n][1] for n in NODES) or any(
+                    initial[n] != latest[n] for n in ("test-output", "tone-mic", "tone-player")):
+                raise ValueError("expected fresh capture streams on the same sources")
+            output, diagnostics = fresh.communicate(timeout=6)
+            if fresh.returncode or "Keeping the first microphone" not in diagnostics:
+                raise RuntimeError("new pinned probe failed")
+            recovery = dict(cut=None)
+            check(output, diagnostics, recovery)
+            row["reopened"] = "original" if source == "tone-mic" else "alternate"
             row["stage"] = "complete"
             return
         if cli.returncode:
@@ -169,8 +206,14 @@ if __name__ == "__main__":
     else:
         rows = [dict(cut=cut, hold_ms=hold)
                 for cut, hold in [(None, 0), *[(key, ms) for ms in (8, 25, 120) for key in ROUTES]]]
+    failures = 0
     for row in rows:
         try:
             trial(args.binary.resolve(strict=True), row)
+        except (ValueError, RuntimeError, sp.SubprocessError) as error:
+            row["error"] = type(error).__name__
+            failures += 1
         finally:
             print("::notice::RELINK " + json.dumps(row, separators=(",", ":")), flush=True)
+    if failures:
+        raise SystemExit(f"{failures} probe trial(s) failed")

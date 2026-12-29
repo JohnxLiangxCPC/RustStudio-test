@@ -1,7 +1,7 @@
-name: Verify microphone pinning in the Linux CLI
+name: Verify microphone pinning and reopening in the Linux CLI
 on:
   push:
-    branches: [ci/pipewire-identity-20261229]
+    branches: [probe/pipewire-identity-reopen-20261229]
 permissions:
   contents: read
 env:
