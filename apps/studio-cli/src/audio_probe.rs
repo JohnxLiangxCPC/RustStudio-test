@@ -6,6 +6,8 @@ mod advice;
 pub(crate) mod delays;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod graph;
+#[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
+mod loss_trace;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod pulse_loss;
 #[cfg(any(

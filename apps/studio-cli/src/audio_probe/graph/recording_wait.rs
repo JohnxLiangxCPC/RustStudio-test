@@ -363,6 +363,35 @@ mod tests {
     }
 
     #[test]
+    fn full_packet_history_does_not_hide_unique_dispatch_waits() {
+        use crate::audio_probe::loss_trace::Trace;
+        use studio_core::audio::{FRAMES, TimelineBuffer};
+
+        let mut trace = Trace::new();
+        for i in 0..257 {
+            trace.packet(i * 2, 1);
+        }
+        let mut buffer = TimelineBuffer::default();
+        let mut pcm = [[0.; 2]; FRAMES];
+        let end = FRAMES as u64;
+        trace.read(0, &buffer.read_coverage(0, &mut pcm));
+        let jumps = [timed(40..end, 25_000_000, 42)];
+        let [only, both] = classify(
+            trace.missing_ranges().unwrap(),
+            &[],
+            &jumps,
+            0..end,
+            [end, 0],
+        )
+        .unwrap();
+        assert_eq!(
+            (only.unmatched, only.shorter, both.total()),
+            (40, end - 40, 0)
+        );
+        assert_eq!(only.delayed, Some((0, jumps[0].timing.unwrap())));
+    }
+
+    #[test]
     fn rejects_inconsistent_counts_clocks_and_shared_positions() {
         let spans = [2..6, 7..11];
         assert!(classify(&spans, &[], &[], 2..11, [7, 0]).is_none());
