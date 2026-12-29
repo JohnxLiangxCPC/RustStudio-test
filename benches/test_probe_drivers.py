@@ -116,7 +116,7 @@ class SwitchTests(unittest.TestCase):
                        f"{name} size change: packet 2 starts -20, 512 to 256 frames, offset -1, "
                        "cycle 2064, wait unknown\n" for name in keys)
         observed = {key: self.samples for key in keys}
-        row = {key: dict(raw=1536, packets=4, size_changes=1) for key in keys}
+        row = {key: dict(raw=1536, packets=4, size_changes=1, min_frames=256, max_frames=512) for key in keys}
         row["switch"] = (512, 256)
         check_packet_order(text, row, observed)
         self.assertEqual(row["microphone"]["boundaries"], [
@@ -171,3 +171,25 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(ambiguous, 2)
         self.assertEqual(frames, {0, 1, 3, 4, 7, 8, 9})
         self.assertEqual([(s["start"], s["end"]) for s in spans], [(0, 2), (3, 5), (7, 10)])
+
+    def test_startup_length_is_counted_but_cannot_replace_a_switch(self):
+        keys = ("system", "microphone")
+        text = "".join(f"{name} size changes: 2 retained, 0 omitted\n"
+                       f"{name} size change: packet 1 starts 256, 256 to 512 frames, offset 0, "
+                       "cycle 256, wait unknown\n"
+                       f"{name} size change: packet 3 starts 1280, 512 to 256 frames, offset 0, "
+                       "cycle 2064, wait 7 ns\n" for name in keys)
+        observed = {key: self.samples[1:] for key in keys}
+        row = {key: dict(raw=1536, packets=4, size_changes=2, min_frames=256, max_frames=512)
+               for key in keys}
+        row["switch"] = (512, 256)
+        check_packet_order(text, row, observed)
+        self.assertTrue(row["system"]["boundaries"][0]["startup"])
+        self.assertEqual(row["system"]["boundaries"][1]["cycle_delta"], 0)
+        with self.assertRaisesRegex(ValueError, "order"):
+            check_packet_order(text.replace("cycle 256,", "cycle 512,"), row, observed)
+        with self.assertRaisesRegex(ValueError, "order"):
+            check_packet_order(text.replace("cycle 2064,", "cycle 400,"), row, observed)
+        row["system"]["max_frames"] = 1024
+        with self.assertRaisesRegex(ValueError, "extremes"):
+            check_packet_order(text, row, observed)

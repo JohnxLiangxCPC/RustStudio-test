@@ -223,7 +223,7 @@ def check_switch_packets(row):
     changes = sum(a != b for a, b in zip(periods, periods[1:]))
     for name in INPUTS:
         track = row[name]
-        if (track["min_frames"] != min(periods) or track["max_frames"] != max(periods)
+        if (track["min_frames"] > min(periods) or track["max_frames"] < max(periods)
                 or track["size_changes"] < changes):
             raise ValueError("requested periods not reflected in actual packet sizes")
 
@@ -239,27 +239,41 @@ def check_packet_order(output, row, observed):
         if tuple(map(int, header)) != (len(changes), 0) or len(changes) != track["size_changes"]:
             raise ValueError("incomplete packet size trace")
         previous = total = 0
-        length = row["switch"][0]
+        length = int(changes[0][2]) if changes else row["switch"][0]
+        lengths = [length]
+        track["initial_frames"] = length
         details = track["boundaries"] = []
         pairs = []
         samples = observed[name]
         edges = [b for a, b in zip(samples, samples[1:]) if a["duration"] != b["duration"]]
-        for i, change in enumerate(changes):
+        first_cycle = (samples[0]["stamp"] * 48000 + 500_000_000) // 1_000_000_000
+        for change in changes:
             packet, start, before, after, offset, cycle = map(int, change[:-1])
             if not previous < packet < track["packets"] or length != before or before == after:
                 raise ValueError("invalid packet size chain")
             total += (packet - previous) * before
             previous, length = packet, after
-            pairs.append((before, after))
+            lengths.append(after)
+            i = len(pairs)
             # Express the clock difference in sample frames, never publish absolute timestamps.
             lag = None
-            if i < len(edges) and edges[i]["duration"] == after:
+            startup = cycle < first_cycle
+            if startup and pairs:
+                raise ValueError("packet cycle returned to startup")
+            if not startup:
+                pairs.append((before, after))
+            if not startup and i < len(edges) and edges[i]["duration"] == after:
                 lag = cycle - (edges[i]["stamp"] * 48000 + 500_000_000) // 1_000_000_000
             details.append(dict(packet=packet, start=start, size=after, offset=offset, cycle_delta=lag,
                                 wait_ns=None if change[-1] == "unknown" else int(change[-1].split()[0])))
+            if startup:
+                details[-1]["startup"] = True
+        if min(lengths) != track["min_frames"] or max(lengths) != track["max_frames"]:
+            raise ValueError("packet length extremes disagree")
         if total + (track["packets"] - previous) * length != track["raw"]:
             raise ValueError("packet size trace differs from raw length")
-        if pairs != expected or [c["duration"] for c in edges] != [b for _, b in expected]:
+        if (pairs != expected or length != row["switch"][-1]
+                or [c["duration"] for c in edges] != [b for _, b in expected]):
             raise ValueError("unexpected packet or clock period order")
 
 
