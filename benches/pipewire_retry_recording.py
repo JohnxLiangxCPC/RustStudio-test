@@ -206,7 +206,8 @@ def check_recording_waits(text, shared, exclusive, edges):
     from collections import Counter
     from probe_pressure import locate_gap
 
-    lines = [line for line in text.splitlines() if "capture wait overlap" in line]
+    lines = [line for line in text.splitlines()
+             if "capture wait overlap" in line or "zero runnable wait covered" in line]
     expected = []
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
         for kind, positions in (("single-input", exclusive[name]), ("shared", shared)):
@@ -218,14 +219,20 @@ def check_recording_waits(text, shared, exclusive, edges):
                 key = match["status"]
                 if key == "unique":
                     key = match["waited_period"] if match["prior_frames"] else None
+                    if key is False and match["wait_ns"] == 0:
+                        counts["zero"] += 1
                 counts[key] += 1
             expected.append(f"{label} capture wait overlap for {len(positions)} {kind} missing frames. "
                             f"At least one packet period {counts[True]}, shorter {counts[False]}, "
                             f"unmeasured {counts[None]}, ambiguous timestamp gap {counts['ambiguous']}, "
                             f"no timestamp gap {counts['unmatched']}.")
+            if counts["zero"]:
+                expected.append(f"{label} zero runnable wait covered {counts['zero']} of {counts[False]} "
+                                f"{kind} missing frames in the shorter group. Check PipeWire xrun counters "
+                                "across the matching timestamp gaps.")
     if lines != expected:
         raise ValueError("incorrect recording wait overlap summary")
-    return len(lines)
+    return sum("capture wait overlap" in line for line in lines)
 
 
 def unilateral_losses(text, take, shared, edges, *, check_waits=False):
@@ -261,6 +268,8 @@ def unilateral_losses(text, take, shared, edges, *, check_waits=False):
     result = dict(windows=windows)
     if check_waits:
         result["wait_reports"] = check_recording_waits(text, shared, exclusive, edges)
+        result["zero_counts"] = [[label, int(frames), int(shorter), kind] for label, frames, shorter, kind in
+            re.findall(r"^(System audio|Microphone) zero runnable wait covered (\d+) of (\d+) (shared|single-input) ", text, re.M)]
     for name, positions in exclusive.items():
         # Clocks can restart. Split even a continuous loss at every raw edge
         # so a partial or overlapping jump never claims the entire interval.

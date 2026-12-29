@@ -1,7 +1,7 @@
-name: Verify recording wait summaries against each lost frame
+name: Verify subsets of recording loss at measured zero runnable wait
 on:
   push:
-    branches: [ci/linux-queue-wait-coverage-20261229]
+    branches: [probe/verify-live-zero-waits-20261229]
 permissions:
   contents: read
 env:
@@ -81,6 +81,7 @@ jobs:
                   brief["extra"] = single["windows"][:8]
                   brief["extra_count"] = len(single["windows"])
                   brief["wait_reports"] = single["wait_reports"]
+                  brief["zero_counts"] = single["zero_counts"]
                   assert single["wait_reports"] == 2*(r["both"]>0)+sum(r[n]>r["both"] for n in ("system","microphone"))
                   assert sum(w["shared"]==0 for w in single["windows"]) == sum(w["shared_frames"]==0 for w in windows)
                   assert all(w["shared"]+w["system"]+w["microphone"]<=480 for w in single["windows"])
