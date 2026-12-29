@@ -167,11 +167,12 @@ def trial(binary, policy, mode, *, rate=None, edited=False):
             link("test-output:monitor", "ruststudio-system:input")
             return graph
 
-        if mode in ("covered-read", "interrupted-mp4"):
-            recording = mode == "interrupted-mp4"
+        if mode in ("covered-read", "interrupted-mp4", "queued-mp4"):
+            recording = mode != "covered-read"
             if recording:
                 name = "linux_record::short_rotation::withdrawal::last_published_audio"
-                env.update(TEST_EVENT=policy, TEST_RATE=str(rate), TEST_EDITS=str(int(edited)))
+                env.update(TEST_EVENT=policy, TEST_RATE=str(rate), TEST_EDITS=str(int(edited)),
+                           TEST_BACKLOG="1" if mode == "queued-mp4" else "0")
             else:
                 name = "audio_probe::covered_read_reports_worker_exit"
             cli = sp.Popen([binary, "--ignored", "--exact", name, "--nocapture"], env=env,
@@ -433,9 +434,11 @@ if __name__ == "__main__":
                       help="use the studio_recorder test executable with a fully buffered read")
     mode.add_argument("--interrupted-mp4", dest="mode", action="store_const", const="interrupted-mp4",
                       help="verify a published H.264 and AAC prefix after fixed microphone loss")
+    mode.add_argument("--queued-mp4", dest="mode", action="store_const", const="queued-mp4",
+                      help="hold the encoder across a cut until fixed microphone failure")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    if args.mode == "interrupted-mp4":
+    if args.mode in ("interrupted-mp4", "queued-mp4"):
         for rate in (30, 60):
             for policy in ("hide", "destroy"):
                 for edited in (False, True):

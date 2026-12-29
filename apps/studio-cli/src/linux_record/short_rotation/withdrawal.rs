@@ -2,8 +2,10 @@
 //! segment separate from an interrupted, unfinalized successor.
 use super::*;
 use crate::audio_probe::Inputs;
+use std::sync::mpsc::sync_channel;
 use std::{env, path::PathBuf, sync::Arc, thread};
 use studio_platform::linux::audio::{AudioFailure, MicrophonePin};
+use studio_platform::linux::video::ENCODER_QUEUE_CAPACITY;
 
 #[test]
 #[ignore = "run through benches/pipewire_pin_retry.py --interrupted-mp4"]
@@ -34,39 +36,84 @@ fn last_published_audio() -> io::Result<()> {
         control
     };
     let step = mode.ticks_per_frame() as usize;
-    let slots = mode.fps() * cuts + mode.fps() / 5;
+    let full = env::var("TEST_BACKLOG").as_deref() == Ok("1");
+    let queued = if full {
+        ENCODER_QUEUE_CAPACITY as u32
+    } else {
+        0
+    };
+    // Hold the worker before the cut with a full queue, or just after
+    // encoding the last submitted picture in the empty-queue control.
+    let slots = mode.fps() * cuts + if full { queued / 2 } else { mode.fps() / 5 };
+    let before = if full { cuts - 1 } else { cuts };
     let mut saved = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(12);
     let error = crate::record_with_progress::<()>(&path, NonZeroU32::MIN, &control, |session| {
         let mut encoder = Encoder::open_with(session, None)?;
         let layout = encoder.codecs.layout();
         let mut input = Inputs::open(&control)?;
+        let progress = control.track_queue(ENCODER_QUEUE_CAPACITY)?;
+        let (tx, rx) = sync_channel::<(Instant, (Vec<u8>, Vec<Stereo>))>(ENCODER_QUEUE_CAPACITY);
+        let (ready, held) = sync_channel(0);
+        let (release, resume) = sync_channel(0);
+        let worker = thread::spawn(move || -> io::Result<Encoder> {
+            for (sent, (picture, samples)) in rx {
+                {
+                    let _active = progress.received();
+                    encoder.frame(layout, picture, &samples, sent.elapsed())?;
+                }
+                if encoder.frames == slots - queued {
+                    ready.send(()).map_err(|_| io::ErrorKind::BrokenPipe)?;
+                    resume.recv().map_err(|_| io::ErrorKind::BrokenPipe)?;
+                }
+            }
+            progress.publish_report(encoder.frames, &encoder.timing);
+            Ok(encoder)
+        });
+        let mut pressure = queue::Pressure {
+            mode,
+            ..Default::default()
+        };
         let mut next = None;
         let mut pcm = Vec::with_capacity(step + 480);
-        while encoder.frames < slots {
+        while control.frames() < slots {
             assert!(Instant::now() < deadline, "private capture timed out");
             input.poll()?;
             let [Some(a), Some(b)] = input.packet_starts() else {
                 continue;
             };
             let first = next.get_or_insert(a.max(b));
-            while encoder.frames < slots && a.min(b) >= *first + 480 {
+            while control.frames() < slots && a.min(b) >= *first + 480 {
                 pcm.extend_from_slice(&input.mix(*first)?);
                 *first += 480;
                 if pcm.len() >= step {
-                    let (picture, _) = crate::test_signal::frame(encoder.frames, mode);
-                    encoder.frame(layout, picture, &pcm[..step], Duration::ZERO)?;
-                    pcm.drain(..step);
-                    control.submitted(encoder.frames);
+                    let slot = control.frames();
+                    let (picture, _) = crate::test_signal::frame(slot, mode);
+                    pressure.submit(
+                        &tx,
+                        (picture, pcm.drain(..step).collect()),
+                        deadline,
+                        Instant::now,
+                        || {
+                            thread::yield_now();
+                            Ok(())
+                        },
+                    )?;
+                    control.submitted(slot + 1);
                 }
             }
         }
         assert!(pin.is_bound());
-        assert_eq!(control.completed_segments(), cuts);
-        for n in 1..=cuts {
+        held.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(control.encoder_backlog().unwrap().waiting, queued);
+        assert_eq!(control.completed_segments(), before);
+        for n in 1..=before {
             saved.push(fs::read(path.join(format!("{n:05}.mp4")))?);
         }
-        assert!(path.join(format!("{:05}.partial.mp4", cuts + 1)).is_file());
+        assert!(
+            path.join(format!("{:05}.partial.mp4", before + 1))
+                .is_file()
+        );
         fs::write(root.join("interrupt"), [])?;
         while !root.join("worker-exited").try_exists()? {
             assert!(Instant::now() < deadline, "missing worker exit");
@@ -76,10 +123,21 @@ fn last_published_audio() -> io::Result<()> {
         let result = input
             .refresh_before_mix(first..first + 480)
             .map_err(queue::capture_failure);
-        let failure =
-            studio_platform::after_capture_cleanup(result, [input.shutdown()]).unwrap_err();
+        let result = studio_platform::after_capture_cleanup(result, [input.shutdown()]);
+        assert!(matches!(
+            AudioFailure::from_error(result.as_ref().unwrap_err()),
+            Some(AudioFailure::FixedMicrophone)
+        ));
+        assert_eq!(control.encoder_backlog().unwrap().waiting, queued);
+        drop(tx);
+        release.send(()).unwrap();
+        let encoder = queue::joined(&result, worker.join().unwrap())?;
+        assert_eq!(encoder.frames, slots);
+        assert_eq!(control.encoder_backlog().unwrap().waiting, 0);
+        assert!(control.encoder_report().is_some());
+        assert_eq!(control.completed_segments(), cuts);
         Err(queue::finish_accepted(
-            failure,
+            result.unwrap_err(),
             control.frames(),
             encoder.frames,
             |_| panic!("unverified microphone must not promote the open file"),
@@ -109,9 +167,11 @@ fn last_published_audio() -> io::Result<()> {
     assert!(path.join(format!("{:05}.partial.mp4", cuts + 1)).is_file());
     let mut total = 0;
     let mut last = 0;
-    for (i, original) in saved.iter().enumerate() {
-        let file = path.join(format!("{:05}.mp4", i + 1));
-        assert_eq!(&fs::read(&file)?, original);
+    for n in 1..=cuts {
+        let file = path.join(format!("{n:05}.mp4"));
+        if let Some(original) = saved.get(n as usize - 1) {
+            assert_eq!(&fs::read(&file)?, original);
+        }
         let pcm = decode(&file, &mut Vec::new())?;
         assert!(rms(&pcm, 0) > 0.01 && rms(&pcm, 1) > 0.01);
         if edited {
@@ -139,7 +199,7 @@ fn last_published_audio() -> io::Result<()> {
         assert!(advice.contains(&format!("{}..{last} of {cuts:05}.mp4", last - extra)));
     }
     println!(
-        "WITHDRAW {} edited={edited} files={cuts} submitted={slots} video={video} decoded={total} last={last}",
+        "WITHDRAW {} edited={edited} queued={queued} before={before} files={cuts} submitted={slots} video={video} decoded={total} last={last}",
         mode.name()
     );
     Ok(())
