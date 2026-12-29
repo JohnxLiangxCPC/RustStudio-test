@@ -1197,14 +1197,7 @@ impl Inputs {
     pub fn mix(&mut self, first: u64) -> std::io::Result<studio_core::audio::MixBlock> {
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
         if self.stats[0].dispatch.graph.tracing() {
-            let mut mix =
-                self.levels
-                    .sum_observed(&mut self.buffers, first, |i, pcm, coverage| {
-                        self.stats[i]
-                            .dispatch
-                            .graph
-                            .observe_zero_read(first, pcm, coverage);
-                    })?;
+            let mut mix = self.sum_for_playout(first)?;
             studio_core::audio::limit(&mut mix);
             return Ok(mix);
         }
@@ -1220,6 +1213,17 @@ impl Inputs {
         ))]
         if let Some(read) = &mut self.retry_read {
             read.observe(&self.buffers, first);
+        }
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        if self.stats[0].dispatch.graph.tracing() {
+            return self
+                .levels
+                .sum_observed(&mut self.buffers, first, |i, pcm, coverage| {
+                    self.stats[i]
+                        .dispatch
+                        .graph
+                        .observe_zero_read(first, pcm, coverage);
+                });
         }
         self.levels.sum(&mut self.buffers, first)
     }

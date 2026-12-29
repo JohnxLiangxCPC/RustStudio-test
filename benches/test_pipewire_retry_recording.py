@@ -10,7 +10,7 @@ from pipewire_retry_recording import (active_offsets, align, cancel_report, capt
                                       channel_boundaries, combined_gap, connect_channels, retained_files,
                                       dropout, follower_edges, input_gap, inventory, native_span, return_timing,
                                       packet_pair, restore_links, retry_report, return_payload, schedule,
-                                      retry_budget, retry_commands, retry_tail, stereo_bookends, tail_error)
+                                      retry_budget, retry_commands, retry_tail, route_window, stereo_bookends, tail_error)
 
 
 def output(fps):
@@ -197,6 +197,19 @@ microphone zero cycles: 1 packet 4 cycle 2880, previous 2400 offset 0, next 3360
                          ("10 packets", "5 packets"), ("3360 offset 0", "3360 offset 1")):
             with self.subTest(field=old), self.assertRaises(ValueError):
                 read(text.replace(old, new))
+
+    def test_raw_and_pre_gain_span_must_describe_the_same_delivery(self):
+        from pipewire_retry_recording import pre_gain_span
+
+        line = ("system zero read: packet 72 pre-gain zeros neither 1, left 2, right 500, both 3, "
+                "missing 4, unchecked 2")
+        self.assertEqual(pre_gain_span(line, "system", 72, 512),
+                         dict(neither=1, left=2, right=500, both=3, missing=4, unchecked=2))
+        for source, number, frames in (("system", 7, 512), ("microphone", 72, 512), ("system", 72, 1024)):
+            self.assertIsNone(pre_gain_span(line, source, number, frames))
+        for bad in (line+"\n"+line, line.replace("500", "501"), line.replace("unchecked", "lost")):
+            with self.assertRaises(ValueError):
+                pre_gain_span(bad, "system", 72, 512)
 
     def test_post_gap_clock_is_taken_from_next_packet(self):
         raw = input_gap(self.text, self.gap)
@@ -556,6 +569,56 @@ class RetryCoverage(unittest.TestCase):
                       dict(FL=(21, 24), FR=(24, 26)), dict(FL=(22, 21), FR=(22, 26))):
             with self.assertRaises(ValueError):
                 retry_commands(dict(clients, system=spans), routes, row)
+
+
+class RouteWindow(unittest.TestCase):
+    def setUp(self):
+        self.graph = {"pw-play": (1, 51), "test-output": (2, 52), "ruststudio-system": (3, 53)}
+        self.ticks = []
+        self.records = []
+        for i in range(4):
+            stamp = (i+1)*10_000_000
+            self.ticks.append(dict(stamp=stamp, clock=4, duration=480,
+                                   inputs={"ruststudio-system": 7} if i == 3 else {}))
+            self.records.append(dict(type="clock", nsec=stamp, id=4))
+            for name, (node, _) in self.graph.items():
+                if (node == 3 and i != 3) or (node == 2 and i == 2):
+                    continue
+                self.records.append(dict(type="follower", name=name, id=node, xrun_count=7 if node == 3 else i,
+                                         status="finished", signal=stamp+5, awake=stamp+9, finish=stamp+12))
+
+    def read(self, late=-10_000_000):
+        active = {k: dict(from_cycles_ns=dict(first=n)) for k, n in (("FR", -21_000_000), ("FL", late))}
+        return route_window(self.records, self.graph, self.ticks, "system", 40_000_000, active)
+
+    def test_later_notification_includes_equal_clock_and_previous_cycle(self):
+        self.records[-1]["awake"] -= 10
+        result = self.read()
+        self.assertEqual(result["relative_ns"], [-10_000_000, 0, 10_000_000])
+        self.assertEqual(result["capture"]["states"], ["absent", "absent", "wake_before_signal"])
+        self.assertEqual(result["capture"]["wait_ns"], [None]*3)
+        self.assertEqual(result["monitor"]["xrun_steps"], [None, None])
+        self.assertEqual(result["player"]["xrun_steps"], [1, 1])
+        self.assertEqual(result["player"]["wait_ns"], [4, 4, 4])
+
+    def test_late_notification_does_not_imply_a_post_receipt_cycle(self):
+        report = self.read(1)
+        self.assertEqual(report["relative_ns"], [-1])
+        self.assertEqual(report["capture"]["xrun_steps"], [])
+        self.assertEqual(report["capture"]["wait_ns"], [4])
+
+    def test_reject_reused_node_and_missing_or_ambiguous_cycle(self):
+        for key, value in (("id", 22), ("xrun_count", 8)):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                route_window(self.records[:-1]+[dict(self.records[-1], **{key: value})],
+                             self.graph, self.ticks, "system", 40_000_000,
+                             dict.fromkeys(("FL", "FR"), dict(from_cycles_ns=dict(first=-1))))
+        self.records.extend(self.records[-4:])
+        with self.assertRaises(ValueError):
+            self.read()
+        self.records = self.records[:-8]
+        with self.assertRaises(ValueError):
+            self.read()
 
 
 class ActiveLinks(unittest.TestCase):

@@ -848,6 +848,15 @@ impl Stats {
                 "{name} zero sampling: {ZERO_EDGE} first, {ZERO_HISTORY} rolling every {ZERO_STRIDE}, {ZERO_EDGE} last"
             )?;
         }
+        for run in &self.zero_packets.runs {
+            let [neither, left, right, both, missing] = run.mixed;
+            let unchecked = run.frames - run.mixed.iter().sum::<u64>();
+            writeln!(
+                out,
+                "{name} zero read: packet {} pre-gain zeros neither {neither}, left {left}, right {right}, both {both}, missing {missing}, unchecked {unchecked}",
+                run.sequence
+            )?;
+        }
         for (index, packet) in self.zero_packets.iter().enumerate() {
             writeln!(
                 out,

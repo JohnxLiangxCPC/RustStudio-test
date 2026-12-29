@@ -101,7 +101,67 @@ def phase_counters(ticks, node, bounds):
     return result
 
 
-def schedule(records, graph, points, relink, *, traced=None, cut="microphone", clients=None, split=None):
+def route_window(records, graph, ticks, source, first_ns, active):
+    """Compare the later ACTIVE receipt to the first packet on the exact shared driver."""
+    from pipewire_cycles import follower_state, ticks as frame, unsigned
+
+    offset = max(active[side]["from_cycles_ns"]["first"] for side in ("FL", "FR"))
+    receipt = first_ns + offset
+    # Include the clock just before receipt for context. If the packet
+    # preceded receipt, retain only its cycle and make that order explicit.
+    anchor, = [i for i, tick in enumerate(ticks) if tick["stamp"] == first_ns]
+    left = anchor
+    while left and ticks[left]["stamp"] >= receipt:
+        left -= 1
+    if offset <= 0 and ticks[left]["stamp"] >= receipt:
+        raise ValueError("missing cycle before active receipt")
+    window = ticks[left:anchor+1]
+    if left != anchor:
+        match_cycles(ticks, frame(window[0]["stamp"]), frame(first_ns), source)
+    nodes = {"capture": FOLLOWER[source]}
+    if source == "system":
+        nodes.update(player="pw-play", monitor="test-output")
+    else:
+        nodes.update(mic="tone-mic")
+    expected = {t["stamp"]: t for t in window}
+    observed = {}
+    current = None
+    for item in records:
+        kind = item.get("type")
+        if kind == "info":
+            current = None
+        elif kind == "clock":
+            stamp = item["nsec"]
+            current = None
+            if stamp in expected and item["id"] == expected[stamp]["clock"]:
+                if stamp in observed:
+                    raise ValueError("duplicate route clock")
+                current = observed[stamp] = {}
+        elif current is not None and kind == "follower" and item["name"] in nodes.values():
+            name = item["name"]
+            if name in current or unsigned(item, "id") != graph[name][0]:
+                raise ValueError("ambiguous route follower")
+            state = follower_state(item)
+            wait = item["awake"]-item["signal"] if state == "ordered" else None
+            current[name] = (state, wait, unsigned(item, "xrun_count"))
+    if observed.keys() != expected.keys():
+        raise ValueError("incomplete route clock trace")
+    report = dict(relative_ns=[stamp-receipt for stamp in expected])
+    for role, name in nodes.items():
+        values = [observed[stamp].get(name, ("absent", None, None)) for stamp in expected]
+        states, waits, counts = zip(*values)
+        deltas = [None if a is None or b is None else b-a for a, b in zip(counts, counts[1:])]
+        if any(d is not None and d < 0 for d in deltas):
+            raise ValueError("route counter reset")
+        if role == "capture" and any(t["inputs"].get(name) != n
+                                     for t, n in zip(window, counts, strict=True)):
+            raise ValueError("capture disagrees with route trace")
+        report[role] = dict(states=list(states), wait_ns=list(waits), xrun_steps=deltas)
+    return report
+
+
+def schedule(records, graph, points, relink, *, traced=None, cut="microphone", clients=None, split=None,
+             link_events=None):
     """Use observed counter edges bracketing the commands, including absent cycles."""
     if len(points) != 4:
         raise ValueError("need four worker samples")
@@ -143,6 +203,14 @@ def schedule(records, graph, points, relink, *, traced=None, cut="microphone", c
         else:
             result["pair"] = packet_pair(text, raw, cycles[cut], records, cut,
                                          clients=clients[cut] if clients else None)
+    if link_events is not None:
+        log, initial, final, before_cut = link_events
+        pairs = result["pairs"]
+        result["active"] = active_offsets(log, initial, final, clients, pairs, before_cut)
+        for name, pair in pairs.items():
+            offsets = pair["ports"]["offsets_ns"]
+            first, = {clients[name][side][0]-offsets[side][0] for side in ("FL", "FR")}
+            pair["route"] = route_window(records, graph, cycles[name], name, first, result["active"][name])
     return result
 
 
@@ -233,6 +301,24 @@ def one_sided_run(rows, first, total, ticks, source):
                 xruns=interval["xruns"], absent_frames=interval["absent_frames"])
 
 
+def pre_gain_span(text, source, packet, frames):
+    """Join by delivery number. A shorter accepted prefix cannot explain the full raw interval."""
+    rows = re.findall(rf"^{source} zero read: packet {packet} (.*)$", text, re.M)
+    if not rows:
+        return None
+    line, = rows
+    counts = re.fullmatch(r"pre-gain zeros neither (\d+), left (\d+), right (\d+), both (\d+), "
+                          r"missing (\d+), unchecked (\d+)", line)
+    if not counts:
+        raise ValueError("invalid pre-gain observation")
+    result = dict(zip(("neither", "left", "right", "both", "missing", "unchecked"),
+                      map(int, counts.groups()), strict=True))
+    total = sum(result.values())
+    if total > frames or total == 0:
+        raise ValueError("invalid pre-gain observation length")
+    return result if total == frames else None
+
+
 def return_payload(text, source, index, before, after, raw, *, ticks=None):
     """Match zero-channel PCM by packet sequence, never by a nearby timestamp."""
     packet, = re.findall(rf"^{source} gap native: {index} packet (\d+) driver ", text, re.M)
@@ -282,6 +368,11 @@ def return_payload(text, source, index, before, after, raw, *, ticks=None):
     if ticks is not None and found["zero_channels"] in (1, 2):
         total, = re.findall(rf"^{source} input: (\d+) packets,", text, re.M)
         found["run"] = one_sided_run(rows, int(packet), int(total), ticks, source)
+        read = pre_gain_span(text, source, packet, found["run"]["frames"])
+        if read is not None:
+            if found.get("clock") == "rejected":
+                raise ValueError("rejected return cannot have an accepted pre-gain span")
+            found["pre_gain"] = read
     return found
 
 
@@ -1217,12 +1308,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     raise RuntimeError("profiler exit")
                 raw.seek(0)
                 trace = (text, row["input"]) if standalone else None
+                events = (notifications, original_links, restored_links, before_cut) if observer else None
                 row["schedule"] = schedule(json.load(raw), graph, points, relink, traced=trace, cut=cut,
-                                           clients=clients if standalone else None, split=split)
-            if observer:
-                row["stage"] = "active"
-                row["active"] = active_offsets(notifications, original_links, restored_links, clients,
-                                               row["schedule"]["pairs"], before_cut)
+                                           clients=clients if standalone else None, split=split,
+                                           link_events=events)
+                if observer:
+                    row["active"] = row["schedule"].pop("active")
             if standalone and row.get("channel_delay_ms"):
                 row["stage"] = "channel-return"
                 row["staggered"] = check_staggered_return(text, row)
