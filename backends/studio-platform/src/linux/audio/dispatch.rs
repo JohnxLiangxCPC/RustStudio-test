@@ -132,6 +132,13 @@ pub struct EarlierPolls {
     pub timeouts: u64,
     /// No callback, native iteration returned EINTR. Other errors fail the poll.
     pub interrupted: u64,
+    /// Only positive iterate results with no audio callback on either input.
+    /// These elapsed and CPU totals exclude EINTR even in mixed intervals.
+    pub ready_polls: u64,
+    pub ready_ns: u64,
+    pub ready_cpu_ns: u64,
+    pub max_ready: i32,
+    ready_wait_ns: u32,
     pub cpu_ns: u64,
     /// Whole iterations that entered an audio callback on either route.
     pub callback_poll_cpu_ns: u64,
@@ -163,6 +170,11 @@ pub struct EarlierPolls {
 }
 
 impl EarlierPolls {
+    /// Only complete wait intervals. Missing hooks on EINTR do not matter.
+    pub fn ready_wait_ns(&self) -> Option<u32> {
+        (self.max_ready > 0 && self.ready_wait_ns != u32::MAX).then_some(self.ready_wait_ns)
+    }
+
     /// First longest timeout by elapsed time and its own CPU and SPA wait.
     #[cfg(feature = "linux-pipewire-verify")]
     pub fn longest_timeout(&self) -> Option<(u64, u64, Option<u32>)> {
@@ -279,6 +291,13 @@ impl EarlierPolls {
             self.timeout_cpu_ns = self.timeout_cpu_ns.saturating_add(ns);
         } else if dispatched < 0 {
             self.interrupted = self.interrupted.saturating_add(1);
+        } else {
+            self.ready_polls = self.ready_polls.saturating_add(1);
+            self.max_ready = self.max_ready.max(dispatched);
+            self.ready_ns = self.ready_ns.saturating_add(wall_ns);
+            self.ready_cpu_ns = self.ready_cpu_ns.saturating_add(ns);
+            let wait = phases.map_or(u32::MAX, |p| p.wall_ns[1]);
+            self.ready_wait_ns = self.ready_wait_ns.saturating_add(wait);
         }
     }
 
@@ -294,15 +313,20 @@ impl EarlierPolls {
         let other = count
             .checked_sub(self.with_callback)?
             .checked_sub(self.timeouts)?;
+        let interrupted_ns = other_ns.checked_sub(self.ready_ns)?;
+        let interrupted_cpu = other_cpu.checked_sub(self.ready_cpu_ns)?;
         (self.count == count
-            && self.interrupted <= other
+            && other.checked_sub(self.interrupted) == Some(self.ready_polls)
+            && (self.max_ready > 0) == (self.ready_polls > 0)
+            && self.ready_cpu_ns <= self.ready_ns
+            && interrupted_cpu <= interrupted_ns
+            && (self.interrupted != 0 || interrupted_ns == 0)
             && self.cpu_ns != u64::MAX
             && self.before_callback_ns != u64::MAX
             && self.before_callback_ns <= self.callback_poll_ns
             && self.callback_poll_cpu_ns <= self.callback_poll_ns
             && self.timeout_cpu_ns <= self.timeout_ns
-            && other_cpu <= other_ns
-            && (other != 0 || other_ns == 0))
+            && (self.max_ready > 0 || self.ready_ns == 0))
             .then_some(self)
     }
 }
@@ -4391,6 +4415,48 @@ fn callback_skips_keep_order_without_timeout_slots_or_partial_lists() {
     assert_eq!(totals.callback_skips(), None);
     assert_eq!(totals.timeouts, 9);
     assert_eq!(totals.with_callback, 9);
+}
+
+#[test]
+fn positive_returns_exclude_callbacks_timeouts_and_interruptions() {
+    let ns = Duration::from_nanos;
+    let mut polls = EarlierPolls::default();
+    let phases = Some(NativePollPhases {
+        wall_ns: [1, 7, 2],
+        cpu_ns: None,
+        wait_cpu_ns: None,
+    });
+    polls.add(Some((ns(1), Default::default())), 9, Some(ns(1)), 3, None);
+    polls.add(None, 0, Some(ns(1)), 5, None);
+    polls.add(None, -4, Some(ns(2)), 6, None);
+    polls.add(None, 3, Some(ns(2)), 10, phases);
+    polls.add(None, 1, Some(ns(4)), 11, phases);
+    assert_eq!(polls.checked(5, Some(ns(35))), Some(polls));
+    assert_eq!((polls.ready_polls, polls.max_ready), (2, 3));
+    assert_eq!((polls.ready_ns, polls.ready_cpu_ns), (21, 6));
+    assert_eq!(polls.ready_wait_ns(), Some(14));
+    assert_eq!(polls.spa_wall_ns(), None);
+    assert_eq!(polls.checked(5, Some(ns(30))), None);
+    polls.add(None, 1, Some(ns(0)), 0, None);
+    assert_eq!(polls.ready_wait_ns(), None);
+    assert_eq!(polls.checked(6, Some(ns(35))), Some(polls));
+}
+
+#[test]
+fn private_loop_can_wake_on_a_descriptor_without_audio() {
+    let main = pipewire::main_loop::MainLoopRc::new(None).unwrap();
+    let (reader, writer) = io::pipe().unwrap();
+    let _source = attach_stop(&main, reader);
+    let poll = |d| main.loop_().iterate(pipewire::loop_::Timeout::Finite(d));
+    assert_eq!(poll(Duration::ZERO), 0);
+    drop(writer);
+    let result = poll(Duration::from_secs(1));
+    assert!(result > 0);
+    let mut polls = EarlierPolls::default();
+    polls.add(None, result, Some(Duration::ZERO), 0, None);
+    assert_eq!(polls.ready_polls, 1);
+    assert_eq!(polls.max_ready, result);
+    assert_eq!(polls.interrupted, 0);
 }
 
 #[test]

@@ -1206,6 +1206,22 @@ impl Stats {
                     interval.after,
                     &anchor,
                 )?;
+                if let Some(work) = interval.native_poll.and_then(|p| p.intervening_work)
+                    && work.max_ready > 0
+                {
+                    write!(
+                        out,
+                        "{name} gap ready: {index} {} polls without audio callback, max result {}, elapsed {} ns, CPU {} ns, wait ",
+                        work.ready_polls,
+                        work.max_ready,
+                        work.ready_ns,
+                        work.ready_cpu_ns
+                    )?;
+                    match work.ready_wait_ns() {
+                        Some(ns) => writeln!(out, "{ns} ns")?,
+                        None => writeln!(out, "unavailable")?,
+                    }
+                }
             }
         }
         writeln!(
