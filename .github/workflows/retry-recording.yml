@@ -1,7 +1,7 @@
 name: Check recovered Linux MP4 with synthetic PipeWire inputs
 on:
   push:
-    branches: [probe/linux-channel-boundaries-20261229]
+    branches: [probe/linux-link-active-20261229]
 permissions:
   contents: read
 env:
@@ -28,6 +28,13 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Build private link observer
+        shell: bash
+        run: |
+          cc -std=gnu11 -O2 -Wall -Werror benches/link_observer.c -o "$RUNNER_TEMP/observe" $(pkg-config --cflags --libs libpipewire-0.3) 2> "$RUNNER_TEMP/cc" || {
+            head -8 "$RUNNER_TEMP/cc" | cut -c1-250 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
       - name: Build recorder and test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
@@ -36,6 +43,7 @@ jobs:
         shell: bash
         run: |
           docker run --rm \
+            -v "$RUNNER_TEMP/observe:/observe:ro" \
             -v "$PWD/target/release/studio-cli:/cli:ro" \
             -v "$PWD/target/release/examples/test_portal:/portal:ro" \
             -v "$PWD/benches:/project/benches:ro" \
@@ -46,7 +54,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
               for mode in "" "--mic-first" "--right-first" "--right-first --mic-first"; do
-                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut both --channel-delay-ms 32 $mode || result=1
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut both --channel-delay-ms 32 --link-observer /observe $mode || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
@@ -67,7 +75,7 @@ jobs:
               pair = r["schedule"]["pairs"][key]
               assert pair["boundaries"]["first"]["offsets_ns"] == pair["ports"]["offsets_ns"]
               summary = dict(a, fps=r["fps"], worker=r["schedule"]["worker"][1], payload=pair["payload"],
-                             gap_xruns=pair["xruns"], gap=r["input"][key]["frames"], bounds=pair["boundaries"],
+                             active=r["active"][key], gap_xruns=pair["xruns"], gap=r["input"][key]["frames"], bounds=pair["boundaries"],
                              mixed=r["gaps"][key]["length"], wait=r["channel_delay_ns"])
-              print("::notice::BOUND " + json.dumps(summary, separators=(",", ":")))
+              print("::notice::ACTIVE " + json.dumps(summary, separators=(",", ":")))
           PY

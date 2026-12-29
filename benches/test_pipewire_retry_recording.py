@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 from recording_content import LEAD_IN, recovery_edges
-from pipewire_retry_recording import (align, cancel_report, check_staggered_return, collision_report,
+from pipewire_retry_recording import (active_offsets, align, cancel_report, capture_links,
+                                      check_staggered_return, collision_report,
                                       channel_boundaries, combined_gap, connect_channels, retained_files,
                                       dropout, follower_edges, input_gap, inventory, native_span, return_timing,
                                       packet_pair, restore_links, retry_report, return_payload, schedule,
@@ -555,6 +556,50 @@ class RetryCoverage(unittest.TestCase):
                       dict(FL=(21, 24), FR=(24, 26)), dict(FL=(22, 21), FR=(22, 26))):
             with self.assertRaises(ValueError):
                 retry_commands(dict(clients, system=spans), routes, row)
+
+
+class ActiveLinks(unittest.TestCase):
+    def test_match_both_ends_of_each_active_link(self):
+        graph = {"test-output": (1, 1), "ruststudio-system": (2, 2),
+                 "tone-mic": (3, 3), "ruststudio-mic": (4, 4)}
+        objects = []
+        for node, port in ((1, "monitor"), (3, "capture")):
+            for i, side in enumerate(("FL", "FR")):
+                a = node*10+i
+                for index, prefix in ((a, port), (a+10, "input")):
+                    objects.append(dict(id=index, type="PipeWire:Interface:Port",
+                                        info={"props": {"port.name": prefix+"_"+side}}))
+                objects.append(dict(type="PipeWire:Interface:Link", info={
+                    "input-node-id": node+1, "output-node-id": node, "input-port-id": a+10,
+                    "output-port-id": a, "state": "active", "props": {"object.serial": a+100}}))
+        self.assertEqual(capture_links(objects, graph)["microphone"], dict(FL=130, FR=131))
+        for key, value in (("state", "paused"), ("output-port-id", 30), ("output-node-id", 1),
+                           ("props", {"object.serial": 111})):
+            bad = dict(objects[-1], info={**objects[-1]["info"], key: value})
+            with self.assertRaises(ValueError):
+                capture_links(objects[:-1]+[bad], graph)
+
+    def test_first_active_may_arrive_after_command_exit(self):
+        initial = {"system": dict(FL=1, FR=2)}
+        final = {"system": dict(FL=3, FR=4)}
+        clients = {"system": dict(FL=(30, 40), FR=(60, 70))}
+        edges = {k: dict(offsets_ns=dict(FL=[30-t, 40-t], FR=[60-t, 70-t]))
+                 for k, t in (("first", 39), ("last", 52), ("stereo", 80))}
+        pairs = {"system": dict(ports=edges["first"], boundaries=edges)}
+        log = "1 10\n2 12\n3 36\n4 76\n"
+        def read(text):
+            return active_offsets(text, initial, final, clients, pairs, 20)["system"]
+
+        self.assertEqual(read(log)["FL"]["from_finish_ns"], -4)
+        self.assertEqual(read(log)["FR"], dict(from_start_ns=16, from_finish_ns=6,
+                                               from_cycles_ns=dict(first=37, last=24, stereo=-4)))
+        for bad in (log+"4 78", log.replace("4 76", ""), log.replace("3 36", "3 28"),
+                    log.replace("1 10", "1 21")):
+            with self.assertRaises(ValueError):
+                read(bad)
+        final["system"]["FR"] = 2
+        with self.assertRaises(ValueError):
+            read(log)
 
 
 class ClientTiming(unittest.TestCase):

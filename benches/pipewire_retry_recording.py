@@ -870,6 +870,59 @@ def connect_channels(ports, connect, parallel, delay):
     return {a: first, b: timed(b)}
 
 
+def capture_links(objects, graph):
+    """Map each private input port to the serial of its active link, independent of reused IDs."""
+    ports = {o["id"]: o["info"]["props"]["port.name"] for o in objects
+             if o["type"] == "PipeWire:Interface:Port"}
+    result = {}
+    for name, (source, target) in ROUTES.items():
+        input_node = graph[target.split(":")[0]][0]
+        output_node = graph[source.split(":")[0]][0]
+        incoming = [o["info"] for o in objects if o["type"] == "PipeWire:Interface:Link"
+                    and o["info"]["input-node-id"] == input_node]
+        if len(incoming) != 2:
+            raise ValueError("expected two capture links")
+        pair = {}
+        for side in ("FL", "FR"):
+            matches = [link for link in incoming if link["output-node-id"] == output_node
+                       and ports[link["input-port-id"]] == target.split(":")[1]+"_"+side
+                       and ports[link["output-port-id"]] == source.split(":")[1]+"_"+side]
+            if len(matches) != 1 or matches[0]["state"] != "active":
+                raise ValueError(f"missing active {name} {side} link")
+            pair[side] = int(matches[0]["props"]["object.serial"])
+        result[name] = pair
+    if len({s for pair in result.values() for s in pair.values()}) != 4:
+        raise ValueError("ambiguous capture link serials")
+    return result
+
+
+def active_offsets(log, initial, final, clients, pairs, before_cut):
+    """Timestamp notification receipt, which may lag the actual graph transition."""
+    active = {}
+    for line in log.splitlines():
+        serial, ns = map(int, line.split())
+        if serial in active or ns <= 0:
+            raise ValueError("invalid first active notification")
+        active[serial] = ns
+    if {s for pair in initial.values() for s in pair.values()} & {
+            s for pair in final.values() for s in pair.values()}:
+        raise ValueError("capture link serial reused")
+    result = {}
+    for name, pair in pairs.items():
+        result[name] = {}
+        for side in ("FL", "FR"):
+            old = active.get(initial[name][side])
+            new = active.get(final[name][side])
+            start, finish = clients[name][side]
+            if old is None or new is None or not old < before_cut <= start <= new:
+                raise ValueError("missing or stale active notification")
+            bounds = pair.get("boundaries", {"first": pair["ports"]})
+            offsets = {label: edge["offsets_ns"][side][0]+new-start for label, edge in bounds.items()}
+            result[name][side] = dict(from_start_ns=new-start, from_finish_ns=new-finish,
+                                      from_cycles_ns=offsets)
+    return result
+
+
 def restore_links(routes, row, connect):
     """Only reorder the return, leaving startup and removal unchanged."""
     ports = ("FR", "FL") if row.get("right_first") else ("FL", "FR")
@@ -882,7 +935,7 @@ def restore_links(routes, row, connect):
 
 
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
-          cut="microphone"):
+          cut="microphone", observer=None):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (root / "video").mkdir(mode=0o700)
@@ -1046,7 +1099,13 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if profile:
                 row["stage"] = "schedule"
                 origin = time.monotonic()
-                task = capture_task(json.loads(run(audio, "pw-dump")), graph)
+                objects = json.loads(run(audio, "pw-dump"))
+                task = capture_task(objects, graph)
+                if observer:
+                    row["stage"] = "observe-links"
+                    original_links = capture_links(objects, graph)
+                    events = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+                    watcher = start([observer], audio, events)
                 handle = stack.enter_context(task.open("rb", buffering=0))
                 time.sleep(max(0, origin + .67 - time.monotonic()))
                 points = [sample(handle)]
@@ -1058,6 +1117,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if relink:
                 row["stage"] = "relink"
                 routes = tuple(ROUTES) if cut == "both" else (cut,)
+                if observer:
+                    before_cut = time.monotonic_ns()
                 for name in routes:
                     link(*ROUTES[name], "-d")
                 if profile and not standalone:
@@ -1074,7 +1135,16 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 points.append(sample(handle))
                 time.sleep(.25)
                 points.append(sample(handle))
-                if capture_task(json.loads(run(audio, "pw-dump")), graph) != task:
+                objects = json.loads(run(audio, "pw-dump"))
+                if observer:
+                    row["stage"] = "restored-links"
+                    restored_links = capture_links(objects, graph)
+                    if watcher.poll() is not None:
+                        raise RuntimeError("link observer failed")
+                    stop(watcher)
+                    events.seek(0)
+                    notifications = events.read()
+                if capture_task(objects, graph) != task:
                     raise ValueError("changed capture worker")
             if relink:
                 if nodes(audio)["tone-mic"] != mic:
@@ -1149,6 +1219,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 trace = (text, row["input"]) if standalone else None
                 row["schedule"] = schedule(json.load(raw), graph, points, relink, traced=trace, cut=cut,
                                            clients=clients if standalone else None, split=split)
+            if observer:
+                row["stage"] = "active"
+                row["active"] = active_offsets(notifications, original_links, restored_links, clients,
+                                               row["schedule"]["pairs"], before_cut)
             if standalone and row.get("channel_delay_ms"):
                 row["stage"] = "channel-return"
                 row["staggered"] = check_staggered_return(text, row)
@@ -1189,7 +1263,11 @@ if __name__ == "__main__":
                         help="cancel the replacement picker after hashing the interrupted output")
     parser.add_argument("--final-collision", action="store_true",
                         help="occupy the second replacement filename before sending Enter")
+    parser.add_argument("--link-observer", type=Path,
+                        help="time first active callbacks for both inputs on the private traced graph")
     args = parser.parse_args()
+    if args.link_observer and not (args.trace_take and args.cut == "both"):
+        parser.error("--link-observer requires --trace-take --cut both")
     if args.final_collision and (args.stop_on_retry or args.trace_take or args.relink or args.profile
                                  or args.cancel_retry):
         parser.error("--final-collision runs a separate early stop trial")
@@ -1235,7 +1313,8 @@ if __name__ == "__main__":
         try:
             trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row,
                   relink=row["relink"], profile=args.profile or args.trace_take, standalone=args.trace_take,
-                  hold_ms=args.hold_ms or 120, cut=args.cut or "microphone")
+                  hold_ms=args.hold_ms or 120, cut=args.cut or "microphone",
+                  observer=args.link_observer.resolve(strict=True) if args.link_observer else None)
         except Exception as error:
             row.update(error=type(error).__name__, reason=str(error)[:200])
             failures += 1
