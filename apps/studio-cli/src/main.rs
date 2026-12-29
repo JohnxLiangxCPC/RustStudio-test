@@ -1020,10 +1020,17 @@ fn report_interruption(control: &Control) {
         feature = "linux-codecs",
         feature = "linux-pipewire"
     ))]
-    if let Some(report) = control.linux_aac_edit_report() {
-        eprintln!("{report}");
-    } else if let Some(advice) = control.linux_aac_restart_advice() {
-        eprintln!("{advice}");
+    {
+        if let Some(report) = control.linux_aac_edit_report() {
+            eprintln!("{report}");
+        } else {
+            if let Some(advice) = control.linux_aac_tail_advice() {
+                eprintln!("{advice}");
+            }
+            if let Some(advice) = control.linux_aac_restart_advice() {
+                eprintln!("{advice}");
+            }
+        }
     }
     if let Some(pictures) = control.picture_use() {
         eprintln!("{pictures}");

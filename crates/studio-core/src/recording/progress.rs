@@ -151,6 +151,17 @@ impl RecordingProgress {
             + Duration::from_nanos((ticks % rate) * 1_000_000_000 / rate)
     }
 
+    /// Exact combined duration of the confirmed audio tracks at 48 kHz,
+    /// including any presented part of a packet beyond the video end.
+    /// Read after join. An empty or incomplete index cannot establish it.
+    pub fn published_audio_ticks(&self) -> Option<u64> {
+        let publication = self.publication();
+        if publication.audio_ends.len() != self.completed_segments() as usize {
+            return None;
+        }
+        publication.audio_ends.last().copied()
+    }
+
     /// Locate a half-open range on the concatenated, presented audio tracks.
     /// AAC packets can cross a video cut. Exclude audio beyond the last
     /// confirmed video frame, and never extrapolate past the index limit.
@@ -547,9 +558,11 @@ mod tests {
     #[test]
     fn audio_spans_follow_packet_ownership_and_never_point_to_a_partial_file() {
         let progress = RecordingProgress::new(Path::new("demo"));
+        assert_eq!(progress.published_audio_ticks(), None);
         assert_eq!(progress.published_audio_span(0..1), None);
         progress.published([48_000, 47 * 1024]);
         progress.phase(Phase::Writing);
+        assert_eq!(progress.published_audio_ticks(), Some(48_128));
         assert_eq!(progress.published_audio_span(48_000..48_128), None);
         let partial = progress.published_audio_span(47_999..48_129).unwrap();
         assert_eq!(
@@ -557,6 +570,7 @@ mod tests {
             (47_999, 48_000, 1)
         );
         progress.published([49_600, 49 * 1024]);
+        assert_eq!(progress.published_audio_ticks(), Some(96 * 1024));
         let gap = progress.published_audio_span(48_127..48_129).unwrap();
         assert_eq!((gap.first.get(), gap.last.get()), (1, 2));
         assert_eq!((gap.start, gap.end, gap.frames), (48_127, 1, 2));
@@ -579,6 +593,7 @@ mod tests {
             MAX_AUDIO_SEGMENTS + 1
         );
         assert_eq!(progress.publication().audio_ends.len(), MAX_AUDIO_SEGMENTS);
+        assert_eq!(progress.published_audio_ticks(), None);
         assert!(progress.published_audio_span(0..end).is_some());
         assert_eq!(progress.published_audio_span(0..end + 1), None);
         assert_eq!(progress.published_video_ticks(), end + 48_000);

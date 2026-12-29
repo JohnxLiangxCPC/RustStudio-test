@@ -5,6 +5,33 @@ use studio_platform::linux_codecs::{AAC_DELAY, AAC_FRAMES};
 const WINDOW: u64 = 128;
 
 impl Control {
+    /// Inspect the interrupted prefix only. Keep the combined video clock
+    /// separate from the last file's local AAC sample positions.
+    pub fn linux_aac_tail_advice(&self) -> Option<String> {
+        let submitted = u64::from(self.frames()) * u64::from(self.mode().ticks_per_frame());
+        if self.linux_aac_edits() || self.published_submission_frames()? >= submitted {
+            return None;
+        }
+        let progress = self.0.publication.get()?;
+        let video = progress.published_video_ticks();
+        let tail = progress.published_audio_ticks()?.checked_sub(video)?;
+        if !(1..AAC_FRAMES as u64).contains(&tail) {
+            return None;
+        }
+        let last = progress.published_audio_span(video.checked_sub(1)?..video)?;
+        let end = last.end.checked_add(tail)?;
+        if last.last.get() != progress.completed_segments()
+            || !end.is_multiple_of(AAC_FRAMES as u64)
+        {
+            return None;
+        }
+        Some(format!(
+            "Published AAC extends {tail} stereo frames beyond the combined video duration. \
+             Before sharing, review audio frames {}..{end} of {:05}.mp4 (48000 Hz, end excluded).",
+            last.end, last.last
+        ))
+    }
+
     /// After the worker joins, identify the first AAC packet of a later
     /// segment overlapping the 128 frames after the longest shared loss.
     /// This uses input coverage and file ownership, never inferred PCM levels.
@@ -86,9 +113,19 @@ mod tests {
             let second = 48_128 - AAC_DELAY as u64;
             let third = 96_256 - AAC_DELAY as u64;
             control.0.both_missing.store(WINDOW, Ordering::Relaxed);
+            assert!(control.linux_aac_tail_advice().is_none());
+            control.submitted(count - mode.fps() / 30);
+            assert_eq!(
+                control.linux_aac_tail_advice().as_deref(),
+                Some(
+                    "Published AAC extends 256 stereo frames beyond the combined video duration. Before sharing, review audio frames 47872..48128 of 00002.mp4 (48000 Hz, end excluded)."
+                )
+            );
+            assert!(control.next_attempt().linux_aac_tail_advice().is_none());
             assert_eq!(control.completed_segments(), 2);
             assert_eq!(check(third, third + WINDOW), None);
             assert_eq!(writer.finish(count).unwrap(), 3);
+            assert_eq!(control.linux_aac_tail_advice(), None);
             assert_eq!(check(1024, 2048), None);
             assert_eq!(check(second - WINDOW, second), None);
             assert_eq!(check(second, second + WINDOW - 1), None);
