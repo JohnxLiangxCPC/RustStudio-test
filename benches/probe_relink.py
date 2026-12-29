@@ -73,6 +73,30 @@ def repeated_gaps(output, row, name, missing, runs, offsets):
     return last, tail
 
 
+def trace_intervals(output, name, count):
+    """Reconstruct both intervals on each jump using the previous buffer return as zero."""
+    buffers = re.findall(rf"^{name} gap buffer: (\d+) prior (\d+) frames held (\d+) ns, "
+                         r"next dequeue (\d+) ns after return$", output, re.M)
+    handoffs = re.findall(rf"^{name} gap handoff: (\d+) prior producer (\d+) ns consumer (\d+) ns, "
+                          r"next held (\d+) ns producer (\d+) ns consumer (\d+) ns$", output, re.M)
+    if len(buffers) != count or len(handoffs) != count:
+        raise ValueError("missing or extra gap timing record")
+    totals = [0, 0, 0, 0]
+    spans = []
+    for index, (buffer, handoff) in enumerate(zip(buffers, handoffs)):
+        entry, frames, prior_hold, after = map(int, buffer)
+        pair, producer, consumer, hold, enqueue, receive = map(int, handoff)
+        dequeue = prior_hold + after
+        delivery = after + hold + enqueue + receive - producer - consumer
+        if entry != index or pair != index or not frames or delivery < 0:
+            raise ValueError("invalid gap timing record")
+        limit = (frames * 1_000_000_000 + 47999) // 48000 + 2_000_000
+        bucket = {(True, False): 0, (False, True): 1, (True, True): 2, (False, False): 3}
+        totals[bucket[dequeue > limit, delivery > limit]] += 1
+        spans.append([frames, dequeue, delivery])
+    return totals, spans
+
+
 def check_gap_timing(output, diagnostics, name, label, stats, missing):
     prefix = f"{label} timestamp gaps ("
     lines = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
@@ -88,6 +112,10 @@ def check_gap_timing(output, diagnostics, name, label, stats, missing):
         raise ValueError("invalid timestamp advice")
     count, dequeue, delivery, both, neither = map(int, match.groups()[:5])
     stats["timing"] = [dequeue, delivery, both, neither]
+    if f"{name} gap trace:" in output:
+        totals, stats["intervals_ns"] = trace_intervals(output, name, jumps)
+        if totals != stats["timing"]:
+            raise ValueError("paired counts disagree with individual gap intervals")
     if count != jumps or sum(stats["timing"]) != jumps:
         raise ValueError("timestamp gap counts do not reconcile")
     for stage, single in (("dequeue", dequeue), ("delivery", delivery)):

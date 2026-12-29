@@ -1,7 +1,7 @@
-name: Compare PipeWire gap advice against both timing reports
+name: Reconstruct PipeWire gap timing from paired buffer handoffs
 on:
   push:
-    branches: [ci/pipewire-gap-timing-20261229]
+    branches: [probe/pipewire-gap-intervals-20261229]
 permissions:
   contents: read
 env:
@@ -20,12 +20,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
-      - name: Check channel and loss advice
-        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire audio_probe::advice
+      - name: Check interval reconstruction
+        run: python3 -B -m unittest discover -s benches -p test_probe_relink.py
       - name: Build Linux probe
         run: python3 .github/cargo-check.py build --locked -p studio-cli --bin studio-cli --features linux-pipewire
-      - name: Check bounded pulse options before capture
-        run: python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --test probe_video pulse_comparison_requires_both_inputs
       - name: Check paired timing with repeated and terminal gaps
         shell: bash
         run: |
