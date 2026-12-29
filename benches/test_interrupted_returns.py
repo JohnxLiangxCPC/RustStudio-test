@@ -43,3 +43,30 @@ class InterruptedReturns(unittest.TestCase):
         self.assertEqual(interrupted_returns(text)["recovered"], 122)
         with self.assertRaises(ValueError):
             interrupted_returns(text + "  ·  2 frames of shorter returns included")
+
+
+class FirstFile(unittest.TestCase):
+    def test_two_losses_are_not_interchangeable(self):
+        from interrupted_returns import two_interruptions
+        sample = dict(confirmed=1, pending=1, recovered=6000, longest_wait=6000, brief=0,
+                      unresolved=43000, ending=43000)
+        two_interruptions(sample)
+        for field, value in [("pending", 0), ("unresolved", 44000), ("brief", 1), ("recovered", 5999)]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                two_interruptions(dict(sample, **{field: value}))
+
+    def test_stereo_return_in_both_decodes(self):
+        import copy
+        from interrupted_returns import first_file_return
+        levels = dict(system=dict(left=[], right=[]),
+                      microphone=dict(left=list(range(31, 43)), right=list(range(30, 42))))
+        audio = dict(windows=190, independent=levels, continuous=copy.deepcopy(levels))
+        self.assertEqual(first_file_return(audio)["continuous"], dict(start_ms=310, duration_ms=110))
+        for mode in ("independent", "continuous"):
+            for name, windows in (("system", [32]), ("microphone", []),
+                                  ("microphone", [31, 32, 33, 35, 36, 37]),
+                                  ("microphone", list(range(31, 79)))):
+                invalid = copy.deepcopy(audio)
+                invalid[mode][name]["right"] = windows
+                with self.assertRaises(ValueError):
+                    first_file_return(invalid)

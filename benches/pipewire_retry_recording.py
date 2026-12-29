@@ -1094,7 +1094,7 @@ def stereo_bookends(audio, gaps):
 
 
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
-            retry=False, history=False, edited=False, shared=None):
+            retry=False, history=False, edited=False, first_return=False, shared=None):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -1149,6 +1149,9 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
             if sum(n < 50 for n in indices) >= 25 or (not interrupted and len(indices)*2 >= audio["windows"]):
                 raise ValueError(f"expected both tones on each speaker, weak windows {weak}")
     result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
+    if first_return:
+        from interrupted_returns import first_file_return
+        result["first_return"] = first_file_return(audio)
     if shared is not None:
         if interrupted:
             raise ValueError("expected a complete continuous take")
@@ -1599,6 +1602,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             serial = None
             if not standalone:
                 serial = connect()[NODES[1]][1]
+                from interrupted_returns import initial_returns
+                first_return = row.get("first_return", False)
+                if first_return:
+                    row["stage"] = "temporary microphone cut"
+                    wait((folder / "00001.partial.mp4").is_file)
+                    time.sleep(.30)
+                    link("tone-mic:capture", "ruststudio-mic:input", "-d")
+                    time.sleep(.12)
+                    link("tone-mic:capture", "ruststudio-mic:input")
                 row["stage"] = "publish"
                 first = folder / "00001.mp4"
                 wait(first.is_file)
@@ -1621,12 +1633,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     original, report = cancel_report(log.read(), fps)
                     row.update(report)
                     row["stage"] = "decode-first"
-                    initial = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited)
+                    initial = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited, first_return=first_return)
                     if initial["pictures"] != row["saved"]:
                         raise ValueError("incorrect saved picture count after cancellation")
                     row["initial"] = initial
-                    from interrupted_returns import interrupted_returns
-                    row["initial_returns"] = interrupted_returns(original)
+                    row["initial_returns"] = initial_returns(original, first_return)
                     if edited:
                         from retry_edits import verify_report
                         row["presented"] = verify_report(original, initial["edits"])
@@ -1766,9 +1777,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 row.update(retry_report(text, fps, early=early))
                 initial_text, _, text = text.partition("Retry after ")
                 row["stage"] = "decode-first"
-                row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited)
-                from interrupted_returns import interrupted_returns
-                row["initial_returns"] = interrupted_returns(initial_text)
+                row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True,
+                                         edited=edited, first_return=first_return)
+                row["initial_returns"] = initial_returns(initial_text, first_return)
             if relink:
                 row["stage"] = "gap"
                 if cut == "both":
@@ -2026,6 +2037,8 @@ if __name__ == "__main__":
                         help="verify edited continuous or retry MP4s against their video cuts and continuous AAC")
     parser.add_argument("--stop-on-retry", action="store_true",
                         help="send Enter after the first recovered segment and check finalization time")
+    parser.add_argument("--first-return", action="store_true",
+                        help="restore a brief microphone outage before the terminal cut")
     parser.add_argument("--cancel-retry", action="store_true",
                         help="cancel the replacement picker after hashing the interrupted output")
     parser.add_argument("--final-collision", action="store_true",
@@ -2036,6 +2049,8 @@ if __name__ == "__main__":
     if args.recorder_pause_ms and args.pressure_trial not in (1, 8):
         parser.error("--recorder-pause-ms requires idle --pressure-trial 1 or 8")
     continuous = args.trace_continuous is not None or args.pressure_trial is not None
+    if args.first_return and (continuous or args.trace_take or args.final_collision):
+        parser.error("--first-return needs an interrupted first take and a normal retry or cancellation")
     if continuous and (args.relink or args.profile or args.trace_take or args.stop_on_retry
                        or args.final_collision or args.cancel_retry):
         parser.error("--trace-continuous runs a separate uninterrupted recording")
@@ -2077,6 +2092,8 @@ if __name__ == "__main__":
             row["worker_nice"] = args.trace_continuous
         if args.final_collision:
             row["final_collision"] = True
+        if args.first_return:
+            row["first_return"] = True
         if args.cancel_retry:
             row["cancel_retry"] = True
         if args.stop_on_retry:

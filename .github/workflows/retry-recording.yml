@@ -1,7 +1,7 @@
-name: Verify interrupted mix on cancellation and retry
+name: Check a recovered microphone loss before withdrawal
 on:
   push:
-    branches: [probe/withdrawal-return-counts-20261229]
+    branches: [probe/first-take-two-losses-20261229]
 permissions:
   contents: read
 env:
@@ -49,11 +49,11 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --cancel-retry || result=1
-              python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --relink --profile || result=1
+              python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --first-return --cancel-retry || result=1
+              python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --first-return --relink --profile || result=1
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          sed -n 's/^::notice::RECORD //p' "$RUNNER_TEMP/results" | jq -c '{fps,stage,relink,initial_returns,saved,submitted,unchanged,retry_frames,system,microphone,both,error,reason}' | sed 's/^/::notice::RETURNS /' || failed=1
+          sed -n 's/^::notice::RECORD //p' "$RUNNER_TEMP/results" | jq -c '{fps,stage,relink,initial_returns,dip:.initial.first_return,saved,submitted,unchanged,retry_frames,system,microphone,both,error,reason}' | sed 's/^/::notice::RETURNS /' || failed=1
           test "$(grep -c '^::notice::RECORD ' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'

@@ -61,3 +61,39 @@ def interrupted_returns(text):
     return dict(mixed=mixed, missing=lost, recovered=recovered, unresolved=unresolved,
                 confirmed=closed, pending=pending, brief=brief, longest_wait=longest,
                 ending=tail)
+
+
+def initial_returns(text, first_return):
+    summary = interrupted_returns(text)
+    if first_return:
+        two_interruptions(summary)
+    return summary
+
+
+def two_interruptions(summary):
+    """The controlled first take has one restored mic gap and one terminal gap."""
+    if (not summary or (summary["confirmed"], summary["pending"]) != (1, 1)
+            or summary["unresolved"] != summary["ending"]
+            or not 4800 <= summary["recovered"] <= 9600
+            or summary["ending"] <= summary["recovered"] or summary["brief"]
+            or summary["longest_wait"] != summary["recovered"]):
+        raise ValueError("expected one short recovery before terminal loss")
+
+
+def first_file_return(audio):
+    """Require a mic-only dip bracketed by good stereo in the first published MP4."""
+    if audio["windows"] < 80:
+        raise ValueError("short first recording")
+    result = {}
+    for mode in ("independent", "continuous"):
+        levels = audio[mode]
+        # Examine 100..800 ms, away from startup and the terminal cut.
+        middle = set(range(10, 80))
+        weak = [middle.intersection(levels["microphone"][side]) for side in ("left", "right")]
+        common = weak[0] & weak[1]
+        if (any(middle.intersection(levels["system"][side]) for side in ("left", "right"))
+                or len(common) < 6 or max(common) - min(common) + 1 != len(common)
+                or not weak[0].union(weak[1]) <= set(range(20, 70))):
+            raise ValueError("expected a stereo microphone dip between two intact intervals")
+        result[mode] = dict(start_ms=min(common)*10, duration_ms=len(common)*10)
+    return result
