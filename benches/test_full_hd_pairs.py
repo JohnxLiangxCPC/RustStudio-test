@@ -1,6 +1,6 @@
 import unittest
 
-from full_hd_pairs import ready_pairs
+from full_hd_pairs import gap_widths, ready_pairs
 
 
 def pair_log(name, gaps, gap_detail=None):
@@ -44,3 +44,18 @@ class PairChecks(unittest.TestCase):
         for bad in ("", text+text):
             with self.assertRaises(ValueError):
                 ready_pairs(bad, "system", [])
+
+    def test_widths_require_one_summary_and_use_each_prior_length(self):
+        gaps = [dict(prior_frames=n, frames=w) for n, w in [(128, 128), (256, 512), (512, 128), (256, 257)]]
+        line = "system gap widths: prior packet 128 to 512 frames, one length 1, multiple lengths 1, other 2"
+        self.assertEqual(gap_widths(line, "system", gaps),
+                         dict(minimum_prior_frames=128, maximum_prior_frames=512, one=1, multiple=1, other=2))
+        self.assertIsNone(gap_widths(line, "microphone", []))
+        for bad in ("", line+"\n"+line, line.replace("512", "256"), line.replace("other 2", "other 1")):
+            with self.assertRaises(ValueError):
+                gap_widths(bad, "system", gaps)
+        with self.assertRaises(ValueError):
+            gap_widths(line, "system", [])
+        for prior, width in [(0, 128), (128, 96), (False, 160), (128, 2**64)]:
+            with self.assertRaisesRegex(ValueError, "invalid packet"):
+                gap_widths(line, "system", [dict(prior_frames=prior, frames=width)])

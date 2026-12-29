@@ -1,7 +1,7 @@
 """Packet timing for the Full HD capture graph, independent of the video encoder."""
 import re
 
-from full_hd_pairs import ready_pairs
+from full_hd_pairs import gap_widths, ready_pairs
 from native_dispatch import collect
 from native_polls import partition
 from native_signals import adjacent, compare
@@ -115,6 +115,7 @@ def verify_recorder(text, tracks):
     verify_short_waits(text, tracks)
     for name in ("system", "microphone"):
         tracks[name]["ready_pairs"] = ready_pairs(text, name, tracks[name]["gaps"])
+        tracks[name]["gap_widths"] = gap_widths(text, name, tracks[name]["gaps"])
 
 
 def verify_short_waits(text, tracks):

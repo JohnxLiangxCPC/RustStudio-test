@@ -18,6 +18,35 @@ def gap_totals(gaps):
                 peak_ns=max((r["wall_ns"] for r in ready), default=0))
 
 
+def gap_widths(text, name, gaps):
+    """Rebuild the width classes using each input's packet before the jump."""
+    lines = [s for s in text.splitlines() if s.startswith(f"{name} gap widths:")]
+    if not gaps:
+        if lines:
+            raise ValueError("unexpected width summary without gaps")
+        return None
+    lengths = []
+    one = multiple = other = 0
+    for gap in gaps:
+        length, width = gap["prior_frames"], gap["frames"]
+        if not (type(length) is int and 0 < length < 2**64
+                and type(width) is int and 96 < width < 2**64):
+            raise ValueError("invalid packet or gap length")
+        lengths.append(length)
+        periods, remainder = divmod(width, length)
+        if remainder:
+            other += 1
+        elif periods == 1:
+            one += 1
+        else:
+            multiple += 1
+    low, high = min(lengths), max(lengths)
+    if lines != [f"{name} gap widths: prior packet {low} to {high} frames, one length {one}, "
+                 f"multiple lengths {multiple}, other {other}"]:
+        raise ValueError("gap widths disagree with prior packets")
+    return dict(minimum_prior_frames=low, maximum_prior_frames=high, one=one, multiple=multiple, other=other)
+
+
 def ready_pairs(text, name, gaps):
     prefix = f"{name} ready pairs:"
     lines = [line[len(prefix):].strip() for line in text.splitlines() if line.startswith(prefix)]
