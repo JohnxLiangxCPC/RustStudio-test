@@ -211,14 +211,18 @@ def read_pcm(stream, packets, tones):
 
 
 @contextmanager
-def joined_aac(folder, segments):
+def joined_aac(folder, segments, *, edited=False, timeout=15):
     """Pass the original packets through one AAC decoder without re-encoding."""
     ffmpeg = ["ffmpeg", "-nostdin", "-v", "error", "-xerror"]
     with tempfile.TemporaryFile() as packets:
         for index in range(1, len(segments) + 1):
             path = folder / f"{index:05d}.mp4"
-            subprocess.run([*ffmpeg, "-i", path, "-map", "0:a:0", "-c:a", "copy",
-                            "-f", "adts", "pipe:1"], stdout=packets, check=True, timeout=15)
+            # For edited MP4s the caller has verified that the next three
+            # preroll packets repeat the preceding suffix byte for byte.
+            raw = ["-ignore_editlist", "1"] if edited else []
+            history = ["-bsf:a", "noise=drop='lt(n,3)'"] if edited and index > 1 else []
+            subprocess.run([*ffmpeg, *raw, "-i", path, "-map", "0:a:0", "-c:a", "copy", *history,
+                            "-f", "adts", "pipe:1"], stdout=packets, check=True, timeout=timeout)
         packets.seek(0)
         yield packets
 

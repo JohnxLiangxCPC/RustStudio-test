@@ -24,7 +24,7 @@ class Part:
     packets: int
 
 
-def metadata(streams, *, fps=30):
+def metadata(streams, *, fps=30, edited=False, linux_edits=False):
     video, audio = streams
     profile = next((name for name, mode in MODES.items()
                     if mode == (video["width"], video["height"], fps)), None)
@@ -35,8 +35,14 @@ def metadata(streams, *, fps=30):
         raise ValueError(f"Expected 720p{fps} or 1080p{fps} AVC and 48 kHz stereo AAC-LC")
     for index, (stream, step) in enumerate(zip(streams, (MODES[profile].step, 1024))):
         count = int(stream["nb_frames"])
+        duration = count * step
+        if edited and index == 1:
+            duration = int(video["duration_ts"])
+            minimum = 0 if linux_edits else 1024
+            if (not linux_edits and fps != 30) or not minimum <= count * step - duration < 4096:
+                raise ValueError("Incorrect edited AAC coverage")
         if (stream["index"] != index or count <= 0 or stream["time_base"] != "1/48000"
-                or stream["start_pts"] != 0 or stream["duration_ts"] != count * step):
+                or stream["start_pts"] != 0 or stream["duration_ts"] != duration):
             raise ValueError(f"Incorrect track {index} origin, rate or duration")
     return Part(profile, int(video["nb_frames"]), int(audio["nb_frames"]))
 
@@ -97,18 +103,52 @@ def coded(rows, file, part, interval, *, final_start=None):
         raise ValueError("Packet counts differ from the movie index")
 
 
-def inspect_packets(path, interval, *, fps=30, final_start=None):
+def inspect_packets(path, interval, *, fps=30, final_start=None, linux_edits=False):
     streams = subprocess.check_output([
         "ffprobe", "-v", "error", "-show_entries",
         "stream=index,codec_name,width,height,pix_fmt,nal_length_size,profile,channels,"
         "sample_rate,time_base,start_pts,duration_ts,nb_frames", "-of", "json", path], timeout=60)
-    part = metadata(json.loads(streams)["streams"], fps=fps)
-    command = ["ffprobe", "-v", "error", "-show_packets", "-show_entries",
+    tracks = json.loads(streams)["streams"]
+    _, audio = tracks
+    # A Linux edit with zero leading samples can cover an integral number
+    # of packets. Still verify the prefix hashes for the following cut.
+    edited = linux_edits or audio["duration_ts"] != int(audio["nb_frames"]) * 1024
+    part = metadata(tracks, fps=fps, edited=edited, linux_edits=linux_edits)
+    # Read the physical stream too. Playback edits must not conceal invalid
+    # payload offsets, missing IDRs or discontinuities in the coded timeline.
+    raw = ["-ignore_editlist", "1"] if edited else []
+    command = ["ffprobe", "-v", "error", *raw, "-show_packets", "-show_entries",
                "packet=stream_index,pts,dts,duration,pos,size,flags:packet_side_data=",
                "-of", "compact=p=0", path]
     with path.open("rb") as file, stream_output(command) as rows:
-        coded(rows, file, part, interval, final_start=final_start)
+        coded(rows, file, part, interval, final_start=None if edited else final_start)
+    if edited:
+        from macos_segments import coded as edited_packets
+        command = ["ffprobe", "-v", "error", "-show_packets", "-show_data_hash", "sha256",
+                   "-show_entries", "packet=stream_index,pts,dts,flags,data_hash:packet_side_data=",
+                   "-of", "compact=p=0", path]
+        with stream_output(command) as rows:
+            return edited_packets(rows, part.profile, part.frames, part.packets, step=MODES[part.profile].step)
     return part
+
+
+def check_edit(part, previous, *, linux_edits=False):
+    """Return the count of new packets, retaining the first silent packet once."""
+    edited = hasattr(part, "leading")
+    if previous is not None and edited != hasattr(previous, "leading"):
+        raise ValueError("Changed AAC edit policy across files")
+    if not edited:
+        return part.packets
+    if previous is None:
+        if linux_edits and part.leading != 0:
+            raise ValueError("Linux black lead-in must remain in the presentation")
+        if not linux_edits and part.leading != 1024:
+            raise ValueError("Expected one AAC packet of Windows preroll")
+        return part.packets
+    if (len(part.prefix) != 3 or part.prefix != previous.suffix
+            or part.leading != 3072 - previous.padding):
+        raise ValueError("Changed AAC history or cut position")
+    return part.packets - 3
 
 
 def decoded(rows, part):

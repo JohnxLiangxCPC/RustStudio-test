@@ -42,7 +42,7 @@ def metadata(streams):
     return profile, frames, packets
 
 
-def coded(rows, profile, frames, packets):
+def coded(rows, profile, frames, packets, *, step=1600):
     counts = [0, 0]
     prefix = []
     suffix = deque(maxlen=3)
@@ -55,7 +55,7 @@ def coded(rows, profile, frames, packets):
         if track == 0:
             if counts[0] == 0 and "K" not in fields["flags"]:
                 raise ValueError("Segment does not start with a keyframe")
-            if pts != counts[0] * 1600:
+            if pts != counts[0] * step:
                 raise ValueError("Discontinuous video")
         else:
             if leading is None:
@@ -71,7 +71,7 @@ def coded(rows, profile, frames, packets):
         counts[track] += 1
     if counts != [frames, packets] or leading is None:
         raise ValueError("Missing encoded packets")
-    padding = packets * 1024 - leading - frames * 1600
+    padding = packets * 1024 - leading - frames * step
     if not 0 <= padding < 1024:
         raise ValueError("AAC coverage does not match the video duration")
     return Part(profile, frames, packets, leading, padding, tuple(prefix), tuple(suffix))

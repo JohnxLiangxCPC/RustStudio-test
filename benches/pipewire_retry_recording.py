@@ -511,26 +511,32 @@ def stereo_bookends(audio, gaps):
 
 
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
-            retry=False, history=False):
+            retry=False, history=False, edited=False):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
+    previous = None
+    if edited:
+        import retry_edits
     for index, path in enumerate(paths):
-        data = probe(path, "-show_packets", "-show_entries",
-                     "packet=stream_index,pts,dts,duration,flags:stream=time_base,codec_name")
-        if ([s["codec_name"] for s in data["streams"]] != ["h264", "aac"]
-                or "K" not in next(p["flags"] for p in data["packets"] if p["stream_index"] == 0)):
-            raise ValueError("expected independent AVC and AAC segments")
-        counts = [sum(p["stream_index"] == i for p in data["packets"]) for i in (0, 1)]
-        segment = dict(video_packets=counts[0], audio_packets=counts[1])
-        check_timeline(data, segment, video_step=step)
+        if edited:
+            previous, segment = retry_edits.segment(path, fps, previous)
+        else:
+            data = probe(path, "-show_packets", "-show_entries",
+                         "packet=stream_index,pts,dts,duration,flags:stream=time_base,codec_name")
+            if ([s["codec_name"] for s in data["streams"]] != ["h264", "aac"]
+                    or "K" not in next(p["flags"] for p in data["packets"] if p["stream_index"] == 0)):
+                raise ValueError("expected independent AVC and AAC segments")
+            counts = [sum(p["stream_index"] == i for p in data["packets"]) for i in (0, 1)]
+            segment = dict(video_packets=counts[0], audio_packets=counts[1])
+            check_timeline(data, segment, video_step=step)
         segments.append(segment)
         video = sp.check_output(["ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", path,
                                  "-map", "0:v:0", "-vf", "scale=16:9:flags=area,format=gray",
                                  "-fps_mode", "passthrough", "-f", "rawvideo", "-"], timeout=20)
-        if len(video) != counts[0] * 144:
+        if len(video) != segment["video_packets"] * 144:
             raise ValueError("decoded video length")
-        for j in range(counts[0]):
+        for j in range(segment["video_packets"]):
             image = video[144*j:144*(j+1)]
             lead = index == 0 and j < fps//30
             if (lead and max(image) > 32) or (not lead and max(image)-min(image) < 64):
@@ -547,7 +553,10 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         if cut == "both" and (not sources or set(sources) != ROUTES.keys()):
             raise ValueError("both input recovery references required")
         ends = {key: g["start"] + g["length"] for key, g in sources.items()}
-    audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends)
+    if edited:
+        audio = retry_edits.decode(folder, pictures * step, segments, step, ends)
+    else:
+        audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends)
     weak = {}
     for mode in ("independent", "continuous"):
         weak[mode] = [[len(audio[mode][src][side]) for side in ("left", "right")]
@@ -557,12 +566,15 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
             if sum(n < 50 for n in indices) >= 25 or (not interrupted and len(indices)*2 >= audio["windows"]):
                 raise ValueError(f"expected both tones on each speaker, weak windows {weak}")
     result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
+    if edited:
+        result["edits"] = audio["edits"]
     if gap is not None:
         result["relink"] = align(audio, gap, cut)
         result["edges"] = audio["edges"]
         if retry and cut == "both":
             result["stereo"] = stereo_bookends(audio, gaps)
-            result["tail"] = retry_tail(audio, segments)
+            if not edited:
+                result["tail"] = retry_tail(audio, segments)
             if history:
                 result["history"] = tail_history(folder, segments, audio, result["tail"])
     return result
@@ -773,7 +785,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         link("pw-play:output", "test-output:playback")
         folder = root / "first"
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+        edited = row.get("aac_edits", False)
         scenario = "trace-segments" if standalone else "retry-fixed-mic"
+        if edited:
+            scenario = "retry-fixed-mic-edits"
         seconds = 2 if standalone else SECONDS
         proc = start(["dbus-run-session", "--", portal, cli, str(pattern), str(seconds),
                       scenario, folder, "1", f"720p{fps}"], audio, log)
@@ -884,7 +899,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 row.update(retry_report(text, fps))
                 text = text.partition("Retry after ")[2]
                 row["stage"] = "decode-first"
-                row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True)
+                row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited)
             if relink:
                 row["stage"] = "gap"
                 if cut == "both":
@@ -899,7 +914,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["stage"] = "decode"
             row["standalone" if standalone else "retry"] = inspect(
                 output, fps, row["remaining"] * fps, gap=row.get("gap"), cut=cut, gaps=row.get("gaps"),
-                retry=not standalone, history=row.get("tail_history", False))
+                retry=not standalone, history=row.get("tail_history", False), edited=edited)
             if not standalone:
                 row["budget"] = retry_budget(row, fps)
                 if relink:
@@ -945,7 +960,11 @@ if __name__ == "__main__":
                         help="start both channel link commands together for each returning input")
     parser.add_argument("--tail-history", action="store_true",
                         help="compare AAC decoder history in the final file of a dual-input retry")
+    parser.add_argument("--aac-edits", action="store_true",
+                        help="verify edited retry MP4s against their video cuts and continuous AAC")
     args = parser.parse_args()
+    if args.aac_edits and (args.trace_take or args.tail_history):
+        parser.error("--aac-edits requires a retry without --tail-history")
     if args.tail_history and not (args.relink and args.cut == "both"):
         parser.error("--tail-history requires --relink --cut both")
     if args.parallel_channels and args.channel_delay_ms:
@@ -963,6 +982,8 @@ if __name__ == "__main__":
     failures = 0
     for fps in (30, 60):
         row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take, stage="start")
+        if args.aac_edits:
+            row["aac_edits"] = True
         if row["relink"]:
             row["cut"] = args.cut or "microphone"
             row.update(right_first=args.right_first, channel_delay_ms=args.channel_delay_ms)

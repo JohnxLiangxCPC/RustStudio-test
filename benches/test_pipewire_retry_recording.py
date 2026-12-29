@@ -322,6 +322,45 @@ class StaggeredReturn(unittest.TestCase):
             edge["left"][key] = old
 
 
+class EditedRetry(unittest.TestCase):
+    def test_trim_only_decoder_padding(self):
+        from retry_edits import trim
+        data = [1.] * 3200
+        self.assertEqual(trim(data+[.5]*1408, 1600, 704), data)
+        self.assertEqual(trim(data, 1600, 704), data)
+        for pcm in (data[:-2], data+[1.], data+[0.]*1410):
+            with self.assertRaises(ValueError):
+                trim(pcm, 1600, 704)
+
+    def test_compare_both_speakers_at_video_cut(self):
+        from retry_edits import compare_segments
+        samples = [0.] * (2*97600)
+        joined = samples + [0.5]*1408
+        lengths = [48000, 48000, 1600]
+        report = compare_segments(samples, joined, lengths)
+        self.assertEqual([r["start"] for r in report], [0, 48000, 96000])
+        for pos in (2*48000-1, 2*48000, 2*96000+1, len(samples)-1):
+            samples[pos] = .1
+            with self.assertRaises(ValueError):
+                compare_segments(samples, joined, lengths)
+            samples[pos] = 0.
+        with self.assertRaises(ValueError):
+            compare_segments(samples, joined, lengths[:-1])
+
+    def test_each_edit_repeats_three_packets_and_accounts_for_prior_padding(self):
+        from macos_segments import Part
+        from retry_edits import check_edit
+        first = Part("720p60", 60, 47, 0, 128, ("a",)*3, ("b",)*3)
+        second = Part("720p60", 60, 50, 2944, 256, first.suffix, ("c",)*3)
+        last = Part("720p60", 2, 5, 2816, 704, second.suffix, ("d",)*3)
+        self.assertEqual([check_edit(p, prev, linux_edits=True)
+                          for p, prev in [(first, None), (second, first), (last, second)]], [47, 47, 2])
+        from dataclasses import replace
+        for bad in (replace(last, prefix=first.suffix), replace(last, leading=3072)):
+            with self.assertRaises(ValueError):
+                check_edit(bad, second, linux_edits=True)
+
+
 class RetryCoverage(unittest.TestCase):
     def test_playable_excludes_partial_and_rounding(self):
         for fps in (30, 60):
