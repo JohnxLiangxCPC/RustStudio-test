@@ -52,6 +52,24 @@ system gap dispatch: 1 unavailable"""
             self.edges()
 
 
+class MixBoundsTests(unittest.TestCase):
+    def test_pre_roll_changes_jump_count_but_not_missing_frames(self):
+        from probe_relink import repeated_spans
+        text = ("system gap position: 0 starts -768 for 256 frames\n"
+                "system gap position: 1 starts 31744 for 24832 frames\n"
+                "system gap position: 2 starts 144000 for 512 frames")
+        row = dict(system=dict(jumps=3, widest=24832))
+        params = (("1", "24832"), ("31744", "31744"))
+        tail = repeated_spans(text, row, "system", 24832, *params)
+        self.assertEqual(tail, (24832, 87424))
+        self.assertEqual(row["system"]["spans"], [[31744, 56576]])
+        self.assertEqual(row["system"]["outside"], [[-768, -512], [144000, 144512]])
+        with self.assertRaisesRegex(ValueError, "length"):
+            repeated_spans(text, row, "system", 25088, *params)
+        with self.assertRaisesRegex(ValueError, "length"):
+            repeated_spans(text.replace("-768", "-128"), row, "system", 24832, *params)
+
+
 class SharedTraceTests(unittest.TestCase):
     def setUp(self):
         self.row = dict(first="system", shape="split", affected=[27000, 18000, 0, 9000],

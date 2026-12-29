@@ -136,21 +136,34 @@ def repeated_spans(output, row, name, missing, runs, offsets):
     raw = [tuple(map(int, values)) for values in re.findall(
         rf"^{name} gap position: (\d+) starts (-?\d+) for (\d+) frames$", output, re.M)]
     row[name]["positions"] = raw
-    if (not count or [i for i, _, _ in raw] != list(range(count))
-            or sum(n for _, _, n in raw) != missing):
-        raise ValueError("unexpected number or length of repeated input gaps")
+    if not count or [i for i, _, _ in raw] != list(range(count)):
+        raise ValueError("unexpected number of repeated input gaps")
+    # Capture can start before the first common mix position. Retain the
+    # signed raw gaps for worker analysis but only charge presented frames.
     spans = []
+    previous = None
     for _, start, size in raw:
-        if size <= 0 or start <= (spans[-1][1] if spans else 12000) or start + size > 120000:
+        if size <= 0 or (previous is not None and start <= previous):
             raise ValueError("invalid repeated input gap bounds")
-        spans.append([start, start + size])
+        previous = start + size
+        left, right = max(0, start), min(144000, previous)
+        if left < right:
+            spans.append([left, right])
+    if not spans or sum(b-a for a, b in spans) != missing:
+        raise ValueError("unexpected length of repeated input gaps")
+    if spans[0][0] <= 12000 or spans[-1][1] > 120000:
+        raise ValueError("insufficient coverage around repeated cuts")
     _, first, width = max(raw, key=lambda gap: gap[2])
-    if (row[name]["widest"] != width or runs != (str(count), str(width))
-            or offsets != (str(first), str(first))):
+    a, b = max(spans, key=lambda span: span[1]-span[0])
+    if (row[name]["widest"] != width or runs != (str(len(spans)), str(b-a))
+            or offsets != (str(first), str(a))):
         raise ValueError("repeated input and mix gaps disagree")
     del row[name]["positions"]
     row[name]["spans"] = spans
-    return raw[-1][2], 144000 - spans[-1][1]
+    if len(spans) != count:
+        row[name]["outside"] = [[start, start+n] for _, start, n in raw
+                                if start+n <= 0 or start >= 144000]
+    return spans[-1][1] - spans[-1][0], 144000 - spans[-1][1]
 
 
 def check_shared_spans(output, row):
@@ -654,7 +667,7 @@ def trial(binary, row):
             row["stage"] = "dual-repeat"
             if row.get("profile_dual"):
                 before = snapshot()
-                lower = time.monotonic_ns()
+                lower = started
             first = ROUTES[row["first"]]
             second, = (route for route in ROUTES.values() if route != first)
             time.sleep(.65)
