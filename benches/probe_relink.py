@@ -755,6 +755,10 @@ def trial(binary, row):
                           env=env, cwd=root, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         stack.callback(stop, daemon)
         wait_for(daemon, (root / REMOTE).is_socket)
+        if "pressure_quantum" in row:
+            # This remote lives in the trial's temporary directory.
+            run("pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum",
+                str(row["pressure_quantum"]))
         if row.get("stall") == "pressure":
             from probe_pressure import prepare
             row["stage"] = "prepare-pressure"
@@ -1140,7 +1144,10 @@ def trial(binary, row):
             records = json.load(raw)
             if row["stall"] == "pressure":
                 from probe_pressure import require_complete_trace
-                require_complete_trace(output, row, records, lower, upper, before)
+                if rejected and "Incomplete or ambiguous pulse train" not in diagnostics:
+                    raise ValueError("unexpected pulse pressure failure")
+                require_complete_trace(output, row, records, lower, upper, before,
+                                       probe_window=(started, finished) if pulses else None)
         if event == "channels":
             check_channels(output, diagnostics, row)
         check(output, diagnostics, row)

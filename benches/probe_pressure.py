@@ -398,7 +398,11 @@ def limited_pulse_counts(output, limits, exit_code):
     return counts
 
 
-def require_complete_trace(output, row, records, lower, upper, nodes):
+class TraceLimit(ValueError):
+    """Validated aggregate evidence exists, but at least one gap history is incomplete."""
+
+
+def require_complete_trace(output, row, records, lower, upper, nodes, *, probe_window=None):
     """Preserve aggregate xrun counts but fail before assigning any individual frame."""
     if limits := trace_limits(output):
         row.update(stage="trace-limit", trace_limit=limits)
@@ -407,7 +411,17 @@ def require_complete_trace(output, row, records, lower, upper, nodes):
         row["aggregate_profiles"] = options["drivers"]
         if row.get("event") == "pulses":
             row["aggregate_pulses"] = limited_pulse_counts(output, limits, row["exit"])
-        raise ValueError("omitted gap intervals prevent per-frame pressure analysis")
+        if probe_window is not None:
+            start, end = probe_window
+            if not start <= lower < upper <= end:
+                raise ValueError("worker observation outside probe lifetime")
+            outer = dict(separate="shared", switch=True)
+            verify(records, start, end, nodes, outer)
+            for name, profile in options["drivers"].items():
+                if outer["drivers"][name]["xruns"] < profile["xruns"]:
+                    raise ValueError("probe xrun count excludes worker increments")
+            row["aggregate_probe_profiles"] = outer["drivers"]
+        raise TraceLimit("omitted gap intervals prevent per-frame pressure analysis")
 
 
 def profile_pressure(output, row, records, lower, upper, nodes, *, probe_window=None):

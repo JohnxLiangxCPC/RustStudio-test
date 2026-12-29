@@ -122,6 +122,58 @@ class TraceLimits(unittest.TestCase):
             with self.subTest(code=code, trace=bad[-240:]), self.assertRaises(ValueError):
                 limited_pulse_counts(bad, trace_limits(bad), code)
 
+    def test_overflow_checks_the_larger_probe_profile_without_assigning_edges(self):
+        from probe_pressure import require_complete_trace, TraceLimit
+
+        nodes = {"Dummy-Driver": (3,), "ruststudio-system": (4,), "ruststudio-mic": (5,)}
+        records = []
+        for i, n in enumerate((3, 5, 8, 8, 13)):
+            records.extend([dict(type="clock", id=3, nsec=10000000*(i+1), rate="1/48000", duration=480),
+                            dict(type="driver", id=3),
+                            dict(type="follower", id=4, name="ruststudio-system", xrun_count=n),
+                            dict(type="follower", id=5, name="ruststudio-mic", xrun_count=1)])
+
+        def inspect(row, span):
+            require_complete_trace(self.pulses(), row, records, 20000000, 40000000, nodes, probe_window=span)
+
+        row = dict(event="pulses", exit=0)
+        with self.assertRaises(TraceLimit):
+            inspect(row, (10000000, 50000000))
+        self.assertEqual(row["aggregate_profiles"]["system"]["xruns"], 3)
+        self.assertEqual(row["aggregate_probe_profiles"]["system"]["xruns"], 10)
+        self.assertEqual(row["aggregate_probe_profiles"]["microphone"]["xruns"], 0)
+        with self.assertRaisesRegex(ValueError, "outside probe"):
+            inspect({}, (21000000, 50000000))
+        records[-2]["xrun_count"] = 1
+        invalid = dict(event="pulses", exit=0)
+        with self.assertRaisesRegex(ValueError, "nonmonotonic"):
+            inspect(invalid, (10000000, 50000000))
+        self.assertIn("aggregate_pulses", invalid)
+        self.assertNotIn("aggregate_probe_profiles", invalid)
+
+    def test_only_validated_overflows_are_accepted_by_the_limit_experiment(self):
+        from unittest.mock import patch
+        import probe_pressure_limits as experiment
+        from probe_pressure import TraceLimit
+
+        rows = experiment.cases()
+        settings = [(r["pressure_quantum"], r["worker_nice"]) for r in rows]
+        self.assertEqual(set(settings[:6]), {(q, n) for q in (128, 256, 512) for n in (0, 19)})
+        self.assertEqual(settings[:6], settings[6:][::-1])
+        row = dict(rows[1], stage="trace-limit", aggregate_pulses={"any_missing": 480})
+        for key in ("aggregate_profiles", "aggregate_probe_profiles"):
+            row[key] = {name: dict(quanta=[512], driver=1, xruns=2) for name in ("system", "microphone")}
+        with patch.object(experiment, "trial", side_effect=TraceLimit()):
+            experiment.observe(None, row)
+            self.assertEqual(row["worker_xruns"], dict(system=2, microphone=2))
+            with self.assertRaisesRegex(ValueError, "overflow evidence"):
+                experiment.observe(None, dict(row, offsets=[0, 0, 0]))
+            with self.assertRaisesRegex(ValueError, "interval mismatch"):
+                experiment.observe(None, dict(row, pressure_quantum=256))
+        with patch.object(experiment, "trial", side_effect=ValueError("bad prefix")):
+            with self.assertRaisesRegex(ValueError, "bad prefix"):
+                experiment.observe(None, row)
+
 
 class ConnectedPressure(unittest.TestCase):
     def test_pinned_request_pairs(self):
