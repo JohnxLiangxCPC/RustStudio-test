@@ -555,8 +555,7 @@ mod tests {
                 cpu_ns: (index != 0).then_some(0),
             });
         }
-        let [only, both] =
-            classify(&[0..6, 6..16], &[2..4, 4..6], &jumps, 0..16, [12, 4]).unwrap();
+        let [only, both] = classify(&[0..6, 6..16], &[2..4, 4..6], &jumps, 0..16, [12, 4]).unwrap();
         assert_eq!((only.shorter, only.event_frames), (10, 8));
         assert_eq!((both.shorter, both.event_frames), (2, 2));
         let mut out = Vec::new();
