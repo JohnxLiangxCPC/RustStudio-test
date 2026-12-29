@@ -1,7 +1,7 @@
-name: Check dual-clock recovery in the Linux workspace
+name: Check stereo loss in decoded AAC and Linux workspace
 on:
   push:
-    branches: [probe/signal-clock-workspace-20261229]
+    branches: [probe/stereo-aac-short-loss-20261229]
 permissions:
   contents: read
 env:
@@ -27,3 +27,11 @@ jobs:
           python3 .github/cargo-check.py test --locked --workspace --all-features | tee "$RUNNER_TEMP/workspace"
           grep -F 'peak_poll_keeps_zero_wait_separate_from_unavailable_callback ... ok' "$RUNNER_TEMP/workspace" | sed 's/^/::notice::/'
           grep -F 'recover_independent_clocks_after_packet_loss_and_staggered_interruptions ... ok' "$RUNNER_TEMP/workspace" | sed 's/^/::notice::/'
+      - name: Encode four loss masks and verify both decoded speakers
+        shell: bash
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-cli --all-features --lib -- --ignored --exact aac::short_loss::decode_single_period_losses_without_realigning_channels --nocapture | tee "$RUNNER_TEMP/aac"
+          test "$(grep -c '^AAC hole ' "$RUNNER_TEMP/aac")" -eq 24
+          for mask in 'true, false' 'false, true' 'true, true'; do
+            grep -F "AAC hole [$mask]" "$RUNNER_TEMP/aac" | paste -sd '|' | sed 's/^/::notice::/'
+          done

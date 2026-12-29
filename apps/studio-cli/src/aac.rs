@@ -69,6 +69,8 @@ fn pack_video_intervals_with_padding_only_at_the_end() {
 }
 
 #[cfg(all(test, target_os = "linux", feature = "linux-codecs"))]
+mod short_loss;
+#[cfg(all(test, target_os = "linux", feature = "linux-codecs"))]
 mod surround;
 
 // Short, bounded Linux fixtures only. Longer replays use the streaming verifier.
