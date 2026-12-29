@@ -276,7 +276,7 @@ def align(audio, gap, cut="microphone"):
     return result
 
 
-def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone"):
+def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -306,7 +306,13 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         raise ValueError("picture count disagrees with CLI")
     if any(s["video_packets"] != fps for s in (segments if interrupted else segments[:-1])):
         raise ValueError("unexpected one-second rotation")
-    audio = decode_stereo_frames(folder, pictures * step, segments)
+    ends = None
+    if gap is not None:
+        sources = gaps if cut == "both" else {cut: gap}
+        if cut == "both" and (not sources or set(sources) != ROUTES.keys()):
+            raise ValueError("both input recovery references required")
+        ends = {key: g["start"] + g["length"] for key, g in sources.items()}
+    audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends)
     weak = {}
     for mode in ("independent", "continuous"):
         weak[mode] = [[len(audio[mode][src][side]) for side in ("left", "right")]
@@ -318,6 +324,7 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
     result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
     if gap is not None:
         result["relink"] = align(audio, gap, cut)
+        result["edges"] = audio["edges"]
     return result
 
 
@@ -509,7 +516,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 start = time.monotonic_ns()
                 time.sleep(hold_ms / 1000)
                 row["hold_ns"] = time.monotonic_ns() - start
-                for name in routes:
+                for name in (reversed(routes) if row.get("mic_first") else routes):
                     link(*ROUTES[name])
             elif profile:
                 time.sleep(.12)
@@ -556,7 +563,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             output = folder if standalone else root / "recovered"
             row["stage"] = "decode"
             row["standalone" if standalone else "retry"] = inspect(
-                output, fps, row["remaining"] * fps, gap=row.get("gap"), cut=cut)
+                output, fps, row["remaining"] * fps, gap=row.get("gap"), cut=cut, gaps=row.get("gaps"))
             if profile:
                 row["stage"] = "profile"
                 profiler.send_signal(signal.SIGINT)
@@ -586,7 +593,10 @@ if __name__ == "__main__":
                         help="disconnect duration for the separate traced recording (default 120)")
     parser.add_argument("--cut", choices=(*ROUTES, "both"),
                         help="interrupt this input during the short cut (default microphone)")
+    parser.add_argument("--mic-first", action="store_true", help="reconnect the microphone first after a dual cut")
     args = parser.parse_args()
+    if args.mic_first and args.cut != "both":
+        parser.error("--mic-first requires --cut both")
     if args.cut and not (args.relink or args.trace_take):
         parser.error("--cut requires --relink or --trace-take")
     if args.hold_ms is not None and not args.trace_take:
@@ -598,6 +608,8 @@ if __name__ == "__main__":
         row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take, stage="start")
         if row["relink"]:
             row["cut"] = args.cut or "microphone"
+            if args.cut == "both":
+                row["mic_first"] = args.mic_first
         if args.trace_take:
             row["hold_ms"] = args.hold_ms or 120
         try:

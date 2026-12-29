@@ -1,8 +1,10 @@
 """Counterexamples for the recovered Linux recording verifier."""
+import math
 from pathlib import Path
 import tempfile
 import unittest
 
+from recording_content import LEAD_IN, recovery_edges
 from pipewire_retry_recording import (align, combined_gap, dropout, follower_edges, input_gap, inventory,
                                       native_span,
                                       packet_pair, retry_report, schedule)
@@ -210,6 +212,35 @@ Shared mix gap: 0 starts 42600 for 5600 frames"""
         audio["continuous"]["system"]["left"] = []
         with self.assertRaises(ValueError):
             align(audio, gap, "both")
+
+
+class RecoveryEdges(unittest.TestCase):
+    def samples(self, left, right, mic):
+        pcm = [0.0] * (LEAD_IN * 2)
+        for i in range(12000):
+            for start in (left, right):
+                pcm.append((.2 * math.sin(math.tau * 660 * i / 48000) if i >= start else 0) +
+                           (.3 * math.sin(math.tau * 440 * i / 48000) if i >= mic else 0))
+        return pcm
+
+    def test_unrounded_boundaries_and_stereo_confirmation(self):
+        pcm = self.samples(4111, 5071, 4623)
+        edges = recovery_edges(pcm, 12000, dict(system=4111, microphone=4623))
+        self.assertEqual(edges["system"]["aligned_delay"], 960)
+        self.assertEqual(edges["microphone"]["aligned_delay"], 0)
+        self.assertTrue(720 <= edges["system"]["center_delta"] <= 960)
+        self.assertTrue(-240 <= edges["microphone"]["center_delta"] <= 0)
+
+    def test_reject_missing_speaker_and_uninterrupted_tone(self):
+        for left, right in ((4100, 12000), (0, 4100)):
+            with self.subTest(left=left), self.assertRaises(ValueError):
+                recovery_edges(self.samples(left, right, 4500), 12000, dict(system=4100))
+
+    def test_exclude_padding_and_require_fifty_ms(self):
+        pcm = self.samples(6001, 6001, 4612)
+        with self.assertRaises(ValueError):
+            recovery_edges(pcm, 8400, dict(system=6001))
+        self.assertEqual(recovery_edges(pcm, 8401, dict(system=6001))["system"]["aligned_delay"], 0)
 
 
 class Relink(unittest.TestCase):
