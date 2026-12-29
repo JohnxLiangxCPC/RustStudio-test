@@ -125,11 +125,14 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
         stack.callback(stop, cli)
         rows = []
 
-        def hide_mic(graph):
+        def client_id():
             client, = [v["id"] for v in json.loads(run("pw-dump"))
                        if v["type"] == "PipeWire:Interface:Client"
                        and v["info"]["props"].get("pipewire.sec.pid") == cli.pid]
-            run("pw-cli", "--", "permissions", str(client), str(graph["tone-mic"][0]), "-----")
+            return str(client)
+
+        def hide_mic(graph, client):
+            run("pw-cli", "--", "permissions", client, str(graph["tone-mic"][0]), "-----")
 
         def queue_conflicts(graph, event, side):
             # Queue both events while the client cannot dispatch the first.
@@ -139,24 +142,40 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
                 return tasks and all(path.read_text().split("State:", 1)[1].split()[0] == "T"
                                      for path in tasks)
 
+            # A full pw-dump can wait for parameter replies from the stopped
+            # client. Resolve its identity first and query only live links.
+            client = client_id()
+            target = "ruststudio-mic:input_" + side
+            if target in run("pw-link", "-l").decode():
+                raise ValueError("test port still connected")
+            competitor = None
+
             def compete():
-                run("pw-link", "tone-player:capture_" + side, "ruststudio-mic:input_" + side)
+                nonlocal competitor
+                competitor = sp.Popen(["pw-link", "tone-player:capture_" + side, target],
+                                      cwd=root, env=env, stdout=sp.DEVNULL, stderr=sp.PIPE)
+                stack.callback(stop, competitor)
+                wait_for(daemon, lambda: target in run("pw-link", "-l").decode())
 
             cli.send_signal(signal.SIGSTOP)
             try:
                 wait_for(cli, stopped)
                 if event == "route-first":
                     compete()
-                    hide_mic(graph)
+                    hide_mic(graph, client)
                 else:
-                    hide_mic(graph)
+                    hide_mic(graph, client)
                     other = "FR" if side == "FL" else "FL"
                     run("pw-link", "-d", "tone-mic:capture_" + other, "ruststudio-mic:input_" + other)
                     compete()
-                if nodes() != graph or not stopped():
-                    raise ValueError("unstable graph or client during conflict")
+                if not stopped():
+                    raise ValueError("client resumed during conflict")
             finally:
                 cli.send_signal(signal.SIGCONT)
+            _, error = competitor.communicate(timeout=3)
+            if competitor.returncode and (competitor.returncode != 255 or
+                                          error.strip() != b"failed to link ports: Invalid argument"):
+                raise sp.CalledProcessError(competitor.returncode, competitor.args, stderr=error)
 
         def replace_mic(original):
             properties = ('{ factory.name = audiotestsrc node.name = tone-mic media.class = Audio/Source '
@@ -210,13 +229,13 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
                     if event in ("route-first", "hide-first"):
                         queue_conflicts(graph, event, side)
                     elif event == "hide":
-                        hide_mic(graph)
+                        hide_mic(graph, client_id())
                     elif event == "destroy":
                         run("pw-cli", "destroy", str(before.pop("tone-mic")[0]))
                     else:
                         raise ValueError("unknown interruption")
                 elif expected == "unverified":
-                    hide_mic(graph)
+                    hide_mic(graph, client_id())
                 else:
                     link("tone-mic:capture", "ruststudio-mic:input")
             if pause_ms:
