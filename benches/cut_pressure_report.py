@@ -2,14 +2,16 @@
 import argparse
 from itertools import product
 import json
+import re
 from math import sqrt
 from pathlib import Path
 from statistics import median
 
 
-def parse(line):
+def parse(line, *, unpinned=False):
     tag, rate, policy, edited, full, shared, *values = line.split()
-    if (tag != "MATCH" or rate not in ("30", "60") or policy not in ("hide", "destroy")
+    expected_tag = "UNPINNED" if unpinned else "MATCH"
+    if (tag != expected_tag or rate not in ("30", "60") or policy not in ("hide", "destroy")
             or any(flag not in ("0", "1") for flag in (edited, full, shared))):
         raise ValueError("unexpected interruption condition")
     rate = int(rate)
@@ -21,6 +23,9 @@ def parse(line):
         counts[name] = tuple(map(int, raw.split("/")))
     shapes = dict(cpus=2, encoded=1, load_us=1, mix=1, packets=2, jumps=2, missing=3,
                   cycles=1, xruns=2, wall_us=1, cpu_us=1, wait_us=1, slices=1)
+    if unpinned:
+        del shapes["cpus"]
+        shapes["allowed"] = 1
     if "retained" in counts or "energy" in counts:
         shapes.update(retained=4, energy=16)
     if "recovery" in counts or "playback" in counts:
@@ -33,15 +38,24 @@ def parse(line):
             raise ValueError("unrecognized graph period")
     if {k: len(v) for k, v in counts.items()} != shapes:
         raise ValueError("missing or unexpected measurement")
-    capture, external = counts["cpus"]
-    if (capture == external) != bool(int(shared)):
-        raise ValueError("incorrect external CPU")
+    if unpinned:
+        capture = external = None
+        if (counts["allowed"][0] < 2 or counts.get("quantum") not in ((128,), (256,))
+                or not {"recovery", "retained", "first"} <= counts.keys()):
+            raise ValueError("incomplete unpinned observations")
+    else:
+        capture, external = counts["cpus"]
+        if (capture == external) != bool(int(shared)):
+            raise ValueError("incorrect external CPU")
+    loaded = not unpinned or shared == "1"
+    if any(bool(counts[k][0]) != loaded for k in ("encoded", "load_us")):
+        raise ValueError("unexpected encoder progress")
     expected = (1 if policy == "hide" else 2)*48000 + 6*(48000//rate)
     system, mic, both = counts["missing"]
     if (counts["mix"] != (expected,) or both > min(system, mic) or system + mic - both > expected
             or counts["cycles"][0] < 2 or min(counts["packets"]) < 2
             or any(j >= p for j, p in zip(counts["jumps"], counts["packets"]))
-            or any(counts[k][0] == 0 for k in ("wall_us", "slices", "load_us", "encoded"))):
+            or any(counts[k][0] == 0 for k in ("wall_us", "slices"))):
         raise ValueError("inconsistent mixed duration, coverage or load")
     if "retained" in counts:
         saved = (48000 if policy == "hide" else 96000) - 1600
@@ -86,7 +100,58 @@ def parse(line):
                      retained=counts.get("retained"), energy=counts.get("energy"),
                      first=counts.get("first"), quantum=counts.get("quantum", (None,))[0], capture=capture, external=external, mixed=expected, both=both,
                      missing=system + mic - both, xruns=counts["xruns"], jumps=counts["jumps"],
-                     wait=counts["wait_us"][0], encoded=counts["encoded"][0])
+                     wait=counts["wait_us"][0], encoded=counts["encoded"][0],
+                     allowed=counts.get("allowed", (None,))[0], wall=counts["wall_us"][0],
+                     cpu=counts["cpu_us"][0], load_us=counts["load_us"][0])
+
+
+def unpinned_report(lines):
+    """Use one inherited-affinity matrix and pair like-for-like MP4 cuts."""
+    from cut_pressure import blocks
+    plan = [(period, case[:-1]) for period, group in blocks(None, True) for case in group]
+    batch = allowed = None
+    rows = {}
+    for line in lines:
+        match = re.fullmatch(r"(.+) batch=([0-9a-f]{32}) index=([0-9]+)", line)
+        if not match or (batch is not None and batch != match[2]):
+            raise ValueError("expected one unpinned batch")
+        batch = match[2]
+        key, row = parse(match[1], unpinned=True)
+        condition = row["quantum"], key
+        index = int(match[3])
+        if index >= len(plan) or plan[index] != condition or condition in rows:
+            raise ValueError("duplicate or out-of-order unpinned condition")
+        if allowed is not None and allowed != row["allowed"]:
+            raise ValueError("allowed CPU count changed")
+        allowed = row["allowed"]
+        rows[condition] = row
+    if len(rows) != len(plan):
+        raise ValueError("expected all 64 unpinned recordings")
+
+    def stats(group):
+        saved = [sum(r["retained"][1:]) for r in group]
+        missing = sum(r["missing"] for r in group)
+        return dict(mixed=sum(r["mixed"] for r in group), missing=missing,
+                    both=sum(r["both"] for r in group), affected=sum(r["missing"] > 0 for r in group),
+                    saved_missing=sum(saved), saved_affected=sum(n > 0 for n in saved),
+                    later_missing=missing-sum(saved),
+                    xruns=[sum(r["xruns"][i] for r in group) for i in (0, 1)],
+                    jumps=[sum(r["jumps"][i] for r in group) for i in (0, 1)],
+                    median_cpu_us=median(r["cpu"] for r in group),
+                    median_wait_us=median(r["wait"] for r in group),
+                    median_wall_us=median(r["wall"] for r in group),
+                    encoded=sum(r["encoded"] for r in group), load_us=sum(r["load_us"] for r in group))
+
+    result = []
+    for quantum, full in product((128, 256), (0, 1)):
+        keys = list(product((30, 60), ("hide", "destroy"), (0, 1)))
+        baseline, load = [[rows[quantum, k+(full, flag)] for k in keys] for flag in (0, 1)]
+        delta = [b["wait"]-a["wait"] for a, b in zip(baseline, load, strict=True)]
+        result.append(dict(quantum=quantum, queued=12*full, allowed=allowed,
+                           baseline=stats(baseline), load=stats(load),
+                           median_delta_us=median(delta), longer=sum(d > 0 for d in delta),
+                           shorter=sum(d < 0 for d in delta)))
+    return result
 
 
 def published(group):
@@ -198,7 +263,13 @@ def report(lines, *, publication=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
-    parser.add_argument("--publication", action="store_true",
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument("--publication", action="store_true",
                         help="compare saved and later losses, and decoded levels in the same take")
+    view.add_argument("--unpinned", action="store_true",
+                      help="compare recording alone with additional unpinned x264 pressure")
     args = parser.parse_args()
+    if args.unpinned:
+        print(json.dumps(unpinned_report(args.results.read_text().splitlines()), indent=2))
+        raise SystemExit(0)
     print(json.dumps(report(args.results.read_text().splitlines(), publication=args.publication), indent=2))

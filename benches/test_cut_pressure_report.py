@@ -1,8 +1,8 @@
 """The paired comparison must preserve overlapping losses and clock attribution."""
 import unittest
 
-from cut_pressure import cases
-from cut_pressure_report import report
+from cut_pressure import blocks, cases
+from cut_pressure_report import report, unpinned_report
 
 
 class PairedCuts(unittest.TestCase):
@@ -15,6 +15,52 @@ class PairedCuts(unittest.TestCase):
                 f"cpus={cpu}/{cpu if shared else 1-cpu} encoded=27 load_us=1000 mix={mix} "
                 f"packets=112/110 jumps=1/3 missing=200/300/100 cycles=100 xruns=4/1 "
                 f"wall_us=2500000 cpu_us=6000 wait_us={1+2*shared+full} slices=230")
+
+    def unpinned_lines(self):
+        rows = []
+        for quantum, group in blocks(None, True):
+            for rate, event, edit, full, load, _ in group:
+                saved = 46400 if event == "hide" else 94400
+                mixed = saved + 1600 + (9600 if rate == 30 else 4800)
+                lost = 4 if load else 0
+                rows.append(
+                    f"UNPINNED {rate} {event} {edit} {int(full)} {int(load)} allowed=2 "
+                    f"encoded={30*load} load_us={8000*load} mix={mixed} packets=180/180 "
+                    f"jumps=0/0 missing={lost}/{lost}/{lost} cycles=180 xruns=0/0 "
+                    f"wall_us=1000000 cpu_us=600 wait_us={1+5*load+full} slices=100 "
+                    f"retained={saved}/0/0/0 energy=" + "/".join(["0"]*16)
+                    + " recovery=0/0/0/0/0 playback=" + "/".join(["0"]*18)
+                    + f" first=0/0/0/0/0/0/0/0 quantum={quantum} batch={'a'*32} index={len(rows)}")
+        return rows
+
+    def test_unpinned_scope_and_comparison(self):
+        rows = self.unpinned_lines()
+        summary = unpinned_report(reversed(rows))
+        self.assertEqual([(r["quantum"], r["queued"]) for r in summary],
+                         [(128, 0), (128, 12), (256, 0), (256, 12)])
+        for group in summary:
+            self.assertEqual((group["longer"], group["shorter"], group["median_delta_us"]), (8, 0, 5))
+            self.assertEqual(group["baseline"]["encoded"], 0)
+            self.assertEqual(group["load"]["encoded"], 240)
+            self.assertEqual(group["load"]["later_missing"], 32)
+            self.assertEqual(group["load"]["saved_missing"], 0)
+        with self.assertRaises(ValueError):
+            report(rows)
+
+    def test_unpinned_reject_mispaired_or_incomplete_data(self):
+        rows = self.unpinned_lines()
+        for old, new in [("encoded=0", "encoded=1"), ("encoded=30", "encoded=0"),
+                         ("load_us=8000", "load_us=0"), ("allowed=2", "allowed=3"),
+                         ("allowed=2", "allowed=1"), ("index=0", "index=1"),
+                         ("quantum=128", "quantum=256"), ("batch=a", "batch=b")]:
+            changed = rows.copy()
+            i = next(i for i, row in enumerate(rows) if old in row)
+            changed[i] = changed[i].replace(old, new)
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                unpinned_report(changed)
+        for invalid in (rows[:-1], rows + rows[:1], self.lines):
+            with self.assertRaises(ValueError):
+                unpinned_report(invalid)
 
     def test_paired_delta_and_union(self):
         summary = report(reversed(self.lines))
