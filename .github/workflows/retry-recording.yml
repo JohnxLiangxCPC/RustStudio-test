@@ -1,7 +1,7 @@
-name: Measure capture scheduling and decode continuous Linux recordings
+name: Locate stereo tone windows across independently decoded files
 on:
   push:
-    branches: [probe/linux-continuous-recording-20261229]
+    branches: [probe/linux-continuous-aac-cuts-20261229]
 permissions:
   contents: read
 env:
@@ -65,12 +65,18 @@ jobs:
                   t = report.get(name,{})
                   brief[name+"_detail"] = [schedule.get(name,{}).get("xruns"),schedule.get(name,{}).get("quanta"),t.get("jumps"),t.get("underrun"),t.get("refresh")]
               brief["joint"] = report.get("shared_scheduling")
-              print("::notice::TAKE " + json.dumps(brief,separators=(",",":")))
+              print("::notice::WEAK " + json.dumps(brief,separators=(",",":")))
           assert len(rows)==8 and all(r["stage"]=="complete" for r in rows)
           for r in rows:
               assert r["standalone"]["pictures"]==2*r["fps"]
               assert r["standalone"]["windows"]>0 and r["standalone"]["segments"]>=2
               assert r["traced"] and not r["relink"]
+              take = r["standalone"]
+              for mode in ("independent","continuous"):
+                  counts = [[sum(f"{n}_{side}" in w[mode] for w in take["weak_positions"]) for side in ("left","right")] for n in ("system","microphone")]
+                  assert counts == take["weak"][mode]
+              for w in take["weak_positions"]:
+                  assert sum(p["frames"] for p in w["files"])==480 and w["shared_frames"]<=r["both"]
               assert sum(x[3] for x in r["schedule"]["worker"]) > 0
               assert r["both"] == sum(v for k,v in r["schedule"]["continuous"]["shared_scheduling"].items() if k!="groups")
           PY

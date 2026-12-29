@@ -674,6 +674,39 @@ def retry_budget(row, fps):
     return budget
 
 
+def weak_positions(audio, segments, shared):
+    """Compare the same presented 10 ms positions across both AAC decoders."""
+    from audio_gaps import file_ranges
+    from recording_content import LEAD_IN, SHORT
+
+    length = audio["windows"] * SHORT
+    sizes = [segment["audio_packets"] * 1024 for segment in segments]
+    if (not sizes or min(sizes) <= 0 or not 0 <= sum(sizes) - LEAD_IN - length < 1024
+            or any(not 0 <= pos < length for pos in shared)):
+        raise ValueError("invalid continuous AAC range")
+    bins = {}
+    for mode in ("independent", "continuous"):
+        for name in ROUTES:
+            for side in ("left", "right"):
+                indices = audio[mode][name][side]
+                if indices != sorted(set(indices)) or any(not 0 <= i < audio["windows"] for i in indices):
+                    raise ValueError("invalid weak window positions")
+                for i in indices:
+                    labels = bins.setdefault(i, dict(independent=[], continuous=[]))
+                    labels[mode].append(f"{name}_{side}")
+    positions = []
+    for i, labels in sorted(bins.items()):
+        start = i * SHORT
+        files = file_ranges(sizes, LEAD_IN + start, SHORT)
+        # Only the first AAC packet of a later file starts a fresh decoder
+        # after the one-time lead-in. A window can overlap just its edge.
+        restart = sum(max(0, min(part["frames"], 1024 - part["start"]))
+                      for part in files if part["file"] != "00001.mp4")
+        positions.append(dict(start=start, files=files, restart_frames=restart,
+                              shared_frames=sum(pos in shared for pos in range(start, start+SHORT)), **labels))
+    return positions
+
+
 def retry_tail(audio, segments):
     """Keep each weak 10 ms window in the final 100 ms, relative to the end of presentation."""
     from recording_content import LEAD_IN, SHORT, decoder_start_windows
@@ -767,7 +800,7 @@ def stereo_bookends(audio, gaps):
 
 
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
-            retry=False, history=False, edited=False):
+            retry=False, history=False, edited=False, shared=None):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -822,6 +855,10 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
             if sum(n < 50 for n in indices) >= 25 or (not interrupted and len(indices)*2 >= audio["windows"]):
                 raise ValueError(f"expected both tones on each speaker, weak windows {weak}")
     result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
+    if shared is not None:
+        if edited or interrupted:
+            raise ValueError("expected an unedited continuous take")
+        result["weak_positions"] = weak_positions(audio, segments, shared)
     if edited:
         result["edits"] = audio["edits"]
     if gap is not None:
@@ -1389,9 +1426,13 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     row["input"] = input_gap(text, row["gap"], cut)
             output = folder if standalone else root / "recovered"
             row["stage"] = "decode"
+            shared = None
+            if standalone and not relink:
+                from stall_profile import shared_frames
+                shared = shared_frames(text, row["mix_frames"])
             row["standalone" if standalone else "retry"] = inspect(
                 output, fps, row["retry_frames"], gap=row.get("gap"), cut=cut, gaps=row.get("gaps"),
-                retry=not standalone, history=row.get("tail_history", False), edited=edited)
+                retry=not standalone, history=row.get("tail_history", False), edited=edited, shared=shared)
             if not standalone:
                 row["budget"] = retry_budget(row, fps)
                 if edited:

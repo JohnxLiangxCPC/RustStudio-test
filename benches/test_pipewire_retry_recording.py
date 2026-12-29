@@ -30,6 +30,43 @@ Source pictures: {3*fps} submitted, repeats 0
 Recovery completed separately."""
 
 
+class WeakPositions(unittest.TestCase):
+    def setUp(self):
+        self.audio = dict(windows=200)
+        for mode in ("independent", "continuous"):
+            self.audio[mode] = {name: dict(left=[], right=[]) for name in ("system", "microphone")}
+        self.segments = [dict(audio_packets=n) for n in (47, 47, 2)]
+
+    def test_compare_modes_across_aac_cut_and_partial_final_packet(self):
+        from pipewire_retry_recording import weak_positions
+
+        self.audio["independent"]["system"]["left"] = [96, 99, 199]
+        self.audio["continuous"]["microphone"]["right"] = [96, 100]
+        results = weak_positions(self.audio, self.segments, {46079, 46080, 46559, 46560})
+        self.assertEqual([r["start"] for r in results], [46080, 47520, 48000, 95520])
+        self.assertEqual([r["restart_frames"] for r in results], [32, 32, 0, 160])
+        self.assertEqual(results[0]["files"], [dict(file="00001.mp4", start=47680, frames=448),
+                                               dict(file="00002.mp4", start=0, frames=32)])
+        self.assertEqual(results[0]["shared_frames"], 2)
+        self.assertEqual(results[0]["independent"], ["system_left"])
+        self.assertEqual(results[0]["continuous"], ["microphone_right"])
+        self.assertEqual(results[1]["continuous"], [])
+        self.assertEqual(results[2]["independent"], [])
+
+    def test_require_unique_complete_windows_and_matching_duration(self):
+        from pipewire_retry_recording import weak_positions
+
+        self.assertEqual(weak_positions(self.audio, self.segments, set()), [])
+        with self.assertRaises(ValueError):
+            weak_positions(self.audio, self.segments[:-1], set())
+        with self.assertRaises(ValueError):
+            weak_positions(self.audio, self.segments, {96000})
+        for indices in ([0, 0], [-1], [200], [2, 1]):
+            self.audio["independent"]["system"]["right"] = indices
+            with self.assertRaises(ValueError):
+                weak_positions(self.audio, self.segments, set())
+
+
 class ContinuousRecording(unittest.TestCase):
     def setUp(self):
         self.take = dict(both=32, system=32, microphone=32, mix_frames=96000, fps=60, retry_frames=120)
