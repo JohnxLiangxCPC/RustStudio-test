@@ -31,6 +31,23 @@ class DriverTests(unittest.TestCase):
             with self.subTest(i=i), self.assertRaises(ValueError):
                 verify(items, 0, 20, self.nodes, dict(separate="microphone"))
 
+    def test_clock_and_follower_failures_retain_only_relative_evidence(self):
+        for index, change, message in [
+                (17, dict(nsec=10), "system duplicate driver clock at cycle 2, delta 0 ns"),
+                (21, dict(nsec=3), "microphone backward driver clock at cycle 2, delta -7 ns"),
+                (23, dict(xrun_count=0), "microphone xrun counter decreased at follower sample 2, delta -1")]:
+            items = self.items.copy()
+            items[index] = dict(items[index], **change)
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, "^" + message + "$"):
+                verify(items, 0, 20, self.nodes, dict(separate="microphone"))
+
+    def test_follower_counter_uses_sample_index_across_an_absent_cycle(self):
+        items = self.items.copy()
+        items[7] = dict(items[7], xrun_count=4)
+        del items[15]
+        with self.assertRaisesRegex(ValueError, "microphone xrun counter decreased at follower sample 1, delta -2"):
+            verify(items, 0, 20, self.nodes, dict(separate="microphone", switch=True))
+
     def test_roles_are_reversible(self):
         text = Path(__file__).with_name("pipewire-audio.conf").read_text()
         self.assertEqual(configure(text, "shared"), text)

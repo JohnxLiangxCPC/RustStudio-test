@@ -116,9 +116,15 @@ def verify(records, lower, upper, nodes, row):
             raise ValueError("incomplete driver record")
         stamps = [c["stamp"] for c in ticks]
         counts = [c["inputs"][name] for c in samples]
-        if (any(a >= b for a, b in zip(stamps, stamps[1:]))
-                or any(a > b for a, b in zip(counts, counts[1:]))):
-            raise ValueError("nonmonotonic clock or xrun counter")
+        # A follower can disappear during switching, so its sample index
+        # need not be the clock cycle index. Never publish absolute stamps.
+        for index, (before, after) in enumerate(zip(stamps, stamps[1:]), 1):
+            if after <= before:
+                kind = "duplicate" if after == before else "backward"
+                raise ValueError(f"{key} {kind} driver clock at cycle {index}, delta {after-before} ns")
+        for index, (before, after) in enumerate(zip(counts, counts[1:]), 1):
+            if after < before:
+                raise ValueError(f"{key} xrun counter decreased at follower sample {index}, delta {after-before}")
         if stamps[-1] - stamps[0] < (upper - lower) * 9 // 10:
             raise ValueError("short profiler window")
         # Round differences in scheduled nanoseconds once, in 48 kHz frames.
