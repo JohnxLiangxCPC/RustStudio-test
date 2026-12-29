@@ -1,7 +1,7 @@
-name: Compare calibrated pulse timing and CPU scheduling under encoder load
+name: Check both calibrated and rejected pulse counts under CPU contention
 on:
   push:
-    branches: [probe/linux-pulse-scheduling-20261229]
+    branches: [probe/linux-pulse-contention-20261229]
 permissions:
   contents: read
 env:
@@ -41,7 +41,7 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /cli --pulse-pressure
+              python3 -B /bench/probe_relink.py /cli --pulse-contention
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1
@@ -51,24 +51,26 @@ jobs:
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
           def summary(r):
-              data = {k:r.get(k) for k in ("attempt","mode","capture_frames","stage","reason","worker","encoded_frames","offsets","seconds","mix_age_ns","shared_frames")}
+              data = {k:r.get(k) for k in ("attempt","worker_nice","exit","shared_by_second","rejected_markers","capture_frames","stage","reason","worker","encoded_frames","offsets","seconds","mix_age_ns","shared_frames")}
               for k in ("system","microphone"):
                   track = r.get(k,{})
                   profile = track.get("profile",{})
                   data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps")]
               return data
           for i in range(0,len(rows),2):
-              print("::notice::LOAD " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
+              print("::notice::NICE " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
           assert len(rows)==12 and all(r["stage"]=="complete" for r in rows)
-          for a,b in zip(rows[::2],rows[1::2]):
-              assert a["capture_frames"] == b["capture_frames"]
-              assert {a["mode"],b["mode"]} == {"idle","shared"}
-              assert a["system"]["profile"]["quanta"] == b["system"]["profile"]["quanta"]
-              for r in (a,b):
-                  assert r["age_summary"]["available"]==3
-                  assert r["worker"]["slices"]>0
-                  assert r["system"]["profile"]["quanta"]==r["microphone"]["profile"]["quanta"]
-                  if r["mode"]=="shared":
-                      assert r["encoded_frames"]>0
+          for group in (rows[:6], rows[6:]):
+              assert {(r["capture_frames"],r["worker_nice"]) for r in group} == {
+                  (n, nice) for n in (960,1024,2048) for nice in (0,19)}
+          for r in rows:
+              assert r["encoded_frames"]>0 and r["worker"]["slices"]>0
+              assert r["system"]["profile"]["quanta"] == r["microphone"]["profile"]["quanta"]
+              assert sum(r["shared_by_second"])==r["shared_frames"]
+              if r["exit"]==1:
+                  assert r["worker_nice"]==19 and len(r["rejected_markers"])==3
+                  assert "offsets" not in r and "mix_age_ns" not in r
+              else:
+                  assert r["exit"]==0 and r["age_summary"]["available"]==3
           PY
           exit "$result"

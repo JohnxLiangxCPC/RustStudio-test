@@ -13,6 +13,35 @@ def edge(index, dequeue, delivery, frames=480):
             f"next held 300 ns producer 400 ns consumer {receive} ns\n")
 
 
+class PressurePulseTests(unittest.TestCase):
+    def test_shared_span_crosses_second_boundary_for_both_outputs(self):
+        from probe_relink import pressure_rejection, pressure_seconds
+
+        row = dict(exit=1, system=dict(expired=0, holes=20, underrun=0),
+                   microphone=dict(expired=2, holes=20, underrun=0))
+        header = ("Shared mix trace: 1 intervals, 0 omitted\n"
+                  "Both inputs missing: 20 stereo frames\nShared mix gap: 0 starts 47990 for 20 frames\n")
+        losses = [(10, 10), (10, 12), (0, 0)]
+        success = header + "".join(f"Pulse second {i}: system missing {a}, microphone missing {b}, "
+                                   f"both missing {a}\n" for i, (a, b) in enumerate(losses))
+        pressure_seconds(success, row, False)
+        self.assertEqual(row["shared_by_second"], [10, 10, 0])
+        with self.assertRaises(ValueError):
+            pressure_seconds(success.replace("both missing 10", "both missing 0"), row, False)
+        failed = header + "".join(f"Rejected pulse second {i}: system missing {a}, markers 1, "
+                                  f"microphone missing {b}, markers {int(i != 1)}\n"
+                                  for i, (a, b) in enumerate(losses))
+        reason = "Incomplete or ambiguous pulse train"
+        pressure_rejection(failed, reason, row)
+        self.assertEqual(row["rejected_markers"], [[1, 1], [1, 0], [1, 1]])
+        for bad in (failed + "Pulse mix age 0: unavailable", failed.replace("second 1", "second 0"),
+                    failed.replace("missing 12", "missing 11"), failed + "Pulse pair 0: invalid"):
+            with self.assertRaises(ValueError):
+                pressure_rejection(bad, reason, row)
+        with self.assertRaises(ValueError):
+            pressure_rejection(failed, "other failure", row)
+
+
 class PulseAgeTests(unittest.TestCase):
     def test_signed_per_marker_clocks_and_distinct_blocks(self):
         from probe_relink import pulse_ages

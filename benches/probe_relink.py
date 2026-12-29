@@ -489,12 +489,61 @@ def pulse_ages(output, pairs, row=None):
     return timings["pairs_ns"]
 
 
+def pressure_seconds(output, row, rejected):
+    """Recover losses independently of whether a calibrated comparison survived."""
+    from stall_profile import shared_frames
+
+    prefix = "Rejected pulse second" if rejected else "Pulse second"
+    markers = r", markers (\d+)" if rejected else ""
+    pattern = re.compile(rf"{prefix} (\d+): system missing (\d+){markers}, "
+                         rf"microphone missing (\d+){markers}(?:, both missing (\d+))?")
+    lines = [line for line in output.splitlines() if line.startswith(prefix)]
+    if len(lines) != 3:
+        raise ValueError("incomplete pulse loss rows")
+    shared = shared_frames(output)
+    intersections = [0]*3
+    for position in shared:
+        intersections[position//48000] += 1
+    seconds, counts = [], []
+    for i, line in enumerate(lines):
+        match = pattern.fullmatch(line)
+        if not match or match[1] != str(i):
+            raise ValueError("invalid pulse loss index")
+        values = match.groups()[1:]
+        if rejected:
+            counts.append([int(values[1]), int(values[3])])
+        system, mic = int(values[0]), int(values[2 if rejected else 1])
+        both = intersections[i]
+        if ((values[-1] is not None and int(values[-1]) != both)
+                or both > min(system, mic) or system+mic-both > 48000):
+            raise ValueError("inconsistent per-second shared pulse loss")
+        seconds.append((i, system, mic))
+    for channel, name in enumerate(ROUTES, 1):
+        if sum(s[channel] for s in seconds) != sum(row[name][k] for k in ("expired", "holes", "underrun")):
+            raise ValueError("pressure losses disagree with mixer")
+    row.update(seconds=seconds, shared_by_second=intersections)
+    if rejected:
+        row["rejected_markers"] = counts
+    return seconds
+
+
+def pressure_rejection(output, diagnostics, row):
+    if (row["exit"] != 1 or "Incomplete or ambiguous pulse train" not in diagnostics
+            or any(line.startswith(("Input pulses:", "Pulse pair", "Pulse second", "Pulse mix age"))
+                   for line in output.splitlines())):
+        raise ValueError("unexpected pulse pressure failure")
+    pressure_seconds(output, row, True)
+
+
 def check_pulses(output, row):
     pairs = [tuple(map(int, values)) for values in re.findall(
         r"^Pulse pair (\d+): system (\d+), microphone (\d+)$", output, re.M)]
-    seconds = [tuple(map(int, values)) for values in re.findall(
-        r"^Pulse second (\d+): system missing (\d+), microphone missing (\d+)(?:, both missing 0)?$",
-        output, re.M)]
+    if row.get("stall") == "pressure":
+        seconds = pressure_seconds(output, row, False)
+    else:
+        seconds = [tuple(map(int, values)) for values in re.findall(
+            r"^Pulse second (\d+): system missing (\d+), microphone missing (\d+)(?:, both missing 0)?$",
+            output, re.M)]
     if [p[0] for p in pairs] != [0, 1, 2] or [s[0] for s in seconds] != [0, 1, 2]:
         raise ValueError("incomplete calibration trace")
     if not row["trace_fixed"] and " gap trace: " in output:
@@ -990,7 +1039,9 @@ def trial(binary, row):
                 row["reopened"] = "same-name replacement"
             row["stage"] = "complete"
             return
-        if cli.returncode:
+        rejected = (pulses and row.get("stall") == "pressure" and row.get("worker_nice") == 19
+                    and cli.returncode == 1)
+        if cli.returncode and not rejected:
             raise RuntimeError("probe failed")
         if event == "channels":
             check_channels(output, diagnostics, row)
@@ -1015,7 +1066,10 @@ def trial(binary, row):
             verify_waits(output, diagnostics, row)
         if pulses:
             row["stage"] = "calibration"
-            check_pulses(output, row)
+            if rejected:
+                pressure_rejection(output, diagnostics, row)
+            else:
+                check_pulses(output, row)
         row["stage"] = "complete"
 
 
@@ -1024,6 +1078,8 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
+    mode.add_argument("--pulse-contention", action="store_true",
+                      help="retain separate detector counts when lowered priority interrupts calibration")
     mode.add_argument("--pulse-pressure", action="store_true",
                       help="compare pinned pulse timing before and under shared-CPU encoding load")
     mode.add_argument("--pulse-paths", action="store_true",
@@ -1090,6 +1146,9 @@ if __name__ == "__main__":
                 for trace in (False, True)
                 for fault, cut in (("mask", "system"), ("mask", "microphone"),
                                    ("replace", "microphone"), ("hide", "microphone"))]
+    elif args.pulse_contention:
+        from probe_pressure import periods
+        rows = [dict(row, event="pulses") for row in periods()]
     elif args.pulse_pressure:
         # Match each frame request at normal priority, then reverse the
         # run order on the other logical CPU. Never change the daemon.
