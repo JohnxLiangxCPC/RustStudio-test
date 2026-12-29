@@ -9,6 +9,9 @@ use std::time::Duration;
 struct EventWait {
     wall_ns: u32,
     cpu_ns: Option<u32>,
+    // From the return of the SPA wait to the first callback on either input.
+    after_ns: u32,
+    after_cpu_ns: Option<u32>,
 }
 
 impl EventWait {
@@ -28,7 +31,12 @@ impl EventWait {
             .map(|costs| costs[1])
             .or(phases.wait_cpu_ns)
             .filter(|&cpu| cpu <= wall_ns);
-        Some(Self { wall_ns, cpu_ns })
+        Some(Self {
+            wall_ns,
+            cpu_ns,
+            after_ns: after,
+            after_cpu_ns: phases.cpu_ns.map(|cpu| cpu[2]).filter(|&ns| ns <= after),
+        })
     }
 }
 
@@ -100,6 +108,10 @@ struct Counts {
     // elapsed event wait, never by CPU time or number of affected frames.
     event_frames: u64,
     event_peak: Option<(usize, EventWait)>,
+    // Nested subsets of event_frames, counted in missing mixer frames.
+    after_period: u64,
+    after_measured: u64,
+    after_cpu_period: u64,
     // These totals include measured zero, independent of final event hooks.
     intervening_frames: u64,
     intervening_period: u64,
@@ -174,6 +186,15 @@ impl Counts {
                 }
                 if let Some(event) = jump.event {
                     self.event_frames += frames;
+                    if u128::from(event.after_ns) * rate >= period {
+                        self.after_period += frames;
+                        if let Some(cpu) = event.after_cpu_ns {
+                            self.after_measured += frames;
+                            if u128::from(cpu) * rate >= period {
+                                self.after_cpu_period += frames;
+                            }
+                        }
+                    }
                     if self.event_peak.is_none_or(|(old_index, old)| {
                         event.wall_ns > old.wall_ns
                             || (event.wall_ns == old.wall_ns && index < old_index)
@@ -233,6 +254,11 @@ impl Counts {
                 )?;
             }
             if let Some((index, event)) = self.event_peak {
+                writeln!(
+                    out,
+                    "{name} time from event wait return to first audio callback reached one packet period for {} of {} {kind} missing frames with short runnable wait. Thread CPU reached one period for {} of {} measured in that subset.",
+                    self.after_period, self.event_frames, self.after_cpu_period, self.after_measured
+                )?;
                 write!(
                     out,
                     "{name} final event wait measured for {} of {} {kind} missing frames with short runnable wait. Longest at gap {index} lasted {} ns, thread CPU ",
@@ -466,6 +492,8 @@ mod tests {
             Some(EventWait {
                 wall_ns: 0,
                 cpu_ns: None,
+                after_ns: 8,
+                after_cpu_ns: None,
             })
         );
         let mut phases = poll.phases.unwrap();
@@ -473,6 +501,7 @@ mod tests {
         phases.wait_cpu_ns = Some(0);
         poll.phases = Some(phases);
         assert_eq!(EventWait::read(&poll).unwrap().cpu_ns, Some(0));
+        assert_eq!(EventWait::read(&poll).unwrap().after_cpu_ns, None);
         phases.wait_cpu_ns = Some(11);
         poll.phases = Some(phases);
         assert_eq!(EventWait::read(&poll).unwrap().cpu_ns, None);
@@ -480,6 +509,7 @@ mod tests {
         phases.wait_cpu_ns = Some(3);
         poll.phases = Some(phases);
         assert_eq!(EventWait::read(&poll).unwrap().cpu_ns, Some(3));
+        assert_eq!(EventWait::read(&poll).unwrap().after_cpu_ns, Some(1));
         poll.until_first_process = Some(ns(15));
         assert_eq!(EventWait::read(&poll), None);
         assert!(describe(&poll).ends_with("callback 15 ns, then 0 ns to dequeue.\n"));
@@ -661,6 +691,8 @@ mod tests {
             jumps[index].event = Some(EventWait {
                 wall_ns,
                 cpu_ns: (index != 0).then_some(0),
+                after_ns: 0,
+                after_cpu_ns: None,
             });
         }
         let [only, both] = classify(&[0..6, 6..16], &[2..4, 4..6], &jumps, 0..16, [12, 4]).unwrap();
@@ -675,6 +707,45 @@ mod tests {
         ));
         assert!(text.contains(
             "2 of 2 shared missing frames with short runnable wait. Longest at gap 1 lasted 90 ns, thread CPU 0 ns."
+        ));
+    }
+
+    #[test]
+    fn time_after_wait_separates_cpu_coverage_and_single_input_loss() {
+        let mut jumps = [
+            jump(0..128, Some(0)),
+            jump(128..256, Some(0)),
+            jump(256..384, Some(0)),
+            jump(384..512, Some(0)),
+            jump(512..640, Some(2_666_667)),
+        ];
+        let phases = [
+            (3_565_304, Some(3_565_109)),
+            (2_666_667, None),
+            (2_666_667, Some(2_666_666)),
+            (2_666_666, Some(2_666_666)),
+            (5_000_000, Some(5_000_000)),
+        ];
+        for (jump, (after_ns, after_cpu_ns)) in jumps.iter_mut().zip(phases) {
+            jump.prior = 128;
+            jump.event = Some(EventWait {
+                wall_ns: 2_650_154,
+                cpu_ns: Some(10_748),
+                after_ns,
+                after_cpu_ns,
+            });
+        }
+        let [only, both] = classify(&[0..640], &[128..640], &jumps, 0..640, [128, 512]).unwrap();
+        let mut out = Vec::new();
+        only.write(&mut out, "System audio", "single-input")
+            .unwrap();
+        both.write(&mut out, "System audio", "shared").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(
+            "first audio callback reached one packet period for 128 of 128 single-input missing frames with short runnable wait. Thread CPU reached one period for 128 of 128 measured in that subset."
+        ));
+        assert!(text.contains(
+            "first audio callback reached one packet period for 256 of 384 shared missing frames with short runnable wait. Thread CPU reached one period for 0 of 128 measured in that subset."
         ));
     }
 
