@@ -19,6 +19,7 @@ ROUTES = {"system": ("test-output:monitor", "ruststudio-system:input"),
 def read_refresh(output, row):
     """Count only frames actually covered by the nonblocking pre-read exchange."""
     from lite_shutdown import probe_coverage, refresh_report
+    from pipewire_audio import clock_resets
 
     totals, outcomes = refresh_report(output)
     for name, summary in totals.items():
@@ -27,7 +28,8 @@ def read_refresh(output, row):
         track = row[name]
         missing = sum(track[k] for k in ("expired", "holes", "underrun"))
         resets, = re.findall(rf"^{name}: .* resyncs (\d+), rejected ", output, re.M)
-        probe_coverage(summary, outcomes[name], 144000, missing, int(resets), {})
+        causes = clock_resets(output, name, int(resets))
+        probe_coverage(summary, outcomes[name], 144000, missing, int(resets), causes)
         track["pre_mix_refresh"] = dict(**summary, outcomes=outcomes[name])
 
 
@@ -772,6 +774,7 @@ def trial(binary, row):
         command = [binary, "probe-audio", "--system-and-mic", "--seconds", str(seconds)]
         if "drain" in row:
             env["RUSTSTUDIO_TEST_CONSUMER_MS"] = str(row["hold_ms"])
+            env["RUSTSTUDIO_TEST_WINDOW"] = str(row["window_ms"])
             if row["drain"]:
                 env["RUSTSTUDIO_TEST_DRAIN"] = "1"
         if row.get("fixed"):
@@ -1161,6 +1164,9 @@ def trial(binary, row):
             if "drain" in row:
                 (block, held, drain), = re.findall(r"^Consumer stall: block (\d+) for (\d+) ns, drain (true|false)$", output, re.M)
                 row.update(block=int(block), held_ns=int(held))
+                window, = re.findall(r"^Queue window: (\d+) ms$", output, re.M)
+                if int(window) != row["window_ms"]:
+                    raise ValueError("wrong queue window")
                 if int(block) < 100 or drain != str(row["drain"]).lower() or int(held) < row["hold_ms"] * 1_000_000:
                     raise ValueError("invalid consumer pause")
         if pulses and not rejected:
@@ -1246,11 +1252,11 @@ if __name__ == "__main__":
                 for fault, cut in (("mask", "system"), ("mask", "microphone"),
                                    ("replace", "microphone"), ("hide", "microphone"))]
     elif args.pulse_consumer:
+        block = [(frames, ms) for frames in (960, 1024, 2048) for ms in (100, 190)]
         rows = [dict(event="pulses", stall="pressure", fixed=True, trace_fixed=True,
-                     cut=None, capture_frames=960, mode="shared", worker_nice=0,
-                     hold_ms=hold, drain=drain, reads=True, attempt=i)
-                for i, (hold, drain) in enumerate(((55, False), (55, True), (75, True),
-                                                   (75, False), (95, False), (95, True)), 1)]
+                     cut=None, capture_frames=frames, mode="shared", worker_nice=0,
+                     hold_ms=145, window_ms=ms, drain=True, reads=True, attempt=i)
+                for i, (frames, ms) in enumerate(block + block[::-1], 1)]
     elif args.pulse_contention or args.pulse_reads:
         from probe_pressure import periods
         rows = [dict(row, event="pulses", reads=args.pulse_reads) for row in periods()]

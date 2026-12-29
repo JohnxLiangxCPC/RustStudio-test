@@ -160,6 +160,13 @@ fn run_with(
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     let refresh = inputs.levels.test_clock.is_some()
         && (stall.is_none() || std::env::var_os("RUSTSTUDIO_TEST_DRAIN").is_some());
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    if let Ok(window) = std::env::var("RUSTSTUDIO_TEST_WINDOW") {
+        let window = window.parse::<u64>().unwrap();
+        assert!(matches!(window, 100 | 190));
+        TEST_WINDOW.set(window).unwrap();
+        println!("Queue window: {window} ms");
+    }
     let launched = Instant::now();
     let total = u64::from(seconds) * 100;
     let mut blocks = 0;
@@ -172,7 +179,7 @@ fn run_with(
                 && inputs.levels.test_clock.is_some()
                 && let Some(ms) = stall.take()
             {
-                assert!(matches!(ms, 55 | 75 | 95));
+                assert!(matches!(ms, 55 | 75 | 95 | 145));
                 let begin = Instant::now();
                 std::thread::sleep(Duration::from_millis(ms));
                 let resumed = Instant::now();
@@ -1422,12 +1429,17 @@ fn rate_summary(name: &str, stats: studio_core::audio::RateStats) -> String {
         ),
         _ => "unavailable".to_owned(),
     };
+    let resets = stats.resets;
     format!(
-        "{name} clock: {rate}\n{name} clock coverage: {} accepted frames, {} measured, {} interrupted, {} pending",
+        "{name} clock: {rate}\n{name} clock coverage: {} accepted frames, {} measured, {} interrupted, {} pending\n{name} clock resets: {} marked, {} forward, {} overlap, {} phase",
         stats.accepted_frames(),
         stats.input_frames,
         stats.interrupted_frames,
-        stats.pending_frames
+        stats.pending_frames,
+        resets.marked,
+        resets.forward,
+        resets.overlap,
+        resets.phase
     )
 }
 
@@ -2403,11 +2415,12 @@ impl Refresh {
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+static TEST_WINDOW: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 fn extension_window(next: u64, corrected: u64, first: u64) -> Option<std::ops::Range<u64>> {
-    // Use at most half of the 200 ms timeline. At the 1000 ppm rate limit
-    // that leaves ample room for both phase error and five corrected frames.
-    // Defer inputs near a clock reset to the regular poll.
-    let limit = u64::from(studio_media::SAMPLE_RATE) / 10;
+    let limit =
+        u64::from(studio_media::SAMPLE_RATE) * TEST_WINDOW.get().copied().unwrap_or(100) / 1000;
     if next.abs_diff(corrected) > studio_core::audio::TIMESTAMP_TOLERANCE / 2 {
         return None;
     }
