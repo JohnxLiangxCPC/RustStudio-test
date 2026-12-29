@@ -62,6 +62,36 @@ def sample(handle):
     return start, end, values
 
 
+def group_sample(tasks, handles):
+    """Read the same open schedstat handles at both ends, including idle threads."""
+    start = time.monotonic_ns()
+    values = {task: sample(handle)[2] for task, handle in handles.items()}
+    end = time.monotonic_ns()
+    if not values or set(tasks.iterdir()) != values.keys():
+        raise ValueError("encoder thread group changed")
+    return start, end, values
+
+
+def group_delta(first, last):
+    start, lower, before = first
+    upper, end, after = last
+    if not before or before.keys() != after.keys() or not start <= lower < upper <= end:
+        raise ValueError("unmatched encoder snapshots")
+    totals = [0, 0, 0]
+    active = 0
+    for task, prior in before.items():
+        delta = [b - a for a, b in zip(prior, after[task], strict=True)]
+        if len(delta) != 3 or min(delta) < 0:
+            raise ValueError("invalid encoder counters")
+        active += int(delta[0] > 0)
+        for i, value in enumerate(delta):
+            totals[i] += value
+    # Runnable waits on distinct threads may overlap. Only CPU time is
+    # additive on a single logical CPU. Keep the sampling bounds as well.
+    return dict(threads=len(before), active=active, cpu_ns=totals[0], wait_ns=totals[1],
+                slices=totals[2], inner_ns=upper-lower, outer_ns=end-start)
+
+
 def frame_count(progress):
     # Read complete progress records without changing the encoder's file position.
     data = os.pread(progress.fileno(), 1 << 20, 0)
@@ -129,11 +159,16 @@ def observe(probe, row, progress, encoder, cpus):
         check_placement(probe, path, encoder, cpus, apply=True)
         if "worker_nice" in row:
             capture_nice(probe, path, encoder, row["worker_nice"], apply=True)
-    with open(path, "rb") as handle:
+    with open(path, "rb") as handle, ExitStack() as stack:
         time.sleep(.1)
+        if cpus:
+            tasks = Path("/proc") / str(encoder.pid) / "task"
+            handles = {t: stack.enter_context((t / "schedstat").open("rb")) for t in tasks.iterdir()}
         start, lower, first = sample(handle)
         if progress:
             first_frame = frame_count(progress)
+        if cpus:
+            initial = group_sample(tasks, handles)
         if row["mode"] == "pause":
             time.sleep(.9)
             # Positive control on the private test child only. The driver,
@@ -148,6 +183,9 @@ def observe(probe, row, progress, encoder, cpus):
             time.sleep(1.035)
         else:
             time.sleep(2)
+        if cpus:
+            final = group_sample(tasks, handles)
+            row["encoder"] = group_delta(initial, final)
         if progress:
             row["encoded_frames"] = frame_count(progress) - first_frame
             if row["encoded_frames"] <= 0:
@@ -654,6 +692,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     parser.add_argument("--mix-check", action="store_true",
                         help="check corrected mixing and playout deadlines alone or with --placement")
+    modes.add_argument("--isolate-worker", action="store_true",
+                       help="alternate shared and separate encoder CPUs with capture nice 19")
     modes.add_argument("--worker-nice", action="store_true",
                        help="compare nice 0 and 19 on the private capture thread sharing the encoder CPU")
     modes.add_argument("--placement", action="store_true",
@@ -674,16 +714,18 @@ def main():
         trials = first + first[::-1] + [("pause", True)]
     elif args.worker_nice:
         trials = [("shared", True)] * 8
-    elif args.mix_check and not args.placement:
+    elif args.mix_check and not (args.placement or args.isolate_worker):
         trials = [(name, True) for name in ("idle", "skip-system", "skip-microphone", "pause")]
-    elif args.placement:
+    elif args.placement or args.isolate_worker:
         block = ["shared", "separate", "separate", "shared"]
         trials = [(name, True) for name in block + block]
         if args.pause_control:
             trials.append(("pause", True))
     for index, (mode, trace) in enumerate(trials, 1):
         row = dict(attempt=index, mode=mode, trace=trace)
-        if args.worker_nice:
+        if args.isolate_worker:
+            row["worker_nice"] = 19
+        elif args.worker_nice:
             row["worker_nice"] = (0, 19, 19, 0, 19, 0, 0, 19)[index - 1]
         try:
             measure(args.binary.resolve(strict=True), row, mix_check=args.mix_check)

@@ -2,7 +2,7 @@
 import tempfile
 import unittest
 
-from worker_trace_pair import (NODES, Step, cadence, capture_window, counters, frame_count, link_losses, match_edges,
+from worker_trace_pair import (NODES, Step, cadence, capture_window, counters, frame_count, group_delta, link_losses, match_edges,
                                parse_audio, parse_deadlines, parse_lookahead, parse_loopback, parse_mix, parse_origin,
                                placement, read_steps, tick_index, verify_mix, wait_edges)
 
@@ -80,6 +80,17 @@ class WorkerTracePair(unittest.TestCase):
             capture_window(records[:8] + records[12:], tracks, text, mix)
         with self.assertRaises(ValueError):
             capture_window(records, dict(tracks, system=track + [Step(1440, 20, 480, 0, 0, None)]), text, mix)
+
+    def test_encoder_threads_are_matched_before_adding_deltas(self):
+        start = (0, 1, {1: (100, 200, 3), 2: (800, 600, 7), 3: (1, 1, 1)})
+        end = (101, 104, {2: (840, 670, 8), 1: (150, 260, 8), 3: (1, 1, 1)})
+        self.assertEqual(group_delta(start, end), dict(threads=3, active=2, cpu_ns=90, wait_ns=130,
+                                                        slices=6, inner_ns=100, outer_ns=104))
+        for bad in [(1, 2, end[2]), (101, 104, {1: (100, 200, 3)}),
+                    (101, 104, {**end[2], 1: (99, 260, 8)}), (101, 104, {**end[2], 2: (841, 599, 8)}),
+                    (101, 104, {**end[2], 3: (1, 2)})]:
+            with self.subTest(snapshot=bad), self.assertRaises(ValueError):
+                group_delta(start, bad)
 
     def test_delta_inside_both_reads(self):
         data = cycle(0, (0, 0)) + cycle(1, (3, 1)) + cycle(2, (3, 3)) + cycle(3, (9, 9))

@@ -1,7 +1,7 @@
-name: Compare profiler coverage at both ends of captured audio
+name: Measure encoder service and PipeWire capture waits
 on:
   push:
-    branches: [ci/pipewire-mix-verify-20261229]
+    branches: [probe/pipewire-encoder-service-20261229]
 
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
       - name: Check profiler and libtest parsers
         shell: bash
         run: |
-          python3 -B -m unittest discover -v -s benches -p test_worker_trace_pair.py 2>&1 | while IFS= read -r line; do echo "::notice::$line"; done
+          python3 -B -m unittest discover -s benches -p test_worker_trace_pair.py 2>&1 | sed 's/^/::notice::/'
       - name: Locate the Cargo unit test executable
         shell: bash
         run: |
@@ -52,6 +52,13 @@ jobs:
               echo "::notice::Runtime $(dpkg-query -W pipewire-bin)"
               pw-profiler --help 2>&1 | grep -q -- "-J" || { echo "::error::Missing JSON profiler"; exit 1; }
               python3 -B /bench/worker_trace_pair.py /probe --worker-nice --mix-check
-            ' | tee "$RUNNER_TEMP/pairs"
-          grep '^::notice::PAIR ' "$RUNNER_TEMP/pairs" | cut -d ' ' -f2- > "$RUNNER_TEMP/rows"
-          jq -es 'length == 8 and all(.[]; .stage == "complete" and .capture_window and .xruns and .aac and .wait_edges)' "$RUNNER_TEMP/rows"
+              python3 -B /bench/worker_trace_pair.py /probe --isolate-worker --mix-check
+            ' | sed -u 's/^::notice::PAIR /PAIR /' | tee "$RUNNER_TEMP/pairs"
+          grep '^PAIR ' "$RUNNER_TEMP/pairs" | cut -c6- > "$RUNNER_TEMP/rows"
+          jq -es 'length == 16 and all(.[]; .stage == "complete" and .capture_window and .xruns and .aac and .wait_edges and .encoder.cpu_ns > 0 and .encoder.outer_ns <= .worker.inner_ns)' "$RUNNER_TEMP/rows"
+      - name: Shared CPU at both priorities
+        shell: bash
+        run: head -8 "$RUNNER_TEMP/rows" | jq -c 'del(.lookahead,.origin,.deadlines)' | sed 's/^/::notice::PAIR /'
+      - name: Shared and separate CPU at nice 19
+        shell: bash
+        run: tail -8 "$RUNNER_TEMP/rows" | jq -c 'del(.lookahead,.origin,.deadlines)' | sed 's/^/::notice::PAIR /'
