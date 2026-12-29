@@ -1,7 +1,7 @@
-name: Check both calibrated and rejected pulse counts under CPU contention
+name: Check rejected candidate and quiet guard boundaries against shared losses
 on:
   push:
-    branches: [probe/linux-pulse-contention-20261229]
+    branches: [probe/linux-pulse-shared-guards-20261229]
 permissions:
   contents: read
 env:
@@ -51,14 +51,14 @@ jobs:
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
           def summary(r):
-              data = {k:r.get(k) for k in ("attempt","worker_nice","exit","shared_by_second","rejected_markers","capture_frames","stage","reason","worker","encoded_frames","offsets","seconds","mix_age_ns","shared_frames")}
+              data = {k:r.get(k) for k in ("attempt","worker_nice","exit","shared_by_second","rejected_markers","boundaries","capture_frames","stage","reason","worker","encoded_frames","offsets","seconds","mix_age_ns","shared_frames")}
               for k in ("system","microphone"):
                   track = r.get(k,{})
                   profile = track.get("profile",{})
                   data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps")]
               return data
           for i in range(0,len(rows),2):
-              print("::notice::NICE " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
+              print("::notice::GUARD " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
           assert len(rows)==12 and all(r["stage"]=="complete" for r in rows)
           for group in (rows[:6], rows[6:]):
               assert {(r["capture_frames"],r["worker_nice"]) for r in group} == {

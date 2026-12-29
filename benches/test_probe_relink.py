@@ -31,8 +31,22 @@ class PressurePulseTests(unittest.TestCase):
         failed = header + "".join(f"Rejected pulse second {i}: system missing {a}, markers 1, "
                                   f"microphone missing {b}, markers {int(i != 1)}\n"
                                   for i, (a, b) in enumerate(losses))
+        failed += ("Rejected pulse reset system: candidate 47490, last active 47969, "
+                   "first missing 47990, waveform matched, quiet 20 of 240\n"
+                   "Rejected pulse reset microphone: none\nRejected pulse guard system: none\n"
+                   "Rejected pulse guard microphone: last missing 48009, first active 48030\n")
         reason = "Incomplete or ambiguous pulse train"
         pressure_rejection(failed, reason, row)
+        self.assertEqual(row["boundaries"]["system"]["reset"],
+                         dict(missing=47990, quiet=20, shared=True, waveform_matched=True))
+        self.assertEqual(row["boundaries"]["microphone"]["guard"],
+                         dict(missing=48009, quiet=20, shared=True))
+        for bad in (failed.replace("quiet 20", "quiet 19"), failed.replace("48009", "48008"),
+                    failed.replace("47990, waveform matched, quiet 20", "47991, waveform matched, quiet 21"),
+                    failed.replace("48030", "48250"), failed.replace("47490", "47900"),
+                    failed.replace("reset system", "reset microphone")):
+            with self.assertRaises(ValueError):
+                pressure_rejection(bad, reason, row)
         self.assertEqual(row["rejected_markers"], [[1, 1], [1, 0], [1, 1]])
         for bad in (failed + "Pulse mix age 0: unavailable", failed.replace("second 1", "second 0"),
                     failed.replace("missing 12", "missing 11"), failed + "Pulse pair 0: invalid"):

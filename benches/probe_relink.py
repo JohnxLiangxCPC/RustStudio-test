@@ -527,12 +527,59 @@ def pressure_seconds(output, row, rejected):
     return seconds
 
 
+def pressure_boundaries(output, row):
+    """Check the first interrupted candidate and short leading guard per detector."""
+    from stall_profile import shared_frames
+
+    shared = shared_frames(output)
+    result = {}
+    for column, name in enumerate(ROUTES, 1):
+        complete = sum(s[column] for s in row["seconds"]) == len(shared)
+        result[name] = {}
+        for kind in ("reset", "guard"):
+            prefix = f"Rejected pulse {kind} {name}: "
+            values = [line[len(prefix):] for line in output.splitlines() if line.startswith(prefix)]
+            if len(values) != 1:
+                raise ValueError("missing or duplicate detector boundary")
+            if values[0] == "none":
+                continue
+            if kind == "reset":
+                match = re.fullmatch(r"candidate (\d+), last active (\d+), first missing (\d+), "
+                                     r"waveform (matched|unmatched), quiet (\d+) of 240", values[0])
+                if not match:
+                    raise ValueError("invalid detector reset")
+                start, last, missing = map(int, match.groups()[:3])
+                quiet = missing-last-1
+                matched = match[4] == "matched"
+                if (not 240 <= start <= last < missing < 144000 or not 0 <= quiet < 240
+                        or quiet != int(match[5]) or (matched and not 432 <= last-start+1 <= 528)):
+                    raise ValueError("inconsistent detector reset")
+                received = range(start-240, missing)
+                detail = dict(waveform_matched=matched)
+            else:
+                match = re.fullmatch(r"last missing (\d+), first active (\d+)", values[0])
+                if not match:
+                    raise ValueError("invalid leading guard")
+                missing, active = map(int, match.groups())
+                quiet = active-missing-1
+                if active >= 144000 or not 0 <= quiet < 240:
+                    raise ValueError("inconsistent leading guard")
+                received = range(missing+1, active+1)
+                detail = {}
+            if (not row["seconds"][missing//48000][column] or (complete and missing not in shared)
+                    or not shared.isdisjoint(received)):
+                raise ValueError("detector boundary disagrees with shared loss")
+            result[name][kind] = dict(detail, missing=missing, quiet=quiet, shared=missing in shared)
+    return result
+
+
 def pressure_rejection(output, diagnostics, row):
     if (row["exit"] != 1 or "Incomplete or ambiguous pulse train" not in diagnostics
             or any(line.startswith(("Input pulses:", "Pulse pair", "Pulse second", "Pulse mix age"))
                    for line in output.splitlines())):
         raise ValueError("unexpected pulse pressure failure")
     pressure_seconds(output, row, True)
+    row["boundaries"] = pressure_boundaries(output, row)
 
 
 def check_pulses(output, row):

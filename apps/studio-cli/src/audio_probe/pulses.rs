@@ -12,6 +12,9 @@ const THRESHOLD: f32 = 0.1;
 struct Detector {
     quiet: u64,
     burst: Option<Burst>,
+    last_missing: Option<u64>,
+    short_guard: Option<(u64, u64)>,
+    first_reset: Option<(u64, u64, u64, bool)>,
 }
 
 struct Burst {
@@ -23,6 +26,16 @@ struct Burst {
     changes: u64,
     active: u64,
     irregular: bool,
+}
+
+impl Burst {
+    fn matches_waveform(&self) -> bool {
+        let b = self;
+        !b.irregular
+            && (432..=528).contains(&(b.last - b.start + 1))
+            && (18..=20).contains(&b.changes)
+            && b.active >= 240
+    }
 }
 
 impl Detector {
@@ -37,14 +50,11 @@ impl Detector {
             if self.quiet != GUARD {
                 return None;
             }
+            self.last_missing = None;
             let b = self.burst.take()?;
             // Ten cycles of a 1 kHz bipolar signal. Allow small rounding
             // differences when a crossing straddles resampled packets.
-            return (!b.irregular
-                && (432..=528).contains(&(b.last - b.start + 1))
-                && (18..=20).contains(&b.changes)
-                && b.active >= 240)
-                .then_some(b.start);
+            return b.matches_waveform().then_some(b.start);
         }
         let positive = value > 0.0;
         if let Some(b) = &mut self.burst {
@@ -67,6 +77,8 @@ impl Detector {
                 active: 1,
                 irregular: false,
             });
+        } else if let Some(missing) = self.last_missing.take() {
+            self.short_guard.get_or_insert((missing, at));
         }
         self.quiet = 0;
         None
@@ -203,7 +215,14 @@ impl Comparison {
         for (i, &sample) in block.iter().enumerate() {
             if gaps.next_if_eq(&i).is_some() {
                 // Missing PCM cannot serve as the quiet guard or split a burst.
-                self.detectors[index] = Detector::default();
+                let d = &mut self.detectors[index];
+                let missing = start + i as u64;
+                if let Some(b) = d.burst.take() {
+                    d.first_reset
+                        .get_or_insert((b.start, b.last, missing, b.matches_waveform()));
+                }
+                d.quiet = 0;
+                d.last_missing = Some(missing);
             } else if let Some(onset) = self.detectors[index].sample(start + i as u64, sample) {
                 if let Some(trace) = &mut self.trace {
                     // A marker crossing a second belongs to its onset, not the end of its guard.
@@ -255,6 +274,19 @@ impl Comparison {
             trace.missing.iter().zip(&trace.markers).enumerate()
         {
             lines.push(format!("Rejected pulse second {i}: system missing {left}, markers {system}, microphone missing {right}, markers {mic}"));
+        }
+        for (name, d) in ["system", "microphone"].into_iter().zip(&self.detectors) {
+            lines.push(match d.first_reset {
+                Some((start,last,missing,matched)) => format!("Rejected pulse reset {name}: candidate {start}, last active {last}, first missing {missing}, waveform {}, quiet {} of 240",
+                    if matched {"matched"} else {"unmatched"},missing-last-1),
+                None => format!("Rejected pulse reset {name}: none")
+            });
+            lines.push(match d.short_guard {
+                Some((missing, active)) => format!(
+                    "Rejected pulse guard {name}: last missing {missing}, first active {active}"
+                ),
+                None => format!("Rejected pulse guard {name}: none"),
+            });
         }
         Some(lines.join("\n"))
     }
@@ -387,7 +419,7 @@ mod tests {
         }
         assert!(cmp.report(3 * SECOND).is_err());
         let counts = cmp.rejection_counts().unwrap();
-        assert_eq!(counts.lines().count(), 3);
+        assert_eq!(counts.lines().count(), 7);
         assert!(counts.starts_with("Rejected pulse second 0: system missing 0, markers 1, microphone missing 48000, markers 0"));
         assert!(counts.contains("second 1: system missing 0, markers 0"));
         assert!(!counts.contains("Pulse pair"));
