@@ -547,6 +547,79 @@ def zero_packets(text, source):
     return rows
 
 
+def first_read(text, source, losses):
+    """Compare the actual first mix with accepted raw arrivals, before later clock changes."""
+    from recording_content import SHORT
+
+    values, = re.findall(rf"^{source} first read: starts 0, pre-gain zeros neither (\d+), left (\d+), "
+                         r"right (\d+), both (\d+), missing (\d+), first nonzero offsets "
+                         r"(\d+|none) and (\d+|none)$", text, re.M)
+    neither, left, right, both, missing = map(int, values[:5])
+    if (neither+left+right+both+missing != SHORT or missing != len(losses)
+            or any(not 0 <= i < SHORT for i in losses)):
+        raise ValueError("first read disagrees with mix coverage")
+    onsets = []
+    for value, count in zip(values[5:], (neither+right, neither+left), strict=True):
+        onset = None if value == "none" else int(value)
+        if (onset is None) != (count == 0) or (onset is not None and (
+                onset in losses or count > sum(i not in losses for i in range(onset, SHORT)))):
+            raise ValueError("invalid first signal position")
+        onsets.append(onset)
+
+    retained, = re.findall(rf"^{source} startup accepted: (\d+) retained, 0 omitted$", text, re.M)
+    rows = re.findall(rf"^{source} startup packet: (\d+) starts (-?\d+) for ([1-9]\d*) frames, "
+                      r"zero channels ([0-3])$", text, re.M)
+    if len(rows) != int(retained) or len(rows) > 16:
+        raise ValueError("incomplete startup packet list")
+    zeros = zero_packets(text, source)
+    last = -1
+    packets = []
+    masks = [[] for _ in range(SHORT)]
+    for row in rows:
+        seq, start, frames, mask = map(int, row)
+        zero = zeros.get(seq)
+        if (seq <= last or bool(mask) != bool(zero) or (zero and (
+                zero["clock"] == "rejected" or (zero["start"], zero["frames"], zero["mask"]) !=
+                (start, frames, mask)))):
+            raise ValueError("startup delivery disagrees with zero trace")
+        last = seq
+        packets.append([seq, start, frames, mask])
+        for i in range(max(start, 0), min(start+frames, SHORT)):
+            masks[i].append(mask)
+    # A timestamp can refer to more than one delivery. Never assign its
+    # samples to a packet when those raw positions overlap or are absent.
+    raw = [0]*4
+    for bucket in masks:
+        if len(bucket) == 1:
+            raw[bucket[0]] += 1
+    return dict(packets=packets, raw=raw, absent=masks.count([]),
+                ambiguous=sum(len(m) > 1 for m in masks), onsets=onsets,
+                zeros=[neither, left, right, both], missing=missing)
+
+
+def startup_report(text, row):
+    from audio_gaps import mix_losses
+    from recording_content import SHORT
+
+    tracks = mix_losses(text, {name: dict(missing=row[name]) for name in ROUTES},
+                        row["both"], row["mix_frames"], check_longest=False)
+    take = row["standalone"]
+    result = {}
+    for name in ROUTES:
+        if not tracks or not tracks[name]["complete"]:
+            raise ValueError("incomplete start coverage")
+        losses = {i for s in tracks[name]["spans"]
+                  for i in range(s["start"], min(SHORT, s["start"]+s["frames"]))}
+        result[name] = first_read(text, name, losses)
+    for mode, levels in take["first_tones"].items():
+        weak = [f"{name}_{side}" for name in ROUTES
+                for side, level in zip(("left", "right"), levels[name], strict=True) if level < .02]
+        reported = [s for w in take["weak_positions"] if w["start"] == 0 for s in w[mode]]
+        if reported != weak:
+            raise ValueError("first tone levels disagree with decoded windows")
+    return result
+
+
 def gap_decisions(text, source, index, packet):
     """Older traces report both clock decisions only on the gap pair."""
     pairs = re.findall(rf"^{source} gap late: {index} (.*)$", text, re.M)
@@ -1134,9 +1207,10 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         starts = {key: g["start"] for key, g in sources.items()}
         ends = {key: g["start"] + g["length"] for key, g in sources.items()}
     if edited:
-        audio = retry_edits.decode(folder, pictures * step, segments, step, ends, starts=starts)
+        audio = retry_edits.decode(folder, pictures * step, segments, step, ends, starts=starts, startup=shared is not None)
     else:
-        audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends, recovery_starts=starts)
+        audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends,
+                                     recovery_starts=starts, startup=shared is not None)
     weak = {}
     for mode in ("independent", "continuous"):
         weak[mode] = [[len(audio[mode][src][side]) for side in ("left", "right")]
@@ -1149,6 +1223,7 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
     if shared is not None:
         if interrupted:
             raise ValueError("expected a complete continuous take")
+        result["first_tones"] = audio["first_tones"]
         result["weak_positions"] = weak_positions(audio, segments, shared, edits=audio.get("edits"))
         if gap is None:
             result["history"] = continuous_history(folder, segments, audio, shared, edited=edited)
@@ -1641,13 +1716,31 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             for name in NODES:
                 run(audio, "pw-cli", "set-param", str(graph[name][0]), "PortConfig", PORTS)
             link("test-output:monitor", "ruststudio-system:input")
-            link("tone-mic:capture", "ruststudio-mic:input")
+            def mic_link(port):
+                source, target = ROUTES["microphone"]
+                run(audio, "pw-link", source+"_"+port, target+"_"+port)
+
+            if "startup_mic_first" in row:
+                first = row["startup_mic_first"]
+                second = "FR" if first == "FL" else "FL"
+                mic_link(first)
+                if not row["startup_delay_ms"]:
+                    mic_link(second)
+            else:
+                link(*ROUTES["microphone"])
+
             def ports(flag, name):
                 return [s.strip() for s in run(video, "pw-link", flag).splitlines()
                         if s.strip().startswith(name+":")]
             target, = wait(lambda: ports("-i", "ruststudio-probe"))
             source, = ports("-o", "studio-mock")
             run(video, "pw-link", source, target)
+            if row.get("startup_delay_ms"):
+                # Start video while only one microphone channel is connected.
+                start = time.monotonic_ns()
+                time.sleep(row["startup_delay_ms"]/1000)
+                row["startup_delay_ns"] = time.monotonic_ns() - start
+                mic_link(second)
             return graph
 
         try:
@@ -1831,6 +1924,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["standalone" if standalone else "retry"] = inspect(
                 output, fps, row["retry_frames"], gap=row.get("gap"), cut=cut, gaps=row.get("gaps"),
                 retry=not standalone, history=row.get("tail_history", False), edited=edited, shared=shared)
+            if shared is not None:
+                row["startup"] = startup_report(text, row)
             if standalone and edited:
                 from retry_edits import verify_report
                 row["presented"] = verify_report(text, row["standalone"]["edits"])
@@ -1893,6 +1988,10 @@ if __name__ == "__main__":
                           help="continuous recording with pinned capture and optional external encoder")
     controls.add_argument("--trace-continuous", type=int, choices=(0, 19),
                           help="record both routes without relinking at capture worker nice 0 or 19")
+    parser.add_argument("--startup-mic-first", choices=("FL", "FR"),
+                        help="choose the first microphone link in a continuous recording")
+    parser.add_argument("--startup-delay-ms", type=int, choices=(0, 96), default=0,
+                        help="defer the other microphone link until this long after connecting video")
     parser.add_argument("--trace-take", action="store_true",
                         help="trace a separate two-second recording with profiler and brief relink")
     parser.add_argument("--hold-ms", type=int, choices=(110, 120, 145),
@@ -1928,6 +2027,8 @@ if __name__ == "__main__":
     if continuous and (args.relink or args.profile or args.trace_take or args.stop_on_retry
                        or args.final_collision or args.cancel_retry):
         parser.error("--trace-continuous runs a separate uninterrupted recording")
+    if (args.startup_mic_first or args.startup_delay_ms) and args.trace_continuous is None:
+        parser.error("startup microphone controls require --trace-continuous")
     if args.fixed_quantum and not args.link_observer:
         parser.error("--fixed-quantum requires --link-observer")
     if args.link_observer and not (args.trace_take and args.cut == "both"):
@@ -1964,6 +2065,7 @@ if __name__ == "__main__":
             row.update(recording_pressure(args.pressure_trial))
         elif continuous:
             row["worker_nice"] = args.trace_continuous
+            row.update(startup_mic_first=args.startup_mic_first or "FL", startup_delay_ms=args.startup_delay_ms)
         if args.final_collision:
             row["final_collision"] = True
         if args.cancel_retry:

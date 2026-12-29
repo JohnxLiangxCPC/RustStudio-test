@@ -231,6 +231,12 @@ def joined_aac(folder, segments, *, edited=False, timeout=15):
         yield packets
 
 
+def first_tones(pcm):
+    """First presented 10 ms of the 660/440 Hz fixture after its one-time lead."""
+    return {name: [tone_level(tone_window(pcm, 0, i), hz) for i in (0, 1)]
+            for name, hz in (("system", 660), ("microphone", 440))}
+
+
 def weak_stereo_windows(pcm, frames):
     """Ignore the one-time AAC delay and final packet padding."""
     if frames < SHORT or len(pcm) != 2 * ((frames + LEAD_IN + 1023) // 1024) * 1024:
@@ -321,7 +327,7 @@ def recovery_edges(pcm, frames, ends, *, restarts=(), starts=None):
     return result
 
 
-def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, recovery_starts=None):
+def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, recovery_starts=None, startup=False):
     """Decode the presented prefix, retaining only full analysis windows."""
     if type(frames) is not int or not SHORT <= frames <= 60 * 48000:
         raise ValueError("expected a short private audio prefix")
@@ -348,10 +354,14 @@ def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, recove
         from itertools import accumulate
         cuts = [n*1024-LEAD_IN for n in accumulate(counts[:-1])]
         edges = recovery_edges(separate, frames, recovery_ends, restarts=cuts, starts=recovery_starts)
+    if startup:
+        first = first_tones(separate)
     del separate
     with joined_aac(folder, segments) as packets:
         continuous = decode(["-f", "aac", "-i", "pipe:0"], sum(counts), packets)
     result = dict(windows=frames // SHORT, independent=independent, continuous=weak_stereo_windows(continuous, frames))
+    if startup:
+        result["first_tones"] = dict(independent=first, continuous=first_tones(continuous))
     if recovery_ends is not None:
         result["edges"] = dict(independent=edges, continuous=recovery_edges(continuous, frames, recovery_ends, starts=recovery_starts))
     return result

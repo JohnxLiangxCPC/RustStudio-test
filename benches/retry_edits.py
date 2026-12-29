@@ -51,7 +51,7 @@ def compare_segments(separate, continuous, lengths):
     return result
 
 
-def decode(folder, frames, segments, step, ends, *, starts=None):
+def decode(folder, frames, segments, step, ends, *, starts=None, startup=False):
     def pcm(source, stream=None):
         values = array("f", subprocess.check_output(
             ["ffmpeg", "-nostdin", "-v", "error", "-xerror", *source,
@@ -79,6 +79,9 @@ def decode(folder, frames, segments, step, ends, *, starts=None):
     result = dict(windows=frames//SHORT, edits=report,
                   independent=weak_stereo_windows(separate, frames),
                   continuous=weak_stereo_windows(continuous, frames))
+    if startup:
+        from recording_content import first_tones
+        result["first_tones"] = dict(independent=first_tones(separate), continuous=first_tones(continuous))
     if ends is not None:
         result["edges"] = dict(independent=recovery_edges(separate, frames, ends, starts=starts),
                                continuous=recovery_edges(continuous, frames, ends, starts=starts))

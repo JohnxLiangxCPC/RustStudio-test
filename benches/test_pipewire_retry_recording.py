@@ -385,6 +385,36 @@ MP4 segment 2 failed while publishing 00002.mp4. 00002.partial.mp4 was finalized
                 inventory(root, True)
 
 
+class Startup(unittest.TestCase):
+    trace = """microphone first read: starts 0, pre-gain zeros neither 256, left 0, right 210, both 4, missing 10, first nonzero offsets 10 and 224
+microphone startup accepted: 2 retained, 0 omitted
+microphone startup packet: 0 starts -32 for 256 frames, zero channels 2
+microphone startup packet: 2 starts 224 for 512 frames, zero channels 0
+microphone zero packets: 1 retained, 0 omitted
+microphone zero packet: 0 starts -32 for 256 frames, channels 2, clock accepted
+microphone zero cycles: 0 packet 0 cycle 100, previous none, next 356 offset 0"""
+
+    def test_raw_positions_can_overlap_or_disagree_with_actual_coverage(self):
+        from pipewire_retry_recording import first_read
+        for offset, raw, absent, ambiguous in ((224, [256, 0, 224, 0], 0, 0),
+                                                (220, [256, 0, 220, 0], 0, 4),
+                                                (230, [250, 0, 224, 0], 6, 0)):
+            data = self.trace.replace("starts 224", f"starts {offset}")
+            start = first_read(data, "microphone", set(range(10)))
+            self.assertEqual((start["raw"], start["absent"], start["ambiguous"]), (raw, absent, ambiguous))
+            self.assertEqual(start["onsets"], [10, 224])
+            self.assertEqual(start["missing"], 10)
+
+    def test_reject_invalid_first_read_or_unmatched_packet(self):
+        from pipewire_retry_recording import first_read
+        for old, new in (("missing 10", "missing 9"), ("2 retained", "1 retained"),
+                         ("0 omitted", "1 omitted"), ("clock accepted", "clock rejected"),
+                         ("offsets 10", "offsets 9"), ("and 224", "and 225"),
+                         ("zero channels 2", "zero channels 1"), ("starts -32 for 256 frames, zero", "starts 0 for 256 frames, zero")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                first_read(self.trace.replace(old, new), "microphone", set(range(10)))
+
+
 class PacketEdges(unittest.TestCase):
     def setUp(self):
         self.text = """microphone gap offsets: widest input 44800, longest missing 44803 frames from mix start

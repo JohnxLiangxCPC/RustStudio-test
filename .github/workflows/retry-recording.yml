@@ -1,7 +1,7 @@
-name: Check Linux channel diagnostics on both sides of a recording gap
+name: Compare initial microphone links with first mix and AAC windows
 on:
   push:
-    branches: [probe/linux-before-cut-coverage-20261229]
+    branches: [probe/linux-first-mix-20261229]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Disconnect each input across rotation while keeping its peer connected
+      - name: Start with ordered microphone ports and compare both decoded layouts
         shell: bash
         run: |
           failed=0
@@ -49,11 +49,9 @@ jobs:
               for layout in edited plain; do
                 set --
                 if [ "$layout" = edited ]; then set -- --aac-edits; fi
-                for delay in 0 32; do
+                for delay in 0 96; do
                   for port in FL FR; do
-                    for source in system microphone; do
-                      python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut "$source" --cut-first "$port" --cut-delay-ms "$delay" "$@" || result=1
-                    done
+                    python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-continuous 0 --startup-mic-first "$port" --startup-delay-ms "$delay" "$@" || result=1
                   done
                 done
               done
@@ -64,54 +62,31 @@ jobs:
           prefix = "::notice::RECORD "
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
-          modes = ("independent","continuous")
-          sides = ("left","right")
           reports = []
           for r in rows:
-              info = {k:r.get(k) for k in ("cut","fps","stage","reason","error","cut_first","cut_delay_ms","cut_delay_ns")}
-              info["edited"] = bool(r.get("aac_edits"))
-              schedule = r.get("schedule",{})
-              side = r["cut"]
-              if pair := schedule.get("pair"):
-                  info["prior"] = pair["prior"]
-                  info["advice"] = [schedule.get("prior_advice"),schedule.get("channel_advice")]
-                  info["post"] = pair["payload"]["zero_channels"]
-                  info["xruns"] = schedule[side]["xruns"]
-                  info["raw"] = r["input"]["start"]
-                  info["gap"] = [r["gap"][k] for k in ("start","length")]
-                  take = r["standalone"]
-                  info["levels"] = [[round(take["edges"][m][side][s]["before_level"],6) for s in sides] for m in modes]
-                  info["weak"] = [[w["start"],w["restart_frames"],w["independent"],w["continuous"]] for w in take["weak_positions"] if w["start"]+480<=r["gap"]["start"]]
+              info = {k:r.get(k) for k in ("fps","stage","reason","error","lead_ms","startup_mic_first","startup_delay_ms","startup","aac_edits")}
+              take = r.get("standalone",{})
+              info["levels"] = take.get("first_tones")
+              info["weak"] = [[w["start"],w["independent"],w["continuous"]] for w in take.get("weak_positions",[]) if w["start"]<9600]
+              info["lost"] = [r.get(k) for k in ("system","microphone","both")]
               reports.append(info)
-          for i in range(0,len(reports),4):
-              print("::notice::COVER " + json.dumps(reports[i:i+4],separators=(",",":")))
-          assert len(rows)==32 and all(r["stage"]=="complete" for r in rows)
-          assert [(bool(r.get("aac_edits")),r["cut_delay_ms"],r["cut_first"],r["cut"],r["fps"]) for r in rows]==[(edit,d,p,n,f) for edit in (True,False) for d in (0,32) for p in ("FL","FR") for n in ("system","microphone") for f in (30,60)]
-          for r, info in zip(rows,reports,strict=True):
+          for i in range(0,len(reports),2):
+              print("::notice::FIRST "+json.dumps(reports[i:i+2],separators=(",",":")))
+          assert len(rows)==16 and all(r["stage"]=="complete" for r in rows)
+          assert [(bool(r.get("aac_edits")),r["startup_delay_ms"],r["startup_mic_first"],r["fps"]) for r in rows]==[(edit,d,p,f) for edit in (True,False) for d in (0,96) for p in ("FL","FR") for f in (30,60)]
+          for r in rows:
               take = r["standalone"]
-              side = r["cut"]
-              peer = "system" if side=="microphone" else "microphone"
-              single = r["schedule"]["unilateral"]
-              assert r["both"]==r[peer]==0 and r[side]>=4800
-              assert not single[peer] and single["wait_reports"]==1
-              assert sum(g["frames"] for g in single[side])==r[side]
-              assert take["pictures"]==2*r["fps"]
-              if info["edited"]:
-                  assert r["presented"]==97600 and all(e["peak"]<=0.001 and e["seeks"] for e in take["edits"])
-              else:
-                  assert "edits" not in take
-              assert None not in info["advice"]
-              assert bool(info["prior"]["zero_channels"])==bool(info["advice"][0])
-              assert bool(info["post"])==bool(info["advice"][1])
-              assert r["cut_delay_ns"]>=r["cut_delay_ms"]*1000000
-              prior = info["prior"]
-              weak = int(info["cut_first"]=="FR")
-              if info["cut_delay_ms"]:
-                  assert info["advice"][0]==2
-                  assert prior["zero_channels"]==1<<weak and prior["clock"]=="accepted"
-                  assert prior["run"]["frames"]>=480
-                  assert r["staggered_cut"]["first"]==sides[weak]
-                  assert prior["pre_gain"][sides[weak]]+prior["pre_gain"]["both"]==prior["run"]["frames"]
-                  assert all(level[weak]<.02<=level[1-weak] for level in info["levels"])
+              assert take["pictures"]==2*r["fps"] and take["segments"]==2
+              if r.get("aac_edits"):
+                  assert r["presented"]==97600 and all(e["peak"]<=.001 and e["seeks"] for e in take["edits"])
+              if r["startup_delay_ms"]:
+                  assert r["startup_delay_ns"]>=96000000
+              for source in ("system","microphone"):
+                  first = r["startup"][source]
+                  assert sum(first["raw"])+first["absent"]+first["ambiguous"]==480
+                  assert sum(first["zeros"])+first["missing"]==480 and first["packets"]
+                  for mode in ("independent","continuous"):
+                      levels = take["first_tones"][mode][source]
+                      assert len(levels)==2 and all(0<=v<1 for v in levels)
           PY
           exit "$failed"
