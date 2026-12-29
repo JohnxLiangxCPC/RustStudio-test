@@ -1,12 +1,10 @@
-name: Validate and archive native wake measurements across two frame rates
+name: Compare packet returns with controls outside complete xrun runs
 on:
   push:
-    branches: [probe/native-wakes-complete-20261229]
+    branches: [probe/replay-native-return-boundaries-20261229]
 permissions:
   contents: read
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  checks: read
 jobs:
   retry:
     runs-on: ubuntu-24.04
@@ -24,49 +22,11 @@ jobs:
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-      - name: Install Linux development libraries
-        timeout-minutes: 4
+      - name: Read the complete synthetic recording batch
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Build recorder and test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check 24 native trials and eight separate pause references
-        shell: bash
-        run: |
-          failed=0
-          docker run --rm \
-            -v "$PWD/target/release/studio-cli:/cli:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              result=0
-              for rate in 30 60; do
-                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" || result=1
-                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" --pause-reference || result=1
-              done
-              exit "$result"
-            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          python3 - "$RUNNER_TEMP/results" <<'PY'
-          import json, sys, gzip, base64
-          with open(sys.argv[1]) as f:
-              rows=[json.loads(line) for line in f if line.startswith("{")]
-          data=json.dumps(rows,separators=(",",":")).encode()
-          compressed=base64.b64encode(gzip.compress(data)).decode()
-          chunks=[compressed[i:i+3700] for i in range(0,len(compressed),3700)]
-          assert len(chunks)<=9
-          assert json.loads(gzip.decompress(base64.b64decode("".join(chunks))))==rows
-          for i,chunk in enumerate(chunks):
-              print(f"::notice::TRIAL {i} {len(chunks)} {chunk}")
-          assert len(rows)==32
-          PY
-          echo "outcome=$failed" >> "$GITHUB_ENV"
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/162723225617/annotations?per_page=100" > "$RUNNER_TEMP/data.json"
       - name: Reconcile original counter totals with both sides of every comparison
         shell: bash
         run: |
@@ -74,7 +34,13 @@ jobs:
           import json, sys, subprocess
           from pathlib import Path
           root=Path(sys.argv[1])
-          rows=[json.loads(line) for line in (root/"results").read_text().splitlines() if line.startswith("{")]
+          import base64, gzip
+          notices = json.loads((root/"data.json").read_text())
+          pieces = sorted([n["message"].split() for n in notices if n["message"].startswith("TRIAL ")],
+                          key=lambda p: int(p[1]))
+          assert pieces and all(int(p[1]) == i and int(p[2]) == len(pieces) for i,p in enumerate(pieces))
+          rows=json.loads(gzip.decompress(base64.b64decode("".join(p[3] for p in pieces),validate=True)))
+          assert len(rows)==32
           for fps in (30,60):
               for reference in (False,True):
                   group=[r for r in rows if r["fps"]==fps and ("reference_ms" in r)==reference]
@@ -88,6 +54,9 @@ jobs:
                       sys.exit(1)
                   report=json.loads(proc.stdout)
                   assert proc.returncode==int(any("error" in r for r in group))
+                  returns=[(r["number"],name,v["first"],v["returned"],v["wake_ns"],v["above_both"])
+                           for r in report["wakes"] for name in ("system","microphone") for v in r[name]["returns"]]
+                  print(f"::notice::RETURN {fps} {reference} {returns}")
                   totals=[]
                   for k,name in enumerate(("system","microphone")):
                       values=[v for r in report["wakes"] if "error" not in r for v in r[name]["groups"].values()]
@@ -96,4 +65,3 @@ jobs:
                       totals.append(summary)
                   print(f"::notice::fps {fps} reference {reference} rejected {[r['number'] for r in group if 'error' in r]} totals {totals}")
           PY
-          exit "$outcome"

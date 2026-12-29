@@ -60,6 +60,35 @@ def check_cycles(row):
             raise ValueError("control is not a flat observation")
 
 
+def return_comparisons(events, runs):
+    """Compare an observed return with controls outside a complete run of rises."""
+    totals = {r["index"]: r["xrun_delta"] for r in runs
+              if r["status"] == "unique" and r["aligned"] is True}
+    result = []
+    for i, event in enumerate(events):
+        if event["relation"] != "following" or not event["mixer_loss"]:
+            continue
+        gap = event["gap"]
+        first = i
+        while first > 0:
+            previous = events[first-1]
+            if (previous["relation"] != "inside" or previous["gap"] != gap
+                    or previous["end"] != events[first]["start"]):
+                break
+            first -= 1
+        # A missing or disjoint rise cannot borrow the control of a later one.
+        if first == i or sum(e["delta"] for e in events[first:i]) != totals[gap]:
+            continue
+        before, after = events[first]["before"], event["after"]
+        wake = event["wake_ns"]
+        higher = None
+        if before is not None and after is not None and wake is not None:
+            higher = wake > max(before[1], after[1])
+        result.append(dict(gap=gap, first=events[first]["end"], returned=event["end"],
+                           before=before, after=after, wake_ns=wake, above_both=higher))
+    return result
+
+
 def wake_summary(rows):
     """Summarize validated recordings, retaining failed and zero-increment takes."""
     result = []
@@ -92,5 +121,6 @@ def wake_summary(rows):
                 if event["before"] is not None and event["after"] is not None:
                     group["paired"] += 1
                     group["above_both"] += wake > max(event["before"][1], event["after"][1])
-            item[source] = dict(missing=row[source], flat=track["flat"], groups=groups)
+            item[source] = dict(missing=row[source], flat=track["flat"], groups=groups,
+                                returns=return_comparisons(track["events"], row["capture"][source]))
     return result

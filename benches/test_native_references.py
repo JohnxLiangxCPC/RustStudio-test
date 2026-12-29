@@ -88,3 +88,40 @@ class ReferenceTests(unittest.TestCase):
         del row["cycles"]
         with self.assertRaisesRegex(ValueError, "predates"):
             wake_summary([row])
+
+
+class ReturnTests(unittest.TestCase):
+    def setUp(self):
+        self.events = [dict(start=i-1, end=i, relation="inside", gap=1, mixer_loss=True,
+                            delta=2 if i == 4 else 1, before=[2, 20] if i == 4 else None)
+                       for i in range(4, 9)]
+        self.events.append(dict(start=8, end=9, relation="following", gap=1, mixer_loss=True,
+                                delta=6, before=None, after=[10, 10], wake_ns=21))
+        self.runs = [dict(index=1, xrun_delta=6, status="unique", aligned=True)]
+
+    def compare(self):
+        from native_cycle_report import return_comparisons
+        return return_comparisons(self.events, self.runs)
+
+    def test_long_run_keeps_individual_observations_intact(self):
+        result, = self.compare()
+        self.assertEqual(result, dict(gap=1, first=4, returned=9, before=[2, 20],
+                                      after=[10, 10], wake_ns=21, above_both=True))
+        self.assertIsNone(self.events[-1]["before"])
+        self.events[-1]["wake_ns"] = 20
+        self.assertFalse(self.compare()[0]["above_both"])
+
+    def test_one_sided_control_and_unmeasured_return_are_unknown(self):
+        for index, key in ((0, "before"), (-1, "after"), (-1, "wake_ns")):
+            event = self.events[index]
+            original, event[key] = event[key], None
+            self.assertIsNone(self.compare()[0]["above_both"])
+            event[key] = original
+
+    def test_no_bridging_across_disjoint_or_unverified_increases(self):
+        for key, value in (("start", 0), ("relation", "ambiguous"), ("gap", 2), ("delta", 3)):
+            original, self.events[2][key] = self.events[2][key], value
+            self.assertEqual(self.compare(), [])
+            self.events[2][key] = original
+        self.runs[0]["xrun_delta"] = None
+        self.assertEqual(self.compare(), [])
