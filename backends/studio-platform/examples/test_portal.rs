@@ -237,6 +237,8 @@ fn main() -> std::process::ExitCode {
                 | "retry-fixed-mic-edits"
                 | "retry-fixed-mic-stop"
                 | "retry-fixed-mic-edits-stop"
+                | "retry-fixed-mic-cancel"
+                | "retry-fixed-mic-edits-cancel"
                 | "retry-wrong-mic"
                 | "retry-missing-mic"
                 | "retry-system"
@@ -282,6 +284,10 @@ fn main() -> std::process::ExitCode {
     );
     let socket = Path::new(&runtime).join("video/pipewire-0");
     let log = portal::Log::default();
+    let gated_cancel = matches!(
+        scenario.to_str(),
+        Some("retry-fixed-mic-cancel" | "retry-fixed-mic-edits-cancel")
+    );
     let cancel_retry = matches!(
         scenario.to_str(),
         Some(
@@ -296,7 +302,7 @@ fn main() -> std::process::ExitCode {
     );
     let cancel_on = if scenario == "lite-mic-picker-cancel" {
         Some(3)
-    } else if cancel_retry {
+    } else if cancel_retry || gated_cancel {
         Some(2)
     } else {
         cancel.then_some(1)
@@ -306,7 +312,17 @@ fn main() -> std::process::ExitCode {
         Some("lite-cursor-show") => portal::CursorMode::EMBEDDED,
         _ => portal::CursorMode::HIDDEN | portal::CursorMode::EMBEDDED,
     };
-    let service = portal::serve(log.clone(), node, Some(socket), cancel_on, cursors);
+    let service = if gated_cancel {
+        // Keep the picker open while the driver hashes the interrupted files.
+        portal::serve_with_cancel_hook(log.clone(), node, Some(socket), cancel_on, cursors, || {
+            eprintln!("Second picker pending.");
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer).unwrap();
+            assert_eq!(answer, "cancel\n");
+        })
+    } else {
+        portal::serve(log.clone(), node, Some(socket), cancel_on, cursors)
+    };
     let (opened, folders) = std::sync::mpsc::channel();
     let viewer = matches!(
         scenario.to_str(),
@@ -454,7 +470,14 @@ fn main() -> std::process::ExitCode {
         if retry || scenario == "audio-server-fixed" {
             let output = Path::new(destination.as_ref().unwrap()).with_file_name("recovered");
             command.arg("--retry-output").arg(output);
-            if scenario == "retry-fixed-mic-edits" || scenario == "retry-fixed-mic-edits-stop" {
+            if matches!(
+                scenario.to_str(),
+                Some(
+                    "retry-fixed-mic-edits"
+                        | "retry-fixed-mic-edits-stop"
+                        | "retry-fixed-mic-edits-cancel"
+                )
+            ) {
                 command.arg("--aac-edits");
             }
             if matches!(
@@ -465,6 +488,8 @@ fn main() -> std::process::ExitCode {
                         | "retry-fixed-mic-edits"
                         | "retry-fixed-mic-stop"
                         | "retry-fixed-mic-edits-stop"
+                        | "retry-fixed-mic-cancel"
+                        | "retry-fixed-mic-edits-cancel"
                         | "retry-wrong-mic"
                         | "retry-missing-mic"
                         | "retry-policy-fixed"

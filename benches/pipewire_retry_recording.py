@@ -586,12 +586,11 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
     return result
 
 
-def retry_report(text, fps, *, early=False):
-    """Check the new take against its own duration, not the first partial take."""
+def retry_attempts(text, fps):
     if any(f"{name} gap trace:" in text for name in ROUTES):
         raise ValueError("unexpected tracing during retry scenario")
     before, marker, after = text.partition("Retry after ")
-    if (not marker or "Retry after " in after or "Recovery completed separately." not in after
+    if (not marker or "Retry after " in after
             or "Retry requires the original PipeWire microphone." not in before
             or "PipeWire microphone stopped delivering audio" not in before
             or before.count("Software preflight:") != 1 or after.count("Software preflight:") != 1):
@@ -613,7 +612,37 @@ def retry_report(text, fps, *, early=False):
         raise ValueError("inconsistent CLI retry budget")
     if "Stop to final MP4" in before:
         raise ValueError("unexpected stop on the interrupted attempt")
+    return before, after, submitted, remaining, saved
+
+
+def retry_report(text, fps, *, early=False):
+    """Check the new take against its own duration, not the first partial take."""
+    _, after, submitted, remaining, saved = retry_attempts(text, fps)
+    if "Recovery completed separately." not in after:
+        raise ValueError("missing recovery confirmation")
     return dict(take_report(after, fps, remaining, submitted, early=early), saved=saved)
+
+
+def cancel_report(text, fps):
+    before, after, submitted, remaining, saved = retry_attempts(text, fps)
+    pending = "Second picker pending."
+    cancelled = "Recording recovery cancelled. No replacement recording created."
+    if (after.count(pending) != 1 or after.count(cancelled) != 1
+            or after.index(pending) > after.index(cancelled) or "Recovery completed" in text
+            or any(label in after for label in ("Source pictures:", "Stop to final MP4",
+                                                 "Playout start:", "Linux AAC edits:"))):
+        raise ValueError("expected cancellation without a replacement recording")
+    return before, dict(submitted=submitted, remaining=remaining, saved=saved)
+
+
+def retained_files(folder):
+    replacement = folder.with_name("recovered")
+    if replacement.exists() or replacement.is_symlink():
+        raise ValueError("unexpected replacement path")
+    inventory(folder, True)
+    if any(p.is_symlink() for p in folder.iterdir()):
+        raise ValueError("unexpected link in interrupted recording")
+    return snapshot(folder)
 
 
 def take_report(after, fps, remaining, submitted=None, *, early=False):
@@ -812,9 +841,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         early = row.get("stop_on_retry", False)
         if early:
             scenario += "-stop"
+        cancel = row.get("cancel_retry", False)
+        if cancel:
+            scenario += "-cancel"
         seconds = 2 if standalone else SECONDS
         proc = start(["dbus-run-session", "--", portal, cli, str(pattern), str(seconds),
-                      scenario, folder, "1", f"720p{fps}"], audio, log, stdin=sp.PIPE if early else sp.DEVNULL)
+                      scenario, folder, "1", f"720p{fps}"], audio, log, stdin=sp.PIPE if early or cancel else sp.DEVNULL)
 
         def wait(read, seconds=10):
             end = time.monotonic() + seconds
@@ -862,6 +894,33 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 saved = hashlib.sha256(first.read_bytes()).digest()
                 link("tone-mic:capture", "ruststudio-mic:input", "-d")
                 row["stage"] = "retry"
+                if cancel:
+                    row["stage"] = "picker"
+                    wait(lambda: b"Second picker pending." in os.pread(log.fileno(), 1 << 20, 0))
+                    preserved = retained_files(folder)
+                    if preserved[first.name] != saved or set(NODES).intersection(nodes(audio)):
+                        raise ValueError("first file changed or capture still active at picker")
+                    proc.stdin.write(b"cancel\n")
+                    proc.stdin.flush()
+                    row["stage"] = "cancel"
+                    if proc.wait(timeout=10) != 1 or retained_files(folder) != preserved:
+                        raise ValueError("unexpected cancellation status or interrupted files changed")
+                    row["unchanged"] = sorted(preserved)
+                    log.seek(0)
+                    original, report = cancel_report(log.read(), fps)
+                    row.update(report)
+                    row["stage"] = "decode-first"
+                    initial = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited)
+                    if initial["pictures"] != row["saved"]:
+                        raise ValueError("incorrect saved picture count after cancellation")
+                    row["initial"] = initial
+                    if edited:
+                        from retry_edits import verify_report
+                        row["presented"] = verify_report(original, initial["edits"])
+                    elif "Linux AAC edits:" in original:
+                        raise ValueError("unexpected AAC edit report")
+                    row["stage"] = "complete"
+                    return
             if profile:
                 raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
                 profiler = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], cwd=root, env=audio,
@@ -999,7 +1058,11 @@ if __name__ == "__main__":
                         help="verify edited retry MP4s against their video cuts and continuous AAC")
     parser.add_argument("--stop-on-retry", action="store_true",
                         help="send Enter after the first recovered segment and check finalization time")
+    parser.add_argument("--cancel-retry", action="store_true",
+                        help="cancel the replacement picker after hashing the interrupted output")
     args = parser.parse_args()
+    if args.cancel_retry and (args.stop_on_retry or args.trace_take or args.relink or args.profile):
+        parser.error("--cancel-retry cannot record or profile a replacement")
     if args.stop_on_retry and args.trace_take:
         parser.error("--stop-on-retry requires a second take")
     if args.aac_edits and (args.trace_take or args.tail_history):
@@ -1021,6 +1084,8 @@ if __name__ == "__main__":
     failures = 0
     for fps in (30, 60):
         row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take, stage="start")
+        if args.cancel_retry:
+            row["cancel_retry"] = True
         if args.stop_on_retry:
             row["stop_on_retry"] = True
         if args.aac_edits:

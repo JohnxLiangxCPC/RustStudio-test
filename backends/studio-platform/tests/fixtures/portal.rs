@@ -14,6 +14,7 @@ struct Desktop {
     node: u32,
     remote: Option<std::path::PathBuf>,
     cancel_on: Option<usize>,
+    before_cancel: fn(),
 }
 struct Session(Log);
 
@@ -83,6 +84,7 @@ impl Desktop {
             log.iter().filter(|call| **call == "start").count()
         };
         if self.cancel_on == Some(attempt) {
+            (self.before_cancel)();
             return respond(bus, &header, &options, 1, HashMap::new()).await;
         }
         let props = HashMap::from([
@@ -126,6 +128,17 @@ pub fn serve(
     cancel_on: Option<usize>,
     cursors: CursorMode,
 ) -> Connection {
+    serve_with_cancel_hook(log, node, remote, cancel_on, cursors, || {})
+}
+
+pub fn serve_with_cancel_hook(
+    log: Log,
+    node: u32,
+    remote: Option<std::path::PathBuf>,
+    cancel_on: Option<usize>,
+    cursors: CursorMode,
+    before_cancel: fn(),
+) -> Connection {
     futures_lite::future::block_on(
         zbus::connection::Builder::session()
             .name("org.freedesktop.portal.Desktop")
@@ -137,6 +150,7 @@ pub fn serve(
                     node,
                     remote,
                     cancel_on,
+                    before_cancel,
                 },
             )
             .serve_at_fallback(

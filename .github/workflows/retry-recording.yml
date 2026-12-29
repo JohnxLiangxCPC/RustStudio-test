@@ -1,7 +1,7 @@
 name: Check recovered Linux MP4 with synthetic PipeWire inputs
 on:
   push:
-    branches: [ci/linux-edited-retry-stop-20261229]
+    branches: [ci/linux-pinned-cancel-20261229]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Stop a replacement after rotation and check the saved presentation
+      - name: Cancel the second picker and check retained files
         shell: bash
         run: |
           docker run --rm \
@@ -46,7 +46,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
               for mode in "" "--aac-edits"; do
-                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --relink --cut both --parallel-channels --stop-on-retry $mode || result=1
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --cancel-retry $mode || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
@@ -62,10 +62,6 @@ jobs:
           assert len(rows) == 4 and all(r["stage"] == "complete" for r in rows)
           assert len({(r["fps"],r.get("aac_edits",False)) for r in rows}) == 4
           for r in rows:
-              summary = {k:r.get(k) for k in ("fps", "aac_edits", "submitted", "remaining", "budget", "presented", "reported_stop_us", "retry_frames", "mix_frames")}
-              for name in ("initial", "retry"):
-                  summary[name] = {k:r[name].get(k) for k in ("segments","pictures","edits")}
-              assert r["stop_within_5s"] and r["budget"]["stopped_early"] > 0
-              summary["stereo"] = r["retry"]["stereo"]
-              print("::notice::STOP " + json.dumps(summary, separators=(",", ":")))
+              assert r["cancel_retry"] and len(r["unchanged"]) == r["initial"]["segments"] + 1
+              print("::notice::CANCEL " + json.dumps(r, separators=(",", ":")))
           PY

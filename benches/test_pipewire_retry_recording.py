@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from recording_content import LEAD_IN, recovery_edges
-from pipewire_retry_recording import (align, check_staggered_return, combined_gap, connect_channels,
+from pipewire_retry_recording import (align, cancel_report, retained_files, check_staggered_return, combined_gap, connect_channels,
                                       dropout, follower_edges, input_gap, inventory, native_span, return_timing,
                                       packet_pair, restore_links, retry_report, return_payload, schedule,
                                       retry_budget, retry_commands, retry_tail, stereo_bookends, tail_error)
@@ -29,6 +29,39 @@ Recovery completed separately."""
 
 
 class Retry(unittest.TestCase):
+    def test_cancelled_picker_cannot_report_a_replacement(self):
+        for fps in (30, 60):
+            msg = "Recording recovery cancelled. No replacement recording created."
+            text = output(fps).split("Playout start:")[0] + "Second picker pending.\n" + msg
+            _, row = cancel_report(text, fps)
+            self.assertEqual(row, dict(submitted=fps+1, remaining=3, saved=fps-fps//30))
+            for bad in (text.replace(msg, ""), text + msg, text.replace("Second picker pending.", ""),
+                        text + "\nRecovery completed separately.", text + "\nLinux AAC edits: 0",
+                        text + "\nSource pictures: 1 submitted", text + "\nStop to final MP4"):
+                with self.assertRaises(ValueError):
+                    cancel_report(bad, fps)
+            with self.assertRaises(ValueError):
+                retry_report(text, fps)
+
+    def test_cancelled_picker_includes_partial_and_rejects_replacement(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / "first"
+            folder.mkdir()
+            (folder / "00001.mp4").write_bytes(b"original")
+            part = folder / "00002.partial.mp4"
+            part.touch()
+            original = retained_files(folder)
+            part.write_bytes(b"changed")
+            self.assertNotEqual(original, retained_files(folder))
+            replacement = Path(root) / "recovered"
+            replacement.mkdir()
+            with self.assertRaises(ValueError):
+                retained_files(folder)
+            replacement.rmdir()
+            replacement.symlink_to(folder / "absent")
+            with self.assertRaises(ValueError):
+                retained_files(folder)
+
     def test_rates_and_partial_second(self):
         for fps in (30, 60):
             row = retry_report(output(fps), fps)
