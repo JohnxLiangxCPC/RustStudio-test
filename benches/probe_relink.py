@@ -16,11 +16,17 @@ ROUTES = {"system": ("test-output:monitor", "ruststudio-system:input"),
 
 
 def check(output, diagnostics, row):
+    expected = []
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
         counts, = re.findall(rf"^{name} missing frames: expired (\d+), holes (\d+), underrun (\d+)$",
                              output, re.M)
         total, = re.findall(rf"^{name}: (\d+)/144000 aligned frames, missing (\d+),", output, re.M)
         stamps, = re.findall(rf"^{name} input: \d+ packets, forward gaps (\d+), widest (\d+) frames,", output, re.M)
+        runs, = re.findall(rf"^{name}: .*missing runs (\d+), longest (\d+) frames$", output, re.M)
+        offsets, = re.findall(rf"^{name} gap offsets: widest input (none|-?\d+), longest missing "
+                              r"(none|-?\d+) frames from mix start$", output, re.M)
+        sizes, = re.findall(rf"^{name} packet sizes: \d+ raw frames, \d+ rejected frames, min (\d+), max (\d+),",
+                            output, re.M)
         expired, holes, underrun = map(int, counts)
         missing = sum(map(int, counts))
         row[name] = dict(expired=expired, holes=holes, underrun=underrun, jumps=int(stamps[0]),
@@ -32,14 +38,28 @@ def check(output, diagnostics, row):
             values = re.findall(rf"^{label}: (\d+) frames {phrase}", diagnostics, re.M)
             if values != ([str(value)] if value else []):
                 raise ValueError("diagnostic mismatch")
-        if row["cut"] == name and not (int(stamps[0]) and 0 < missing < 24000):
-            raise ValueError("expected a bounded gap and resumed input")
-    row["offers"] = re.findall(r"^(System audio|Microphone): observed packets up to \d+ frames\. Try a (\d+)-frame",
+        if holes and int(stamps[0]) > 0 and 0 < int(sizes[0]) <= int(sizes[1]) < 1024:
+            expected.append((label, sizes[1], "1024"))
+        if row["cut"] == name:
+            # Only a single missing run proves the entire remaining tail
+            # was read without a second interruption.
+            if (runs != ("1", str(missing)) or stamps != ("1", str(missing))
+                    or offsets[0] != offsets[1] or offsets[0] == "none"
+                    or not 0 < missing < 24000):
+                raise ValueError("expected one measured gap on the reconnected input")
+            row["gap_start"] = int(offsets[0])
+            row["continuous_tail"] = 144000 - row["gap_start"] - missing
+            if row["gap_start"] < 24000 or row["continuous_tail"] < 48000:
+                raise ValueError("insufficient coverage around gap")
+        elif missing:
+            raise ValueError("unexpected gap on connected input")
+    row["offers"] = re.findall(r"^(System audio|Microphone): observed packets up to (\d+) frames\. Try a (\d+)-frame",
                                diagnostics, re.M)
-    if "Try a " in output or len(row["offers"]) > 1:
+    if any(row[k]["expired"] or row[k]["underrun"] for k in ROUTES):
+        expected.clear()
+    if "Try a " in output or row["offers"] != expected[:1]:
         raise ValueError("unexpected advice output")
-    if row["offers"] and any(row[k]["expired"] or row[k]["underrun"] for k in ROUTES):
-        raise ValueError("longer request despite expired or pending data")
+
 
 
 def trial(binary, row):
@@ -94,7 +114,7 @@ def trial(binary, row):
 
 
 if __name__ == "__main__":
-    for cut, hold in [(None, 0), *[(key, ms) for ms in (25, 120) for key in ROUTES]]:
+    for cut, hold in [(None, 0), *[(key, ms) for ms in (8, 25, 120) for key in ROUTES]]:
         row = dict(cut=cut, hold_ms=hold)
         try:
             trial(Path(sys.argv[1]).resolve(strict=True), row)
