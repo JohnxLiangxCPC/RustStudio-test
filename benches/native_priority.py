@@ -138,6 +138,7 @@ def compact(row):
 
 def main():
     from pipewire_retry_recording import trial
+    from probe_drivers import DriverClockError
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
@@ -156,7 +157,10 @@ def main():
             result = compact(row)
         except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, KeyError, StopIteration) as error:
             failed = True
-            result = dict(plan, stage=row["stage"], error=type(error).__name__, reason=str(error)[:120])
+            reason = str(error)[:120]
+            if isinstance(error, DriverClockError):
+                reason += ", " + error.context
+            result = dict(plan, stage=row["stage"], error=type(error).__name__, reason=reason)
         print(json.dumps(result, separators=(",", ":"), allow_nan=False), flush=True)
     return int(failed)
 

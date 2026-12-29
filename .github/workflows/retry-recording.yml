@@ -1,7 +1,7 @@
-name: Compare driver signals with event wait exits for native loss and pause controls
+name: Check driver positions at repeated clocks and repeat 60 fps controls
 on:
   push:
-    branches: [probe/native-signal-retry-20261229]
+    branches: [probe/native-clock-context-20261229]
 permissions:
   contents: read
 env:

@@ -58,6 +58,22 @@ class DriverTests(unittest.TestCase):
             self.assertEqual(str(error.exception), "system duplicate driver clock at cycle 1, delta 0 ns, "
                              f"sequence delta {advance}, xrun deltas 1/0")
 
+    def test_clock_context_uses_only_steps_on_the_affected_driver(self):
+        from probe_drivers import DriverClockError
+        items = self.items.copy()
+        for i, stamp in enumerate((0, 10, 10, 30)):
+            if i == 3:
+                items.extend(self.items[-8:])
+            items[i*8+1] = dict(items[i*8+1], nsec=stamp, cycle=1200+i, position=400000+i*128)
+        with self.assertRaises(DriverClockError) as error:
+            verify(items, 0, 30, self.nodes, dict(separate="microphone"))
+        self.assertEqual(error.exception.context, "position delta 128, cycle delta 1, neighbor ns/frames 10/128 20/128")
+        items[17]["position"] = False
+        items[17]["cycle"] = "private"
+        with self.assertRaises(DriverClockError) as error:
+            verify(items[8:24], 0, 30, self.nodes, dict(separate="microphone"))
+        self.assertEqual(error.exception.context, "position delta ?, cycle delta ?, neighbor ns/frames ? ?")
+
     def test_follower_counter_uses_sample_index_across_an_absent_cycle(self):
         items = self.items.copy()
         items[7] = dict(items[7], xrun_count=4)
