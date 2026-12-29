@@ -5,13 +5,20 @@ from pathlib import Path
 import re
 from statistics import median
 
-from probe_schedule import COLUMNS, RATE
+from probe_schedule import COLUMNS, RATE, interleaved
+
+
+def read_take(line):
+    if not line.startswith("SCHEDULE "):
+        raise ValueError("expected a schedule record")
+    return json.loads(line.removeprefix("SCHEDULE "))
 
 
 def decode(line):
-    if not line.startswith("SCHEDULE "):
-        raise ValueError("expected a schedule record")
-    take = json.loads(line.removeprefix("SCHEDULE "))
+    return validate(read_take(line))
+
+
+def validate(take):
     slot, shared, quantum = (take[k] for k in ("slot", "shared_cpu", "pressure_quantum"))
     if (type(slot) is not int or slot not in (0, 1) or type(shared) is not bool
             or type(quantum) is not int or quantum not in (128, 256)):
@@ -94,7 +101,68 @@ def summarize(lines):
     return dict(quantum=periods.pop(), pairs=results)
 
 
+def compare_periods(lines):
+    """Compare 128 vs 256 on the same complete seconds of each four-way block."""
+    order = list(interleaved())
+    data = {}
+    batch = cpus = None
+    for line in lines:
+        take = read_take(line)
+        key, placement, quantum, rows = validate(take)
+        tag, index = take.get("batch"), take.get("index")
+        if (not isinstance(tag, str) or not re.fullmatch("[0-9a-f]{32}", tag)
+                or (batch is not None and batch != tag)):
+            raise ValueError("expected a single interleaved batch")
+        batch = tag
+        if (type(index) is not int or not 0 <= index < len(order)
+                or order[index] != (*key, quantum) or (*key, quantum) in data):
+            raise ValueError("duplicate or unexpected interleaved condition")
+        if not key[1]:
+            pair = placement[::-1] if key[0] else placement
+            if cpus is not None and pair != cpus:
+                raise ValueError("capture or encoder CPU changed between periods")
+            cpus = pair
+        data[(*key, quantum)] = (placement, rows, take["load"])
+    if len(data) != len(order):
+        raise ValueError("incomplete interleaved batch")
+
+    results = []
+    for slot in (0, 1):
+        group = {key[1:]: value for key, value in data.items() if key[0] == slot}
+        indexes = [i for i in range(60)
+                   if all(None not in rows[i].values() for _, rows, _ in group.values())]
+        if not indexes:
+            raise ValueError("no common seconds across periods and CPU placements")
+        item = dict(slot=slot, matched=len(indexes), excluded=sorted(set(range(60))-set(indexes)))
+        for shared in (False, True):
+            stats = {}
+            paired = []
+            for period in (128, 256):
+                placement, rows, load = group[shared, period]
+                if placement[0] != cpus[slot]:
+                    raise ValueError("capture CPU changed within a block")
+                observed = [rows[i] for i in indexes]
+                paired.append(observed)
+                summary = aggregate(rows, observed)
+                summary["load"] = load
+                summary["median_cpu_us"] = median(r["cpu_us"] for r in observed)
+                summary["median_slices"] = median(r["slices"] for r in observed)
+                stats[str(period)] = summary
+            # Positive values indicate a larger observation at the shorter period.
+            for metric in ("lost", "wait_us", "cpu_us"):
+                delta = [a[metric] - b[metric] for a, b in zip(*paired, strict=True)]
+                stats[metric] = dict(median_delta=median(delta), higher=sum(d > 0 for d in delta),
+                                     lower=sum(d < 0 for d in delta))
+            item["shared" if shared else "separate"] = stats
+        results.append(item)
+    return results
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
-    print(json.dumps(summarize(parser.parse_args().results.read_text().splitlines()), indent=2))
+    parser.add_argument("--interleave", action="store_true",
+                        help="require a complete batch with both graph periods")
+    args = parser.parse_args()
+    analyze = compare_periods if args.interleave else summarize
+    print(json.dumps(analyze(args.results.read_text().splitlines()), indent=2))

@@ -63,3 +63,60 @@ class ReportTests(unittest.TestCase):
             second[7:9] = [None, None]
         with self.assertRaises(ValueError):
             report(rows)
+
+
+def mixed():
+    from probe_schedule import interleaved
+    rows = []
+    for index, (slot, shared, period) in enumerate(interleaved()):
+        row = next(r for r in takes() if (r["slot"], r["shared_cpu"]) == (slot, shared))
+        row.update(batch="a"*32, index=index, pressure_quantum=period)
+        rows.append(row)
+    return rows
+
+
+def compare(rows):
+    from probe_schedule_report import compare_periods
+    return compare_periods("SCHEDULE " + json.dumps(row) for row in rows)
+
+
+class PeriodTests(unittest.TestCase):
+    def test_one_common_mask_for_both_placements_and_periods(self):
+        rows = mixed()
+        rows[0]["series"][1][7:9] = [None]*2
+        rows[1]["series"][2][9:] = [None]*4
+        rows[2]["series"][3][7:9] = [None]*2
+        rows[3]["series"][4][9:] = [None]*4
+        rows[3]["series"][1][:6] = [4, 4, 4, 1, 1, 4]
+        rows[3]["series"][5][:6] = [6, 0, 0, 1, 1, 6]
+        rows[3]["series"][6][11] = 90
+        rows[3]["series"][7][11] = 150
+        first, second = compare(reversed(rows))
+        self.assertEqual(first["excluded"], [0, 1, 2, 3, 4, 59])
+        self.assertEqual((first["matched"], second["matched"]), (54, 58))
+        shared = first["shared"]
+        self.assertEqual(shared["128"]["matched_loss"], 6)
+        self.assertEqual(shared["128"]["full_loss"], 10)
+        self.assertEqual(shared["wait_us"], dict(median_delta=0, higher=1, lower=1))
+        self.assertEqual(shared["lost"], dict(median_delta=0, higher=1, lower=0))
+
+    def test_do_not_pool_independent_jobs_or_ignore_wrong_order(self):
+        rows = mixed()
+        for override in (dict(batch="b"*32), dict(batch=None), dict(index=False),
+                         dict(index=2), dict(pressure_quantum=256),
+                         dict(load="cpus=2/1 encoded=1800 load_us=1")):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                compare([dict(rows[0], **override), *rows[1:]])
+        for bad in (rows[:-1], rows+[rows[0]]):
+            with self.assertRaises(ValueError):
+                compare(bad)
+        rows[2]["load"] = "cpus=1/1 encoded=1800 load_us=5"
+        with self.assertRaises(ValueError):
+            compare(rows)
+
+    def test_disjoint_available_seconds_are_not_paired(self):
+        rows = mixed()
+        for index in range(60):
+            rows[index % 4]["series"][index][7:9] = [None]*2
+        with self.assertRaisesRegex(ValueError, "no common seconds"):
+            compare(rows)
