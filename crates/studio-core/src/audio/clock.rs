@@ -336,6 +336,12 @@ impl ClockedInput {
         self.phase.as_ref().map(|phase| phase.next)
     }
 
+    /// Inspect the first unread mixer block after a read. Any partial block
+    /// carried into the next picture already belongs to the mixer.
+    pub fn unread_coverage(&self) -> Option<super::BlockCoverage> {
+        self.timeline.unread_coverage()
+    }
+
     /// Snapshot corrected positions without changing the resampler or mixer.
     pub fn peek_coverage(&self, first: u64) -> super::BlockCoverage {
         self.timeline.peek_coverage(first)

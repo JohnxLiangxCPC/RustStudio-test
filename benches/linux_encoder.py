@@ -225,10 +225,35 @@ def verify_trial(output, fps, hardware=None):
     return worker
 
 
+def _retry_unread(rows, phases):
+    """Match optional snapshots to the exact attempt that polled the inputs."""
+    counts = r"ready ([0-9]{1,3}) to ([0-9]{1,3}), gained ([0-9]{1,3}), expired ([0-9]{1,3}), invalidated ([0-9]{1,3})"
+    pattern = rf"Encoder retry unread: (recovered|timeout) slot ([0-9]{{1,10}}), system {counts}, microphone {counts}"
+    for line in rows:
+        match = re.fullmatch(pattern, line)
+        if not match or match[1] not in phases:
+            raise ValueError("malformed or orphaned retry snapshot")
+        phase = phases[match[1]]
+        if "unread" in phase or int(match[2]) != phase["slot"]:
+            raise ValueError("repeated or mismatched retry snapshot")
+        unread = {}
+        for name, offset in (("system", 2), ("microphone", 7)):
+            before, after, gained, expired, invalidated = map(int, match.groups()[offset:offset + 5])
+            if (before + gained > 480 or expired + invalidated > before
+                    or after != before + gained - expired - invalidated
+                    or (not phase[name + "_packets"] and (gained or expired or invalidated))):
+                raise ValueError("inconsistent unread coverage")
+            unread[name] = dict(before=before, after=after, gained=gained, expired=expired, invalidated=invalidated)
+        phase["unread"] = unread
+
+
 def retry_phases(output, limit, *, interrupted=None):
     """Check producer wall time independently of overlapping encoder work."""
     rows = [line for line in output.splitlines() if line.startswith("Encoder retry phases")]
+    unread = [line for line in output.splitlines() if line.startswith("Encoder retry unread")]
     if not rows:
+        if unread:
+            raise ValueError("missing retry phases for unread coverage")
         return None
     number = r"([0-9]{1,29})"
     pattern = (rf"Encoder retry phases: (recovered|timeout) slot {number}, elapsed {number} ns, "
@@ -266,6 +291,7 @@ def retry_phases(output, limit, *, interrupted=None):
         if reported is not None:
             result[kind].update(waits=waits, direct_retry=direct, stale_signals=signals - int(direct))
 
+    _retry_unread(unread, result)
     failure = interrupted or {}
     slots = failure.get("wake", {}).get("slots", limit)
     recovered, timeout = result.get("recovered"), result.get("timeout")

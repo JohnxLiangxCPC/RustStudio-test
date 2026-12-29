@@ -911,6 +911,18 @@ impl Inputs {
         feature = "linux-pipewire",
         feature = "linux-codecs"
     ))]
+    pub(crate) fn unread_coverage(&self) -> Option<[studio_core::audio::BlockCoverage; 2]> {
+        Some([
+            self.buffers[0].unread_coverage()?,
+            self.buffers[1].unread_coverage()?,
+        ])
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-pipewire",
+        feature = "linux-codecs"
+    ))]
     pub(crate) fn delivery_counts(&self) -> [(u64, u64); 2] {
         self.stats
             .each_ref()

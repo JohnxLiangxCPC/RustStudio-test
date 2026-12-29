@@ -529,6 +529,14 @@ impl TimelineBuffer {
         self.read_coverage(first, output).received()
     }
 
+    pub(super) fn unread_coverage(&self) -> Option<BlockCoverage> {
+        if self.consumed == 0 {
+            return None;
+        }
+        self.consumed.checked_add(FRAMES as u64)?;
+        Some(self.peek_coverage(self.consumed))
+    }
+
     /// Inspect the current availability without consuming samples, advancing
     /// the mix cursor or counting gaps and late arrivals.
     pub fn peek_coverage(&self, first: u64) -> BlockCoverage {

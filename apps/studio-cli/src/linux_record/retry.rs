@@ -61,6 +61,46 @@ pub(super) struct Trace {
     timeout: Option<Sample>,
 }
 
+// Compare only the next unread 10 ms. During a full-queue retry we can
+// push new packets but cannot advance either mixer cursor.
+#[derive(Debug, PartialEq)]
+struct Unread {
+    before: usize,
+    after: usize,
+    gained: u16,
+    expired: u16,
+    invalidated: u16,
+}
+
+impl Unread {
+    fn pair(
+        before: &[studio_core::audio::BlockCoverage; 2],
+        after: &[studio_core::audio::BlockCoverage; 2],
+    ) -> Option<[Self; 2]> {
+        let compare = |i: usize| {
+            let changes = before[i].prefix_transitions(&after[i], studio_core::audio::FRAMES)?;
+            Some(Self {
+                before: before[i].received(),
+                after: after[i].received(),
+                gained: changes[1][0] + changes[2][0] + changes[3][0],
+                expired: changes[0][1],
+                invalidated: changes[0][2] + changes[0][3],
+            })
+        };
+        Some([compare(0)?, compare(1)?])
+    }
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "ready {} to {}, gained {}, expired {}, invalidated {}",
+            self.before, self.after, self.gained, self.expired, self.invalidated
+        )
+    }
+}
+
 struct Sample {
     slot: u32,
     elapsed: Duration,
@@ -71,6 +111,7 @@ struct Sample {
 
 #[derive(Default)]
 pub(super) struct Activity {
+    unread: Option<[Unread; 2]>,
     waits: u32,
     polls: u32,
     signals: u32,
@@ -134,15 +175,20 @@ impl Trace {
                 last
             },
             || {
-                counts.get_or_insert_with(|| devices.delivery_counts());
+                counts
+                    .get_or_insert_with(|| (devices.delivery_counts(), devices.unread_coverage()));
                 retry.service_inputs(deadline, vacancies, devices, Some(&mut activity))
             },
         );
         // A failed poll or broken channel is not a queue timeout. Those
         // errors return without another producer timestamp past the limit.
-        if let (Some(start), Some(initial), Some(control)) = (first, counts, pressure.control)
+        if let (Some(start), Some((initial, before)), Some(control)) =
+            (first, counts, pressure.control)
             && (result.is_ok() || last > deadline)
         {
+            if let (Some(before), Some(after)) = (before, devices.unread_coverage()) {
+                activity.unread = Unread::pair(&before, &after);
+            }
             let end = devices.delivery_counts();
             let delivered =
                 std::array::from_fn(|i| (end[i].0 - initial[i].0, end[i].1 - initial[i].1));
@@ -173,6 +219,13 @@ impl Trace {
         for (kind, sample) in [("recovered", &self.recovered), ("timeout", &self.timeout)] {
             let Some(sample) = sample else { continue };
             let a = &sample.activity;
+            if let Some([system, mic]) = &a.unread {
+                writeln!(
+                    out,
+                    "Encoder retry unread: {kind} slot {}, system {system}, microphone {mic}",
+                    sample.slot
+                )?;
+            }
             let [(system, system_gaps), (mic, mic_gaps)] = sample.delivered;
             let crossing = a.crossing.unwrap_or(if sample.elapsed > sample.budget {
                 "retry"
@@ -380,5 +433,62 @@ mod tests {
             ));
             assert!(row.contains("system 2 packets 1 gaps, microphone 3 packets 0 gaps"));
         }
+    }
+}
+
+#[cfg(test)]
+mod unread_tests {
+    use super::*;
+    use studio_core::audio::{ClockedInput, FRAMES};
+
+    #[test]
+    fn retry_snapshots_distinguish_eviction_from_arrival_without_consuming_pcm() {
+        let mut tracks = [ClockedInput::default(), ClockedInput::default()];
+        for (track, length) in tracks.iter_mut().zip([960, 480]) {
+            track.push(0, &vec![[0.25; 2]; length], false).unwrap();
+            assert!(track.unread_coverage().is_none());
+            assert_eq!(track.read(0, &mut [[0.; 2]; FRAMES]), FRAMES);
+        }
+        let before = tracks.each_ref().map(|t| t.unread_coverage().unwrap());
+        tracks[0].push(960, &vec![[0.5; 2]; 9360], false).unwrap();
+        tracks[1].push(480, &[[0.5; 2]; FRAMES], false).unwrap();
+        let after = tracks.each_ref().map(|t| t.unread_coverage().unwrap());
+        let mut trace = Trace::default();
+        trace.record(Sample {
+            slot: 12,
+            elapsed: Duration::from_millis(10),
+            budget: Duration::from_millis(100),
+            activity: Activity {
+                unread: Unread::pair(&before, &after),
+                ..Default::default()
+            },
+            delivered: [(1, 0); 2],
+        });
+        let mut out = Vec::new();
+        trace.write(&mut out).unwrap();
+        assert!(String::from_utf8(out).unwrap().lines().any(|line| line ==
+            "Encoder retry unread: recovered slot 12, system ready 480 to 240, gained 0, expired 240, invalidated 0, microphone ready 0 to 480, gained 480, expired 0, invalidated 0"));
+        assert_eq!(tracks[0].gaps().expired, 0);
+        let mut pcm = [[0.; 2]; FRAMES];
+        assert_eq!(tracks[0].read(480, &mut pcm), 240);
+        assert_eq!(tracks[0].gaps().expired, 240);
+        assert_eq!(pcm[240..], [[0.25; 2]; 240]);
+        assert_eq!(tracks[1].read(480, &mut pcm), FRAMES);
+        assert_eq!(pcm, [[0.5; 2]; FRAMES]);
+        let shifted = tracks.each_ref().map(|t| t.unread_coverage().unwrap());
+        assert!(Unread::pair(&before, &shifted).is_none());
+    }
+
+    #[test]
+    fn discontinuity_can_shorten_a_sequence_without_expiry() {
+        let mut track = ClockedInput::default();
+        track.push(0, &[[0.5; 2]; 960], false).unwrap();
+        track.read(0, &mut [[0.; 2]; FRAMES]);
+        let before = std::array::from_fn(|_| track.unread_coverage().unwrap());
+        track.push(480, &[[0.25; 2]; 120], true).unwrap();
+        let after = std::array::from_fn(|_| track.unread_coverage().unwrap());
+        let changes = Unread::pair(&before, &after).unwrap();
+        assert_eq!(changes[0].invalidated, 360);
+        assert_eq!(changes[0].expired, 0);
     }
 }

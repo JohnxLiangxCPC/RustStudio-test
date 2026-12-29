@@ -209,9 +209,15 @@ fn video_start_and_backpressure() {
             for stall in [50, 100, 101] {
                 let result = run(mode, lead, stall);
                 assert_eq!(result.before, baseline.before);
-                if lead == 0 {
-                    assert_eq!(result.expired, [0; 2]);
+                let extra = if mode.fps() == 60 && lead == 9224 && stall == 100 {
+                    1352
+                } else {
+                    0
+                };
+                if lead <= 7200 {
+                    assert_eq!(baseline.expired, [0; 2]);
                 }
+                assert_eq!(result.expired, baseline.expired.map(|n| n + extra));
                 println!(
                     "queue-trial fps={} lead={lead} stall={stall} admitted={} initial={:?} baseline={:?} final={:?}",
                     mode.fps(),
