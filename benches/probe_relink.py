@@ -774,7 +774,6 @@ def trial(binary, row):
         command = [binary, "probe-audio", "--system-and-mic", "--seconds", str(seconds)]
         if "drain" in row:
             env["RUSTSTUDIO_TEST_CONSUMER_MS"] = str(row["hold_ms"])
-            env["RUSTSTUDIO_TEST_WINDOW"] = str(row["window_ms"])
             if row["drain"]:
                 env["RUSTSTUDIO_TEST_DRAIN"] = "1"
         if row.get("fixed"):
@@ -1167,9 +1166,6 @@ def trial(binary, row):
             if "drain" in row:
                 (block, held, drain), = re.findall(r"^Consumer stall: block (\d+) for (\d+) ns, drain (true|false)$", output, re.M)
                 row.update(block=int(block), held_ns=int(held))
-                window, = re.findall(r"^Queue window: (\d+) ms$", output, re.M)
-                if int(window) != row["window_ms"]:
-                    raise ValueError("wrong queue window")
                 if int(block) < 100 or drain != str(row["drain"]).lower() or int(held) < row["hold_ms"] * 1_000_000:
                     raise ValueError("invalid consumer pause")
         if pulses and not rejected:
@@ -1255,11 +1251,11 @@ if __name__ == "__main__":
                 for fault, cut in (("mask", "system"), ("mask", "microphone"),
                                    ("replace", "microphone"), ("hide", "microphone"))]
     elif args.pulse_consumer:
-        block = [(frames, ms) for frames in (960, 1024, 2048) for ms in (100, 190)]
         rows = [dict(event="pulses", stall="pressure", fixed=True, trace_fixed=True,
                      cut=None, capture_frames=frames, mode="shared", worker_nice=0,
-                     hold_ms=145, window_ms=ms, drain=True, reads=True, attempt=i)
-                for i, (frames, ms) in enumerate(block + block[::-1], 1)]
+                     hold_ms=hold, drain=True, reads=True, attempt=i)
+                for i, (frames, hold) in enumerate(((960, 95), (960, 145), (1024, 95),
+                                                   (1024, 145), (2048, 95), (2048, 145)), 1)]
     elif args.pulse_contention or args.pulse_reads:
         from probe_pressure import periods
         rows = [dict(row, event="pulses", reads=args.pulse_reads) for row in periods()]

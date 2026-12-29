@@ -160,13 +160,6 @@ fn run_with(
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     let refresh = inputs.levels.test_clock.is_some()
         && (stall.is_none() || std::env::var_os("RUSTSTUDIO_TEST_DRAIN").is_some());
-    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-    if let Ok(window) = std::env::var("RUSTSTUDIO_TEST_WINDOW") {
-        let window = window.parse::<u64>().unwrap();
-        assert!(matches!(window, 100 | 190));
-        TEST_WINDOW.set(window).unwrap();
-        println!("Queue window: {window} ms");
-    }
     let launched = Instant::now();
     let total = u64::from(seconds) * 100;
     let mut blocks = 0;
@@ -2415,16 +2408,119 @@ impl Refresh {
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-static TEST_WINDOW: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+#[test]
+fn refresh_plan_identifies_the_first_guard_before_exchange() {
+    let now = std::time::Instant::now();
+    let packet = AcceptedPacket {
+        start: 10,
+        frames: 480,
+        dequeued: now,
+        delivered: now,
+    };
+    let ends = [Some(490); 2];
+    let read = 480..960;
+    let pair = [Some(packet); 2];
+    assert_eq!(
+        Refresh::plan(&read, [Some(490), None], pair).err(),
+        Some(PlanSkip::NoClock)
+    );
+    assert_eq!(
+        Refresh::plan(&(490..490), ends, pair).err(),
+        Some(PlanSkip::Empty)
+    );
+    assert_eq!(
+        Refresh::plan(&(10..490), ends, [None; 2]).err(),
+        Some(PlanSkip::EndsReached)
+    );
+    assert_eq!(
+        Refresh::plan(&read, ends, [None, Some(packet)]).err(),
+        Some(PlanSkip::NoAccepted)
+    );
+    let overflow = Some(AcceptedPacket {
+        start: u64::MAX,
+        ..packet
+    });
+    assert_eq!(
+        Refresh::plan(&read, ends, [Some(packet), overflow]).err(),
+        Some(PlanSkip::Overflow)
+    );
+    assert_eq!(
+        Refresh::plan(&read, [Some(490), Some(960)], pair).err(),
+        Some(PlanSkip::UnsafeWindow)
+    );
+    let ahead = Some(AcceptedPacket {
+        start: 480,
+        ..packet
+    });
+    let plan = Refresh::plan(&read, [Some(490), Some(960)], [Some(packet), ahead]).unwrap();
+    assert_eq!(plan.needed, [true, false]);
+    assert_eq!(plan.windows, [490..9600, 960..9600]);
+    let [system, mic] = plan.restart_windows(&read);
+    assert_eq!(system, 587..960);
+    assert!(mic.is_empty());
+    assert!(!system.contains(&586));
+    assert!(system.contains(&587));
+}
 
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 fn extension_window(next: u64, corrected: u64, first: u64) -> Option<std::ops::Range<u64>> {
-    let limit =
-        u64::from(studio_media::SAMPLE_RATE) * TEST_WINDOW.get().copied().unwrap_or(100) / 1000;
+    // Leave one 10 ms block of the 200 ms timeline unused. Even at
+    // 1000 ppm, 19 blocks grow by at most 10 frames. Together with
+    // 48 frames of initial phase error this cannot evict the current
+    // read or cross the 96-frame reset threshold. Bound both the raw
+    // batch and its end relative to the earliest unread position.
+    let limit = 19 * studio_core::audio::FRAMES as u64;
     if next.abs_diff(corrected) > studio_core::audio::TIMESTAMP_TOLERANCE / 2 {
         return None;
     }
     Some(next..next.min(first).checked_add(limit)?)
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+fn extension_preserves_history_and_avoids_corrected_clock_reset_boundaries() {
+    assert_eq!(extension_window(800, 800, 1000), Some(800..9920));
+    assert_eq!(extension_window(1800, 1752, 1000), Some(1800..10120));
+    assert_eq!(extension_window(1800, 1751, 1000), None);
+    assert_eq!(extension_window(1800, 1849, 1000), None);
+    assert_eq!(extension_window(u64::MAX, u64::MAX, u64::MAX), None);
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+fn full_refresh_preserves_the_partial_read_across_ring_wrap() {
+    use studio_core::audio::{ClockedInput, FRAMES};
+
+    // A partial read crosses the 9,600-frame ring boundary. Exercise both
+    // directions of the maximum admitted timestamp error with real PCM.
+    let first = 9500;
+    for stamp in [first - 48, first + 48] {
+        let mut input = ClockedInput::default();
+        input
+            .push(first - FRAMES as u64, &[[0.25; 2]; FRAMES], false)
+            .unwrap();
+        assert!(!input.push(stamp, &[[0.25; 2]; 240], false).unwrap().reset);
+        let before = input.corrected_end().unwrap();
+        let window = extension_window(stamp + 240, before, first).unwrap();
+        let mut next = window.start;
+        while next < window.end {
+            let count = (window.end - next).min(512);
+            let samples = [[0.75; 2]; 512];
+            assert!(
+                !input
+                    .push(next, &samples[..count as usize], false)
+                    .unwrap()
+                    .reset
+            );
+            next += count;
+        }
+        assert_eq!(input.rate_stats().resets.total(), 0);
+        let mut block = [[0.0; 2]; FRAMES];
+        assert_eq!(input.read(first, &mut block), FRAMES);
+        let prefix = (before - first) as usize;
+        assert!(block[..prefix].iter().all(|sample| *sample == [0.25; 2]));
+        assert_eq!(block[FRAMES - 1], [0.75; 2]);
+    }
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
