@@ -286,7 +286,7 @@ def counter_timeline(cycles, follower, pairs, edges, total):
 
 def extended_pressure(output, row, records, start, end, nodes, mixed, *, edge_output=None):
     """Re-read the same profile from process launch through exit, without extrapolation."""
-    from pipewire_cycles import NODES
+    from pipewire_retry_recording import FOLLOWER
 
     options = dict(separate="shared", switch=True)
     cycles = verify(records, start, end, nodes, options)
@@ -300,7 +300,7 @@ def extended_pressure(output, row, records, start, end, nodes, mixed, *, edge_ou
         edges, _ = pressure_edges(output, name, track, observations, mixed, boundaries=points, links=links)
         extended[name] = compare_windows(track["edges"], edges)
         extended[name]["counter_timeline"] = counter_timeline(
-            observations, NODES[name], links[name][1], edges, options["drivers"][name]["xruns"])
+            observations, FOLLOWER[name], links[name][1], edges, options["drivers"][name]["xruns"])
         if edge_output is not None:
             edge_output[name] = edges
         if points:

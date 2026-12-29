@@ -1,7 +1,7 @@
 name: Trace PipeWire xrun increments during controlled recording pauses
 on:
   push:
-    branches: [probe/recording-xrun-steps-20261229]
+    branches: [probe/recording-xrun-follower-20261229]
 permissions:
   contents: read
 env:
