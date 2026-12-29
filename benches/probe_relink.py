@@ -411,7 +411,12 @@ def trial(binary, row):
             from probe_drivers import DRIVERS, verify, window
             row["stage"] = "drivers"
             before = snapshot()
-            lower, upper = window(cli, row)
+            if "switch" in row:
+                from probe_drivers import switch_window
+                windows = switch_window(cli, run, row)
+                lower, upper = windows[0][0], windows[-1][1]
+            else:
+                lower, upper = window(cli, row)
             after = snapshot()
             if graph() != initial or any(before.get(k) != after.get(k) for k in DRIVERS):
                 raise ValueError("changed driver or source identity")
@@ -419,7 +424,12 @@ def trial(binary, row):
             if profile.wait(timeout=3):
                 raise RuntimeError("profiler exit")
             raw.seek(0)
-            verify(json.load(raw), lower, upper, before, row)
+            observed = verify(json.load(raw), lower, upper, before, row)
+            if "switch" in row:
+                from probe_drivers import INPUTS, switch_summary
+                for name, node in zip(INPUTS, NODES, strict=True):
+                    row["drivers"][name]["phases"] = switch_summary(
+                        observed[name], node, windows, row["switch"])
         elif "stall" in row:
             row["stage"] = "stall"
             time.sleep(.4)
@@ -541,6 +551,9 @@ def trial(binary, row):
             if "separate" in row:
                 from probe_drivers import packet_sizes
                 packet_sizes(output, row)
+                if "switch" in row:
+                    from probe_drivers import check_switch_packets
+                    check_switch_packets(row)
             row["stage"] = "complete"
             return
         if row.get("fault"):
@@ -639,6 +652,7 @@ if __name__ == "__main__":
     mode.add_argument("--channels", action="store_true")
     mode.add_argument("--clock-groups", action="store_true")
     mode.add_argument("--clock-periods", action="store_true")
+    mode.add_argument("--clock-switch", action="store_true")
     mode.add_argument("--continuity", type=int, choices=(5, 3600))
     mode.add_argument("--profile-stalls", action="store_true")
     mode.add_argument("--tails", action="store_true")
@@ -651,7 +665,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.trace_fixed and not (args.identity or args.repeat):
         parser.error("--trace-fixed requires --identity or --repeat")
-    if args.clock_periods:
+    if args.clock_switch:
+        rows = [dict(seconds=6, separate=group, switch=(512, a, b, 512),
+                     fixed=True, trace_fixed=True, cut=None)
+                for group in ("shared", "microphone") for a, b in ((512, 512), (256, 1024), (1024, 256))]
+    elif args.clock_periods:
         rows = [dict(seconds=5, separate=group, quantum=quantum, fixed=True, trace_fixed=True, cut=None)
                 for quantum in (256, 1024) for group in ("microphone", "system")]
     elif args.clock_groups:

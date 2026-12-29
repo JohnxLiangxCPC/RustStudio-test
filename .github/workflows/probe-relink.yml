@@ -1,7 +1,7 @@
-name: Compare unequal PipeWire driver periods with packet sizes
+name: Verify live PipeWire period transitions without reconnecting
 on:
   push:
-    branches: [probe/pipewire-clock-periods-20261229]
+    branches: [probe/pipewire-live-quantum-20261229]
 permissions:
   contents: read
 env:
@@ -39,6 +39,6 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --clock-periods
+              python3 -B /bench/probe_relink.py /probe --clock-switch
             ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 4
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 6

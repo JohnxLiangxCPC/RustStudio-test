@@ -1,11 +1,12 @@
 """Verify which PipeWire clock actually drives each isolated capture stream."""
 
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 import re
 import time
 
-from worker_trace_pair import NODES, sample, worker
+from worker_trace_pair import NODES, REMOTE, sample, worker
 
 INPUTS = ("system", "microphone")
 DRIVERS = ("Dummy-Driver", "Second-Driver")
@@ -100,8 +101,10 @@ def verify(records, lower, upper, nodes, row):
                 raise ValueError("ambiguous capture input")
             current["inputs"][name] = unsigned(item, "xrun_count")
     summary = row["drivers"] = {}
+    observed_cycles = {}
     for key, name in zip(INPUTS, NODES, strict=True):
         samples = [c for c in cycles if name in c["inputs"]]
+        observed_cycles[key] = samples
         ids = {c.get("driver") for c in samples}
         if len(ids) != 1 or None in ids or len(samples) < 2:
             raise ValueError("missing or changing driver")
@@ -131,3 +134,84 @@ def verify(records, lower, upper, nodes, row):
             if (observed["quanta"] != [expected] or observed["step_frames"] != expected
                     or 2 * observed["other_steps"] >= observed["cycles"] - 1):
                 raise ValueError("driver period differs from request")
+    return observed_cycles
+
+
+def switch_window(cli, run, row):
+    """Change only the disposable server, with a stable interval between commands."""
+    time.sleep(.45)
+    proc = Path(f"/proc/{cli.pid}")
+    path = worker(proc)
+    periods = row["switch"]
+    windows = []
+    row["window_wait_ns"] = []
+    with (open(path, "rb", buffering=0) if path else nullcontext()) as handle:
+        def observe():
+            if handle is not None:
+                return sample(handle)
+            now = time.monotonic_ns()
+            return now, now, None
+
+        def interval(start, end):
+            a, b = start[2], end[2]
+            if a is not None and any(x > y for x, y in zip(a, b, strict=True)):
+                raise ValueError("worker counter reset during period change")
+            row["window_wait_ns"].append(None if a is None else b[1] - a[1])
+
+        for i, period in enumerate(periods):
+            if i:
+                # Zero releases the override, which should restore 512 frames.
+                run("pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum",
+                    str(0 if period == 512 else period))
+                time.sleep(.20)
+            start = observe()
+            if i:
+                interval(end, start)
+            time.sleep(.85)
+            end = observe()
+            interval(start, end)
+            windows.append((start[1], end[0]))
+    if worker(proc) != path:
+        raise ValueError("changed capture worker")
+    return windows
+
+
+def switch_summary(samples, name, windows, periods):
+    """Tally steady and transition counter deltas without losing the crossing edges."""
+    result = dict(cycles=[], switch_ns=[], steady_xruns=[], transition_xruns=[])
+    previous = None
+    for (low, high), period in zip(windows, periods, strict=True):
+        phase = [c for c in samples if low <= c["stamp"] <= high]
+        if (high <= low or len(phase) < 2 or phase[-1]["stamp"] - phase[0]["stamp"] < (high-low) * 9 // 10
+                or any(c["duration"] != period for c in phase)):
+            raise ValueError("unexpected or incomplete steady period")
+        steps = [((b["stamp"] - a["stamp"]) * 48000 + 500_000_000) // 1_000_000_000
+                 for a, b in zip(phase, phase[1:])]
+        if 2 * steps.count(period) <= len(steps):
+            raise ValueError("unexpected clock cadence during steady period")
+        if previous is not None:
+            if low <= last_high:
+                raise ValueError("overlapping steady periods")
+            result["transition_xruns"].append(phase[0]["inputs"][name] - previous["inputs"][name])
+            if previous["duration"] == period:
+                result["switch_ns"].append(None)
+            else:
+                first = next(c for c in samples if c["stamp"] > last_high and c["duration"] == period)
+                result["switch_ns"].append(first["stamp"] - last_high)
+        result["cycles"].append(len(phase))
+        result["steady_xruns"].append(phase[-1]["inputs"][name] - phase[0]["inputs"][name])
+        previous, last_high = phase[-1], high
+    if (sum(result["steady_xruns"] + result["transition_xruns"])
+            != samples[-1]["inputs"][name] - samples[0]["inputs"][name]):
+        raise ValueError("unaccounted xrun increments")
+    return result
+
+
+def check_switch_packets(row):
+    periods = row["switch"]
+    changes = sum(a != b for a, b in zip(periods, periods[1:]))
+    for name in INPUTS:
+        track = row[name]
+        if (track["min_frames"] != min(periods) or track["max_frames"] != max(periods)
+                or track["size_changes"] < changes):
+            raise ValueError("requested periods not reflected in actual packet sizes")

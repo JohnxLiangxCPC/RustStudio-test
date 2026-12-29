@@ -1,7 +1,7 @@
 from pathlib import Path
 import unittest
 
-from probe_drivers import DRIVERS, NODES, configure, packet_sizes, verify
+from probe_drivers import DRIVERS, NODES, check_switch_packets, configure, packet_sizes, switch_summary, verify
 
 
 class DriverTests(unittest.TestCase):
@@ -68,3 +68,35 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(row["microphone"]["max_frames"], 512)
         with self.assertRaises(ValueError):
             packet_sizes(text.replace("1 changes", "0 changes"), row)
+
+
+class SwitchTests(unittest.TestCase):
+    def setUp(self):
+        self.windows = [(0, 32_000_000), (50_000_000, 66_000_000)]
+        self.samples = [dict(stamp=stamp, duration=period, inputs={"mic": total})
+                        for stamp, period, total in [(0, 512, 1), (10_666_667, 512, 2),
+                                                     (21_333_333, 512, 2), (32_000_000, 512, 3),
+                                                     (43_000_000, 256, 4), (50_000_000, 256, 6),
+                                                     (55_333_333, 256, 6), (60_666_667, 256, 7),
+                                                     (66_000_000, 256, 7)]]
+
+    def test_crossing_edges_and_first_new_cycle(self):
+        result = switch_summary(self.samples, "mic", self.windows, [512, 256])
+        self.assertEqual(result, dict(cycles=[4, 4], switch_ns=[11_000_000],
+                                      steady_xruns=[2, 1], transition_xruns=[3]))
+
+    def test_missing_period_and_incorrect_cadence(self):
+        with self.assertRaises(ValueError):
+            switch_summary(self.samples, "mic", self.windows, [512, 1024])
+        for sample in self.samples:
+            sample["duration"] = 512
+        with self.assertRaisesRegex(ValueError, "cadence"):
+            switch_summary(self.samples, "mic", self.windows, [512, 512])
+
+    def test_require_return_to_initial_packet_length(self):
+        track = dict(min_frames=256, max_frames=1024, size_changes=3)
+        row = dict(switch=(512, 256, 1024, 512), system=track.copy(), microphone=track)
+        check_switch_packets(row)
+        track["size_changes"] = 2
+        with self.assertRaises(ValueError):
+            check_switch_packets(row)
