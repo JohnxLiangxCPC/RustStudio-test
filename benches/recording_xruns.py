@@ -12,26 +12,27 @@ from stall_profile import local_edges
 from worker_trace_pair import NODES
 
 
-def profiles(records):
-    """Keep the two named capture streams, allowing independent audio clocks."""
-    clocks = {}
+def profile_cycles(records):
+    """Parse the profiler stream once, ending a cycle at each info or clock."""
     identity = {}
     current = None
-    if not isinstance(records, list):
-        raise ValueError("expected a profiler array")
-    for i, item in enumerate(records):
-        if item == {} and i == len(records)-1:
+    ended = False
+    for item in records:
+        if ended:
+            raise ValueError("unexpected records after profiler terminator")
+        if item == {}:
+            ended = True
             continue
         if not isinstance(item, dict) or "type" not in item:
             raise ValueError("invalid profiler record")
         kind = item["type"]
-        if kind == "info":
+        if kind in ("info", "clock") and current is not None:
+            yield clock, current
             current = None
-        elif kind == "clock":
+        if kind == "clock":
             clock = unsigned(item, "id")
             current = dict(stamp=unsigned(item, "nsec"), duration=unsigned(item, "duration"),
                            rate=item.get("rate"), inputs={}, followers={}, driver=None)
-            clocks.setdefault(clock, []).append(current)
         elif kind == "driver":
             if current is None or current["driver"] is not None:
                 raise ValueError("missing clock or duplicate driver")
@@ -45,10 +46,24 @@ def profiles(records):
                 raise ValueError("capture stream or driver changed")
             current["inputs"][node] = unsigned(item, "xrun_count")
             current["followers"][node] = item
+    if current is not None:
+        yield clock, current
     if len({entry[1] for entry in identity.values()}) != 2:
         raise ValueError("expected two distinct RustStudio inputs")
+
+
+def profiles(records):
+    """Keep the two named capture streams, allowing independent audio clocks."""
+    if not isinstance(records, list):
+        raise ValueError("expected a profiler array")
+    clocks = {}
+    sources = {}
+    for clock, cycle in profile_cycles(records):
+        clocks.setdefault(clock, []).append(cycle)
+        for node in cycle["inputs"]:
+            sources[node] = clock
     result = {}
-    for node, (clock, _) in identity.items():
+    for node, clock in sources.items():
         rows = clocks[clock]
         visible = [i for i, c in enumerate(rows) if node in c["inputs"]]
         if len(visible) < 2:
@@ -115,6 +130,22 @@ def wake_stats(observations, wakes):
                 peak_ns=wakes[-1] if n else None)
 
 
+def observe_wake(cycle, prior, node, latest):
+    """Qualify one observation without resetting history at a summary boundary."""
+    pair = [prior, cycle] if prior else [cycle]
+    sample = follower_observation(pair, node, len(pair)-1, latest)
+    # A late signal may recur as an apparently current one in the next row.
+    if sample["signal_ns"] is not None:
+        latest = max(latest, cycle["stamp"] + sample["signal_ns"])
+    group = "unpaired"
+    if prior:
+        a, b = prior["inputs"].get(node), cycle["inputs"].get(node)
+        if (a is not None and b is not None
+                and ticks(cycle["stamp"]) - ticks(prior["stamp"]) == prior["duration"]):
+            group = "rise" if b > a else "flat"
+    return sample, group, latest
+
+
 def follower_report(cycles, node, changes):
     """Summarize every cycle but retain individual samples only around counter rises."""
     selected = {i for c in changes for i in (c["start"]-1, c["start"], c["end"], c["end"]+1)}
@@ -123,21 +154,10 @@ def follower_report(cycles, node, changes):
     wakes = {key: [] for key in counts}
     latest = 0
     for i, cycle in enumerate(cycles):
-        sample = follower_observation(cycles, node, i, latest)
-        # A late signal may recur as an apparently current one in the next row.
-        if sample["signal_ns"] is not None:
-            latest = max(latest, cycle["stamp"] + sample["signal_ns"])
+        sample, group, latest = observe_wake(cycle, cycles[i-1] if i else None, node, latest)
         if i in selected:
+            sample["cycle"] = i
             samples.append(sample)
-        # Group by the observation carrying the counter, even when the
-        # associated signal came from the preceding period.
-        group = "unpaired"
-        if i:
-            prior = cycles[i-1]
-            a, b = prior["inputs"].get(node), cycle["inputs"].get(node)
-            if (a is not None and b is not None
-                    and ticks(cycle["stamp"]) - ticks(prior["stamp"]) == prior["duration"]):
-                group = "rise" if b > a else "flat"
         counts[group] += 1
         if sample["wake_ns"] is not None:
             wakes[group].append(sample["wake_ns"])
@@ -213,6 +233,27 @@ def mixer_report(text, tracks):
     return summary
 
 
+def gap_pairs(text, name):
+    headers = re.findall(rf"^{name} gap trace: (.*)$", text, re.M)
+    if len(headers) != 1 or not (m := re.fullmatch(r"(\d+) intervals, 0 omitted", headers[0])):
+        raise ValueError("expected one complete gap trace for each input")
+    pairs = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing \d+ input frames$", text, re.M)
+    if len(pairs) != int(m[1]) or len(pairs) > 64:
+        raise ValueError("invalid trace length")
+    return pairs
+
+
+def gap_edges(text, name, counts, pairs):
+    # Timestamp gaps are independent of mixer coverage. Never materialize a
+    # per-frame set or infer missing mix frames from a timestamp jump.
+    edges, _ = local_edges(text, name, len(pairs), counts, set(), limit=0)
+    for edge, (before, after) in zip(edges, pairs, strict=True):
+        del edge["shared"]
+        a, b = int(before), int(after)
+        edge["window"] = "matched" if a < b and a in counts and b in counts else "unmatched"
+    return edges
+
+
 def report(text, records):
     result = {}
     observed = profiles(records)
@@ -220,20 +261,8 @@ def report(text, records):
         cycles = observed[node]
         counts = {ticks(c["stamp"]): c["inputs"].get(node) for c in cycles}
         total = cycles[-1]["inputs"][node] - cycles[0]["inputs"][node]
-        headers = re.findall(rf"^{name} gap trace: (.*)$", text, re.M)
-        if len(headers) != 1 or not (m := re.fullmatch(r"(\d+) intervals, 0 omitted", headers[0])):
-            raise ValueError("expected one complete gap trace for each input")
-        size = int(m[1])
-        if size > 64:
-            raise ValueError("invalid trace length")
-        # The timestamp gaps are independent of mixer coverage. Do not
-        # materialize a frame set or infer missing mix frames from a jump.
-        edges, _ = local_edges(text, name, size, counts, set(), limit=0)
-        pairs = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing \d+ input frames$", text, re.M)
-        for edge, (before, after) in zip(edges, pairs, strict=True):
-            del edge["shared"]
-            a, b = int(before), int(after)
-            edge["window"] = "matched" if a < b and a in counts and b in counts else "unmatched"
+        pairs = gap_pairs(text, name)
+        edges = gap_edges(text, name, counts, pairs)
         timeline = counter_timeline(cycles, node, pairs, edges, total)
         samples, stats = follower_report(cycles, node, timeline["changes"])
         result[name] = dict(cycles=len(cycles), xruns=total, gaps=edges, counter_timeline=timeline,

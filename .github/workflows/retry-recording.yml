@@ -1,7 +1,7 @@
-name: Verify offline mixer history with missing packet evidence
+name: Stream an hour of synthetic capture counters
 on:
   push:
-    branches: [probe/offline-mix-overflow-20261229]
+    branches: [probe/xrun-windows-20261229]
 permissions:
   contents: read
 env:
@@ -18,8 +18,17 @@ jobs:
       - name: Check saved profiler and packet history limits
         shell: bash
         run: |
-          python3 -B -m unittest discover -s benches -p 'test_recording_xruns.py' 2>&1 | tee "$RUNNER_TEMP/pressure" || {
-            tail -10 "$RUNNER_TEMP/pressure" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+          python3 -B -m unittest discover -s benches -p 'test_recording_xrun*.py' 2>&1 | tee "$RUNNER_TEMP/pressure" || {
+            tail -16 "$RUNNER_TEMP/pressure" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/pressure" | sed 's/^/::notice::/'
+      - name: Verify every five-minute interval in one simulated hour
+        shell: bash
+        run: |
+          python3 -B benches/recording_xrun_replay.py > "$RUNNER_TEMP/stats" 2> "$RUNNER_TEMP/errors" || {
+            tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | sed 's/^/::error::/'
+            exit 1
+          }
+          sed 's/^/::notice::REPLAY /' "$RUNNER_TEMP/stats"
+          python3 -c 'import json,sys; data=json.load(open(sys.argv[1])); assert data["profile_bytes"] > 64<<20 and 0 < data["peak_kib"] < 96*1024' "$RUNNER_TEMP/stats"
