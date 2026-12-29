@@ -1,7 +1,7 @@
-name: Windows media components
+name: Windows Schannel local certificate verification
 on:
   push:
-    branches: [probe/windows-media-inventory-20261228]
+    branches: [probe/windows-tls-pairs-20261229]
 permissions:
   contents: read
 jobs:
@@ -18,5 +18,17 @@ jobs:
           persist-credentials: false
       - shell: pwsh
         run: |
-          $result = ./media_inventory.ps1
-          Write-Output "::notice title=Media components::$result"
+          $ErrorActionPreference = "Stop"
+          $source = (Resolve-Path ./tls_handshake.cs).Path
+          Set-Location $env:RUNNER_TEMP
+          dotnet new console --framework net8.0 --output handshake --no-restore
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item $source handshake/Program.cs
+          $result = dotnet run --project handshake -p:NuGetAudit=false 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            $result | Select-Object -Last 8 | ForEach-Object { Write-Output "::error::$_" }
+            exit 1
+          }
+          $json = $result | Select-Object -Last 1
+          if (($json | ConvertFrom-Json).trials.Count -ne 6) { throw "Missing trials" }
+          Write-Output "::notice::SCHANNEL $json"
