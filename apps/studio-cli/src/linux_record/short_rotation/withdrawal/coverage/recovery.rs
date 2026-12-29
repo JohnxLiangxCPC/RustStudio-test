@@ -63,6 +63,42 @@ fn measure(missing: &[u8], pcm: [&[Stereo]; 3], seam: Option<usize>) -> Recovery
 }
 
 impl Capture {
+    // After the input worker exits, compare the human-readable summary to
+    // an independent scan of every mix position, including unpublished PCM.
+    pub(in super::super) fn check_full_mix_returns(&self, control: &crate::Control) {
+        assert!(control.input_diagnostics().is_some());
+        let observed = control.mix_interruption_report();
+        let expected = measure(&self.missing, [&self.mixed; 3], None);
+        if expected.episodes == 0 {
+            assert!(observed.is_none());
+            return;
+        }
+        let line = observed.expect("missing full-mix interruption summary");
+        assert!(line.contains(&format!(
+            "{} started, {} recovered for at least 10 ms, {} unconfirmed",
+            expected.episodes,
+            expected.complete,
+            expected.episodes - expected.complete
+        )));
+        if expected.complete > 0 {
+            assert!(line.contains(&format!(
+                "{} frames total, {} longest",
+                expected.total_wait, expected.longest
+            )));
+        } else {
+            assert!(!line.contains("longest"));
+        }
+        let lost = self.missing.iter().filter(|&&mask| mask != 0).count();
+        if expected.complete == expected.episodes && expected.total_wait > lost {
+            assert!(line.ends_with(&format!(
+                "{} frames of shorter returns included",
+                expected.total_wait - lost
+            )));
+        } else {
+            assert!(!line.contains("shorter returns"));
+        }
+    }
+
     pub(in super::super) fn recovery(
         &self,
         decoded: &[Stereo],

@@ -191,6 +191,7 @@ fn last_published_audio() -> io::Result<()> {
     assert!(path.join(format!("{:05}.partial.mp4", cuts + 1)).is_file());
     let [system, mic] = control.missing_audio_frames();
     captured.check([system, mic, control.both_missing_frames()]);
+    captured.check_full_mix_returns(&control);
     let mut packets = Vec::new();
     let mut decoded = Vec::new();
     let mut total = 0;
