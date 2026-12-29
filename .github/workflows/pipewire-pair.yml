@@ -1,0 +1,31 @@
+name: Private PipeWire worker comparison
+on:
+  push:
+    branches: [probe/pipewire-pair-20261229]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  audio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install private audio graph dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev pipewire-bin pipewire libpipewire-0.3-modules libspa-0.2-modules
+          echo "::notice::PipeWire $(pkg-config --modversion libpipewire-0.3) on $(rustc --version)"
+          pw-profiler --help || true
+      - name: Test audio dispatch and timestamp edges
+        run: |
+          rustfmt --edition 2024 --check backends/studio-platform/src/linux/audio/dispatch/trace_pair.rs
+          python3 .github/cargo-check.py test --release --locked -p studio-platform --features linux-pipewire --lib linux::audio

@@ -1595,6 +1595,13 @@ impl Pending {
             return Ok(());
         }
         let scheduler = std::cell::LazyCell::new(Reader::current);
+        // In the private comparison both arms expose the same worker to
+        // the external observer. Never read counters on an untraced poll.
+        #[cfg(any(test, feature = "linux-pipewire-verify"))]
+        let expose_reader = std::env::var_os("PIPEWIRE_REMOTE").as_deref()
+            == Some("ruststudio-audio-test".as_ref())
+            && std::env::var_os("RUSTSTUDIO_PRIVATE_OBSERVE_WORKER").as_deref()
+                == Some("1".as_ref());
         let mut wait_hook = None;
         let mut poll_number = 0u64;
         let mut poll_ns = 0u64;
@@ -1613,6 +1620,11 @@ impl Pending {
                     input.state.batch.borrow_mut().reset_timeline(boundary);
                 }
                 earlier = [EarlierPolls::default(); 2];
+                #[cfg(any(test, feature = "linux-pipewire-verify"))]
+                if expose_reader {
+                    // This reset discards preview audio at Record.
+                    std::cell::LazyCell::force(&scheduler);
+                }
                 publication = None;
                 poll_number = 0;
                 poll_ns = 0;
@@ -4999,3 +5011,6 @@ fn notification_probe_invokes_once_and_separates_clock_reads() {
     assert!(!DispatchHistory::new().probe_notifications);
     assert!(!DispatchHistory::with_limit(4096).probe_notifications);
 }
+
+#[cfg(test)]
+mod trace_pair;
