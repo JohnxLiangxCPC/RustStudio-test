@@ -36,7 +36,9 @@ class NativePriority(unittest.TestCase):
             shared = set(range(start+2, start+7))
             result = overlap(traces, shared, timing, fps)
             self.assertEqual(result, dict(first=2, last=13, start=start, end=end,
-                                          system=8, microphone=8, both=5, any_missing=11))
+                                          system=8, microphone=8, both=5, any_missing=11,
+                                          before=dict(system=5, microphone=0, both=0, any_missing=5),
+                                          after=dict(system=7, microphone=0, both=0, any_missing=7)))
             with self.assertRaisesRegex(ValueError, "incorrect shared"):
                 overlap(traces, {p + 1 for p in shared}, timing, fps)
             traces["system"]["complete"] = False
@@ -45,7 +47,10 @@ class NativePriority(unittest.TestCase):
 
     def test_missing_encoder_wait_is_not_a_zero(self):
         graph = dict(quanta=[128], xruns=1)
-        timing = dict(frames=60, over_budget=0, residence={}, p95_upper_ms={}, windows=dict(peak_ms=40),
+        stages = dict(video_ms=3, audio_ms=1, mux_ms=0)
+        timing = dict(frames=60, over_budget=0, residence=dict(stages_ms=dict(video=3, audio=1, output=0)),
+                      p95_upper_ms={}, windows=dict(peak_ms=40, video_ms=30, audio_ms=9, mux_ms=1),
+                      slowest_index=1, slowest_ms=4, **stages,
                       runqueue_wait_ns=dict(peak_window=None))
         row = dict(number=1, fps=30, nice=5, worker_nice=0, period=128, stage="complete",
                    repeats=0, over=0, peak_ms=2, system=5, microphone=4, both=2,
@@ -55,6 +60,10 @@ class NativePriority(unittest.TestCase):
                                  extended=dict(profiles=dict(system=graph, microphone=graph))))
         result = compact(row)
         self.assertIsNone(result["encoder_wait_ns"])
+        self.assertEqual(result["window_stages_ms"], dict(video=30, audio=9, output=1))
+        self.assertEqual(result["slowest"]["stages_ms"], timing["residence"]["stages_ms"])
+        with self.assertRaisesRegex(ValueError, "missing residence stages"):
+            compact(dict(row, native=dict(row["native"], timing=dict(timing, residence={}))))
         self.assertEqual((result["capture_wait_ns"], result["any_missing"]), (9, 7))
         with self.assertRaisesRegex(ValueError, "driver period"):
             compact(dict(row, period=512))

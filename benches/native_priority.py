@@ -26,18 +26,20 @@ def overlap(traces, shared, timing, fps):
     if last != first + 11 or first < 0 or last >= timing["frames"]:
         raise ValueError("invalid peak work window")
     start, stop = first * step, (last + 1) * step
-    positions = {}
-    for name in TRACKS:
-        if not traces[name]["complete"]:
-            raise ValueError("incomplete mixer history")
-        positions[name] = {i for span in traces[name]["spans"]
-                           for i in range(max(start, span["start"]), min(stop, span["start"] + span["frames"]))}
-    system, mic = positions.values()
-    both = system & mic
-    if both != {i for i in shared if start <= i < stop}:
-        raise ValueError("incorrect shared loss in peak work window")
-    return dict(first=first, last=last, start=start, end=stop, both=len(both),
-                system=len(system), microphone=len(mic), any_missing=len(system | mic))
+    if not all(traces[name]["complete"] for name in TRACKS):
+        raise ValueError("incomplete mixer history")
+
+    def region(left, right):
+        system, mic = ({i for span in traces[name]["spans"]
+                        for i in range(max(left, span["start"]), min(right, span["start"] + span["frames"]))}
+                       for name in TRACKS)
+        both = system & mic
+        if both != {i for i in shared if left <= i < right}:
+            raise ValueError("incorrect shared loss in mixer region")
+        return dict(both=len(both), system=len(system), microphone=len(mic), any_missing=len(system | mic))
+
+    return dict(first=first, last=last, start=start, end=stop, **region(start, stop),
+                before=region(0, start), after=region(stop, timing["frames"] * step))
 
 
 def positions(text, row, shared):
@@ -86,7 +88,16 @@ def compact(row):
             raise ValueError("unexpected driver period")
     result = {k: row[k] for k in ("number", "fps", "nice", "period", "stage", "system", "microphone", "both",
                                    "repeats", "over", "peak_ms")}
-    result.update(any_missing=row["system"] + row["microphone"] - row["both"],
+    if "stages_ms" not in timing["residence"]:
+        raise ValueError("missing residence stages")
+
+    def stages(source):
+        return dict(video=source["video_ms"], audio=source["audio_ms"], output=source["mux_ms"])
+
+    result.update(slowest=dict(index=timing["slowest_index"], work_ms=timing["slowest_ms"],
+                               stages_ms=stages(timing)),
+                  window_stages_ms=stages(timing["windows"]), finalization=timing.get("finalization"),
+                  any_missing=row["system"] + row["microphone"] - row["both"],
                   xruns=[outer[name]["xruns"] for name in TRACKS],
                   capture_wait_ns=sum(p[2] for p in schedule["worker"]),
                   measured_ns=sum(p[0] for p in schedule["worker"]),

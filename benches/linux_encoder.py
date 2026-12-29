@@ -172,6 +172,17 @@ def verify_worker(output, seconds, hardware=None, *, fps=30, allow_missing_probe
             raise ValueError("inconsistent encoder residence")
         extra["residence"] = dict(over_100_ms=int(count), peak_ms=total, index=int(at),
                                   queue_ms=queued, work_ms=work)
+    stages = [line for line in output.splitlines() if line.startswith("Residence stages")]
+    if stages:
+        match = re.fullmatch(
+            r"Residence stages: frame (\d+) \(H\.264 (\d+\.\d{3}), AAC (\d+\.\d{3}), output (\d+\.\d{3}) ms\)",
+            stages[0])
+        if hardware is not None or len(stages) != 1 or not match or not residence or int(match[1]) != at:
+            raise ValueError("invalid residence stages")
+        parts = tuple(map(float, match.groups()[1:]))
+        if abs(sum(parts) - work) > .0021 or (at == index and parts != (video, audio, mux)):
+            raise ValueError("inconsistent residence stages")
+        extra["residence"]["stages_ms"] = dict(zip(("video", "audio", "output"), parts, strict=True))
     # Older recordings predate the per-stage p95 bounds. Keep the four
     # measurements separate, since their ranks may refer to different frames.
     bounds = [line for line in output.splitlines() if line.startswith("Encoder p95")]

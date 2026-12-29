@@ -190,6 +190,7 @@ pub(super) struct Timing {
     video_peak: Option<VideoPeak>,
     longest: Duration,
     longest_queue: Duration,
+    longest_stages: [Duration; 3],
     longest_index: u32,
     over_100_ms: u32,
     windows: Windows,
@@ -406,6 +407,7 @@ impl Timing {
         if residence > self.longest {
             self.longest = residence;
             self.longest_queue = queued;
+            self.longest_stages = [stages.video, stages.audio, stages.output];
             self.longest_index = self.frames;
         }
         self.over_100_ms += u32::from(residence > Duration::from_millis(100));
@@ -516,6 +518,12 @@ impl fmt::Display for Timing {
             )
         }?;
         if self.report_scheduler && self.hardware.is_none() && self.peak_window().is_some() {
+            let [video, audio, output] = self.longest_stages.map(ms);
+            write!(
+                f,
+                "\nResidence stages: frame {} (H.264 {video:.3}, AAC {audio:.3}, output {output:.3} ms)",
+                self.longest_index
+            )?;
             write!(f, "\n{}", self.scheduler_report())?;
         }
         Ok(())
@@ -744,6 +752,29 @@ fn peak_work_window_keeps_all_twelve_probe_pairs_or_reports_unavailable() {
             .to_string()
             .contains("OpenH264 window 3-14: timing unavailable")
     );
+}
+
+#[test]
+fn residence_stages_follow_the_first_longest_queued_frame() {
+    let mut timing = Timing::default();
+    let stage = |video, audio, output| Stages {
+        video: Duration::from_millis(video),
+        audio: Duration::from_millis(audio),
+        output: Duration::from_millis(output),
+        ..Default::default()
+    };
+    timing.observe(Duration::ZERO, stage(50, 1, 2));
+    timing.observe(Duration::from_millis(90), stage(8, 3, 4));
+    timing.observe(Duration::from_millis(100), stage(1, 2, 2));
+    for _ in 3..WINDOW {
+        timing.observe(Duration::ZERO, stage(1, 0, 0));
+    }
+    assert!(!timing.to_string().contains("Residence stages"));
+    timing.report_scheduler = true;
+    let report = timing.to_string();
+    assert!(report.contains("slowest frame 0 took 53.000 ms"));
+    assert!(report.contains("peak 105.000 ms on frame 1 (queue 90.000, work 15.000 ms)"));
+    assert!(report.contains("Residence stages: frame 1 (H.264 8.000, AAC 3.000, output 4.000 ms)"));
 }
 
 #[test]

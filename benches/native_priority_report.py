@@ -21,6 +21,48 @@ def losses(section, length):
     return system - both, mic - both, both, length - union
 
 
+def components(parts, total, keys=("video", "audio", "output")):
+    if (set(parts) != set(keys)
+            or any(type(x) not in (int, float) or not math.isfinite(x) or x < 0 for x in [*parts.values(), total])
+            or abs(sum(parts.values()) - total) > .0021):
+        raise ValueError("inconsistent stage durations")
+
+
+def validate_details(row, frames, full, subset):
+    w, peak = row["peak_work"], row["residence"]
+    # Previous captures have neither the three-way partition nor same-frame stages.
+    present = ("before" in w, "after" in w, "slowest" in row, "stages_ms" in peak,
+               "window_stages_ms" in row, "finalization" in row)
+    if not any(present):
+        return
+    if not all(present):
+        raise ValueError("partial recording details")
+    before = losses(w["before"], w["start"])
+    after = losses(w["after"], 96000 - w["end"])
+    if tuple(map(sum, zip(before, subset, after, strict=True))) != full:
+        raise ValueError("inconsistent mixer partition")
+    slow, window = row["slowest"], row["window_stages_ms"]
+    counters(slow["index"])
+    components(window, row["work_ms"])
+    for frame in (slow, peak):
+        parts = frame["stages_ms"]
+        components(parts, frame["work_ms"])
+        if w["first"] <= frame["index"] <= w["last"] and any(parts[k] > window[k] for k in parts):
+            raise ValueError("frame exceeds window stages")
+    if (slow["index"] >= frames or not peak["work_ms"] <= slow["work_ms"] <= min(row["work_ms"], peak["peak_ms"])
+            or (slow["index"] == peak["index"] and
+                (slow["stages_ms"] != peak["stages_ms"] or slow["work_ms"] != peak["work_ms"]))):
+        raise ValueError("inconsistent slowest frame")
+    # A final flush can happen outside frame processing. Never add it to a frame.
+    final = row["finalization"]
+    if final is not None:
+        counters(final["segment"])
+        if not 1 <= final["segment"] <= 3:
+            raise ValueError("unknown finalized segment")
+        keys = ("trailer_ms", "sync_ms", "publication_ms")
+        components({k: final[k] for k in keys}, final["total_ms"], keys)
+
+
 def validate(row):
     fps = row["fps"]
     frames = fps * 2
@@ -61,6 +103,7 @@ def validate(row):
             or (residence["over_100_ms"] == 0 and peak > 100)
             or (residence["over_100_ms"] and peak < 100)):
         raise ValueError("inconsistent encoder residence")
+    validate_details(row, frames, full, subset)
 
 
 def compare(rows, fps):

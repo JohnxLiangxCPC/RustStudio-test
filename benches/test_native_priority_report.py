@@ -17,6 +17,37 @@ def sample(plan):
 
 
 class NativeReport(unittest.TestCase):
+    def detailed(self):
+        row = sample(cases(60)[0])
+        row["peak_work"].update(before=dict(system=0, microphone=0, both=0, any_missing=0),
+                                after=dict(system=3, microphone=1, both=1, any_missing=3))
+        row.update(system=3, microphone=1, both=1, any_missing=3,
+                   window_stages_ms=dict(video=68, audio=6, output=3),
+                   finalization=dict(segment=3, total_ms=80, trailer_ms=1, sync_ms=79, publication_ms=0),
+                   slowest=dict(index=3, work_ms=38, stages_ms=dict(video=33, audio=4, output=1)))
+        row["residence"]["stages_ms"] = dict(row["slowest"]["stages_ms"])
+        return row
+
+    def test_all_three_regions_must_reconstruct_each_input(self):
+        row = self.detailed()
+        validate(row)
+        row["peak_work"]["after"].update(system=1, microphone=3)
+        with self.assertRaisesRegex(ValueError, "mixer partition"):
+            validate(row)
+        del row["peak_work"]["before"]
+        with self.assertRaisesRegex(ValueError, "partial recording"):
+            validate(row)
+
+    def test_reject_different_stages_for_same_frame_and_impossible_components(self):
+        for key, change in (("finalization", dict(total_ms=81)), ("finalization", dict(segment=4)),
+                            ("window_stages_ms", dict(video=73, audio=1)),
+                            ("slowest", dict(stages_ms=dict(video=34, audio=3, output=1))),
+                            ("residence", dict(stages_ms=dict(video=float("nan"), audio=4, output=1)))):
+            row = self.detailed()
+            row[key].update(change)
+            with self.assertRaises(ValueError):
+                validate(row)
+
     def test_reversed_trials_retain_signs_at_both_rates(self):
         for fps in (30, 60):
             rows = [sample(p) for p in cases(fps)]
