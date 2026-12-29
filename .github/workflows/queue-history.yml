@@ -1,7 +1,7 @@
 name: Unread audio during encoder recovery
 on:
   push:
-    branches: [probe/retry-audio-20261229]
+    branches: [ci/retry-coverage-20261229]
 permissions:
   contents: read
 env:
@@ -29,3 +29,4 @@ jobs:
           python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-codecs,linux-pipewire -- linux_record::retry linux_av::queue_history --nocapture --test-threads=1 | tee "$RUNNER_TEMP/trials"
           grep -o 'queue-trial .*' "$RUNNER_TEMP/trials" | paste -d '|' - - - | sed 's/^/::notice::/'
           test "$(grep -c 'queue-trial fps=' "$RUNNER_TEMP/trials")" -eq 18
+          grep -o 'queue-boundary .*' "$RUNNER_TEMP/trials" | sed 's/^/::notice::/'
