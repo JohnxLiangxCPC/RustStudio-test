@@ -2390,6 +2390,7 @@ fn finalized_mix_returns_survive_a_worker_exit_but_not_a_retry() {
     let line = control.mix_interruption_report().unwrap();
     assert!(line.contains("2 started, 1 recovered for at least 10 ms, 1 unconfirmed"));
     assert!(line.contains("480 frames total, 480 longest"));
+    assert!(line.contains("480 in recovered interruptions, 480 in unconfirmed interruptions"));
     let retry = control.next_attempt();
     retry.submitted(1);
     assert!(retry.mix_interruption_report().is_none());

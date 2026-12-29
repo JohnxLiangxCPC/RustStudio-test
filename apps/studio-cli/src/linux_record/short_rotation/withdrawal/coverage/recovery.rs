@@ -10,6 +10,8 @@ struct Recovery {
     complete: usize,
     total_wait: usize,
     brief: usize,
+    recovered_loss: usize,
+    unresolved_loss: usize,
     longest: usize,
     near_cut: usize,
     // Mix, continuous AAC and independent MP4, each left then right.
@@ -52,6 +54,7 @@ fn measure(missing: &[u8], pcm: [&[Stereo]; 3], seam: Option<usize>) -> Recovery
                 result.complete += 1;
                 result.total_wait += wait;
                 result.brief += wait - lost;
+                result.recovered_loss += lost;
                 lost = 0;
                 result.longest = result.longest.max(wait);
                 if seam.is_some_and(|cut| first < cut + AAC_FRAMES && i >= cut) {
@@ -64,6 +67,7 @@ fn measure(missing: &[u8], pcm: [&[Stereo]; 3], seam: Option<usize>) -> Recovery
             }
         }
     }
+    result.unresolved_loss = lost;
     result
 }
 
@@ -84,6 +88,12 @@ impl Capture {
             expected.complete,
             expected.episodes - expected.complete
         );
+        if expected.episodes > expected.complete {
+            line.push_str(&format!(
+                "  ·  Missing frames at 48 kHz: {} in recovered interruptions, {} in unconfirmed interruptions",
+                expected.recovered_loss, expected.unresolved_loss
+            ));
+        }
         if expected.complete > 0 {
             line.push_str(&format!(
                 "  ·  Wait to first stable input at 48 kHz: {} frames total, {} longest",
@@ -163,9 +173,11 @@ fn merge_short_returns_and_keep_the_unconfirmed_tail_open() {
     assert_eq!((result.episodes, result.complete), (2, 1));
     assert_eq!((result.total_wait, result.longest), (481, 481));
     assert_eq!(result.brief, 479);
+    assert_eq!((result.recovered_loss, result.unresolved_loss), (2, 1));
     assert_eq!(result.away, [120., 30., 120., 30., 120., 30.]);
     let full = measure(&mask, [&samples; 3], None);
     assert_eq!((full.episodes, full.complete, full.total_wait), (2, 2, 482));
+    assert_eq!((full.recovered_loss, full.unresolved_loss), (3, 0));
     assert_eq!(
         measure(&mask[1..480], [&samples; 3], None),
         Recovery::default()

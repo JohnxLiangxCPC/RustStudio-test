@@ -612,7 +612,7 @@ mod tests {
         finish_take(&mut app.recorder, 1);
         app.recorder.frames = 30;
         app.recorder.missing = [480, 0];
-        let line = "Full mix interruptions (may include unsaved audio)  ·  1 started, 0 recovered for at least 10 ms, 1 unconfirmed";
+        let line = "Full mix interruptions (may include unsaved audio)  ·  1 started, 0 recovered for at least 10 ms, 1 unconfirmed  ·  Missing frames at 48 kHz: 0 in recovered interruptions, 480 in unconfirmed interruptions";
         app.recorder.saved_mix_returns = Some(line.to_owned());
         assert_eq!(app.audio_report().matches(line).count(), 1);
         app.recorder.select("", true, 1, 1, [100; 2]);

@@ -45,6 +45,8 @@ fn describe(stats: InterruptionStats, lost: u64, mixed: u64) -> Option<String> {
         || peak.checked_add(confirmed.saturating_sub(1))? > total
         || total > peak.saturating_mul(confirmed)
         || confirmed_loss < confirmed
+        // Between consecutive misses there can be at most 479 good frames.
+        || brief > (confirmed_loss - confirmed).saturating_mul(FRAMES as u64 - 1)
         || unresolved_loss < pending
         || (pending == 0 && unresolved_loss != 0)
         || lost.checked_add(brief)?.checked_add(windows)? > mixed
@@ -54,6 +56,13 @@ fn describe(stats: InterruptionStats, lost: u64, mixed: u64) -> Option<String> {
     let mut line = format!(
         "Full mix interruptions (may include unsaved audio)  ·  {episodes} started, {confirmed} recovered for at least 10 ms, {pending} unconfirmed"
     );
+    if pending > 0 {
+        write!(
+            line,
+            "  ·  Missing frames at 48 kHz: {confirmed_loss} in recovered interruptions, {unresolved_loss} in unconfirmed interruptions"
+        )
+        .ok()?;
+    }
     if confirmed > 0 {
         write!(
             line,
@@ -87,6 +96,7 @@ mod tests {
         stats.episodes += 1;
         let line = describe(stats, 4, 1443).unwrap();
         assert!(line.contains("1 unconfirmed"));
+        assert!(line.contains("3 in recovered interruptions, 1 in unconfirmed interruptions"));
         assert!(line.ends_with("479 frames of shorter returns included"));
         assert!(describe(stats, 3, 1443).is_none());
         assert!(describe(stats, 5, 1443).is_none());
@@ -95,12 +105,35 @@ mod tests {
     }
 
     #[test]
+    fn partition_missing_positions_across_abandoned_and_open_interruptions() {
+        let mut stats = InterruptionStats {
+            episodes: 3,
+            confirmed: 1,
+            total_wait_frames: 481,
+            max_wait_frames: 481,
+            brief_return_frames: 479,
+        };
+        let line = describe(stats, 122, 1400).unwrap();
+        assert!(line.contains("2 unconfirmed"));
+        assert!(line.contains("2 in recovered interruptions, 120 in unconfirmed interruptions"));
+        // Two missing frames cannot enclose a complete confirmation window.
+        stats.total_wait_frames += 1;
+        stats.max_wait_frames += 1;
+        stats.brief_return_frames += 1;
+        assert!(describe(stats, 122, 1400).is_none());
+        stats.episodes = 1;
+        stats.brief_return_frames = 479;
+        assert!(!describe(stats, 3, 1400).unwrap().contains("Missing frames at"));
+    }
+
+    #[test]
     fn omit_clean_and_inconsistent_snapshots_and_unknown_waits() {
         let mut stats = InterruptionStats::default();
         assert!(describe(stats, 0, 480).is_none());
         stats.episodes = 1;
         let line = describe(stats, 1, 480).unwrap();
-        assert!(line.ends_with("1 unconfirmed"));
+        assert!(line.contains("1 unconfirmed"));
+        assert!(line.ends_with("0 in recovered interruptions, 1 in unconfirmed interruptions"));
         assert!(!line.contains("longest"));
         stats.confirmed = 1;
         stats.total_wait_frames = 1;
