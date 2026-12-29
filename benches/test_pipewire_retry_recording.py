@@ -7,7 +7,7 @@ import unittest
 from recording_content import LEAD_IN, recovery_edges
 from pipewire_retry_recording import (align, combined_gap, dropout, follower_edges, input_gap, inventory,
                                       native_span,
-                                      packet_pair, retry_report, return_payload, schedule)
+                                      packet_pair, restore_links, retry_report, return_payload, schedule)
 
 
 def output(fps):
@@ -235,6 +235,22 @@ Shared mix gap: 0 starts 42600 for 5600 frames"""
             align(audio, gap, "both")
 
 
+class ReturnOrder(unittest.TestCase):
+    def test_port_and_source_order_are_independent(self):
+        from probe_relink import ROUTES
+        for mic_first in (False, True):
+            for right_first in (False, True):
+                calls = []
+                def connect(source, target, *, ports, delay):
+                    calls.append(((source, target), ports, delay))
+
+                row = dict(mic_first=mic_first, right_first=right_first, channel_delay_ms=32)
+                restore_links(("system", "microphone"), row, connect)
+                a, b = ("microphone", "system") if mic_first else ("system", "microphone")
+                sides = ("FR", "FL") if right_first else ("FL", "FR")
+                self.assertEqual(calls, [(ROUTES[a], sides, 0), (ROUTES[b], sides, 32)])
+
+
 class RecoveryEdges(unittest.TestCase):
     def samples(self, left, right, mic):
         pcm = [0.0] * (LEAD_IN * 2)
@@ -248,9 +264,18 @@ class RecoveryEdges(unittest.TestCase):
         pcm = self.samples(4111, 5071, 4623)
         edges = recovery_edges(pcm, 12000, dict(system=4111, microphone=4623))
         self.assertEqual(edges["system"]["aligned_delay"], 960)
+        self.assertEqual(edges["system"]["left"]["aligned_delay"], 0)
+        self.assertEqual(edges["system"]["right"]["aligned_delay"], 960)
         self.assertEqual(edges["microphone"]["aligned_delay"], 0)
         self.assertTrue(720 <= edges["system"]["center_delta"] <= 960)
         self.assertTrue(-240 <= edges["microphone"]["center_delta"] <= 0)
+
+    def test_left_channel_recovers_after_right(self):
+        pcm = self.samples(5647, 4111, 4111)
+        edge = recovery_edges(pcm, 12000, dict(system=4111))["system"]
+        self.assertEqual(edge["right"]["aligned_delay"], 0)
+        self.assertEqual(edge["left"]["aligned_delay"], 1440)
+        self.assertEqual(edge["center_delta"], edge["left"]["center_delta"])
 
     def test_reject_missing_speaker_and_uninterrupted_tone(self):
         for left, right in ((4100, 12000), (0, 4100)):

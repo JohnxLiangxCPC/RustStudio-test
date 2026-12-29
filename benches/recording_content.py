@@ -259,15 +259,17 @@ def recovery_edges(pcm, frames, ends):
         channels = stereo_windows(pcm, offsets)
         left, right = (channels[side][name] for side in ("left", "right"))
         strong = "".join("1" if a == b == "1" else "0" for a, b in zip(left, right, strict=True))
-        first = strong.find("1" * required)
-        if first < 0:
-            raise ValueError(f"no sustained stereo {name} recovery")
-        # Also check non-overlapping windows starting at the exact mixer boundary.
-        aligned = strong[(end-offsets.start)//hop::SHORT//hop].find("11111")
-        if aligned < 0:
-            raise ValueError(f"no aligned stereo {name} recovery")
-        result[name] = dict(end=end, center_delta=offsets[first] + SHORT//2 - end,
-                            aligned_delay=aligned * SHORT)
+        def confirmation(bits):
+            first = bits.find("1" * required)
+            if first < 0:
+                raise ValueError(f"no sustained stereo {name} recovery")
+            # Non-overlapping windows beginning at the exact mix boundary.
+            aligned = bits[(end-offsets.start)//hop::SHORT//hop].find("11111")
+            if aligned < 0:
+                raise ValueError(f"no aligned stereo {name} recovery")
+            return dict(center_delta=offsets[first] + SHORT//2 - end, aligned_delay=aligned * SHORT)
+
+        result[name] = dict(end=end, left=confirmation(left), right=confirmation(right), **confirmation(strong))
     return result
 
 

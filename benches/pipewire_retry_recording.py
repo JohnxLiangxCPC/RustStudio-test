@@ -411,6 +411,15 @@ def take_report(after, fps, remaining, submitted=None):
     return result
 
 
+def restore_links(routes, row, connect):
+    """Only reorder the return, leaving startup and removal unchanged."""
+    ports = ("FR", "FL") if row.get("right_first") else ("FL", "FR")
+    order = routes[::-1] if row.get("mic_first") else routes
+    for name in order:
+        delay = row.get("channel_delay_ms", 0) if name == order[-1] else 0
+        connect(*ROUTES[name], ports=ports, delay=delay)
+
+
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
           cut="microphone"):
     with ExitStack() as stack:
@@ -449,8 +458,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         pattern = nodes(video)["studio-mock"][0]
         mic = nodes(audio)["tone-mic"]
 
-        def link(source, target, *opts):
-            for side in ("FL", "FR"):
+        def link(source, target, *opts, ports=("FL", "FR"), delay=0):
+            for index, side in enumerate(ports):
+                if index and delay:
+                    start = time.monotonic_ns()
+                    time.sleep(delay / 1000)
+                    row["channel_delay_ns"] = time.monotonic_ns() - start
                 run(audio, "pw-link", *opts, source+"_"+side, target+"_"+side)
 
         # Some SPA versions keep both audiotestsrc nodes at 440 Hz.
@@ -544,8 +557,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 start = time.monotonic_ns()
                 time.sleep(hold_ms / 1000)
                 row["hold_ns"] = time.monotonic_ns() - start
-                for name in (reversed(routes) if row.get("mic_first") else routes):
-                    link(*ROUTES[name])
+                restore_links(routes, row, link)
             elif profile:
                 time.sleep(.12)
             if profile:
@@ -622,7 +634,12 @@ if __name__ == "__main__":
     parser.add_argument("--cut", choices=(*ROUTES, "both"),
                         help="interrupt this input during the short cut (default microphone)")
     parser.add_argument("--mic-first", action="store_true", help="reconnect the microphone first after a dual cut")
+    parser.add_argument("--right-first", action="store_true", help="restore FR before FL on each input")
+    parser.add_argument("--channel-delay-ms", type=int, choices=(0, 32), default=0,
+                        help="pause between the two return links on the last input")
     args = parser.parse_args()
+    if (args.right_first or args.channel_delay_ms) and not (args.relink or args.trace_take):
+        parser.error("channel return options require --relink or --trace-take")
     if args.mic_first and args.cut != "both":
         parser.error("--mic-first requires --cut both")
     if args.cut and not (args.relink or args.trace_take):
@@ -636,6 +653,7 @@ if __name__ == "__main__":
         row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take, stage="start")
         if row["relink"]:
             row["cut"] = args.cut or "microphone"
+            row.update(right_first=args.right_first, channel_delay_ms=args.channel_delay_ms)
             if args.cut == "both":
                 row["mic_first"] = args.mic_first
         if args.trace_take:
