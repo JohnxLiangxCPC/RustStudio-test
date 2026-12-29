@@ -128,6 +128,7 @@ fn write_gap_waits(
     let mut traced = 0;
     let mut measured = 0;
     let mut long = 0;
+    let mut relative_peak: Option<(usize, u64, u64)> = None;
     let mut zero = 0;
     let mut peak = None;
     for (index, (frames, wait)) in intervals.enumerate() {
@@ -143,6 +144,13 @@ fn write_gap_waits(
             >= u128::from(frames) * 1_000_000_000
         {
             long += 1;
+            // A short wait after a smaller packet may span more packet periods.
+            // Cross-multiply without rounding. The first equal ratio wins.
+            if relative_peak.is_none_or(|(_, best_ns, best_frames)| {
+                u128::from(ns) * u128::from(best_frames) > u128::from(best_ns) * u128::from(frames)
+            }) {
+                relative_peak = Some((index, ns, frames));
+            }
         }
         if peak.is_none_or(|(_, highest)| ns > highest) {
             peak = Some((index, ns));
@@ -166,6 +174,12 @@ fn write_gap_waits(
         writeln!(
             out,
             "{name} recorded zero runnable wait at {zero} of {measured} measured gaps. Capture can still stall. Check PipeWire xrun counters across those gaps."
+        )?;
+    }
+    if let Some((index, ns, frames)) = relative_peak {
+        writeln!(
+            out,
+            "{name} largest wait relative to packet duration at traced gap {index} ({ns} ns runnable wait, prior packet {frames} frames). Check CPU contention and compare with encoding paused."
         )?;
     }
     Ok(())
@@ -733,7 +747,46 @@ mod tests {
         write_gap_waits(&mut out, "Microphone", 8, waits.into_iter()).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "Microphone capture worker runnable wait measured at 4 of 6 traced gaps (8 total). Peak 10666667 ns at gap 2. Wait reached one packet period in 2 measured intervals.\n"
+            concat!(
+                "Microphone capture worker runnable wait measured at 4 of 6 traced gaps (8 total). Peak 10666667 ns at gap 2. Wait reached one packet period in 2 measured intervals.\n",
+                "Microphone largest wait relative to packet duration at traced gap 2 (10666667 ns runnable wait, prior packet 512 frames). Check CPU contention and compare with encoding paused.\n"
+            )
+        );
+    }
+
+    #[test]
+    fn relative_wait_peak_uses_the_prior_packet_and_keeps_the_first_tie() {
+        let waits = [
+            (1024, Some(32_000_000)),
+            (128, None),
+            (240, Some(10_000_000)),
+            (480, Some(20_000_000)),
+        ];
+        let mut out = Vec::new();
+        write_gap_waits(&mut out, "System audio", 9, waits.into_iter()).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Peak 32000000 ns at gap 0."));
+        assert!(text.contains("relative to packet duration at traced gap 2 (10000000 ns runnable wait, prior packet 240 frames)"));
+        assert_eq!(text.matches("Check CPU contention").count(), 1);
+    }
+
+    #[test]
+    fn relative_wait_requires_one_full_period_and_handles_large_values() {
+        let mut out = Vec::new();
+        let short = [(512, Some(10_666_666)), (0, Some(u64::MAX)), (128, None)];
+        write_gap_waits(&mut out, "Microphone", 3, short.into_iter()).unwrap();
+        assert!(
+            !String::from_utf8(out)
+                .unwrap()
+                .contains("Check CPU contention")
+        );
+        let mut out = Vec::new();
+        let long = [(480, Some(10_000_000)), (512, Some(u64::MAX))];
+        write_gap_waits(&mut out, "Microphone", 2, long.into_iter()).unwrap();
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("relative to packet duration at traced gap 1")
         );
     }
 

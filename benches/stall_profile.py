@@ -1,6 +1,7 @@
 """Join exact CLI gap edges to profiler counters and shared mixer loss in short trials."""
 
 from collections import Counter
+from fractions import Fraction
 import re
 
 from worker_trace_pair import ProfileBreak, counters
@@ -88,10 +89,12 @@ def verify_waits(output, diagnostics, row):
         track = row[name]
         hint = f"{label} recorded zero runnable wait at "
         advice = [line for line in diagnostics.splitlines() if line.startswith(hint)]
-        if prefix in output or hint in output:
+        relative = f"{label} largest wait relative to packet duration at traced gap "
+        peaks = [line for line in diagnostics.splitlines() if line.startswith(relative)]
+        if prefix in output or hint in output or relative in output:
             raise ValueError("scheduler hint on stdout")
         if "timing" not in track:
-            if lines or advice:
+            if lines or advice or peaks:
                 raise ValueError("unexpected scheduler hint")
             continue
         edges = track.get("edges")
@@ -113,6 +116,14 @@ def verify_waits(output, diagnostics, row):
         track["zero_waits"] = zero
         check = (f"{hint}{zero} of {len(samples)} measured gaps. Capture can still stall. "
                  "Check PipeWire xrun counters across those gaps.")
+        slow = [(i, ns, frames) for i, ns, frames in samples if frames and ns*48000 >= frames*1_000_000_000]
+        expected_peaks = []
+        if slow:
+            i, ns, frames = max(slow, key=lambda item: Fraction(item[1], item[2]))
+            expected_peaks.append(f"{relative}{i} ({ns} ns runnable wait, prior packet {frames} frames). "
+                                  "Check CPU contention and compare with encoding paused.")
+        if peaks != expected_peaks:
+            raise ValueError("incorrect wait relative to packet duration")
         if advice != ([check] if zero else []):
             raise ValueError("incorrect zero wait advice")
         if lines != [expected]:
