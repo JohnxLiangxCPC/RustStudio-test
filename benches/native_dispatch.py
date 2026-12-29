@@ -111,7 +111,7 @@ def summarize(row):
 
 def verify_summary(text, dispatch, capture, shared):
     """Recompute the CLI peak independently from actual missing mixer positions."""
-    expected = []
+    expected, polls = [], []
     measured = summarize(dict(dispatch=dispatch, capture=capture))
     for source, label in zip(TRACKS, ("System audio", "Microphone"), strict=True):
         totals = [0, 0]
@@ -137,6 +137,20 @@ def verify_summary(text, dispatch, capture, shared):
                 low, negated, high, cpu = peaks[k]
                 expected.append(f"{label} worker CPU timing covered {covered[k]} of {totals[k]} {kind} missing frames. "
                                 f"Largest lower bound at gap {-negated} with {low} to {high} ns off CPU and {cpu} ns on CPU.")
+                sample = dispatch[source][-negated].get("poll")
+                if sample is None:
+                    continue
+                first, final = sample["until_first_process_ns"], sample["until_dequeue_ns"]
+                prefix = (f"{label} {kind} loss at gap {-negated} from dispatch to dequeue. "
+                          f"Before final poll {sample['before_final_poll_ns']} ns ({sample['intervening_polls']} intervening polls), ")
+                if first is None:
+                    polls.append(prefix + f"final poll to dequeue {final} ns.")
+                else:
+                    wait = measured[source][-negated]["poll_ns"].get("wait")
+                    detail = "" if wait is None else f" (including {wait} ns in event wait)"
+                    polls.append(prefix + f"until first audio callback {first} ns{detail}, then {final-first} ns to dequeue.")
+    if [line for line in text.splitlines() if " from dispatch to dequeue." in line] != polls:
+        raise ValueError("incorrect worker poll summary")
     actual = [line for line in text.splitlines() if "worker CPU timing covered" in line]
     if actual != expected:
         raise ValueError("incorrect worker CPU summary")

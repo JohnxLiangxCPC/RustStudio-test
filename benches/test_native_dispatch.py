@@ -66,8 +66,16 @@ class DispatchTests(unittest.TestCase):
                 "Largest lower bound at gap 0 with 139 to 159 ns off CPU and 21 ns on CPU.\n"
                 "System audio worker CPU timing covered 2 of 2 shared missing frames. "
                 "Largest lower bound at gap 0 with 139 to 159 ns off CPU and 21 ns on CPU.\n")
+        cpu = text
+        text += "".join(f"System audio {kind} loss at gap 0 from dispatch to dequeue. "
+                        "Before final poll 60 ns (3 intervening polls), until first audio callback 85 ns "
+                        "(including 71 ns in event wait), then 15 ns to dequeue.\n"
+                        for kind in ("single-input", "shared"))
         verify_summary(text, **row, shared={3, 4})
-        for bad in (text * 2, "", text.replace("3 of 4", "4 of 4"), text.replace("139", "140")):
+        for bad in (cpu, text.replace("71 ns", "70 ns"), text.replace("then 15 ns", "then 7 ns")):
+            with self.assertRaisesRegex(ValueError, "worker poll summary"):
+                verify_summary(bad, **row, shared={3, 4})
+        for bad in (text + cpu, text.removeprefix(cpu), text.replace("3 of 4", "4 of 4"), text.replace("139", "140")):
             with self.assertRaisesRegex(ValueError, "worker CPU summary"):
                 verify_summary(bad, **row, shared={3, 4})
 

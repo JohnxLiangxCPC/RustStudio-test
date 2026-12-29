@@ -1,6 +1,6 @@
 //! Classify missing mix frames after capture, without collecting more worker samples.
 use super::super::AudioReport;
-use super::DispatchTiming;
+use super::{DispatchTiming, NativePollTiming};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::time::Duration;
@@ -18,6 +18,41 @@ struct WorkerPeak {
     cpu: Duration,
     minimum: Duration,
     maximum: Duration,
+}
+
+// These wall times run from publication to dequeue. The event wait is
+// nested in the final poll and can include time waiting to be scheduled.
+fn write_poll(
+    out: &mut impl Write,
+    name: &str,
+    kind: &str,
+    index: usize,
+    poll: &NativePollTiming,
+) -> io::Result<()> {
+    write!(
+        out,
+        "{name} {kind} loss at gap {index} from dispatch to dequeue. Before final poll {} ns ({} intervening polls), ",
+        poll.before_final_poll.as_nanos(),
+        poll.intervening_polls
+    )?;
+    if let Some(first) = poll.until_first_process
+        && let Some(tail) = poll.until_dequeue.checked_sub(first)
+    {
+        write!(out, "until first audio callback {} ns", first.as_nanos())?;
+        if let Some(phases) = poll.phases {
+            let [before, wait, after] = phases.wall_ns;
+            if u128::from(before) + u128::from(wait) + u128::from(after) == first.as_nanos() {
+                write!(out, " (including {wait} ns in event wait)")?;
+            }
+        }
+        writeln!(out, ", then {} ns to dequeue.", tail.as_nanos())
+    } else {
+        writeln!(
+            out,
+            "final poll to dequeue {} ns.",
+            poll.until_dequeue.as_nanos()
+        )
+    }
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -235,6 +270,12 @@ pub(in crate::audio_probe) fn recording_waits(
         };
         for (kind, c) in ["single-input", "shared"].into_iter().zip(counts) {
             c.write(out, name, kind)?;
+            if let Some(peak) = &c.worker
+                && let Some(trace) = &report.stats[i].dispatch.graph.trace
+                && let Some(poll) = trace[peak.index].native_poll.as_ref()
+            {
+                write_poll(out, name, kind, peak.index, poll)?;
+            }
         }
     }
     Ok(())
@@ -255,6 +296,43 @@ mod tests {
                 runnable_wait_ns,
                 timeslices: 1,
             }),
+        }
+    }
+
+    #[test]
+    fn peak_poll_keeps_zero_wait_separate_from_unavailable_callback() {
+        let ns = Duration::from_nanos;
+        let mut poll = NativePollTiming {
+            poll_request_ms: 10,
+            intervening_polls: 2,
+            intervening_time: None,
+            intervening_work: None,
+            previous_publication: None,
+            before_final_poll: ns(31),
+            until_dequeue: ns(15),
+            until_first_process: Some(ns(12)),
+            first_process_cpu: None,
+            input_after_first: Some(ns(2)),
+            phases: Some(studio_platform::linux::audio::NativePollPhases {
+                wall_ns: [4, 0, 8],
+                cpu_ns: None,
+                wait_cpu_ns: None,
+            }),
+        };
+        let describe = |poll: &NativePollTiming| {
+            let mut out = Vec::new();
+            write_poll(&mut out, "Microphone", "shared", 3, poll).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(
+            describe(&poll),
+            "Microphone shared loss at gap 3 from dispatch to dequeue. Before final poll 31 ns (2 intervening polls), until first audio callback 12 ns (including 0 ns in event wait), then 3 ns to dequeue.\n"
+        );
+        poll.until_first_process = Some(ns(15));
+        assert!(describe(&poll).ends_with("callback 15 ns, then 0 ns to dequeue.\n"));
+        for first in [None, Some(ns(16))] {
+            poll.until_first_process = first;
+            assert!(describe(&poll).ends_with("final poll to dequeue 15 ns.\n"));
         }
     }
 

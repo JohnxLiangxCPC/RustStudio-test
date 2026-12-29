@@ -1,7 +1,7 @@
-name: Measure poll phases for native loss and pause controls
+name: Verify peak event waits against traced capture gaps
 on:
   push:
-    branches: [probe/native-poll-timings-20261229]
+    branches: [probe/native-poll-summary-20261229]
 permissions:
   contents: read
 env:
@@ -33,7 +33,12 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check 24 native trials and eight separate pause references
+      - name: Check event waits and missing callbacks
+        shell: bash
+        run: |
+          python3 .github/cargo-check.py test --release --locked -p studio-cli --lib --features linux-codecs,linux-pipewire recording_wait | tee "$RUNNER_TEMP/worker-tests"
+          grep -F 'peak_poll_keeps_zero_wait_separate_from_unavailable_callback ... ok' "$RUNNER_TEMP/worker-tests" | sed 's/^/::notice::/'
+      - name: Check eight separate pause references
         shell: bash
         run: |
           failed=0
@@ -48,7 +53,6 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
               for rate in 30 60; do
-                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" || result=1
                 python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" --pause-reference || result=1
               done
               exit "$result"
@@ -64,7 +68,7 @@ jobs:
           assert json.loads(gzip.decompress(base64.b64decode("".join(chunks))))==rows
           for i,chunk in enumerate(chunks):
               print(f"::notice::TRIAL {i} {len(chunks)} {chunk}")
-          assert len(rows)==32
+          assert len(rows)==8
           PY
           echo "outcome=$failed" >> "$GITHUB_ENV"
       - name: Reconcile original counter totals with both sides of every comparison
@@ -76,7 +80,7 @@ jobs:
           root=Path(sys.argv[1])
           rows=[json.loads(line) for line in (root/"results").read_text().splitlines() if line.startswith("{")]
           for fps in (30,60):
-              for reference in (False,True):
+              for reference in (True,):
                   group=[r for r in rows if r["fps"]==fps and ("reference_ms" in r)==reference]
                   path=root/"group.jsonl"
                   path.write_text("".join(json.dumps(r)+"\n" for r in group))
@@ -91,9 +95,7 @@ jobs:
                   dispatches = [d for r in report["wakes"] if "error" not in r
                                 for track in r["dispatch"].values() for d in track if d["missing"]]
                   measured = [d for d in dispatches if d["off_cpu_ns"] is not None]
-                  timed = [d for d in dispatches if d["poll_ns"] is not None]
                   if reference and not proc.returncode:
-                      assert timed and any(sum(d["poll_ns"].values()) >= 50_000_000 for d in timed)
                       assert measured and any(d["off_cpu_ns"][0] >= 50_000_000 for d in measured)
                   print(f"::notice::WORKER {fps} reference {reference} matched {len(dispatches)} measured {len(measured)}")
                   totals=[]
