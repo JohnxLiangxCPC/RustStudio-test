@@ -1,0 +1,54 @@
+"""Counterexamples for the recovered Linux recording verifier."""
+from pathlib import Path
+import tempfile
+import unittest
+
+from pipewire_retry_recording import inventory, retry_report
+
+
+def output(fps):
+    return f"""Retry requires the original PipeWire microphone.
+Software preflight: first
+Recording interrupted: PipeWire microphone stopped delivering audio
+Retry after {fps+1} submitted frames, up to 3 s.
+Software preflight: second
+Playout start: 10.000 ms of common audio lead applied, first deadline in {40+1000/fps:.3f} ms
+Playout wake: {3*fps} slots, mean 0.010 ms late, 0 over 1/{fps} s, peak 1.000 ms at slot 4 (before poll 0.000 ms late, audio poll 3.540 ms, video drain 0.000 ms)
+Audio at peak wake: slot 4, lock 0.010 ms, wait 3.000 ms (budget 4.000 ms), drain 0.530 ms
+system: 144000/144000 aligned frames, missing 0
+microphone: 143990/144000 aligned frames, missing 10
+Both inputs missing: 0 stereo frames
+Source pictures: {3*fps} submitted, repeats 0
+Recovery completed separately."""
+
+
+class Retry(unittest.TestCase):
+    def test_rates_and_partial_second(self):
+        for fps in (30, 60):
+            row = retry_report(output(fps), fps)
+            self.assertEqual((row["remaining"], row["submitted"], row["microphone"]), (3, fps+1, 10))
+
+    def test_inconsistent_reports(self):
+        for old, new in [("up to 3", "up to 4"), ("73.333", "66.667"), ("wake: slot 4", "wake: slot 7"),
+                         ("3.540", "1.100"), ("missing: 0", "missing: 1"), ("143990", "144000"),
+                         ("1/30", "1/60"), ("90 slots", "89 slots"), ("second", "Retry after ")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                retry_report(output(30).replace(old, new), 30)
+
+    def test_partial_is_never_counted_as_published(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "00001.mp4"
+            first.touch()
+            self.assertEqual(inventory(root, False), [first])
+            (root / "00002.partial.mp4").touch()
+            self.assertEqual(inventory(root, True), [first])
+            with self.assertRaises(ValueError):
+                inventory(root, False)
+            (root / "00004.mp4").touch()
+            with self.assertRaises(ValueError):
+                inventory(root, True)
+
+
+if __name__ == "__main__":
+    unittest.main()

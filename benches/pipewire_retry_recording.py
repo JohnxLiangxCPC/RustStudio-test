@@ -18,10 +18,24 @@ VIDEO = HERE.parent / "backends/studio-platform/tests/fixtures/test-pattern.conf
 SECONDS = 5
 
 
-def inspect(folder, fps, pictures):
-    paths = sorted(folder.glob("*.mp4"))
-    if not paths or [p.name for p in paths] != [f"{i:05d}.mp4" for i in range(1, len(paths)+1)]:
-        raise ValueError("missing, partial or misnumbered MP4")
+def inventory(folder, interrupted):
+    names = {p.name for p in folder.iterdir() if p.is_file()}
+    count = len(names) - int(interrupted)
+    paths = [folder / f"{i:05d}.mp4" for i in range(1, count+1)]
+    expected = {p.name for p in paths}
+    if interrupted:
+        expected.add(f"{count+1:05d}.partial.mp4")
+    if not paths or expected != names or set(folder.iterdir()) != {folder / name for name in expected}:
+        raise ValueError("unexpected interrupted or completed file inventory")
+    return paths
+
+
+def snapshot(folder):
+    return {p.name: hashlib.sha256(p.read_bytes()).digest() for p in folder.iterdir()}
+
+
+def inspect(folder, fps, submitted, *, interrupted=False):
+    paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
     for index, path in enumerate(paths):
@@ -45,16 +59,72 @@ def inspect(folder, fps, pictures):
             if (lead and max(image) > 32) or (not lead and max(image)-min(image) < 64):
                 raise ValueError("invalid black lead or missing video pattern")
     check_boundaries(segments, video_step=step)
-    if sum(s["video_packets"] for s in segments) != pictures + fps//30:
+    pictures = sum(s["video_packets"] for s in segments) - fps//30
+    if pictures <= 0 or pictures > submitted or (not interrupted and pictures != submitted):
         raise ValueError("picture count disagrees with CLI")
+    if any(s["video_packets"] != fps for s in (segments if interrupted else segments[:-1])):
+        raise ValueError("unexpected one-second rotation")
     audio = decode_stereo_frames(folder, pictures * step, segments)
     weak = {}
     for mode in ("independent", "continuous"):
         weak[mode] = [[len(audio[mode][src][side]) for side in ("left", "right")]
                       for src in ("system", "microphone")]
-    if any(count >= audio["windows"] // 2 for pair in weak["continuous"] for count in pair):
-        raise ValueError("expected both tones on each speaker")
+    for pair in audio["continuous"].values():
+        for indices in pair.values():
+            if sum(n < 50 for n in indices) >= 25 or (not interrupted and len(indices)*2 >= audio["windows"]):
+                raise ValueError("expected both tones on each speaker")
     return dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
+
+
+def retry_report(text, fps):
+    """Check the new take against its own duration, not the first partial take."""
+    before, marker, after = text.partition("Retry after ")
+    if (not marker or "Retry after " in after or "Recovery completed separately." not in after
+            or "Retry requires the original PipeWire microphone." not in before
+            or "PipeWire microphone stopped delivering audio" not in before
+            or before.count("Software preflight:") != 1 or after.count("Software preflight:") != 1):
+        raise ValueError("wrong retry cause, consent or attempt count")
+    match = re.match(r"(\d+) submitted frames, up to (\d+) s\.", after)
+    if not match:
+        raise ValueError("missing retry budget")
+    submitted, remaining = map(int, match.groups())
+    if (submitted < fps-fps//30 or remaining <= 0
+            or remaining != SECONDS-(submitted+fps-1)//fps):
+        raise ValueError("incorrect retry duration")
+
+    def one(pattern):
+        matches = re.findall("^" + pattern, after, re.M)
+        if len(matches) != 1:
+            raise ValueError("missing or duplicate " + pattern.split(":")[0])
+        return matches[0]
+
+    lead, due = map(float, one(r"Playout start: ([\d.]+) ms of common audio lead applied, first deadline in ([\d.]+) ms"))
+    if abs(lead + due - 50 - 1000/fps) > .0011:
+        raise ValueError("wrong initial deadline")
+    slots, over, rate, peak, slot, audio = one(
+        r"Playout wake: (\d+) slots, mean [\d.]+ ms late, (\d+) over 1/(\d+) s, peak ([\d.]+) ms at slot (\d+)"
+        r" \(before poll [\d.]+ ms late, audio poll ([\d.]+) ms,")
+    if int(slots) != remaining*fps or int(rate) != fps or int(slot) >= int(slots) or int(over) > int(slots):
+        raise ValueError("retry playout slots")
+    submitted_again, repeats = map(int, one(r"Source pictures: (\d+) submitted, repeats (\d+)"))
+    if submitted_again != int(slots) or repeats >= submitted_again:
+        raise ValueError("wrong recovery picture count")
+    poll, lock, wait, budget, drain = one(
+        r"Audio at peak wake: slot (\d+), lock ([\d.]+) ms, wait ([\d.]+) ms "
+        r"\(budget ([\d.]+) ms\), drain ([\d.]+) ms")
+    if poll != slot or float(budget) > 10 or sum(map(float, (lock, wait, drain))) > float(audio) + .0021:
+        raise ValueError("wrong peak audio poll")
+    result = dict(remaining=remaining, submitted=submitted, repeats=repeats, lead_ms=lead, first_due_ms=due,
+                  peak_ms=float(peak), slot=int(slot), over=int(over), audio_poll_ms=float(audio))
+    for name in ("system", "microphone"):
+        got, total, lost = map(int, one(rf"{name}: (\d+)/(\d+) aligned frames, missing (\d+)"))
+        if got+lost != total or total != remaining*48000:
+            raise ValueError("wrong retry audio budget")
+        result[name] = lost
+    result["both"] = int(one(r"Both inputs missing: (\d+) stereo frames"))
+    if result["both"] > min(result["system"], result["microphone"]):
+        raise ValueError("impossible shared loss")
+    return result
 
 
 def trial(cli, portal, fps, row):
@@ -108,12 +178,18 @@ def trial(cli, portal, fps, row):
                 time.sleep(.02)
             raise RuntimeError("recording exited early or graph timeout")
 
+        preserved = None
+
         def connect(previous=None):
+            nonlocal preserved
             def ready():
                 graph = nodes(audio)
                 if set(NODES) <= graph.keys() and graph[NODES[1]][1] != previous:
                     return graph
             graph = wait(ready)
+            if previous is not None:
+                inventory(folder, True)
+                preserved = snapshot(folder)
             if graph["tone-mic"] != mic:
                 raise ValueError("synthetic microphone changed")
             for name in NODES:
@@ -141,30 +217,16 @@ def trial(cli, portal, fps, row):
             row["stage"] = "finish"
             if proc.wait(timeout=20):
                 raise RuntimeError("recorder failed")
-            if hashlib.sha256(first.read_bytes()).digest() != saved:
+            if snapshot(folder) != preserved or hashlib.sha256(first.read_bytes()).digest() != saved:
                 raise ValueError("published segment changed")
             log.seek(0)
             text = log.read()
             row["stage"] = "report"
-            submitted, remaining = map(int, re.findall(r"^Retry after (\d+) submitted frames, up to (\d+) s\.", text, re.M)[0])
-            if (not fps//2 <= submitted < SECONDS*fps or remaining != SECONDS-(submitted+fps-1)//fps
-                    or text.count("Retry after ") != 1 or "Recovery completed separately." not in text
-                    or "Retry requires the original PipeWire microphone." not in text):
-                raise ValueError("retry policy or remaining duration")
-            pictures = remaining * fps
-            slots, peak, slot = re.findall(r"^Playout wake: (\d+) slots, .*?peak ([\d.]+) ms at slot (\d+)", text, re.M)[-1]
-            if int(slots) != pictures or int(slot) >= pictures:
-                raise ValueError("retry playout slots")
-            row.update(peak_ms=float(peak), slot=int(slot), remaining=remaining, submitted=submitted)
-            for name in ("system", "microphone"):
-                got, total, lost = map(int, re.findall(rf"^{name}: (\d+)/(\d+) aligned frames, missing (\d+)", text, re.M)[-1])
-                if got+lost != total or total != remaining*48000:
-                    raise ValueError("wrong retry audio budget")
-                row[name] = lost
+            row.update(retry_report(text, fps))
             row["stage"] = "decode-first"
-            row["initial"] = inspect(folder, fps, submitted)
+            row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True)
             row["stage"] = "decode-retry"
-            row["retry"] = inspect(root / "recovered", fps, pictures)
+            row["retry"] = inspect(root / "recovered", fps, row["remaining"] * fps)
             row["stage"] = "complete"
         except Exception:
             log.seek(0)

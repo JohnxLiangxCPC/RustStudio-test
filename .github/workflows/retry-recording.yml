@@ -15,6 +15,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Verify interrupted file and retry deadline accounting
+        shell: bash
+        run: |
+          python3 -B benches/test_pipewire_retry_recording.py 2>&1 | tee "$RUNNER_TEMP/checks" || {
+            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 4
         run: |
@@ -33,6 +41,7 @@ jobs:
             -v "$PWD/benches:/project/benches:ro" \
             -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
             debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               python3 -B /project/benches/pipewire_retry_recording.py /cli /portal
