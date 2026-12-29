@@ -1,6 +1,8 @@
 //! Shared native audio inputs and a timed, non-recording diagnostic.
 
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+mod advice;
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub(crate) mod delays;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod graph;
@@ -96,7 +98,15 @@ fn run_with(
     #[cfg(windows)]
     inputs.shutdown()?;
     let frames = total * FRAMES as u64;
-    inputs.finish(frames)?.print();
+    let report = inputs.finish(frames)?;
+    report.print();
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    let _ = advice::write(
+        &mut std::io::stderr().lock(),
+        studio_platform::linux::audio::AudioLatency::default(),
+        &report.stats,
+        &report.gaps,
+    );
     if let Some(pulses) = pulses {
         let report = pulses.report(frames);
         if report.is_err()
