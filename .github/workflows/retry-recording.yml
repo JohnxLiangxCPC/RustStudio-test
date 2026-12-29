@@ -1,7 +1,7 @@
-name: Check restarted AAC after an interruption across the first cut
+name: Verify audio recovery on both sides of Linux MP4 segment boundaries
 on:
   push:
-    branches: [probe/decoded-aac-restart-at-gap-20261229]
+    branches: [probe/published-mp4-loss-20261229]
 permissions:
   contents: read
 env:
@@ -21,18 +21,25 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Run workspace tests and confirm the clock regressions ran
+      - name: Compile the locked workspace and check audio regressions
         shell: bash
         run: |
-          python3 .github/cargo-check.py test --locked --workspace --all-features | tee "$RUNNER_TEMP/workspace"
-          grep -F 'peak_poll_keeps_zero_wait_separate_from_unavailable_callback ... ok' "$RUNNER_TEMP/workspace" | sed 's/^/::notice::/'
-          grep -F 'recover_independent_clocks_after_packet_loss_and_staggered_interruptions ... ok' "$RUNNER_TEMP/workspace" | sed 's/^/::notice::/'
-      - name: Encode four loss masks and verify both decoded speakers
+          python3 .github/cargo-check.py test --locked --workspace --all-features
+          cargo test --locked -p studio-cli --all-features --lib --no-run --message-format=json |
+            jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/binary"
+          test "$(wc -l < "$RUNNER_TEMP/binary")" -eq 1
+      - name: Decode both published segments and their original AAC packets
         shell: bash
         run: |
-          python3 .github/cargo-check.py test --locked -p studio-cli --all-features --lib -- --ignored aac::short_loss:: --test-threads=1 --nocapture | tee "$RUNNER_TEMP/aac"
-          test "$(grep -c 'AAC hole ' "$RUNNER_TEMP/aac")" -eq 24
-          test "$(grep -c 'AAC restart end' "$RUNNER_TEMP/aac")" -eq 16
-          for end in 46804 46592; do
-            grep -o "AAC restart end $end .*" "$RUNNER_TEMP/aac" | paste -sd '|' | sed 's/^/::notice::/'
-          done
+          docker run --rm -v "$(cat "$RUNNER_TEMP/binary"):/probe:ro" debian:trixie-slim sh -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y --no-install-recommends pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+            /probe --ignored --exact linux_record::short_rotation::decoded_loss_across_published_segments --nocapture >/tmp/rotation.log 2>&1 || {
+              tail -20 /tmp/rotation.log | cut -c1-220 | sed "s/^/::error::/"
+              exit 1
+            }
+            grep "^MP4 " /tmp/rotation.log | sed "s/^/::notice::/"
+            grep "^test result:" /tmp/rotation.log | sed "s/^/::notice::/"
+            test "$(grep -c "^MP4 " /tmp/rotation.log)" -eq 12
+          '

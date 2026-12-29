@@ -10,6 +10,10 @@ mod channel_trial;
 mod pairing;
 #[cfg(feature = "linux-pipewire")]
 mod retry;
+#[cfg(all(test, feature = "linux-pipewire"))]
+mod segment_decode;
+#[cfg(all(test, feature = "linux-pipewire"))]
+mod short_rotation;
 mod timing;
 #[cfg(feature = "linux-pipewire")]
 mod trace;

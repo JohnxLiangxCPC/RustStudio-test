@@ -1,0 +1,171 @@
+//! Exercise both published audio timelines at the first one-second video cut.
+use super::segment_decode::decode;
+use super::*;
+use std::{f64::consts::TAU, fs, num::NonZeroU32, ops::Range};
+
+const CUT: usize = 48_000;
+const WIDTH: usize = 128;
+
+fn publish(
+    path: &Path,
+    mode: RecordingMode,
+    gap: &Range<usize>,
+    edited: bool,
+) -> io::Result<usize> {
+    let control = crate::Control::linux_recording_with_trace(mode, None, None, false);
+    let control = if edited {
+        control.with_linux_aac_edits().unwrap()
+    } else {
+        control
+    };
+    let slots = mode.fps() * 6 / 5;
+    let step = mode.ticks_per_frame() as usize;
+    let frames = slots as usize * step;
+    let progress = crate::record_with_progress(path, NonZeroU32::MIN, &control, |session| {
+        let progress = session.progress();
+        let mut encoder = Encoder::open_with(session, None)?;
+        let layout = encoder.codecs.layout();
+        for slot in 0..slots {
+            let (picture, mut pcm) = crate::test_signal::frame(slot, mode);
+            for (offset, pair) in pcm[..step].iter_mut().enumerate() {
+                let at = slot as usize * step + offset;
+                *pair = if gap.contains(&at) {
+                    [0.; 2]
+                } else {
+                    [660., 440.].map(|hz| (0.25 * (TAU * hz * at as f64 / CUT as f64).sin()) as f32)
+                };
+            }
+            encoder.frame(layout, picture, &pcm[..step], Duration::ZERO)?;
+        }
+        assert_eq!(encoder.finish(slots)?, 2);
+        Ok(progress)
+    })?;
+    assert_eq!(control.completed_segments(), 2);
+    assert_eq!(fs::read_dir(path)?.count(), 2);
+    assert_eq!(
+        progress.published_video_ticks(),
+        (frames + AAC_DELAY) as u64
+    );
+    // Raw segments own whole access units. With edits the published audio
+    // changes files exactly at the video cut, 128 samples earlier.
+    let seam = if edited {
+        CUT
+    } else {
+        CUT.next_multiple_of(AAC_FRAMES)
+    };
+    let start = gap.start + AAC_DELAY;
+    let end = gap.end + AAC_DELAY;
+    let span = progress
+        .published_audio_span(start as u64..end as u64)
+        .unwrap();
+    let first = if start < seam { 1 } else { 2 };
+    let last = if end <= seam { 1 } else { 2 };
+    assert_eq!((span.first.get(), span.last.get()), (first, last));
+    assert_eq!(
+        span.start,
+        (if first == 1 { start } else { start - seam }) as u64
+    );
+    assert_eq!(span.end, (if last == 1 { end } else { end - seam }) as u64);
+    assert_eq!(span.frames, gap.len() as u64);
+    Ok(frames)
+}
+
+// Locate the prefix that supplies three previous AAC access units to file two.
+fn packet_offsets(mut stream: &[u8]) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    let total = stream.len();
+    while !stream.is_empty() {
+        offsets.push(total - stream.len());
+        assert!(stream.len() >= 7 && stream[0] == 0xff && stream[1] & 0xf6 == 0xf0);
+        let length = (usize::from(stream[3] & 3) << 11)
+            | (usize::from(stream[4]) << 3)
+            | usize::from(stream[5] >> 5);
+        assert!((8..=stream.len()).contains(&length));
+        stream = &stream[length..];
+    }
+    offsets
+}
+
+fn rms(pcm: &[Stereo], side: usize) -> f64 {
+    let sum = pcm.iter().map(|p| f64::from(p[side]).powi(2)).sum::<f64>();
+    (sum / pcm.len() as f64).sqrt()
+}
+
+fn compare(mode: RecordingMode, gap: Range<usize>) -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let plain = root.path().join("plain");
+    let edited = root.path().join("edited");
+    let frames = publish(&plain, mode, &gap, false)?;
+    assert_eq!(publish(&edited, mode, &gap, true)?, frames);
+    let mut packets = Vec::new();
+    let mut cold = decode(&plain.join("00001.mp4"), &mut packets)?;
+    let split = packets.len();
+    assert_eq!(cold.len(), CUT.next_multiple_of(AAC_FRAMES));
+    cold.extend(decode(&plain.join("00002.mp4"), &mut packets)?);
+    let offsets = packet_offsets(&packets);
+    assert_eq!(offsets.len(), (frames + AAC_DELAY).div_ceil(AAC_FRAMES));
+    let cut = CUT.div_ceil(AAC_FRAMES);
+    assert_eq!(offsets[cut], split);
+    let adts = root.path().join("joined.aac");
+    fs::write(&adts, &packets)?;
+    let reference = crate::aac::decode_fixture(&adts, frames)?;
+    assert_eq!(cold.len(), reference.len());
+
+    let mut history = Vec::new();
+    let mut warm = decode(&edited.join("00001.mp4"), &mut history)?;
+    assert_eq!(history, packets[..split]);
+    assert!((CUT..=cut * AAC_FRAMES).contains(&warm.len()));
+    warm.truncate(CUT);
+    warm.extend(decode(&edited.join("00002.mp4"), &mut history)?);
+    assert_eq!(history[split..], packets[offsets[cut - 3]..]);
+    assert!((frames + AAC_DELAY..=reference.len()).contains(&warm.len()));
+
+    let start = gap.start + AAC_DELAY;
+    let end = gap.end + AAC_DELAY;
+    let mut cold_ratio = [0.; 2];
+    let mut edited_ratio = [0.; 2];
+    let mut peak = 0_f32;
+    for side in 0..2 {
+        let level = |audio: &[Stereo]| rms(&audio[end..end + WIDTH], side);
+        let baseline = level(&reference);
+        assert!(baseline > 0.1);
+        let loss = rms(&reference[start..end], side);
+        assert!(loss < 0.35 * baseline);
+        cold_ratio[side] = level(&cold) / baseline;
+        edited_ratio[side] = level(&warm) / baseline;
+        assert!(cold_ratio[side].is_finite());
+        assert!((0.95..1.05).contains(&edited_ratio[side]));
+        // Include both possible cut points and the entire gap, plus flanks.
+        for i in start.min(CUT) - WIDTH..end.max(cut * AAC_FRAMES) + WIDTH {
+            let error = (warm[i][side] - reference[i][side]).abs();
+            assert!(error.is_finite());
+            peak = peak.max(error);
+        }
+    }
+    println!(
+        "MP4 {} {}..{} cold {cold_ratio:.6?} edited {edited_ratio:.6?} peak {peak:.7}",
+        mode.name(),
+        gap.start,
+        gap.end
+    );
+    assert!(peak < 0.01);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OpenH264, VisualOn AAC and FFmpeg"]
+fn decoded_loss_across_published_segments() -> io::Result<()> {
+    for mode in [
+        RecordingMode::Hd30,
+        RecordingMode::Hd60,
+        RecordingMode::FullHd30,
+        RecordingMode::FullHd60,
+    ] {
+        // Measured long gaps straddle both cuts or only the picture cut.
+        // The short gap straddles only the raw AAC ownership boundary.
+        for gap in [44_244..46_804, 44_426..46_474, 46_464..46_592] {
+            compare(mode, gap)?;
+        }
+    }
+    Ok(())
+}
