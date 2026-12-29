@@ -1,7 +1,7 @@
-name: Check sustained microphone loss against a recovered take at both priorities
+name: Verify optimized sample scans with paired sustained and restored inputs
 on:
   push:
-    branches: [probe/lite-unconfirmed-stereo-20261229]
+    branches: [ci/lite-silent-tail-and-window-20261229]
 permissions:
   contents: read
 env:
