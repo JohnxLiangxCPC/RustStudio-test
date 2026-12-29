@@ -1329,7 +1329,7 @@ def stereo_bookends(audio, gaps):
 
 
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
-            retry=False, history=False, edited=False, shared=None):
+            retry=False, history=False, edited=False, shared=None, terminal_mic=None):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -1386,6 +1386,9 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
             if sum(n < 50 for n in indices) >= 25 or (not interrupted and len(indices)*2 >= audio["windows"]):
                 raise ValueError(f"expected both tones on each speaker, weak windows {weak}")
     result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
+    if terminal_mic is not None:
+        from lite_retry_schedule import tone_overlap
+        result["terminal"] = tone_overlap(audio, terminal_mic, pictures * step)
     if shared is not None:
         if interrupted:
             raise ValueError("expected a complete continuous take")
@@ -1763,7 +1766,7 @@ def restore_links(routes, row, connect):
 
 
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
-          cut="microphone", observer=None):
+          cut="microphone", observer=None, lite_delays=None):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (root / "video").mkdir(mode=0o700)
@@ -1939,26 +1942,43 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             return graph
 
         try:
-            attempts = []
-            serial = None
-            for delay in (0.55, 0.68):
-                serial = connect(serial)[NODES[1]][1]
-                partial, = wait(lambda: list(parent.glob("RustStudio-*/00001.partial.mp4")))
-                folder = partial.parent
-                attempts.append(folder)
-                time.sleep(delay)
-                link("tone-mic:capture", "ruststudio-mic:input", "-d")
-            assert proc.wait(timeout=12)==0 and snapshot(attempts[0])==preserved
-            log.seek(0)
-            data = log.read()
-            matches = re.findall(r"Lite copied Published mix \(48000 Hz, end excluded\): 0\.\.(\d+) of (\d+) stereo frames, (\d+) after the published range", data)
-            assert len(matches)==2 and attempts[0]!=attempts[1]
-            for folder,values in zip(attempts,matches):
-                end, mixed, tail = map(int, values)
-                result = inspect(folder,30,mixed//1600,interrupted=True)
-                assert result["pictures"]==29 and end==result["pictures"]*1600
-                assert mixed%480==0 and mixed==end+tail and tail>0
-                print("::notice::LITE", end,mixed,tail,result["weak"]["independent"])
+            if lite_delays is not None:
+                from lite_retry_schedule import summarize
+
+                row["stage"] = "lite"
+                raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+                profiler = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], cwd=root, env=audio,
+                                    stdout=raw, stderr=sp.DEVNULL)
+                stack.callback(stop, profiler)
+                attempts = []
+                observations = []
+                serial = None
+                for delay in lite_delays:
+                    graph = connect(serial)
+                    serial = graph[NODES[1]][1]
+                    task = capture_task(json.loads(run(audio, "pw-dump")), graph)
+                    partial, = wait(lambda: list(parent.glob("RustStudio-*/00001.partial.mp4")))
+                    folder = partial.parent
+                    attempts.append(folder)
+                    with task.open("rb", buffering=0) as handle:
+                        points = [sample(handle)]
+                        time.sleep(delay/1000)
+                        points.append(sample(handle))
+                        link(*ROUTES["microphone"], "-d")
+                        points.append(sample(handle))
+                        time.sleep(.65)
+                        points.append(sample(handle))
+                    observations.append((graph, points))
+                if proc.wait(timeout=12) or snapshot(attempts[0]) != preserved:
+                    raise ValueError("Lite retry failed or changed the first files")
+                profiler.send_signal(signal.SIGINT)
+                if profiler.wait(timeout=3):
+                    raise RuntimeError("Lite profiler exit")
+                raw.seek(0)
+                log.seek(0)
+                row["attempts"] = summarize(json.load(raw), observations, attempts, log.read())
+                row["stage"] = "complete"
+                return
         except Exception:
             log.seek(0)
             text=log.read()
@@ -1966,7 +1986,3 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if "panicked at" in line or "assertion " in line or "error while loading" in line:
                     print("::error::"+re.sub(r"/tmp/\S+", "<temp>", line[:160]))
             raise
-
-
-if __name__ == "__main__":
-    trial(Path("/cli"),Path("/portal"),30,{})

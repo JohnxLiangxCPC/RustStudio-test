@@ -1,7 +1,7 @@
-name: Check Lite clipboard and decoded MP4 on two interruptions
+name: Compare capture scheduling and terminal loss across two Lite interruptions
 on:
   push:
-    branches: [probe/lite-interrupted-mix-20261229]
+    branches: [probe/lite-retry-schedule-20261229]
 permissions:
   contents: read
 env:
@@ -51,9 +51,10 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
               apt-get install -y --no-install-recommends fonts-dejavu-core libfontconfig1 libxkbcommon0 libx11-6 libxcb1 libwayland-client0 libgl1 python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              python3 -B /project/benches/pipewire_retry_recording.py 2>&1 || exit 1
+              python3 -B /project/benches/lite_retry_schedule.py /cli /portal
+              python3 -B /project/benches/lite_retry_schedule.py /cli /portal --reverse
             ' 2>&1 | tee "$RUNNER_TEMP/lite.log" || {
               grep -E '(^ {2}File "/project|^[A-Za-z]+Error|^E: |^docker:|^ModuleNotFoundError)' "$RUNNER_TEMP/lite.log" | sed -E 's@/tmp/[^ ]+@<temp>@g;s/^/::error::/' | cut -c1-200
               exit 1
             }
-          test "$(grep -c '^::notice::LITE ' "$RUNNER_TEMP/lite.log")" -eq 2
+          test "$(grep -c '^::notice::LITE ' "$RUNNER_TEMP/lite.log")" -eq 4
