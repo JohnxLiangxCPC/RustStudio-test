@@ -104,14 +104,17 @@ def verify(records, lower, upper, nodes, row):
     observed_cycles = {}
     for key, name in zip(INPUTS, NODES, strict=True):
         samples = [c for c in cycles if name in c["inputs"]]
-        observed_cycles[key] = samples
         ids = {c.get("driver") for c in samples}
         if len(ids) != 1 or None in ids or len(samples) < 2:
             raise ValueError("missing or changing driver")
         driver, = ids
-        if samples != [c for c in cycles if c["clock"] == driver]:
+        ticks = [c for c in cycles if c["clock"] == driver]
+        observed_cycles[key] = ticks
+        if "switch" not in row and samples != ticks:
             raise ValueError("missing capture follower")
-        stamps = [c["stamp"] for c in samples]
+        if any(c.get("driver") != driver for c in ticks):
+            raise ValueError("incomplete driver record")
+        stamps = [c["stamp"] for c in ticks]
         counts = [c["inputs"][name] for c in samples]
         if (any(a >= b for a, b in zip(stamps, stamps[1:]))
                 or any(a > b for a, b in zip(counts, counts[1:]))):
@@ -122,8 +125,8 @@ def verify(records, lower, upper, nodes, row):
         steps = Counter(((b-a)*48000 + 500_000_000) // 1_000_000_000 for a, b in zip(stamps, stamps[1:]))
         step, matches = steps.most_common(1)[0]
         summary[key] = dict(step_frames=step, other_steps=len(stamps)-1-matches, driver=driver,
-                            cycles=len(samples), span_ns=stamps[-1]-stamps[0],
-                            quanta=sorted({c["duration"] for c in samples}), xruns=counts[-1]-counts[0])
+                            cycles=len(ticks), span_ns=stamps[-1]-stamps[0],
+                            quanta=sorted({c["duration"] for c in ticks}), xruns=counts[-1]-counts[0])
     for key in INPUTS:
         target = DRIVERS[int(row["separate"] == key)]
         if summary[key]["driver"] != nodes[target][0]:
@@ -178,13 +181,15 @@ def switch_window(cli, run, row):
 
 def switch_summary(samples, name, windows, periods):
     """Tally steady and transition counter deltas without losing the crossing edges."""
-    result = dict(cycles=[], switch_ns=[], steady_xruns=[], transition_xruns=[])
+    result = dict(cycles=[], switch_ns=[], steady_xruns=[], transition_xruns=[], absent=[])
     previous = None
     for (low, high), period in zip(windows, periods, strict=True):
         phase = [c for c in samples if low <= c["stamp"] <= high]
         if (high <= low or len(phase) < 2 or phase[-1]["stamp"] - phase[0]["stamp"] < (high-low) * 9 // 10
                 or any(c["duration"] != period for c in phase)):
             raise ValueError("unexpected or incomplete steady period")
+        if any(name not in c["inputs"] for c in phase):
+            raise ValueError("missing steady capture follower")
         steps = [((b["stamp"] - a["stamp"]) * 48000 + 500_000_000) // 1_000_000_000
                  for a, b in zip(phase, phase[1:])]
         if 2 * steps.count(period) <= len(steps):
@@ -192,6 +197,12 @@ def switch_summary(samples, name, windows, periods):
         if previous is not None:
             if low <= last_high:
                 raise ValueError("overlapping steady periods")
+            # A graph reconfiguration can leave driver cycles with no follower.
+            # Only two observed counters can bound the whole transition.
+            absent = sum(name not in c["inputs"] for c in samples if last_high < c["stamp"] < low)
+            if absent and previous["duration"] == period:
+                raise ValueError("missing capture follower without period change")
+            result["absent"].append(absent)
             result["transition_xruns"].append(phase[0]["inputs"][name] - previous["inputs"][name])
             if previous["duration"] == period:
                 result["switch_ns"].append(None)
@@ -215,3 +226,38 @@ def check_switch_packets(row):
         if (track["min_frames"] != min(periods) or track["max_frames"] != max(periods)
                 or track["size_changes"] < changes):
             raise ValueError("requested periods not reflected in actual packet sizes")
+
+
+def check_packet_order(output, row, observed):
+    """Reconstruct all raw frames, including packets rejected later by the mixer."""
+    expected = [(a, b) for a, b in zip(row["switch"], row["switch"][1:]) if a != b]
+    for name in INPUTS:
+        track = row[name]
+        header, = re.findall(rf"^{name} size changes: (\d+) retained, (\d+) omitted$", output, re.M)
+        changes = re.findall(rf"^{name} size change: packet (\d+) starts (-?\d+), (\d+) to (\d+) frames, "
+                             r"offset (-?\d+), cycle (\d+), wait (unknown|\d+ ns)$", output, re.M)
+        if tuple(map(int, header)) != (len(changes), 0) or len(changes) != track["size_changes"]:
+            raise ValueError("incomplete packet size trace")
+        previous = total = 0
+        length = row["switch"][0]
+        details = track["boundaries"] = []
+        pairs = []
+        samples = observed[name]
+        edges = [b for a, b in zip(samples, samples[1:]) if a["duration"] != b["duration"]]
+        for i, change in enumerate(changes):
+            packet, start, before, after, offset, cycle = map(int, change[:-1])
+            if not previous < packet < track["packets"] or length != before or before == after:
+                raise ValueError("invalid packet size chain")
+            total += (packet - previous) * before
+            previous, length = packet, after
+            pairs.append((before, after))
+            # Express the clock difference in sample frames, never publish absolute timestamps.
+            lag = None
+            if i < len(edges) and edges[i]["duration"] == after:
+                lag = cycle - (edges[i]["stamp"] * 48000 + 500_000_000) // 1_000_000_000
+            details.append(dict(packet=packet, start=start, size=after, offset=offset, cycle_delta=lag,
+                                wait_ns=None if change[-1] == "unknown" else int(change[-1].split()[0])))
+        if total + (track["packets"] - previous) * length != track["raw"]:
+            raise ValueError("packet size trace differs from raw length")
+        if pairs != expected or [c["duration"] for c in edges] != [b for _, b in expected]:
+            raise ValueError("unexpected packet or clock period order")

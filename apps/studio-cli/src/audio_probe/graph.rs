@@ -1,5 +1,6 @@
 //! Compare the driver, monotonic cycle and delay-adjusted timestamps
 //! only in terms of elapsed 48 kHz frames. Their origins may differ.
+mod sizes;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use studio_core::audio::{ClockedInput, LateFrames, TIMESTAMP_TOLERANCE};
@@ -310,6 +311,7 @@ pub(super) struct Stats {
     previous_nonzero: bool,
     zero_packets: ZeroTrace,
     trace: Option<Vec<Interval>>,
+    size_trace: sizes::Trace,
     prior_late: Option<(u64, LatePacket)>,
     previous: Option<Boundary>,
     pending_video: VideoWindow,
@@ -395,6 +397,7 @@ impl Stats {
     pub(super) fn enable_trace(&mut self) {
         self.prior_late = None;
         self.trace = Some(Vec::with_capacity(MAX_GAPS));
+        self.size_trace = sizes::Trace::enabled();
         self.zero_packets = ZeroTrace::enabled();
         self.controls = Vec::with_capacity(MAX_GAPS);
     }
@@ -523,6 +526,9 @@ impl Stats {
         let Some(prior) = self.previous.replace(current) else {
             return;
         };
+        if self.trace.is_some() && prior.frames != current.frames {
+            self.size_trace.record(self.packets - 1, &prior, &current);
+        }
         let Boundary {
             graph: previous,
             first: start,
@@ -736,6 +742,7 @@ impl Stats {
                 gaps - trace.len() as u64
             )?;
             writeln!(out, "{name} gap positions: {} from mix start", trace.len())?;
+            self.size_trace.write(out, name, origin)?;
             self.write_deliveries(out, name, origin)?;
             writeln!(out, "{name} gap handoffs: {} pairs", trace.len())?;
             writeln!(out, "{name} gap scheduler: {} pairs", trace.len())?;

@@ -1,7 +1,7 @@
 from pathlib import Path
 import unittest
 
-from probe_drivers import DRIVERS, NODES, check_switch_packets, configure, packet_sizes, switch_summary, verify
+from probe_drivers import DRIVERS, NODES, check_packet_order, check_switch_packets, configure, packet_sizes, switch_summary, verify
 
 
 class DriverTests(unittest.TestCase):
@@ -83,7 +83,16 @@ class SwitchTests(unittest.TestCase):
     def test_crossing_edges_and_first_new_cycle(self):
         result = switch_summary(self.samples, "mic", self.windows, [512, 256])
         self.assertEqual(result, dict(cycles=[4, 4], switch_ns=[11_000_000],
-                                      steady_xruns=[2, 1], transition_xruns=[3]))
+                                      steady_xruns=[2, 1], transition_xruns=[3], absent=[0]))
+
+    def test_unobserved_follower_only_between_different_periods(self):
+        self.samples[4]["inputs"].clear()
+        result = switch_summary(self.samples, "mic", self.windows, [512, 256])
+        self.assertEqual(result["absent"], [1])
+        self.assertEqual(result["transition_xruns"], [3])
+        self.samples[5]["inputs"].clear()
+        with self.assertRaisesRegex(ValueError, "steady capture"):
+            switch_summary(self.samples, "mic", self.windows, [512, 256])
 
     def test_missing_period_and_incorrect_cadence(self):
         with self.assertRaises(ValueError):
@@ -100,3 +109,22 @@ class SwitchTests(unittest.TestCase):
         track["size_changes"] = 2
         with self.assertRaises(ValueError):
             check_switch_packets(row)
+
+    def test_both_packet_chains_reconstruct_raw_frames(self):
+        keys = ("system", "microphone")
+        text = "".join(f"{name} size changes: 1 retained, 0 omitted\n"
+                       f"{name} size change: packet 2 starts -20, 512 to 256 frames, offset -1, "
+                       "cycle 2064, wait unknown\n" for name in keys)
+        observed = {key: self.samples for key in keys}
+        row = {key: dict(raw=1536, packets=4, size_changes=1) for key in keys}
+        row["switch"] = (512, 256)
+        check_packet_order(text, row, observed)
+        self.assertEqual(row["microphone"]["boundaries"], [
+            dict(packet=2, start=-20, size=256, offset=-1, cycle_delta=0, wait_ns=None)])
+        for old, new in (("packet 2", "packet 3"), ("0 omitted", "1 omitted"),
+                         ("512 to", "256 to"), ("packet 2", "packet 0")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                check_packet_order(text.replace(old, new), row, observed)
+        row["switch"] = (512, 256, 512)
+        with self.assertRaisesRegex(ValueError, "order"):
+            check_packet_order(text, row, observed)
