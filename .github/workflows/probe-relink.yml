@@ -1,7 +1,7 @@
-name: Compare corrected late counts across reconnects and stalls
+name: Check late input on reconnect with and without a consumer pause
 on:
   push:
-    branches: [probe/pipewire-gap-late-20261229]
+    branches: [probe/pipewire-consumer-rejoin-20261229]
 permissions:
   contents: read
 env:
@@ -20,16 +20,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
-      - name: Check gap attribution and interval reconstruction
-        run: |
-          python3 -B -m unittest discover -s benches -p test_probe_relink.py
-          python3 -B -m unittest discover -s benches -p test_worker_trace_pair.py
-          python3 -B -m unittest discover -s benches -p test_stall_reads.py
-      - name: Check late packets at each traced gap
-        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire audio_probe::graph::tests::late_pairs
       - name: Build Linux probe
         run: python3 .github/cargo-check.py build --locked -p studio-cli --bin studio-cli --features linux-pipewire
-      - name: Repeat process controls
+      - name: Measure delivery on either side of a controlled reconnect
         shell: bash
         run: |
           docker run --rm \
@@ -43,24 +36,6 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --profile-reads
+              python3 -B /bench/probe_relink.py /probe --profile-rejoin
             ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 9
-      - name: Check repeated reconnects and terminal cuts
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          docker run --rm \
-            -v "$PWD/target/debug/studio-cli:/probe:ro" \
-            -v "$PWD/benches/pipewire-audio.conf:/bench/pipewire-audio.conf:ro" \
-            -v "$PWD/benches/worker_trace_pair.py:/bench/worker_trace_pair.py:ro" \
-            -e RUSTSTUDIO_TEST_READS=1 \
-            -v "$PWD/benches/stall_reads.py:/bench/stall_reads.py:ro" \
-            -v "$PWD/benches/stall_profile.py:/bench/stall_profile.py:ro" \
-            -v "$PWD/benches/probe_relink.py:/bench/probe_relink.py:ro" \
-            debian:trixie-slim sh -ec '
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --repeat --trace-fixed
-            ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 7
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 6

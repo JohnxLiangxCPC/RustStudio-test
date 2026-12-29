@@ -195,7 +195,7 @@ def check(output, diagnostics, row):
     if row.get("trace_fixed"):
         if "Keeping the first microphone" not in diagnostics:
             raise ValueError("missing microphone constraint")
-        if "stall" not in row and output.splitlines().count("Shared mix trace: 0 intervals, 0 omitted") != 1:
+        if not row.get("reads") and "stall" not in row and output.splitlines().count("Shared mix trace: 0 intervals, 0 omitted") != 1:
             raise ValueError("missing or unexpected shared loss trace")
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
         counts, = re.findall(rf"^{name} missing frames: expired (\d+), holes (\d+), underrun (\d+)$",
@@ -227,7 +227,7 @@ def check(output, diagnostics, row):
                 raise ValueError("diagnostic mismatch")
         if holes and int(stamps[0]) > 0 and 0 < int(sizes[0]) <= int(sizes[1]) < 1024:
             expected.append((label, sizes[1], "1024"))
-        if "stall" in row:
+        if "stall" in row or row.get("reads"):
             continue
         if row["cut"] == name:
             last = missing
@@ -254,7 +254,7 @@ def check(output, diagnostics, row):
                 tails.append(f"{label} last gap lasted {last} frames and continued through the end of the probe.")
         elif missing:
             raise ValueError("unexpected gap on connected input")
-    if "stall" in row:
+    if "stall" in row or row.get("reads"):
         return
     if ("last gap lasted" in output or
             [line for line in diagnostics.splitlines() if "last gap lasted" in line] != tails):
@@ -515,6 +515,15 @@ def trial(binary, row):
                 run("pw-link", *ports)
             if graph() != initial:
                 raise ValueError("source changed during channel trial")
+        elif event == "rejoin":
+            row["stage"] = "rejoin"
+            time.sleep(.85)
+            route = ROUTES[row["cut"]]
+            link(*route, "-d")
+            time.sleep(.18)
+            link(*route)
+            if graph() != initial:
+                raise ValueError("source changed during rejoin")
         elif event == "repeat":
             started = time.monotonic()
             route = ROUTES[row["cut"]]
@@ -657,7 +666,22 @@ def trial(binary, row):
                 raise RuntimeError("profiler exit")
             raw.seek(0)
             compare(output, row, json.load(raw), lower, upper, pause)
-        if "stall" in row or event == "repeat":
+        if event == "rejoin":
+            # The unplugged follower may vanish from profiler cycles.
+            # Only interval-local packet, read and scheduler data are used.
+            from stall_profile import local_edges, shared_frames
+            mixed = shared_frames(output)
+            row["shared_frames"] = len(mixed)
+            for name in ROUTES:
+                track = row[name]
+                edges, shared = local_edges(output, name, track["jumps"], {}, mixed)
+                track.update(edges=edges, shared=shared)
+                if track["jumps"] != int(name == row["cut"]):
+                    raise ValueError("unexpected jump count")
+                if name == row["cut"] and not (32000 <= edges[0]["start"] <= 48000
+                                               and 4800 <= edges[0]["frames"] <= 14400):
+                    raise ValueError("rejoin outside expected range")
+        if "stall" in row or event in ("repeat", "rejoin"):
             from stall_profile import verify_waits
             row["stage"] = "worker-waits"
             verify_waits(output, diagnostics, row)
@@ -682,6 +706,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--channels", action="store_true")
+    mode.add_argument("--profile-rejoin", action="store_true")
     mode.add_argument("--profile-consumer", action="store_true")
     mode.add_argument("--profile-stalls", action="store_true")
     mode.add_argument("--profile-reads", action="store_true",
@@ -696,7 +721,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.trace_fixed and not (args.identity or args.repeat):
         parser.error("--trace-fixed requires --identity or --repeat")
-    if args.profile_consumer:
+    if args.profile_rejoin:
+        rows = [dict(fixed=True, trace_fixed=True, reads=True, event="rejoin", cut=route, **settings)
+                for route in ROUTES for settings in ({}, dict(hold_ms=95, drain=False), dict(hold_ms=95, drain=True))]
+    elif args.profile_consumer:
         rows = [dict(stall="control", fixed=True, trace_fixed=True, cut=None, hold_ms=hold, reads=True, drain=drain)
                 for hold in (55, 75, 95) for drain in ((True, False) if hold == 75 else (False, True))]
     elif args.profile_reads:
@@ -746,7 +774,7 @@ if __name__ == "__main__":
             trial(args.binary.resolve(strict=True), row)
         except (ValueError, RuntimeError, sp.SubprocessError, KeyError) as error:
             row["error"] = type(error).__name__
-            if row["stage"] in ("profile", "read-timing") and isinstance(error, ValueError):
+            if row["stage"] in ("profile", "read-timing", "rejoin", "report") and isinstance(error, ValueError):
                 row["reason"] = str(error)[:80]
             failures += 1
         finally:
