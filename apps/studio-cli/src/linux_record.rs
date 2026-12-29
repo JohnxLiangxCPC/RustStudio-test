@@ -4,6 +4,8 @@ mod preflight;
 use crate::encoder_queue as queue;
 #[cfg(all(test, feature = "linux-pipewire"))]
 mod backlog;
+#[cfg(test)]
+mod channel_trial;
 #[cfg(all(test, not(debug_assertions)))]
 mod pairing;
 #[cfg(feature = "linux-pipewire")]

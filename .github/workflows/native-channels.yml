@@ -1,0 +1,42 @@
+name: Check native Linux segment and FLV channels
+on:
+  push:
+    branches: [ci/native-stereo-rotation-20261229]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+jobs:
+  channels:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install GStreamer headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Check channel selection and build recorder tests
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-codecs linux_record::channel_trial
+          cargo test --locked -p studio-cli --lib --features linux-codecs --no-run --message-format=json |
+            jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/binary"
+          test "$(wc -l < "$RUNNER_TEMP/binary")" -eq 1
+      - name: Encode normal segments and continuous FLV and check independent decoding
+        shell: bash
+        run: |
+          docker run --rm \
+            -v "$(cat "$RUNNER_TEMP/binary"):/probe:ro" \
+            -v "$PWD/benches/channel_mix.py:/bench/channel_mix.py:ro" \
+            -v "$PWD/benches/native_channels.py:/bench/native_channels.py:ro" \
+            debian:trixie-slim sh -ec '
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+              RUSTSTUDIO_CHANNEL_DIR=/tmp/generated /probe --ignored --exact linux_record::channel_trial::encode_native_channels --nocapture >/tmp/native.log 2>&1 || { tail -15 /tmp/native.log | cut -c1-280 | sed "s/^/::error::/"; exit 1; }
+              grep -c cmInitParaError /tmp/native.log | sed "s/^/::notice::OpenH264 drain messages /"
+              python3 -B /bench/native_channels.py /tmp/generated
+            ' | tee "$RUNNER_TEMP/channels"
+          test "$(grep -c '^::notice::NATIVE .*"stage":"complete"' "$RUNNER_TEMP/channels")" -eq 9
