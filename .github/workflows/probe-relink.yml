@@ -1,32 +1,53 @@
-name: Compare only jointly observed mixer seconds
+name: Measure 128-frame mixer returns and matched worker waits
 on:
   push:
-    branches: [probe/mix-minute-summary-20261229]
+    branches: [probe/mix-minute-128-20261229]
 permissions:
   contents: read
-  checks: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
 jobs:
-  compare:
+  relink:
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check coverage and pairing
+      - name: Install PipeWire libraries and CLI tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
+      - name: Check interval validation
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_probe_schedule_report test_probe_schedule test_probe_relink test_probe_continuity > "$RUNNER_TEMP/tests" 2>&1 || {
-            tail -18 "$RUNNER_TEMP/tests" | cut -c1-175 | paste -sd '|' | sed 's/^/::error::/'
+          python3 -B -m unittest test_probe_relink test_probe_continuity test_probe_schedule test_probe_schedule_report 2>&1 | tee "$RUNNER_TEMP/tests" || {
+            tail -14 "$RUNNER_TEMP/tests" | cut -c1-170 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Compare the two placements on each capture CPU
+      - name: Build CLI
+        run: python3 .github/cargo-check.py build --release --locked -p studio-cli --features linux-pipewire --bin studio-cli
+      - name: Compare separate and shared capture CPU under synthetic load
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/162821449370/annotations?per_page=100" --jq '.[]|.message|select(startswith("SCHEDULE "))' > "$RUNNER_TEMP/seconds"
-          test "$(wc -l < "$RUNNER_TEMP/seconds")" -eq 4
+          result=0
+          docker run --rm \
+            -v "$PWD/target/release/studio-cli:/cli:ro" \
+            -v "$PWD/benches:/bench:ro" \
+            debian:trixie-slim sh -ec '
+              apt-get update -qq
+              apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
+              python3 -B /bench/probe_schedule.py /cli --quantum 128
+              python3 -B /bench/probe_schedule.py /cli --quantum 128 --slot 1
+            ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
+              tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+              result=1
+            }
+          grep '^SCHEDULE ' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || result=1
+          test "$result" = 0
+          grep '^SCHEDULE ' "$RUNNER_TEMP/results" > "$RUNNER_TEMP/seconds"
           python3 -B benches/probe_schedule_report.py "$RUNNER_TEMP/seconds" | jq -c . | sed 's/^/::notice::PAIRED /'
