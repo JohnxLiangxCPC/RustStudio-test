@@ -218,6 +218,13 @@ pub(super) fn write(
         }
         if gap.holes > 0 || gap.expired > 0 || gap.underrun > 0 {
             gap_timing(out, name, input)?;
+            if input.dispatch.short_marked_changes > 0 {
+                writeln!(
+                    out,
+                    "{name} marked packet length changes with short clock skips: events {}, corrected frames {}. Check PipeWire graph changes.",
+                    input.dispatch.short_marked_changes, input.dispatch.short_marked_frames
+                )?;
+            }
         }
         if gap.holes > 0
             && !suggested
@@ -338,6 +345,56 @@ mod tests {
         let both = report(Frames960, &[input(512, HOLE), input(512, HOLE)], [hole; 2]);
         assert_eq!(both.matches("Try a 1024-frame").count(), 1);
         assert_eq!(both.matches("inside the buffered interval").count(), 2);
+    }
+
+    #[test]
+    fn short_marked_changes_use_corrected_end_and_do_not_require_a_raw_jump() {
+        let clean = GapStats::default();
+        let loss = GapStats { holes: 73, ..clean };
+        for (offset, marked, length, expected) in [
+            (73, true, 256, true),
+            (96, true, 256, true),
+            (97, true, 256, false),
+            (73, false, 256, false),
+            (73, true, 512, false),
+            (0, true, 256, false),
+            (-1, true, 256, false),
+        ] {
+            let mut tracks = [EndpointStats::default(), EndpointStats::default()];
+            let mut buffer = Default::default();
+            let signal = [[0.5, -0.5]; 512];
+            tracks[1].observe(&mut buffer, 0, &signal, false);
+            tracks[1].observe(
+                &mut buffer,
+                (512 + offset) as u64,
+                &signal[..length],
+                marked,
+            );
+            let hint = "marked packet length changes with short clock skips";
+            let text = report(Frames960, &tracks, [clean, loss]);
+            assert_eq!(text.contains(hint), expected);
+            if expected {
+                assert!(text.contains(&format!(
+                    "Microphone {hint}: events 1, corrected frames {offset}."
+                )));
+                assert!(!text.contains("timestamp gaps"));
+            }
+            assert!(!report(Frames960, &tracks, [loss, clean]).contains(hint));
+        }
+    }
+
+    #[test]
+    fn rejected_timestamp_does_not_replace_the_last_corrected_end() {
+        let mut input = EndpointStats::default();
+        let mut buffer = Default::default();
+        let signal = [[0.5, -0.5]; 512];
+        input.observe(&mut buffer, 100, &signal, false);
+        input.observe(&mut buffer, 0, &signal, false);
+        input.observe(&mut buffer, 685, &signal[..256], true);
+        assert_eq!(input.rejected, 1);
+        assert_eq!(input.stamps.gaps, 1);
+        assert_eq!(input.dispatch.short_marked_frames, 73);
+        assert_eq!(input.dispatch.short_marked_changes, 1);
     }
 
     #[test]

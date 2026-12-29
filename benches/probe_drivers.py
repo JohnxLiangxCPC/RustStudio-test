@@ -348,6 +348,16 @@ def small_offsets(mixed, edges, changes):
 def check_size_advice(output, diagnostics, row):
     for key, label in zip(INPUTS, ("System audio", "Microphone"), strict=True):
         track = row[key]
+        skips = [b["corrected"] for b in track["boundaries"] if b["marked"] and b["clock"] == "reset"
+                 and b["corrected"] is not None and 0 < b["corrected"] <= 96]
+        prefix = f"{label} marked packet length changes with short clock skips"
+        lines = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
+        expected = []
+        if skips and track["missing"]:
+            expected.append(f"{prefix}: events {len(skips)}, corrected frames {sum(skips)}. "
+                            "Check PipeWire graph changes.")
+        if prefix in output or lines != expected:
+            raise ValueError("incorrect marked clock skip advice")
         prefix = f"{label} packet length changed"
         lines = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
         matched = sum(edge["changed"] for edge in track["edges"])

@@ -495,6 +495,8 @@ struct Dispatch {
     graph: graph::Stats,
     native: InputStamps,
     late_gap_at_both: u64,
+    short_marked_changes: u64,
+    short_marked_frames: u64,
     longest: std::time::Duration,
     backlog: u64,
     peak_available: u32,
@@ -621,7 +623,8 @@ impl EndpointStats {
         // latency request does not guarantee the size of the next packet.
         let length = samples.len() as u64;
         self.raw_frames += length;
-        if let Some((_, previous, _)) = self.stamps.previous {
+        let previous_length = self.stamps.previous.map(|(_, length, _)| length);
+        if let Some(previous) = previous_length {
             self.size_changes += u64::from(previous != length);
             self.shortest = self.shortest.min(length);
         } else {
@@ -643,7 +646,7 @@ impl EndpointStats {
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
         let late = self.dispatch.graph.late_snapshot(buffer);
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-        let prior_end = late.as_ref().and_then(|_| buffer.corrected_end());
+        let prior_end = buffer.corrected_end();
         let reading = buffer.push(first, samples, discontinuity);
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
         if let Some(late) = late {
@@ -666,6 +669,17 @@ impl EndpointStats {
             self.latest = Some(first);
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             {
+                // A marked change can reset the clock even when its positive
+                // offset would be small enough to correct without a reset.
+                if discontinuity
+                    && reading.reset
+                    && previous_length.is_some_and(|old| old != length)
+                    && let Some(skip) = prior_end.and_then(|end| first.checked_sub(end))
+                    && (1..=studio_core::audio::TIMESTAMP_TOLERANCE).contains(&skip)
+                {
+                    self.dispatch.short_marked_changes += 1;
+                    self.dispatch.short_marked_frames += skip;
+                }
                 self.dispatch.accepted = Some(AcceptedPacket {
                     start: first,
                     frames: length,

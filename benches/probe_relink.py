@@ -557,8 +557,8 @@ def trial(binary, row):
                     check_switch_packets(row)
                     check_packet_order(output, row, observed)
                     join_switch_gaps(output, row, observed)
-                    check_size_advice(output, diagnostics, row)
                     size_clocks(output, row)
+                    check_size_advice(output, diagnostics, row)
             row["stage"] = "complete"
             return
         if row.get("fault"):

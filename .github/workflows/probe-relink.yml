@@ -1,7 +1,7 @@
 name: Verify live PipeWire period transitions without reconnecting
 on:
   push:
-    branches: [probe/pipewire-period-phase-20261229]
+    branches: [ci/pipewire-marked-offsets-20261229]
 permissions:
   contents: read
 env:
