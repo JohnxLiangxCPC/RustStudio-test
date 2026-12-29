@@ -47,6 +47,15 @@ fn unavailable() -> io::Error {
     io::Error::other(AudioFailure::FixedMicrophone)
 }
 
+// Before the local capture node is known, a disappearing link cannot
+// yet be classified as ours. Keep only one summary per destination.
+#[derive(PartialEq, Eq)]
+enum Retired {
+    Source(u64),
+    Changed,
+    Unknown,
+}
+
 #[derive(Default)]
 struct Graph {
     sources: BTreeMap<u32, u64>,
@@ -54,22 +63,47 @@ struct Graph {
     links: BTreeMap<u32, (u32, Option<u32>)>,
     // Local to this capture stream. The shared pin never retains a node ID.
     selected: Option<(u32, u64)>,
+    retired: BTreeMap<u32, Retired>,
     conflict: Option<AudioFailure>,
 }
 
 impl Graph {
     fn remove(&mut self, id: u32, pin: &MicrophonePin) {
-        self.links.remove(&id);
-        if let Some(serial) = self.sources.remove(&id)
-            && pin.require_presence
-            && pin
-                .identity
-                .get()
-                .is_some_and(|bound| bound.serial == serial)
+        if let Some((input, output)) = self.links.remove(&id)
+            && self.selected.is_none()
         {
-            // A hidden source and a removed device both disappear here.
-            // Latch the event even without a link or another audio packet.
-            self.conflict.get_or_insert(AudioFailure::FixedMicrophone);
+            let route = output
+                .and_then(|node| self.sources.get(&node))
+                .map_or(Retired::Unknown, |&serial| Retired::Source(serial));
+            self.retired
+                .entry(input)
+                .and_modify(|prior| {
+                    if route == Retired::Unknown {
+                        *prior = Retired::Unknown;
+                    } else if *prior != Retired::Unknown && *prior != route {
+                        *prior = Retired::Changed;
+                    }
+                })
+                .or_insert(route);
+        }
+        if let Some(serial) = self.sources.remove(&id) {
+            // A node ID can be recycled before we see the last removal
+            // for its links. Never reinterpret an old link as a new source.
+            for (_, output) in self.links.values_mut() {
+                if *output == Some(id) {
+                    *output = None;
+                }
+            }
+            if pin.require_presence
+                && pin
+                    .identity
+                    .get()
+                    .is_some_and(|bound| bound.serial == serial)
+            {
+                // A hidden source and a removed device both disappear here.
+                // Latch the event even without a link or another audio packet.
+                self.conflict.get_or_insert(AudioFailure::FixedMicrophone);
+            }
         }
     }
 
@@ -96,7 +130,20 @@ impl Graph {
         }
         // On a retry the pin can already be bound before the first packet.
         if self.selected.is_none() && input != pw::constants::ID_ANY {
-            self.selected = pin.identity.get().map(|id| (input, id.serial));
+            if let Some(bound) = pin.identity.get() {
+                // The worker may still be waiting for data at this point.
+                self.check_retired(input, bound.serial)?;
+                if self
+                    .current_source(input)?
+                    .is_some_and(|serial| serial != bound.serial)
+                {
+                    return Err(io::Error::other(AudioFailure::MicrophoneRouteChanged));
+                }
+                self.selected = Some((input, bound.serial));
+            }
+            // This poll either verified its batch or discarded it. An
+            // unbound, silent stream may start cleanly on the next poll.
+            self.retired.clear();
         }
         Ok(())
     }
@@ -114,7 +161,16 @@ impl Graph {
         Ok(Some(id.serial))
     }
 
-    fn verify(&self, pin: &MicrophonePin, cookie: u32, input: u32) -> io::Result<bool> {
+    fn check_retired(&self, input: u32, expected: u64) -> io::Result<()> {
+        match self.retired.get(&input) {
+            None => Ok(()),
+            Some(Retired::Source(serial)) if *serial == expected => Ok(()),
+            Some(Retired::Unknown) => Err(unavailable()),
+            Some(_) => Err(io::Error::other(AudioFailure::MicrophoneRouteChanged)),
+        }
+    }
+
+    fn current_source(&self, input: u32) -> io::Result<Option<u64>> {
         let mut current = None;
         for &(destination, output) in self.links.values() {
             if destination != input {
@@ -127,11 +183,20 @@ impl Graph {
                 return Err(io::Error::other(AudioFailure::MicrophoneRouteChanged));
             }
         }
+        Ok(current)
+    }
+
+    fn verify(&self, pin: &MicrophonePin, cookie: u32, input: u32) -> io::Result<bool> {
         // No link yet, or disconnected. Discard any pending microphone PCM
         // and let the normal per-input delivery deadline govern recovery.
-        let Some(serial) = current else {
+        let Some(serial) = self.current_source(input)? else {
             return Ok(false);
         };
+        // Never commit a shared pin based on only the final routing state
+        // of a batch that may include samples from a different source.
+        if self.selected.is_none() {
+            self.check_retired(input, serial)?;
+        }
         let actual = Identity { cookie, serial };
         let expected = pin.identity.get_or_init(|| actual);
         if expected.cookie != cookie {
@@ -222,6 +287,8 @@ impl Watch {
         }
         let cookie = cookie.get().ok_or_else(unavailable)?;
         let target = graph.borrow().target(&pin, cookie)?;
+        // Our capture stream does not exist during the initial snapshot.
+        graph.borrow_mut().retired.clear();
         Ok(Self {
             _listener: listener,
             _registry: registry,
@@ -452,5 +519,65 @@ mod tests {
         assert!(graph.verify(&pin, 1, 10).unwrap());
         graph.check_poll(&pin, 10).unwrap();
         assert_eq!(graph.target(&pin, 1).unwrap(), Some(123));
+    }
+
+    #[test]
+    fn silent_unbound_poll_forgets_unlinked_sources_without_binding() {
+        let pin = MicrophonePin::default();
+        let mut graph = Graph::default();
+        graph.sources.extend([(20, 123), (21, 124)]);
+        graph.add_link(1, 10, Some(20));
+        graph.remove(1, &pin);
+        assert!(!graph.verify(&pin, 1, 10).unwrap());
+        graph.check_poll(&pin, 10).unwrap();
+        assert!(graph.retired.is_empty());
+        assert!(!pin.is_bound());
+        graph.add_link(2, 10, Some(21));
+        assert!(graph.verify(&pin, 1, 10).unwrap());
+        assert_eq!(graph.target(&pin, 1).unwrap(), Some(124));
+    }
+
+    #[test]
+    fn multiple_retired_links_cannot_hide_a_conflict_by_reusing_ids() {
+        for competitor in [Some(21), None] {
+            let pin = MicrophonePin::default();
+            let mut graph = Graph::default();
+            graph.sources.extend([(20, 123), (21, 124)]);
+            for output in [Some(20), competitor, Some(20)] {
+                graph.add_link(1, 10, output);
+                graph.remove(1, &pin);
+            }
+            assert_eq!(graph.retired.len(), 1);
+            graph.add_link(1, 10, Some(20));
+            let error = graph.verify(&pin, 1, 10).unwrap_err();
+            assert!(matches!(
+                (competitor, AudioFailure::from_error(&error)),
+                (Some(_), Some(AudioFailure::MicrophoneRouteChanged))
+                    | (None, Some(AudioFailure::FixedMicrophone))
+            ));
+            assert!(!pin.is_bound());
+        }
+    }
+
+    #[test]
+    fn source_id_reuse_cannot_relabel_a_pending_link() {
+        for removed in [true, false] {
+            let pin = MicrophonePin::default();
+            let mut graph = Graph::default();
+            graph.sources.insert(20, 123);
+            graph.add_link(1, 10, Some(20));
+            graph.remove(20, &pin);
+            graph.sources.insert(20, 124);
+            if removed {
+                graph.remove(1, &pin);
+                graph.add_link(2, 10, Some(20));
+            }
+            let error = graph.verify(&pin, 1, 10).unwrap_err();
+            assert!(matches!(
+                AudioFailure::from_error(&error),
+                Some(AudioFailure::FixedMicrophone)
+            ));
+            assert!(!pin.is_bound());
+        }
     }
 }

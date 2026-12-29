@@ -1,7 +1,7 @@
 name: Verify pinned microphone startup and retry routes
 on:
   push:
-    branches: [probe/pin-initial-routes-20261229]
+    branches: [ci/pipewire-initial-routes-20261229]
 permissions:
   contents: read
 env:
