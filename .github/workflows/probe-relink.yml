@@ -1,7 +1,7 @@
-name: Measure 128-frame mixer returns and matched worker waits
+name: Interleave both PipeWire periods and CPU placements on one runner
 on:
   push:
-    branches: [probe/mix-minute-128-20261229]
+    branches: [probe/interleaved-mix-minutes-20261229]
 permissions:
   contents: read
 env:
@@ -11,7 +11,7 @@ env:
 jobs:
   relink:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 23
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -41,8 +41,7 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_schedule.py /cli --quantum 128
-              python3 -B /bench/probe_schedule.py /cli --quantum 128 --slot 1
+              python3 -B /bench/probe_schedule.py /cli --interleave
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1
@@ -50,4 +49,8 @@ jobs:
           grep '^SCHEDULE ' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || result=1
           test "$result" = 0
           grep '^SCHEDULE ' "$RUNNER_TEMP/results" > "$RUNNER_TEMP/seconds"
-          python3 -B benches/probe_schedule_report.py "$RUNNER_TEMP/seconds" | jq -c . | sed 's/^/::notice::PAIRED /'
+          test "$(wc -l < "$RUNNER_TEMP/seconds")" -eq 8
+          for q in 128 256; do
+            grep -F "\"pressure_quantum\":$q," "$RUNNER_TEMP/seconds" > "$RUNNER_TEMP/period"
+            python3 -B benches/probe_schedule_report.py "$RUNNER_TEMP/period" | jq -c . | sed 's/^/::notice::PAIRED /'
+          done

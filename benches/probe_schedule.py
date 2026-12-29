@@ -135,19 +135,45 @@ def match(text, epoch, row, samples, records, graph):
         raise ValueError("no matched mixer seconds")
 
 
+def interleaved():
+    """Reverse the four conditions on the second CPU to balance order."""
+    first = [(False, 128), (False, 256), (True, 256), (True, 128)]
+    for slot, conditions in enumerate((first, reversed(first))):
+        for shared, quantum in conditions:
+            yield slot, shared, quantum
+
+
+def collect(binary, trial, *, batch=None, slot=0, quantum=256):
+    if batch is not None:
+        cases = interleaved()
+    else:
+        cases = ((slot, shared, quantum) for shared in (bool(slot), not slot))
+    for index, (cpu, shared, period) in enumerate(cases):
+        row = dict(seconds=60, fixed=True, trace_fixed=True, cut=None, stall="series",
+                   pressure_quantum=period, slot=cpu, shared_cpu=shared)
+        trial(binary, row)
+        result = {k: row[k] for k in ("slot", "shared_cpu", "pressure_quantum", "load", "series")}
+        if batch is not None:
+            result.update(batch=batch, index=index)
+        yield result
+
+
 def main():
     from probe_relink import trial
+    from uuid import uuid4
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--slot", type=int, choices=(0, 1), default=0)
-    parser.add_argument("--quantum", type=int, choices=(128, 256), default=256)
+    parser.add_argument("--slot", type=int, choices=(0, 1))
+    parser.add_argument("--quantum", type=int, choices=(128, 256))
+    parser.add_argument("--interleave", action="store_true",
+                        help="run both periods and both placements on each capture CPU")
     args = parser.parse_args()
-    for shared in (bool(args.slot), not args.slot):
-        row = dict(seconds=60, fixed=True, trace_fixed=True, cut=None, stall="series",
-                   pressure_quantum=args.quantum, slot=args.slot, shared_cpu=shared)
-        trial(args.binary.resolve(strict=True), row)
-        print("SCHEDULE", json.dumps({k: row[k] for k in ("slot", "shared_cpu", "pressure_quantum",
-                                                           "load", "series")}, separators=(",", ":")), flush=True)
+    if args.interleave and (args.slot is not None or args.quantum is not None):
+        parser.error("--interleave determines both --slot and --quantum")
+    batch = uuid4().hex if args.interleave else None
+    for result in collect(args.binary.resolve(strict=True), trial, batch=batch,
+                          slot=args.slot or 0, quantum=args.quantum or 256):
+        print("SCHEDULE", json.dumps(result, separators=(",", ":")), flush=True)
 
 
 if __name__ == "__main__":

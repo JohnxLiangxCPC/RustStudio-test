@@ -55,3 +55,27 @@ class SeriesTests(unittest.TestCase):
         self.assertEqual(scheduling(reads, 0, 2), [[990000, 2, 3, 4], [None]*4])
         with self.assertRaises(ValueError):
             scheduling(reads + [(NS+3, NS+4, (0, 0, 0))], 0, 2)
+
+
+class CollectionTests(unittest.TestCase):
+    @staticmethod
+    def trial(binary, row):
+        row.update(load="synthetic", series=[], private="never emit")
+
+    def test_balance_order_and_tag_one_batch(self):
+        from probe_schedule import collect
+        rows = list(collect(None, self.trial, batch="a"*32))
+        self.assertEqual([r["index"] for r in rows], list(range(8)))
+        self.assertTrue(all(r["batch"] == "a"*32 and "private" not in r for r in rows))
+        self.assertEqual([r["slot"] for r in rows], [0]*4 + [1]*4)
+        cases = [(r["shared_cpu"], r["pressure_quantum"]) for r in rows]
+        self.assertEqual(cases[:4], [(False, 128), (False, 256), (True, 256), (True, 128)])
+        self.assertEqual(cases[4:], cases[:4][::-1])
+
+    def test_preserve_single_period_output(self):
+        from probe_schedule import collect
+        for slot in (0, 1):
+            rows = list(collect(None, self.trial, slot=slot, quantum=128))
+            self.assertEqual([r["shared_cpu"] for r in rows], [bool(slot), not slot])
+            self.assertTrue(all(r["pressure_quantum"] == 128 and "batch" not in r
+                                and "index" not in r for r in rows))
