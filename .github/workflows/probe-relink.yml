@@ -1,7 +1,7 @@
-name: Verify microphone pinning and reopening in the Linux CLI
+name: Measure late microphone loss before the delivery timeout
 on:
   push:
-    branches: [probe/pipewire-identity-reopen-20261229]
+    branches: [probe/pipewire-late-removal-20261229]
 permissions:
   contents: read
 env:
@@ -35,6 +35,6 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --identity
+              python3 -B /bench/probe_relink.py /probe --late
             ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 5
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 2

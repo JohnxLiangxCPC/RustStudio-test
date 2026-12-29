@@ -133,7 +133,20 @@ def trial(binary, row):
 
         cli, initial = open_probe("tone-mic")
         event = row.get("event")
-        if event == "hide":
+        if event in ("remove", "hide-unlinked"):
+            row["stage"] = event
+            # Stop delivery with less than one stall timeout left in the probe.
+            time.sleep(2.55)
+            link(*ROUTES["microphone"], "-d")
+            time.sleep(.025)
+            start = time.monotonic()
+            if event == "remove":
+                if graph() != initial or cli.poll() is not None:
+                    raise ValueError("private microphone changed before removal")
+                run("pw-cli", "destroy", str(initial["tone-mic"][0]))
+            else:
+                hide_source()
+        elif event == "hide":
             row["stage"] = event
             time.sleep(.95)
             hide_source()
@@ -161,6 +174,14 @@ def trial(binary, row):
         row["exit"] = cli.returncode
         if ("Keeping the first microphone" in diagnostics) != row.get("fixed", False):
             raise ValueError("unexpected pin policy")
+        if event in ("remove", "hide-unlinked"):
+            row["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+            row["unverified"] = "Check the original microphone source," in diagnostics
+            row["reported"] = "microphone:" in output
+            if cli.returncode or not row["reported"]:
+                raise ValueError("expected baseline result")
+            row["stage"] = "complete"
+            return
         if row.get("fixed") and event in ("conflict", "replace", "hide"):
             row["reason"] = next((kind for kind, phrase in (
                 ("route", "The microphone route changed."),
@@ -197,9 +218,12 @@ def trial(binary, row):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--late", action="store_true")
     parser.add_argument("--identity", action="store_true")
     args = parser.parse_args()
-    if args.identity:
+    if args.late:
+        rows = [dict(fixed=True, event=event, cut="microphone") for event in ("remove", "hide-unlinked")]
+    elif args.identity:
         rows = [dict(fixed=fixed, event=event, cut="microphone", hold_ms=25)
                 for fixed, event in [(True, "reconnect"), (False, "switch"), (True, "replace")]]
         rows.extend(dict(fixed=True, event=event, cut=None) for event in ("conflict", "hide"))
