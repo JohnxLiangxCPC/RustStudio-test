@@ -34,6 +34,27 @@ class WorkerTracePair(unittest.TestCase):
         with self.assertRaises(ValueError):
             loss_blocks(text, mix, raw, decoded)
 
+    def test_wait_and_weakness_share_positions_only_on_the_same_source(self):
+        from channel_mix import loss_blocks
+        raw = [(200000,) * 4] * 250
+        raw[50] = (0, 0, 0, 0)
+        raw[51] = (0, 200000, 0, 0)
+        mix = dict(frames=120000, system=512, microphone=512, both=512)
+        text = "mix-start 50\n"
+        for name in ("system", "microphone"):
+            text += f"mix-gap {name} 24066 24578\nraw-gap {name} 0 24066\n"
+        for delay, expected in [(None, 0), (9999999, 0), (10000000, 464)]:
+            steps = {k: [Step(1, 2, 480, 512, 0, delay)] for k in ("system", "microphone")}
+            indices = dict(system={1: 2, 2: 3}, microphone={1: 1, 2: 1})
+            offsets = {}
+            link_losses(text, steps, mix, indices, offsets=offsets)
+            result = loss_blocks(text, mix, raw, raw, offsets=offsets)
+            self.assertEqual(result["system"]["weak_wait"], expected)
+            self.assertEqual(result["system"]["weak_rise"], 464)
+            self.assertEqual(result["system"]["rise_frames"], 512)
+            self.assertEqual(result["microphone"]["weak_missing"], 512)
+            self.assertEqual(result["microphone"]["weak_rise"], 0)
+
     def test_compare_exact_positions_not_route_totals(self):
         text = ("mix-start 1000\nmix-gap system 1000 1020\nmix-gap microphone 1010 1030\n"
                 "raw-gap system 0 990\nraw-gap system 1 1012\nraw-gap microphone 0 1010\n")

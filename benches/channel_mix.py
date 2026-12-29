@@ -88,7 +88,7 @@ def compare(raw, decoded, row):
         raise ValueError("AAC boundary shifted by more than 10 ms")
 
 
-def loss_blocks(text, mix, raw, decoded):
+def loss_blocks(text, mix, raw, decoded, *, offsets=None):
     """Cross-check mixer coverage and tone activity without rounding the gap edges."""
     start, = re.findall(r"^mix-start (\d+)$", text, re.M)
     start = int(start)
@@ -113,9 +113,11 @@ def loss_blocks(text, mix, raw, decoded):
                   for c in (2 * route, 2 * route + 1)]
         if min(scales) < 10000:
             raise ValueError("missing tone before interruption")
+        weak = set()
         for i in range(2, len(raw) - 2):
             item["full"] += int(missing[i] == BLOCK)
             item["partial"] += int(0 < missing[i] < BLOCK)
+            weak_sides = 0
             for side, scale in enumerate(scales):
                 c = 2 * route + side
                 before = raw[i][c] < scale * .5
@@ -127,10 +129,21 @@ def loss_blocks(text, mix, raw, decoded):
                 item["intact_weak_mix"] += not missing[i] and before
                 item["intact_weak_mp4"] += not missing[i] and after
                 item["changed"] += before != after
+                weak_sides += after
+            if weak_sides == 2:
+                weak.add(i)
+        if offsets is not None:
+            # Only count a frame once even when both speakers were weak.
+            rises, waited = offsets[name]
+            item["rise_frames"] = len(rises)
+            item["wait_frames"] = len(waited)
+            item["weak_missing"] = sum(missing[i] for i in weak)
+            item["weak_rise"] = sum(pos // BLOCK in weak for pos in rises)
+            item["weak_wait"] = sum(pos // BLOCK in weak for pos in waited)
     return result
 
 
-def verify_mp4(root, text, row):
+def verify_mp4(root, text, row, *, offsets=None):
     frames = row["mix"]["frames"]
     raw = reference(text, frames)
 
@@ -151,6 +164,6 @@ def verify_mp4(root, text, row):
     data = run("ffmpeg", "-nostdin", "-v", "error", "-i", "check.mp4", "-map", "0:a:0", "-f", "f32le", "-")
     decoded = amplitudes(data, frames)
     if row.get("channel_loss"):
-        row["tones"] = loss_blocks(text, row["mix"], raw, decoded)
+        row["tones"] = loss_blocks(text, row["mix"], raw, decoded, offsets=offsets)
     else:
         compare(raw, decoded, row)

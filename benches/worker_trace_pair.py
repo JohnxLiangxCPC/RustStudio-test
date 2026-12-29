@@ -372,7 +372,7 @@ def counters(records, lower, upper, steps=None, *, matched=None):
     return result
 
 
-def link_losses(text, steps, mix, indices):
+def link_losses(text, steps, mix, indices, *, offsets=None):
     """Join only matching sample positions on the same endpoint. Publish counts."""
     start, = re.findall(r"^mix-start (\d+)$", text, re.M)
     start = int(start)
@@ -424,6 +424,15 @@ def link_losses(text, steps, mix, indices):
                 else:
                     counts["rise_peak_wait_ns"] = max(counts["rise_peak_wait_ns"] or 0, step.wait)
                     counts["rise_half_wait"] += int(step.wait * 2 * 48000 >= step.frames * 1_000_000_000)
+        if offsets is not None:
+            # Keep the offsets local. A missing scheduler read must never count
+            # as a long wait, even when the follower counter rose.
+            waited = set()
+            for pos in rises:
+                step = steps[name][owner[pos]]
+                if step.wait is not None and step.wait * 48000 >= step.frames * 1_000_000_000:
+                    waited.add(pos - start)
+            offsets[name] = ({pos - start for pos in rises}, waited)
         result[name] = counts
         routes.append((mixed, rises))
     if len(routes[0][0] & routes[1][0]) != mix["both"]:
@@ -443,7 +452,7 @@ def link_losses(text, steps, mix, indices):
     return result
 
 
-def capture_window(records, steps, text, mix):
+def capture_window(records, steps, text, mix, *, offsets=None):
     """Extend only the profiler comparison. Do not extrapolate /proc reads."""
     if not all(steps.values()) or any(s.after <= s.before for track in steps.values() for s in track):
         raise ValueError("non-increasing packet clocks")
@@ -457,7 +466,7 @@ def capture_window(records, steps, text, mix):
     indices = {}
     profile = counters(records, boundary(first), boundary(last + 1) - 1, steps, matched=indices)
     result = dict(cycles=profile["cycles"], span_ns=profile["span_ns"],
-                  links=link_losses(text, steps, mix, indices))
+                  links=link_losses(text, steps, mix, indices, offsets=offsets))
     for name, track in steps.items():
         result[name] = dict(edges=len(track), matched=profile["cadence"][name]["matched"],
                             xruns=profile[name], waits=wait_edges(indices[name], track))
@@ -738,9 +747,10 @@ def measure(binary, row, *, mix_check=False):
             row["mix"] = parse_mix(text)
             verify_mix(row["mix"], row["mode"])
             row["links"] = link_losses(text, steps, row["mix"], matched if row["xruns"] else {})
+            offsets = {} if row.get("channel_loss") else None
             if records is not None:
                 try:
-                    row["capture_window"] = capture_window(records, steps, text, row["mix"])
+                    row["capture_window"] = capture_window(records, steps, text, row["mix"], offsets=offsets)
                 except (ValueError, KeyError, TypeError, AttributeError) as error:
                     row["capture_window_error"] = type(error).__name__
             if row.get("channel_loss") and "capture_window" not in row:
@@ -753,7 +763,7 @@ def measure(binary, row, *, mix_check=False):
             if tones:
                 from channel_mix import verify_mp4
                 row["stage"] = "channels"
-                verify_mp4(root, text, row)
+                verify_mp4(root, text, row, offsets=offsets)
             row["deadlines"] = parse_deadlines(text, row["mode"])
             row["lookahead"] = parse_lookahead(text, row["deadlines"])
             row["origin"] = parse_origin(text, row["deadlines"], row["lookahead"])
@@ -766,8 +776,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     parser.add_argument("--mix-check", action="store_true",
                         help="check corrected mixing and playout deadlines alone or with --placement")
-    modes.add_argument("--channel-loss", action="store_true",
-                       help="match tone loss to mixer omissions and capture stalls")
+    parser.add_argument("--channel-loss", action="store_true",
+                        help="trace tone loss in the control sequence or a capture scheduling trial")
     modes.add_argument("--channel-mix", action="store_true",
                        help="compare mixed and MP4-decoded signal during a single link cut")
     modes.add_argument("--channel-load", action="store_true",
@@ -789,13 +799,13 @@ def main():
         parser.error("--pause-control requires --placement")
     if args.mix_check and args.load_comparison:
         parser.error("--mix-check cannot be combined with --load-comparison")
+    if args.channel_loss:
+        if args.channel_mix or args.channel_load or args.load_comparison:
+            parser.error("--channel-loss requires uninterrupted tones")
+        args.mix_check = True
     failed = False
     trials = [("idle", trace) for trace in (False, True, True, False)]
-    if args.channel_loss:
-        args.mix_check = True
-        order = ["idle", "skip-system", "pause", "skip-microphone"]
-        trials = [(mode, True) for mode in order + order[::-1]]
-    elif args.channel_load:
+    if args.channel_load:
         args.mix_check = True
         pairs = channel_load_trials()
         trials = [(mode, True) for _, mode in pairs]
@@ -813,6 +823,9 @@ def main():
         trials = [("shared", True)] * len(settings)
     elif args.worker_nice:
         trials = [("shared", True)] * 8
+    elif args.channel_loss and not (args.placement or args.isolate_worker):
+        order = ["idle", "skip-system", "pause", "skip-microphone"]
+        trials = [(mode, True) for mode in order + order[::-1]]
     elif args.mix_check and not (args.placement or args.isolate_worker):
         trials = [(name, True) for name in ("idle", "skip-system", "skip-microphone", "pause")]
     elif args.placement or args.isolate_worker:
@@ -846,9 +859,12 @@ def main():
             if (args.channel_load or args.channel_loss) and row.get("capture_window"):
                 window = row["capture_window"]
                 row["capture_xruns"] = [window[name]["xruns"] for name in ("system", "microphone")]
-            for key in ("deadlines", "origin", "links", "lookahead", "capture_window"):
+            for key in ("deadlines", "origin", "links", "lookahead", "capture_window", "wait_edges"):
                 row.pop(key, None)
             if row.get("xruns"):
+                if args.channel_loss and "worker_nice" in row:
+                    row["packet_ranges"] = [[track["min_frames"], track["max_frames"]]
+                                            for track in row["xruns"]["cadence"].values()]
                 for key in ("gaps", "cadence"):
                     row["xruns"].pop(key, None)
         level = "error" if "error" in row else "notice"
