@@ -595,6 +595,10 @@ def trial(binary, row):
             from stall_profile import verify_waits
             row["stage"] = "worker-waits"
             verify_waits(output, diagnostics, row)
+        if row.get("reads"):
+            from stall_reads import annotate
+            row["stage"] = "read-timing"
+            annotate(output, row)
         if pulses:
             row["stage"] = "calibration"
             check_pulses(output, row)
@@ -608,6 +612,8 @@ if __name__ == "__main__":
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--channels", action="store_true")
     mode.add_argument("--profile-stalls", action="store_true")
+    mode.add_argument("--profile-reads", action="store_true",
+                      help="match shared losses outside timestamp gaps to probe reads")
     mode.add_argument("--tails", action="store_true")
     mode.add_argument("--repeat", action="store_true")
     mode.add_argument("--pulses", action="store_true")
@@ -618,7 +624,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.trace_fixed and not (args.identity or args.repeat):
         parser.error("--trace-fixed requires --identity or --repeat")
-    if args.profile_stalls:
+    if args.profile_reads:
+        cases = [("control", 0), *(("probe", ms) for ms in (55, 60, 65, 75, 85, 95)),
+                 ("daemon", 55), ("daemon", 95)]
+        rows = [dict(stall=kind, fixed=True, trace_fixed=True, cut=None, hold_ms=hold, reads=True)
+                for kind, hold in cases]
+    elif args.profile_stalls:
         rows = [dict(stall=kind, fixed=True, trace_fixed=True, cut=None, hold_ms=hold)
                 for hold in (55, 95) for kind in ("control", "probe", "daemon")]
     elif args.recover_pulses:
@@ -660,7 +671,7 @@ if __name__ == "__main__":
             trial(args.binary.resolve(strict=True), row)
         except (ValueError, RuntimeError, sp.SubprocessError, KeyError) as error:
             row["error"] = type(error).__name__
-            if row["stage"] == "profile" and isinstance(error, ValueError):
+            if row["stage"] in ("profile", "read-timing") and isinstance(error, ValueError):
                 row["reason"] = str(error)[:80]
             failures += 1
         finally:
