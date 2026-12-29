@@ -8,13 +8,15 @@ import os
 from pathlib import Path
 import re
 import subprocess as sp
+import signal
 import struct
 import tempfile
 import time
 import wave
 
 from recording_content import check_boundaries, check_timeline, decode_stereo_frames, probe
-from worker_trace_pair import NODES, PORTS, REMOTE, stop, wait_for
+from probe_drivers import verify
+from worker_trace_pair import NODES, PORTS, REMOTE, sample, stop, wait_for
 
 HERE = Path(__file__).resolve().parent
 VIDEO = HERE.parent / "backends/studio-platform/tests/fixtures/test-pattern.conf"
@@ -35,6 +37,66 @@ def inventory(folder, interrupted):
 
 def snapshot(folder):
     return {p.name: hashlib.sha256(p.read_bytes()).digest() for p in folder.iterdir()}
+
+
+def capture_task(objects, graph):
+    """Use the daemon's peer PID for the retry capture client only."""
+    clients = {v["id"]: v["info"]["props"].get("pipewire.sec.pid")
+               for v in objects if v["type"] == "PipeWire:Interface:Client"}
+    owners = {}
+    for v in objects:
+        if v["type"] != "PipeWire:Interface:Node":
+            continue
+        props = v["info"]["props"]
+        name = props["node.name"]
+        if name in NODES:
+            if (v["id"], props["object.serial"]) != graph[name]:
+                raise ValueError("capture node changed during retry")
+            owners[name] = clients[props["client.id"]]
+    pid, = {owners[name] for name in NODES}
+    if type(pid) is not int or pid <= 0:
+        raise ValueError("missing recording PID")
+    task, = [t for t in Path(f"/proc/{pid}/task").iterdir()
+             if (t / "comm").read_bytes().strip() == b"pipewire-audio"]
+    return task / "schedstat"
+
+
+def schedule(records, graph, points, relink):
+    """Use observed counter edges bracketing the commands, including absent cycles."""
+    if len(points) != 4:
+        raise ValueError("need four worker samples")
+    phases = []
+    for (a, b, x), (c, d, y) in zip(points, points[1:]):
+        delta = [j-i for i, j in zip(x, y, strict=True)]
+        if not a <= b < c <= d or len(delta) != 3 or min(delta) < 0:
+            raise ValueError("invalid worker interval")
+        phases.append([c-b, *delta])
+    lower, upper = points[0][1], points[-1][0]
+    begin, end = points[1][1], points[2][0]
+    options = dict(separate="shared")
+    if relink:
+        options["switch"] = True  # The disconnected follower may leave the graph.
+    cycles = verify(records, lower, upper, graph, options)
+    result = dict(worker=phases)
+    for key, name in zip(("system", "microphone"), NODES, strict=True):
+        ticks = cycles[key]
+        observed = [i for i, tick in enumerate(ticks) if name in tick["inputs"]]
+        before = max(i for i in observed if ticks[i]["stamp"] <= begin)
+        after = min(i for i in observed if ticks[i]["stamp"] >= end)
+        if observed[0] != 0 or observed[-1] != len(ticks)-1:
+            raise ValueError("incomplete observation endpoints")
+        absent = [i for i, tick in enumerate(ticks) if name not in tick["inputs"]]
+        if absent and (not relink or key != "microphone" or
+                       any(not before < i < after for i in absent)):
+            raise ValueError("unexpected follower absence")
+        counts = [ticks[i]["inputs"][name] for i in (0, before, after, -1)]
+        result[key] = dict(xruns=[b-a for a, b in zip(counts, counts[1:])],
+                           cycles=len(ticks), absent=len(absent),
+                           absent_frames=sum(ticks[i]["duration"] for i in absent),
+                           bracket_ns=ticks[after]["stamp"]-ticks[before]["stamp"],
+                           quanta=options["drivers"][key]["quanta"],
+                           irregular=options["drivers"][key]["other_steps"])
+    return result
 
 
 def dropout(text, report):
@@ -174,11 +236,17 @@ def retry_report(text, fps):
     return result
 
 
-def trial(cli, portal, fps, row, *, relink=False):
+def trial(cli, portal, fps, row, *, relink=False, profile=False):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (root / "video").mkdir(mode=0o700)
         config = HERE / "pipewire-audio.conf"
+
+        if profile:
+            marker = "{ name = libpipewire-module-metadata }"
+            template = config.read_text()
+            config = root / "profile.conf"
+            config.write_text(template.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
 
         def start(args, env, log=sp.DEVNULL):
             proc = sp.Popen(args, cwd=root, env=env, stdin=sp.DEVNULL, stdout=log, stderr=log)
@@ -260,26 +328,50 @@ def trial(cli, portal, fps, row, *, relink=False):
             target, = wait(lambda: ports("-i", "ruststudio-probe"))
             source, = ports("-o", "studio-mock")
             run(video, "pw-link", source, target)
-            return graph[NODES[1]][1]
+            return graph
 
         try:
             row["stage"] = "first"
-            serial = connect()
+            serial = connect()[NODES[1]][1]
             row["stage"] = "publish"
             first = folder / "00001.mp4"
             wait(first.is_file)
             saved = hashlib.sha256(first.read_bytes()).digest()
             link("tone-mic:capture", "ruststudio-mic:input", "-d")
             row["stage"] = "retry"
-            connect(serial)
+            if profile:
+                raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+                profiler = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], cwd=root, env=audio,
+                                    stdout=raw, stderr=sp.DEVNULL)
+                stack.callback(stop, profiler)
+            graph = connect(serial)
+            if profile:
+                row["stage"] = "schedule"
+                origin = time.monotonic()
+                task = capture_task(json.loads(run(audio, "pw-dump")), graph)
+                handle = stack.enter_context(task.open("rb", buffering=0))
+                time.sleep(max(0, origin + .67 - time.monotonic()))
+                points = [sample(handle)]
+                time.sleep(max(0, origin + .92 - time.monotonic()))
+                points.append(sample(handle))
+            elif relink:
+                time.sleep(.92)
             if relink:
                 row["stage"] = "relink"
-                time.sleep(.92)
                 link("tone-mic:capture", "ruststudio-mic:input", "-d")
                 start = time.monotonic_ns()
                 time.sleep(.12)
                 row["hold_ns"] = time.monotonic_ns() - start
                 link("tone-mic:capture", "ruststudio-mic:input")
+            elif profile:
+                time.sleep(.12)
+            if profile:
+                points.append(sample(handle))
+                time.sleep(.25)
+                points.append(sample(handle))
+                if capture_task(json.loads(run(audio, "pw-dump")), graph) != task:
+                    raise ValueError("changed capture worker")
+            if relink:
                 if nodes(audio)["tone-mic"] != mic:
                     raise ValueError("microphone replaced during relink")
             row["stage"] = "finish"
@@ -299,6 +391,13 @@ def trial(cli, portal, fps, row, *, relink=False):
             row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True)
             row["stage"] = "decode-retry"
             row["retry"] = inspect(root / "recovered", fps, row["remaining"] * fps, gap=row.get("gap"))
+            if profile:
+                row["stage"] = "profile"
+                profiler.send_signal(signal.SIGINT)
+                if profiler.wait(timeout=3):
+                    raise RuntimeError("profiler exit")
+                raw.seek(0)
+                row["schedule"] = schedule(json.load(raw), graph, points, relink)
             row["stage"] = "complete"
         except Exception:
             log.seek(0)
@@ -312,12 +411,13 @@ if __name__ == "__main__":
     parser.add_argument("cli", type=Path)
     parser.add_argument("portal", type=Path)
     parser.add_argument("--relink", action="store_true", help="disconnect the retry microphone for 120 ms")
+    parser.add_argument("--profile", action="store_true", help="observe retry xrun and worker counters")
     args = parser.parse_args()
     failures = 0
     for fps in (30, 60):
         row = dict(fps=fps, relink=args.relink, stage="start")
         try:
-            trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row, relink=args.relink)
+            trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row, relink=args.relink, profile=args.profile)
         except Exception as error:
             row.update(error=type(error).__name__, reason=str(error)[:200])
             failures += 1

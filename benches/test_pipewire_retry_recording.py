@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from pipewire_retry_recording import align, dropout, inventory, retry_report
+from pipewire_retry_recording import align, dropout, inventory, retry_report, schedule
 
 
 def output(fps):
@@ -48,6 +48,37 @@ class Retry(unittest.TestCase):
             (root / "00004.mp4").touch()
             with self.assertRaises(ValueError):
                 inventory(root, True)
+
+
+class Scheduling(unittest.TestCase):
+    def setUp(self):
+        self.points = [(i, i, (i*2, i, i)) for i in (0, 3, 5, 8)]
+        self.graph = {"Dummy-Driver": (4, 0), "ruststudio-system": (8, 3), "ruststudio-mic": (9, 4)}
+        self.records = []
+        for i in range(9):
+            self.records.extend([dict(type="clock", nsec=i, rate="1/48000", id=4, duration=512),
+                                 dict(type="driver", id=4),
+                                 dict(type="follower", name="ruststudio-system", id=8, xrun_count=2)])
+            if i != 4:
+                self.records.append(dict(type="follower", name="ruststudio-mic", id=9,
+                                         xrun_count=i//2))
+
+    def test_keep_counter_edges_across_absence(self):
+        result = schedule(self.records, self.graph, self.points, True)
+        self.assertEqual(result["worker"][1], [2, 4, 2, 2])
+        self.assertEqual(result["microphone"]["xruns"], [1, 1, 2])
+        self.assertEqual(result["microphone"]["absent_frames"], 512)
+        self.assertEqual(result["system"]["xruns"], [0, 0, 0])
+        with self.assertRaises(ValueError):
+            schedule(self.records, self.graph, self.points, False)
+
+    def test_resets_and_changed_node(self):
+        with self.assertRaises(ValueError):
+            schedule(self.records, self.graph, self.points[::-1], True)
+        for key, value in [("xrun_count", 0), ("id", 20)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                schedule(self.records[:-1]+[dict(self.records[-1], **{key: value})],
+                         self.graph, self.points, True)
 
 
 class Relink(unittest.TestCase):
