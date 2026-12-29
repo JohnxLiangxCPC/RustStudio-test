@@ -1245,6 +1245,9 @@ impl Inputs {
         ) {
             Ok(plan) => plan,
             Err(_) => {
+                // A covered read can skip the queue entirely, even after
+                // the selected microphone has disappeared.
+                self.devices.check_worker_exit()?;
                 return Ok(None);
             }
         };
@@ -2690,4 +2693,40 @@ fn replay_shared_gap_limit() {
     }
     println!("{}", graph::mix_trace(&levels).unwrap());
     levels.test_clock.as_ref().unwrap().print(epoch, &levels);
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+#[ignore = "run through benches/pipewire_pin_retry.py --covered-read"]
+fn covered_read_reports_worker_exit() -> std::io::Result<()> {
+    use std::{env, fs, path::PathBuf, thread, time::{Duration, Instant}};
+    use studio_platform::linux::audio::AudioFailure;
+
+    assert_eq!(env::var("PIPEWIRE_REMOTE").unwrap(), "ruststudio-audio-test");
+    let root = PathBuf::from(env::var_os("PIPEWIRE_RUNTIME_DIR").unwrap());
+    assert_eq!(root.as_os_str(), env::var_os("XDG_RUNTIME_DIR").unwrap());
+    let control = crate::Control::fixed_microphone_probe(Default::default());
+    let mut inputs = Inputs::open(&control)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let read = loop {
+        assert!(Instant::now() < deadline, "no fully covered block");
+        inputs.poll()?;
+        if let [Some(a), Some(b)] = inputs.buffers.each_ref().map(|b| b.corrected_end())
+            && let Some(first) = a.min(b).checked_sub(480)
+            && inputs.buffers.iter().all(|b| b.peek_coverage(first).received() == 480)
+        {
+            break first..first + 480;
+        }
+    };
+    // First run the same guard while the worker is still active.
+    assert!(inputs.refresh_before_mix(read.clone())?.is_none());
+    fs::write(root.join("covered"), [])?;
+    while !root.join("worker-exited").try_exists()? {
+        assert!(Instant::now() < deadline, "missing worker exit");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let error = inputs.refresh_before_mix(read.clone()).unwrap_err();
+    assert!(matches!(AudioFailure::from_error(&error), Some(AudioFailure::FixedMicrophone)), "{error}");
+    assert!(inputs.buffers.iter().all(|b| b.peek_coverage(read.start).received() == 480));
+    inputs.shutdown()
 }

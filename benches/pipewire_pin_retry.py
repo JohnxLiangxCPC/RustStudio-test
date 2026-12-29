@@ -86,7 +86,10 @@ def compare_mix(trace, coverage):
     return [end-first, counts(sa, sm), counts(ma, mm), counts(sa & ma, sm & mm)]
 
 
-def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=False, hold=False):
+def trial(binary, policy, mode):
+    mixing = mode == "mix"
+    profile = mode in ("mix", "profile", "interrupt-channel")
+    hold = mode == "hold-consumer"
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         env = dict(os.environ, XDG_RUNTIME_DIR=str(root), PIPEWIRE_RUNTIME_DIR=str(root),
@@ -120,13 +123,6 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
             return daemon
 
         daemon = start()
-        args = [binary, "--mix" if mixing else "--profile"] if profile else [binary]
-        if hold:
-            args.append("--hold-consumer")
-        cli = sp.Popen(args, cwd=root, env=env, stdin=sp.PIPE, stdout=sp.PIPE, text=True)
-        stack.callback(stop, cli)
-        rows = []
-
         def client_id():
             client, = [v["id"] for v in json.loads(run("pw-dump"))
                        if v["type"] == "PipeWire:Interface:Client"
@@ -135,6 +131,47 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
 
         def hide_mic(graph, client):
             run("pw-cli", "--", "permissions", client, str(graph["tone-mic"][0]), "-----")
+
+        def worker_task():
+            worker, = [path.parent for path in Path(f"/proc/{cli.pid}/task").glob("*/comm")
+                       if path.read_bytes().strip() == b"pipewire-audio"]
+            return worker
+
+        def connect():
+            wait_for(cli, lambda: set(NODES).issubset(nodes()))
+            graph = nodes()
+            for name in NODES:
+                run("pw-cli", "set-param", str(graph[name][0]), "PortConfig", PORTS)
+            link("test-output:monitor", "ruststudio-system:input")
+            return graph
+
+        if mode == "covered-read":
+            name = "audio_probe::covered_read_reports_worker_exit"
+            cli = sp.Popen([binary, "--ignored", "--exact", name, "--nocapture"], env=env,
+                           cwd=root, stdout=sp.PIPE, text=True)
+            stack.callback(stop, cli)
+            graph = connect()
+            link("tone-mic:capture", "ruststudio-mic:input")
+            wait_for(cli, (root / "covered").is_file)
+            worker = worker_task()
+            if policy == "hide":
+                hide_mic(graph, client_id())
+            else:
+                run("pw-cli", "destroy", str(graph["tone-mic"][0]))
+            wait_for(cli, lambda: not worker.exists() and not set(NODES).intersection(nodes()))
+            (root / "worker-exited").touch(exist_ok=False)
+            output, _ = cli.communicate(timeout=6)
+            if cli.returncode or "test result: ok. 1 passed" not in output:
+                raise ValueError("covered read missed the microphone failure")
+            print(f"::notice::covered read passed before and after {policy}", flush=True)
+            return
+
+        args = [binary, "--mix" if mixing else "--profile"] if profile else [binary]
+        if hold:
+            args.append("--hold-consumer")
+        cli = sp.Popen(args, cwd=root, env=env, stdin=sp.PIPE, stdout=sp.PIPE, text=True)
+        stack.callback(stop, cli)
+        rows = []
 
         def queue_conflicts(graph, event, side):
             # Queue both events while the client cannot dispatch the first.
@@ -207,11 +244,7 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
             cli.stdin.write(command + "\n")
             cli.stdin.flush()
             if expected not in ("removed", "server"):
-                wait_for(cli, lambda: set(NODES).issubset(nodes()))
-                graph = nodes()
-                for name in NODES:
-                    run("pw-cli", "set-param", str(graph[name][0]), "PortConfig", PORTS)
-                link("test-output:monitor", "ruststudio-system:input")
+                graph = connect()
                 if expected == "route" and not event:
                     # The worker may shut down while pw-link awaits its reply.
                     result = sp.run(["pw-link", f"tone-player:capture_{side}", f"ruststudio-mic:input_{side}"],
@@ -229,8 +262,7 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
                     if label != "partial" or partial < 4096 or nodes() != graph:
                         raise ValueError("missing partial delivery on the original graph")
                     if hold:
-                        worker, = [path.parent for path in Path(f"/proc/{cli.pid}/task").glob("*/comm")
-                                   if path.read_bytes().strip() == b"pipewire-audio"]
+                        worker = worker_task()
                         # Leave at least two periods queued on the live worker.
                         time.sleep(.045)
                     if event in ("route-first", "hide-first"):
@@ -299,13 +331,13 @@ def trial(binary, policy, profile, mixing, interrupt_channel=False, conflicts=Fa
                 if queued is not None:
                     rows[-1]["queued"] = queued
 
-        if conflicts:
+        if mode == "conflicts":
             attempt(policy)
             for side in ("FL", "FR"):
                 for event, failure in (("route-first", "route"), ("hide-first", "unverified")):
                     attempt("cut-" + side, failure, side, event=event)
                     attempt("retry")
-        elif interrupt_channel:
+        elif hold or mode == "interrupt-channel":
             attempt(policy)
             for side in ("FL", "FR"):
                 attempt("cut-" + side, "unverified", side, event="hide")
@@ -352,22 +384,23 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--mix", action="store_true", help="profile coverage in a new mixer for each retry")
-    mode.add_argument("--profile", action="store_true", help="sample one second per recovery and add a stopped-process control")
-    mode.add_argument("--interrupt-channel", action="store_true",
+    mode.add_argument("--mix", dest="mode", action="store_const", const="mix", help="profile coverage in a new mixer for each retry")
+    mode.add_argument("--profile", dest="mode", action="store_const", const="profile", help="sample one second per recovery and add a stopped-process control")
+    mode.add_argument("--interrupt-channel", dest="mode", action="store_const", const="interrupt-channel",
                       help="withdraw visibility or remove the mic during one-sided delivery")
-    mode.add_argument("--conflicts", action="store_true",
+    mode.add_argument("--conflicts", dest="mode", action="store_const", const="conflicts",
                       help="queue a foreign route and loss of visibility in both orders")
-    mode.add_argument("--hold-consumer", action="store_true",
+    mode.add_argument("--hold-consumer", dest="mode", action="store_const", const="hold-consumer",
                       help="refresh a loaded queue only after the capture worker has exited")
+    mode.add_argument("--covered-read", dest="mode", action="store_const", const="covered-read",
+                      help="use the studio_recorder test executable with a fully buffered read")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    if args.hold_consumer:
-        trial(binary, "continuous", False, False, interrupt_channel=True, hold=True)
-    elif args.conflicts:
-        trial(binary, "continuous", False, False, conflicts=True)
-    elif args.interrupt_channel:
-        trial(binary, "continuous", True, False, interrupt_channel=True)
+    if args.mode == "covered-read":
+        policies = ("hide", "destroy")
+    elif args.mode in ("hold-consumer", "conflicts", "interrupt-channel"):
+        policies = ("continuous",)
     else:
-        for policy in ("fresh", "continuous"):
-            trial(binary, policy, args.profile or args.mix, args.mix)
+        policies = ("fresh", "continuous")
+    for policy in policies:
+        trial(binary, policy, args.mode)

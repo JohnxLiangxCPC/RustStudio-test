@@ -2242,6 +2242,15 @@ impl DualInput {
         }
     }
 
+    /// Report a worker that already exited, even if the mixer has enough
+    /// buffered audio. Do not poll or wait for a worker still in teardown.
+    pub fn check_worker_exit(&mut self) -> io::Result<()> {
+        if self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
+            return Err(self.failure());
+        }
+        Ok(())
+    }
+
     /// Wait up to one mix interval. Do not hold the queue lock during mixing.
     pub fn poll(&mut self, consume: impl FnMut(Packet<'_>)) -> io::Result<()> {
         self.poll_until(None, consume)
@@ -2430,8 +2439,8 @@ impl DualInput {
         use RefreshResult::{Exchanged, Skipped};
         // A completed worker has a terminal result even when neither queue
         // is eligible. Never wait for native teardown on the skip path.
-        if immediate.is_some() && self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
-            return Err(self.failure());
+        if immediate.is_some() {
+            self.check_worker_exit()?;
         }
         let pending = &self.pending;
         let queue_error = || io::Error::other("audio queue failed");
