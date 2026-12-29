@@ -1,32 +1,32 @@
-name: Inspect Debian recording plugin notices
+name: Trace Debian recording plugin build inputs
 on:
   push:
-    branches: [probe/debian-plugin-notices-20261229]
+    branches: [probe/debian-plugin-inputs-20261229]
 permissions:
   contents: read
 jobs:
-  notices:
+  inputs:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - run: python3 -B -m unittest test_plugin_notices
+      - run: python3 -B -m unittest test_plugin_inputs test_plugin_notices
       - shell: bash
         run: |
-          docker run --rm -v "$PWD/plugin_notices.py:/probe.py:ro" debian:trixie-slim sh -ec '
+          docker run --rm -v "$PWD:/probe:ro" debian:trixie-slim sh -ec '
             sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
             apt-get update -qq
-            apt-get install -y --no-install-recommends python3 dpkg-dev xz-utils bzip2
+            apt-get install -y --no-install-recommends python3 dpkg-dev xz-utils bzip2 build-essential meson ninja-build pkg-config libgstreamer-plugins-base1.0-dev libgstreamer1.0-dev libopenh264-dev libvo-aacenc-dev
             cd /tmp
             apt-get download gstreamer1.0-plugins-bad
             version=$(dpkg-deb -f ./*.deb Version)
             echo "::notice::Package $version"
             apt-get source --only-source "gst-plugins-bad1.0=$version"
-            result=$(python3 -B /probe.py ./*.deb ./gst-plugins-bad1.0-*/ 2>errors) || {
-              tail -4 errors | while read -r line; do echo "::error::$line"; done
-              exit 1
-            }
-            echo "::notice::PLUGINS $result"
+            fail() { tail -5 /tmp/log | while read -r line; do echo "::error::$line"; done; exit 1; }
+            meson setup build ./gst-plugins-bad1.0-*/ --wrap-mode=nofallback -Dauto_features=disabled -Dopenh264=enabled -Dvoaacenc=enabled >log 2>&1 || fail
+            ninja -C build ext/openh264/libgstopenh264.so ext/voaacenc/libgstvoaacenc.so >log 2>&1 || fail
+            result=$(python3 -B /probe/plugin_inputs.py ./*.deb ./gst-plugins-bad1.0-*/ build 2>log) || fail
+            echo "::notice::INPUTS $result"
           '
