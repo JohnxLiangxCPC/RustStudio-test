@@ -1,7 +1,7 @@
-name: Locate stereo tone windows across independently decoded files
+name: Replay each AAC cut with zero to three prior packets
 on:
   push:
-    branches: [probe/linux-continuous-aac-cuts-20261229]
+    branches: [probe/linux-continuous-aac-history-20261229]
 permissions:
   contents: read
 env:
@@ -57,21 +57,26 @@ jobs:
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
           for r in rows:
-              brief = {k:r.get(k) for k in ("fps","worker_nice","stage","reason","error","peak_ms","repeats","system","microphone","both","standalone")}
-              schedule = r.get("schedule",{})
-              brief["worker"] = schedule.get("worker")
-              report = schedule.get("continuous",{})
-              for name in ("system","microphone"):
-                  t = report.get(name,{})
-                  brief[name+"_detail"] = [schedule.get(name,{}).get("xruns"),schedule.get(name,{}).get("quanta"),t.get("jumps"),t.get("underrun"),t.get("refresh")]
-              brief["joint"] = report.get("shared_scheduling")
-              print("::notice::WEAK " + json.dumps(brief,separators=(",",":")))
+              brief = {k:r.get(k) for k in ("fps","worker_nice","stage","reason","error","system","microphone","both")}
+              take = r.get("standalone",{})
+              brief["windows"] = take.get("weak_positions")
+              for n,h in take.get("history",{}).items():
+                  brief[n] = dict(cuts=[[c[k] for k in ("start","frames","first_peak","rest_peak","rms")] for c in h["cuts"]],
+                                  weak=[[w["start"],w["independent"],w["continuous"]] for w in h["weak_positions"]])
+              print("::notice::HISTORY " + json.dumps(brief,separators=(",",":")))
           assert len(rows)==8 and all(r["stage"]=="complete" for r in rows)
           for r in rows:
               assert r["standalone"]["pictures"]==2*r["fps"]
               assert r["standalone"]["windows"]>0 and r["standalone"]["segments"]>=2
               assert r["traced"] and not r["relink"]
               take = r["standalone"]
+              assert set(take["history"]) == {"0","1","2","3"}
+              assert take["history"]["0"]["weak_positions"] == take["weak_positions"]
+              for report in take["history"].values():
+                  cuts = report["cuts"]
+                  assert len(cuts)==take["segments"]-1
+                  assert all(a["start"]+a["frames"]==b["start"] for a,b in zip(cuts,cuts[1:]))
+                  assert cuts[-1]["start"]+cuts[-1]["frames"] == r["mix_frames"]
               for mode in ("independent","continuous"):
                   counts = [[sum(f"{n}_{side}" in w[mode] for w in take["weak_positions"]) for side in ("left","right")] for n in ("system","microphone")]
                   assert counts == take["weak"][mode]

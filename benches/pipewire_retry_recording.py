@@ -744,10 +744,82 @@ def tail_error(reference, decoded, padding):
                 rms=math.sqrt(sum(v*v for v in errors)/len(errors)))
 
 
-def tail_history(folder, segments, audio, tail):
-    """Decode exactly the same final AAC packets with zero, one or three packets of history."""
+def decode_packets(stream, offsets, start, end):
+    """Decode [start, end) in a fresh decoder, with an explicit end-of-stream offset."""
     from array import array
     import sys
+
+    if not 0 <= start < end < len(offsets):
+        raise ValueError("invalid AAC packet interval")
+    stream.seek(offsets[start])
+    size = offsets[end] - offsets[start]
+    if size <= 0 or len(encoded := stream.read(size)) != size:
+        raise ValueError("incomplete AAC packet interval")
+    pcm = array("f", sp.check_output(
+        ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-f", "aac", "-i", "pipe:0",
+         "-ac", "2", "-f", "f32le", "pipe:1"], input=encoded, timeout=15))
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    if len(pcm) != (end-start)*2048:
+        raise ValueError("wrong AAC interval length")
+    return pcm
+
+
+def replay_cuts(counts, frames, history, reference, decode):
+    """Trim history before joining the restarted files on the original sample grid."""
+    from recording_content import LEAD_IN
+
+    padding = sum(counts)*1024 - LEAD_IN - frames
+    if (len(counts) < 2 or min(counts) <= 0 or counts[0] < history or history < 0
+            or not 0 <= padding < 1024 or len(reference) != sum(counts)*2048):
+        raise ValueError("invalid continuous AAC history")
+    start = counts[0]
+    joined = reference[:start*2048]
+    cuts = []
+    for index, count in enumerate(counts[1:], 2):
+        end = start + count
+        samples = decode(start-history, end)
+        if len(samples) != (history+count)*2048:
+            raise ValueError("incomplete restarted AAC file")
+        presented = samples[history*2048:]
+        trim = padding if index == len(counts) else 0
+        error = tail_error(reference[start*2048:end*2048], presented, trim)
+        cuts.append(dict(file=index, start=start*1024-LEAD_IN, frames=count*1024-trim, **error))
+        joined.extend(presented)
+        start = end
+    return joined, cuts
+
+
+def continuous_history(folder, segments, audio, shared):
+    """Use identical AAC units for all starts. Preserve cross-file analysis windows."""
+    from aac_adts import packet_offsets
+    from recording_content import SHORT, weak_stereo_windows
+
+    counts = [s["audio_packets"] for s in segments]
+    frames = audio["windows"] * SHORT
+    result = {}
+    with joined_aac(folder, segments) as stream:
+        offsets = list(packet_offsets(stream, sum(counts)))
+        offsets.append(stream.tell())
+
+        def decode(start, end):
+            return decode_packets(stream, offsets, start, end)
+
+        reference = decode(0, sum(counts))
+        if weak_stereo_windows(reference, frames) != audio["continuous"]:
+            raise ValueError("continuous AAC reference changed")
+        for n in (0, 1, 2, 3):
+            pcm, cuts = replay_cuts(counts, frames, n, reference, decode)
+            weak = weak_stereo_windows(pcm, frames)
+            if n == 0 and weak != audio["independent"]:
+                raise ValueError("fresh AAC restart disagrees with independent MP4 windows")
+            windows = weak_positions(dict(audio, independent=weak), segments, shared)
+            result[n] = dict(cuts=cuts, weak_positions=windows)
+    return result
+
+
+def tail_history(folder, segments, audio, tail):
+    """Decode exactly the same final AAC packets with zero, one or three packets of history."""
     from aac_adts import packet_offsets
     from recording_content import SHORT, weak_stereo_windows
 
@@ -757,23 +829,12 @@ def tail_history(folder, segments, audio, tail):
         raise ValueError("insufficient audio history")
     with joined_aac(folder, segments) as stream:
         offsets = list(packet_offsets(stream, total))
-
-        def decode(index):
-            stream.seek(offsets[index])
-            pcm = array("f", sp.check_output(
-                ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-f", "aac", "-i", "pipe:0",
-                 "-ac", "2", "-f", "f32le", "pipe:1"], input=stream.read(), timeout=15))
-            if sys.byteorder != "little":
-                pcm.byteswap()
-            if len(pcm) != (total-index)*2048:
-                raise ValueError("wrong AAC suffix length")
-            return pcm
-
-        reference = decode(0)
+        offsets.append(stream.tell())
+        reference = decode_packets(stream, offsets, 0, total)
         cut = boundary*2048
         result = {}
         for history in (0, 1, 3):
-            suffix = decode(boundary-history)[history*2048:]
+            suffix = decode_packets(stream, offsets, boundary-history, total)[history*2048:]
             report = tail_error(reference[cut:], suffix, tail["padding"])
             # Keep the preceding samples fixed for windows straddling the cut.
             weak = weak_stereo_windows(reference[:cut]+suffix, audio["windows"]*SHORT)
@@ -859,6 +920,7 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         if edited or interrupted:
             raise ValueError("expected an unedited continuous take")
         result["weak_positions"] = weak_positions(audio, segments, shared)
+        result["history"] = continuous_history(folder, segments, audio, shared)
     if edited:
         result["edits"] = audio["edits"]
     if gap is not None:

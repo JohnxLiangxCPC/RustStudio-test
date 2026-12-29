@@ -30,6 +30,56 @@ Source pictures: {3*fps} submitted, repeats 0
 Recovery completed separately."""
 
 
+class RestartedAudio(unittest.TestCase):
+    def test_decode_reads_only_the_requested_units(self):
+        from io import BytesIO
+        from unittest.mock import patch
+        from pipewire_retry_recording import decode_packets
+
+        stream = BytesIO(b"aaaBBBBcc")
+        with patch("pipewire_retry_recording.sp.check_output", return_value=bytes(2048*4)) as run:
+            self.assertEqual(len(decode_packets(stream, [0, 3, 7, 9], 1, 2)), 2048)
+            self.assertEqual(run.call_args.kwargs["input"], b"BBBB")
+            for bounds in ((-1, 1), (2, 2), (0, 4), (1, 3)):
+                with self.assertRaises(ValueError):
+                    decode_packets(stream, [0, 3, 7, 9], *bounds)
+            with self.assertRaises(ValueError):
+                decode_packets(stream, [0, 12], 0, 1)
+
+    def test_restart_preserves_grid_and_excludes_only_history_and_final_padding(self):
+        from pipewire_retry_recording import replay_cuts
+
+        ref = [0.] * (96*2048)
+        calls = []
+
+        def decode(a, b):
+            calls.append((a, b))
+            data = ref[a*2048:b*2048]
+            data[0] = 10.
+            data[3*2048+1] = .25
+            data[-1] = -.75
+            return data
+
+        pcm, cuts = replay_cuts([47, 47, 2], 96000, 3, ref, decode)
+        self.assertEqual(calls, [(44, 94), (91, 96)])
+        self.assertEqual(len(pcm), len(ref))
+        self.assertEqual([pcm[i*2048+1] for i in (47, 94)], [.25, .25])
+        self.assertEqual([(c["start"], c["frames"]) for c in cuts], [(46528, 48128), (94656, 1344)])
+        self.assertEqual([c["first_peak"] for c in cuts], [.25, .25])
+        self.assertEqual([c["rest_peak"] for c in cuts], [.75, 0.])
+
+    def test_reject_missing_history_short_output_or_invalid_presentation(self):
+        from pipewire_retry_recording import replay_cuts
+
+        ref = [0.] * (96*2048)
+        for counts, frames, n in [([1, 95], 96000, 3), ([96], 96000, 0),
+                                 ([47, 49], 96000, -1), ([47, 49], 98000, 1)]:
+            with self.assertRaisesRegex(ValueError, "invalid continuous"):
+                replay_cuts(counts, frames, n, ref, lambda a, b: [])
+        with self.assertRaisesRegex(ValueError, "incomplete restarted"):
+            replay_cuts([47, 49], 96000, 0, ref, lambda a, b: ref[:-1])
+
+
 class WeakPositions(unittest.TestCase):
     def setUp(self):
         self.audio = dict(windows=200)
