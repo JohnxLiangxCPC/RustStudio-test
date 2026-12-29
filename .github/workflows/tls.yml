@@ -1,16 +1,12 @@
-name: Check Network.framework host and incomplete issuer chain errors
+name: Check Apple TLS probe arm64 and x86_64 deployment targets
 on:
   push:
-    branches: [probe/network-trust-verdicts-20261229]
+    branches: [probe/network-minimum-build-20261229]
 permissions:
   contents: read
 jobs:
-  native:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15-intel, macos-15]
-    runs-on: ${{ matrix.os }}
+  link:
+    runs-on: macos-15-intel
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -19,12 +15,17 @@ jobs:
       - shell: bash
         run: |
           set -eo pipefail
-          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
-          export MACOSX_DEPLOYMENT_TARGET=14.0
-          echo "::notice::SDK $(xcrun --sdk macosx --show-sdk-version) $(openssl version)"
-          grep -E 'errSec(HostNameMismatch|CreateChainFailed) ' "$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/Security.framework/Headers/SecBase.h" | sed 's/^/::notice::STATUS /' || true
-          python3 -B macos/tls_handshake.py > "$RUNNER_TEMP/result" 2> "$RUNNER_TEMP/err" || {
-            grep -E 'error:|Error:|Exception:|Warning:|warning:' "$RUNNER_TEMP/err" | head -9 | sed -E 's@/var/folders/[^ ]+@<temporary>@g;s/^/::error::/' | cut -c1-260
-            exit 1
-          }
-          echo "::notice::HANDSHAKES $(cat "$RUNNER_TEMP/result")"
+          for arch in arm64 x86_64; do
+            binary="$RUNNER_TEMP/probe-$arch"
+            xcrun --sdk macosx swiftc -swift-version 5 -target "$arch-apple-macosx14.0" macos/tls_client_probe.swift -o "$binary" 2> "$RUNNER_TEMP/compile" || {
+              grep 'error:' "$RUNNER_TEMP/compile" | head -5 | sed 's/^/::error::/'
+              exit 1
+            }
+            test "$(lipo -archs "$binary")" = "$arch"
+            xcrun vtool -show-build "$binary" | tee "$RUNNER_TEMP/build"
+            grep -Eq 'minos 14\.0$' "$RUNNER_TEMP/build"
+            for framework in Network Security; do
+              otool -L "$binary" | grep -F "/System/Library/Frameworks/$framework.framework/"
+            done
+            echo "::notice::LINKED $arch $(xcrun --sdk macosx --show-sdk-version) $(grep 'minos' "$RUNNER_TEMP/build")"
+          done
