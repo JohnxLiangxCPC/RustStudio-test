@@ -1,7 +1,7 @@
 name: Replay synthetic native wake observations and reference pairs
 on:
   push:
-    branches: [probe/replay-native-cycle-logs-20261229]
+    branches: [probe/native-wakes-run-archive-20261229]
 permissions:
   contents: read
   actions: read
@@ -26,8 +26,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for job in 162718696866 162719686033; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" > "$RUNNER_TEMP/$job.json"
+          for pair in 52587097109:162718696866 52587387988:162719686033; do
+            run="${pair%:*}"
+            job="${pair#*:}"
+            code=$(curl -LsS -o "$RUNNER_TEMP/logs.zip" -w "%{http_code}" -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$run/logs")
+            echo "::notice::Archive HTTP $code for $run"
+            if [[ "$code" = 200 ]]; then
+              unzip -p "$RUNNER_TEMP/logs.zip" '*.txt' | grep -F "NATIVE [{" | sort -u > "$RUNNER_TEMP/$job.json" || true
+            else
+              gh run view "$run" -R "$GITHUB_REPOSITORY" --log > "$RUNNER_TEMP/$job.json" || exit 1
+            fi
           done
       - name: Reconcile events against each original input and its paired takes
         shell: bash
@@ -47,7 +55,8 @@ jobs:
                   except ValueError:
                       print(f"::warning::truncated notice in job {job} length {len(line)}")
                       continue
-                  rows.extend(group)
+                  if group[0] not in rows:
+                      rows.extend(group)
               print(f"::notice::job {job} complete rows {len(rows)}")
               assert len(rows) == 2*n
               payload = base64.b64encode(gzip.compress(json.dumps(rows,separators=(",",":")).encode())).decode()
