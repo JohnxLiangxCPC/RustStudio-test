@@ -1,7 +1,7 @@
 name: Trace captured and decoded tone loss under paced video load
 on:
   push:
-    branches: [probe/pipewire-loss-latency-20261229]
+    branches: [probe/pipewire-coverage-by-cpu-20261229]
 
 permissions:
   contents: read
@@ -53,5 +53,10 @@ jobs:
               echo "::notice::Runtime $(dpkg-query -W pipewire-bin)"
               pw-profiler --help 2>&1 | grep -q -- "-J" || { echo "::error::Missing JSON profiler"; exit 1; }
               python3 -B /bench/worker_trace_pair.py /probe --channel-loss --latency-sweep
-            ' | tee "$RUNNER_TEMP/pairs"
+            ' | tee "$RUNNER_TEMP/pairs" | sed 's/^::notice::PAIR /PAIR /
           test "$(grep -c '^::notice::PAIR .*"stage":"complete"' "$RUNNER_TEMP/pairs")" -eq 12
+      # GitHub retains at most ten notices per step. Publish each CPU on its own.
+      - name: First logical CPU
+        run: grep '^::notice::PAIR ' "$RUNNER_TEMP/pairs" | sed -n '1,6p'
+      - name: Second logical CPU
+        run: grep '^::notice::PAIR ' "$RUNNER_TEMP/pairs" | sed -n '7,12p'
