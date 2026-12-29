@@ -216,6 +216,24 @@ class Scheduling(unittest.TestCase):
         with self.assertRaises(ValueError):
             schedule(self.records, self.graph, self.points, False)
 
+    def test_separate_worker_phases_and_unobservable_counters(self):
+        points = [(0, 2, (0, 0, 0)), (10, 11, (2, 1, 1)), (70, 72, (20, 8, 10)), (80, 81, (25, 9, 11))]
+        split = [(23, 24, (10, 4, 6)), (55, 57, (12, 4, 7))]
+        for r in self.records:
+            if r["type"] == "clock":
+                r["nsec"] = r["nsec"] * 10
+        details = schedule(self.records, self.graph, points, True, split=split)["phases"]
+        self.assertEqual(details["worker"], dict(disconnect=[12, 8, 3, 5], hold=[31, 2, 0, 1],
+                                                 restore=[13, 8, 4, 3]))
+        self.assertEqual(details["read_ns"], [1, 2])
+        self.assertEqual(details["microphone"]["hold"], dict(visible=2, absent=1, xruns=1))
+        self.assertEqual(details["system"]["hold"]["xruns"], 0)
+        self.assertIsNone(details["microphone"]["disconnect"]["xruns"])
+        self.assertEqual(details["microphone"]["unassigned_xruns"], 2)
+        for bad in (split[::-1], split[:1], [(23, 24, (10, 0, 6)), split[1]]):
+            with self.assertRaises(ValueError):
+                schedule(self.records, self.graph, points, True, split=bad)
+
     def test_resets_and_changed_node(self):
         with self.assertRaises(ValueError):
             schedule(self.records, self.graph, self.points[::-1], True)

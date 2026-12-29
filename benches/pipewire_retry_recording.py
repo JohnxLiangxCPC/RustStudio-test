@@ -63,16 +63,48 @@ def capture_task(objects, graph):
     return task / "schedstat"
 
 
-def schedule(records, graph, points, relink, *, traced=None, cut="microphone", clients=None):
-    """Use observed counter edges bracketing the commands, including absent cycles."""
-    if len(points) != 4:
-        raise ValueError("need four worker samples")
+def worker_intervals(points):
     phases = []
     for (a, b, x), (c, d, y) in zip(points, points[1:]):
         delta = [j-i for i, j in zip(x, y, strict=True)]
         if not a <= b < c <= d or len(delta) != 3 or min(delta) < 0:
             raise ValueError("invalid worker interval")
         phases.append([c-b, *delta])
+    return phases
+
+
+def retry_phases(points, split):
+    """Partition the same worker counters. Keep the two sample read durations separate."""
+    if len(split) != 2:
+        raise ValueError("need two intermediate worker samples")
+    samples = [points[1], *split, points[2]]
+    labels = ("disconnect", "hold", "restore")
+    phases = worker_intervals(samples)
+    reads = [b-a for a, b, _ in split]
+    if sum(x[0] for x in phases) + sum(reads) != points[2][0] - points[1][1]:
+        raise ValueError("inconsistent worker measurement")
+    bounds = {k: (a[1], b[0]) for k, a, b in zip(labels, samples[:-1], samples[1:], strict=True)}
+    return bounds, dict(worker=dict(zip(labels, phases, strict=True)), read_ns=reads)
+
+
+def phase_counters(ticks, node, bounds):
+    """Assign a counter change only when both observations fit a single phase."""
+    result = {}
+    for phase, (start, end) in bounds.items():
+        inside = [t for t in ticks if start <= t["stamp"] <= end]
+        counts = [t["inputs"][node] for t in inside if node in t["inputs"]]
+        result[phase] = dict(visible=len(counts), absent=len(inside)-len(counts),
+                             xruns=counts[-1]-counts[0] if len(counts) >= 2 else None)
+    total = ticks[-1]["inputs"][node] - ticks[0]["inputs"][node]
+    result["unassigned_xruns"] = total - sum(p["xruns"] or 0 for p in result.values())
+    return result
+
+
+def schedule(records, graph, points, relink, *, traced=None, cut="microphone", clients=None, split=None):
+    """Use observed counter edges bracketing the commands, including absent cycles."""
+    if len(points) != 4:
+        raise ValueError("need four worker samples")
+    phases = worker_intervals(points)
     lower, upper = points[0][1], points[-1][0]
     begin, end = points[1][1], points[2][0]
     options = dict(separate="shared")
@@ -80,6 +112,8 @@ def schedule(records, graph, points, relink, *, traced=None, cut="microphone", c
         options["switch"] = True  # The disconnected follower may leave the graph.
     cycles = verify(records, lower, upper, graph, options)
     result = dict(worker=phases)
+    if split is not None:
+        bounds, result["phases"] = retry_phases(points, split)
     for key, name in FOLLOWER.items():
         ticks = cycles[key]
         observed = [i for i, tick in enumerate(ticks) if name in tick["inputs"]]
@@ -98,6 +132,8 @@ def schedule(records, graph, points, relink, *, traced=None, cut="microphone", c
                            bracket_ns=ticks[after]["stamp"]-ticks[before]["stamp"],
                            quanta=options["drivers"][key]["quanta"],
                            irregular=options["drivers"][key]["other_steps"])
+        if split is not None:
+            result["phases"][key] = phase_counters(ticks[before:after+1], name, bounds)
     if traced is not None:
         text, raw = traced
         if cut == "both":
@@ -727,14 +763,19 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 points.append(sample(handle))
             elif relink:
                 time.sleep(.92)
+            split = None
             if relink:
                 row["stage"] = "relink"
                 routes = tuple(ROUTES) if cut == "both" else (cut,)
                 for name in routes:
                     link(*ROUTES[name], "-d")
+                if profile and not standalone:
+                    split = [sample(handle)]
                 start = time.monotonic_ns()
                 time.sleep(hold_ms / 1000)
                 row["hold_ns"] = time.monotonic_ns() - start
+                if split is not None:
+                    split.append(sample(handle))
                 clients = restore_links(routes, row, reconnect)
             elif profile:
                 time.sleep(.12)
@@ -793,7 +834,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 raw.seek(0)
                 trace = (text, row["input"]) if standalone else None
                 row["schedule"] = schedule(json.load(raw), graph, points, relink, traced=trace, cut=cut,
-                                           clients=clients if standalone else None)
+                                           clients=clients if standalone else None, split=split)
             if standalone and row.get("channel_delay_ms"):
                 row["stage"] = "channel-return"
                 row["staggered"] = check_staggered_return(text, row)
