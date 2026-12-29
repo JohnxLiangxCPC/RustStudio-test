@@ -1,7 +1,8 @@
 """Validate the paired trial without a live daemon."""
+import tempfile
 import unittest
 
-from worker_trace_pair import NODES, counters, parse_audio
+from worker_trace_pair import NODES, counters, edges, frame_count, match_edges, parse_audio
 
 
 def cycle(index, runs):
@@ -31,3 +32,38 @@ class WorkerTracePair(unittest.TestCase):
                              "pair microphone 79 119488 1 512 0 79\nok")
         self.assertEqual(result["system"]["missing"], 0)
         self.assertEqual(result["microphone"]["missing"], 512)
+
+    def test_match_only_same_input_inside_observed_cycles(self):
+        data = cycle(1, (5, 3)) + cycle(2, (6, 3))
+        data[1]["nsec"], data[5]["nsec"] = 10000000, 20000000
+        events = {"system": [(480, 960, 512, 320), (960, 1400, 120, 500)],
+                  "microphone": [(480, 960, 512, None)]}
+        result = counters(data, 0, 30000000, events)["gaps"]
+        self.assertEqual(result["system"], dict(rise=1, flat=0, unknown=1,
+                                                frames_with_rise=512, peak_wait_ns=320))
+        self.assertEqual(result["microphone"], dict(rise=0, flat=1, unknown=0,
+                                                    frames_with_rise=0, peak_wait_ns=None))
+
+    def test_repeated_rounded_clocks_and_resets_are_unknown(self):
+        rows = [(stamp, i, 1, {NODES[0]: (1, i)}) for i, stamp in
+                enumerate((10000000, 10000001, 20000000, 30000000))]
+        result = match_edges(rows, NODES[0], [(480, 960, 512, None), (1440, 960, 512, 1)])
+        self.assertEqual(result["unknown"], 2)
+        self.assertIsNone(result["peak_wait_ns"])
+
+    def test_edge_trace_must_match_the_declared_loss(self):
+        audio = dict(system=dict(gaps=0, missing=0), microphone=dict(gaps=1, missing=512))
+        line = "edge microphone 1000 2024 512 -\n"
+        self.assertEqual(edges(line, audio)["microphone"], [(1000, 2024, 512, None)])
+        for bad in ("", line + line, line.replace("512", "511")):
+            with self.assertRaises(ValueError):
+                edges(bad, audio)
+
+    def test_encoder_progress_excludes_unfinished_lines(self):
+        with tempfile.TemporaryFile() as f:
+            f.write(b"frame=5\nfps=30\nframe=10")
+            f.flush()
+            self.assertEqual(frame_count(f), 5)
+            f.write(b"0\n")
+            f.flush()
+            self.assertEqual(frame_count(f), 100)

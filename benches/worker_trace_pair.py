@@ -61,13 +61,39 @@ def sample(handle):
     return start, end, values
 
 
-def observe(probe):
+def frame_count(progress):
+    # Read complete progress records without changing the encoder's file position.
+    data = os.pread(progress.fileno(), 1 << 20, 0)
+    frames = re.findall(rb"^frame=(\d+)\n", data, re.M)
+    return int(frames[-1]) if frames else 0
+
+
+def observe(probe, row, progress):
     proc = Path("/proc") / str(probe.pid)
     path = wait_for(probe, lambda: worker(proc))
     with open(path, "rb") as handle:
         time.sleep(.1)
         start, lower, first = sample(handle)
-        time.sleep(2)
+        if progress:
+            first_frame = frame_count(progress)
+        if row["mode"] == "pause":
+            time.sleep(.9)
+            # Positive control on the private test child only. The driver,
+            # profiler and observer keep running.
+            stopped = time.monotonic_ns()
+            try:
+                probe.send_signal(signal.SIGSTOP)
+                time.sleep(.065)
+            finally:
+                probe.send_signal(signal.SIGCONT)
+            row["pause_request_ns"] = time.monotonic_ns() - stopped
+            time.sleep(1.035)
+        else:
+            time.sleep(2)
+        if progress:
+            row["encoded_frames"] = frame_count(progress) - first_frame
+            if row["encoded_frames"] <= 0:
+                raise RuntimeError("encoder did not advance")
         upper, end, last = sample(handle)
         if worker(proc) != path or any(a > b for a, b in zip(first, last)):
             raise ValueError("worker changed or counters reset")
@@ -76,7 +102,41 @@ def observe(probe):
                               inner_ns=upper-lower, outer_ns=end-start)
 
 
-def counters(records, lower, upper):
+def edges(text, audio):
+    result = {}
+    for key in ("system", "microphone"):
+        items = re.findall(rf"^edge {key} (\d+) (\d+) (\d+) (\d+|-)$", text, re.M)
+        result[key] = [(int(a), int(b), int(n), None if w == "-" else int(w))
+                       for a, b, n, w in items]
+        if (len(items) != audio[key]["gaps"] or
+                sum(e[2] for e in result[key]) != audio[key]["missing"]):
+            raise ValueError("incomplete gap trace")
+    return result
+
+
+def match_edges(rows, node, events):
+    indices = {}
+    for stamp, _, _, followers in rows:
+        tick = (stamp * 48000 + 500000000) // 1000000000
+        # A repeated rounded graph clock cannot identify one cycle.
+        indices[tick] = None if tick in indices else followers[node][1]
+    result = dict(rise=0, flat=0, unknown=0, frames_with_rise=0, peak_wait_ns=None)
+    for start, stop, length, wait in events:
+        a, b = indices.get(start), indices.get(stop)
+        if a is None or b is None or start >= stop:
+            result["unknown"] += 1
+            continue
+        if b > a:
+            result["rise"] += 1
+            result["frames_with_rise"] += length
+        else:
+            result["flat"] += 1
+        if wait is not None:
+            result["peak_wait_ns"] = max(result["peak_wait_ns"] or 0, wait)
+    return result
+
+
+def counters(records, lower, upper, events=None):
     """Require uninterrupted observations of both followers inside the sample."""
     def number(item, key):
         value = item[key]
@@ -113,9 +173,13 @@ def counters(records, lower, upper):
         for name in NODES:
             if a[name][0] != b[name][0] or a[name][1] > b[name][1]:
                 raise ValueError("follower discontinuity")
-    return dict(cycles=len(rows), span_ns=rows[-1][0]-rows[0][0],
+    result = dict(cycles=len(rows), span_ns=rows[-1][0]-rows[0][0],
                 **{key: rows[-1][3][name][1] - rows[0][3][name][1]
-                   for key, name in zip(("system", "microphone"), NODES)})
+                  for key, name in zip(("system", "microphone"), NODES)})
+    if events is not None:
+        result["gaps"] = {key: match_edges(rows, name, events[key])
+                          for key, name in zip(("system", "microphone"), NODES)}
+    return result
 
 
 def parse_audio(text):
@@ -153,6 +217,17 @@ def measure(binary, row):
             for channel in ("FL", "FR"):
                 run("pw-link", source + "_" + channel, dest + "_" + channel)
 
+        progress = None
+        if row["mode"] == "encode":
+            row["stage"] = "encoder"
+            progress = stack.enter_context(tempfile.TemporaryFile())
+            encoder = spawn("ffmpeg", "-nostdin", "-loglevel", "error", "-nostats",
+                            "-stats_period", "0.1", "-progress", "pipe:1", "-re",
+                            "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30",
+                            "-an", "-c:v", "libx264", "-preset", "veryfast",
+                            "-threads", "2", "-bf", "0", "-g", "60", "-tune", "zerolatency",
+                            "-f", "null", "-", out=progress)
+            wait_for(encoder, lambda: frame_count(progress) >= 6)
         row["stage"] = "daemon"
         config = Path(__file__).with_name("pipewire-audio.conf").read_text()
         marker = "{ name = libpipewire-module-metadata }"
@@ -175,11 +250,15 @@ def measure(binary, row):
         link("test-output:monitor", "ruststudio-system:input")
         link("tone-mic:capture", "ruststudio-mic:input")
         row["stage"] = "sampling"
-        lower, upper, row["worker"] = observe(probe)
+        lower, upper, row["worker"] = observe(probe, row, progress)
         row["stage"] = "delivery"
         code = probe.wait(timeout=6)
         output.seek(0)
-        row.update(parse_audio(output.read()))
+        text = output.read()
+        row.update(parse_audio(text))
+        events = edges(text, row)
+        if progress and encoder.poll() is not None:
+            raise RuntimeError("encoder exited early")
         if code:
             raise RuntimeError("probe failed")
         row["xruns"] = None
@@ -189,21 +268,30 @@ def measure(binary, row):
                 if profile.wait(timeout=3):
                     raise ValueError("profiler exit")
                 raw.seek(0)
-                row["xruns"] = counters(json.load(raw), lower, upper)
+                row["xruns"] = counters(json.load(raw), lower, upper, events)
             except (ValueError, KeyError, TypeError, AttributeError, sp.TimeoutExpired) as error:
                 row["profiler"] = type(error).__name__
         else:
             row["profiler"] = "unavailable"
+        if row["mode"] == "pause":
+            if not row["xruns"] or not any(g["rise"] for g in row["xruns"]["gaps"].values()):
+                raise RuntimeError("control found no gap with a follower xrun")
         row["stage"] = "complete"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--load-comparison", action="store_true",
+                        help="pair idle and paced H.264 runs and include a pause control")
     args = parser.parse_args()
     failed = False
-    for index, trace in enumerate((False, True, True, False), 1):
-        row = dict(attempt=index, trace=trace)
+    trials = [("idle", trace) for trace in (False, True, True, False)]
+    if args.load_comparison:
+        first = [("idle", False), ("encode", False), ("encode", True), ("idle", True)]
+        trials = first + first[::-1] + [("pause", True)]
+    for index, (mode, trace) in enumerate(trials, 1):
+        row = dict(attempt=index, mode=mode, trace=trace)
         try:
             measure(args.binary.resolve(strict=True), row)
         except (OSError, ValueError, RuntimeError, sp.SubprocessError, TypeError,

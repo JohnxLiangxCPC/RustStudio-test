@@ -1,24 +1,42 @@
 //! Private, generated stereo only. Run through benches/worker_trace_pair.py.
-use super::{AudioLatency, DualInput, Endpoint};
+use super::{AudioLatency, DispatchSample, DualInput, Endpoint};
 use std::time::{Duration, Instant};
+
+struct Edge {
+    before: u64,
+    after: u64,
+    frames: u64,
+    wait_ns: Option<u64>,
+}
 
 #[derive(Default)]
 struct Track {
     end: Option<u64>,
     packets: u64,
     samples: u64,
-    gaps: u64,
+    previous_cycle: u64,
+    previous_sample: Option<DispatchSample>,
+    gaps: Vec<Edge>,
     missing: u64,
     repeats: u64,
     measured: u64,
 }
 
 impl Track {
-    fn observe(&mut self, first: u64, length: u64, measured: bool) {
+    fn observe(&mut self, first: u64, length: u64, cycle: u64, sample: Option<DispatchSample>) {
         if let Some(end) = self.end {
             let gap = first.saturating_sub(end);
             if gap > studio_core::audio::TIMESTAMP_TOLERANCE {
-                self.gaps += 1;
+                let wait_ns = sample
+                    .zip(self.previous_sample)
+                    .and_then(|(now, prior)| now.since(prior))
+                    .map(|delta| delta.runnable_wait_ns);
+                self.gaps.push(Edge {
+                    before: self.previous_cycle,
+                    after: cycle,
+                    frames: gap,
+                    wait_ns,
+                });
                 self.missing += gap;
             }
             if end.saturating_sub(first) > studio_core::audio::TIMESTAMP_TOLERANCE {
@@ -28,7 +46,9 @@ impl Track {
         self.packets += 1;
         self.samples += length;
         self.end = first.checked_add(length);
-        self.measured += u64::from(measured);
+        self.measured += u64::from(sample.is_some());
+        self.previous_cycle = cycle;
+        self.previous_sample = sample;
     }
 }
 
@@ -36,9 +56,12 @@ impl Track {
 fn timestamp_edges_do_not_turn_a_reset_into_a_forward_gap() {
     let mut row = Track::default();
     for first in [1000, 1608, 2720, 1000, 1512] {
-        row.observe(first, 512, true);
+        row.observe(first, 512, first, None);
     }
-    assert_eq!((row.gaps, row.missing, row.repeats), (1, 600, 1));
+    assert_eq!((row.gaps.len(), row.missing, row.repeats), (1, 600, 1));
+    let gap = &row.gaps[0];
+    assert_eq!((gap.before, gap.after, gap.frames), (1608, 2720, 600));
+    assert_eq!(gap.wait_ns, None);
 }
 
 #[test]
@@ -75,7 +98,8 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
             tracks[usize::from(packet.endpoint == Endpoint::Microphone)].observe(
                 packet.first_sample,
                 packet.samples.len() as u64,
-                packet.scheduler.is_some(),
+                packet.graph.cycle,
+                packet.scheduler,
             );
         })?;
         peak = peak.max(
@@ -90,8 +114,25 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
     for (name, t) in ["system", "microphone"].into_iter().zip(tracks) {
         println!(
             "pair {name} {} {} {} {} {} {}",
-            t.packets, t.samples, t.gaps, t.missing, t.repeats, t.measured
+            t.packets,
+            t.samples,
+            t.gaps.len(),
+            t.missing,
+            t.repeats,
+            t.measured
         );
+        // Only the private observer reads these clock positions. It publishes
+        // counts and durations, never host clock values.
+        for gap in t.gaps {
+            println!(
+                "edge {name} {} {} {} {}",
+                gap.before,
+                gap.after,
+                gap.frames,
+                gap.wait_ns
+                    .map_or_else(|| "-".to_owned(), |n| n.to_string())
+            );
+        }
         assert!(t.samples > 96000 && t.packets >= 2);
         assert_eq!(t.measured > 0, traced);
     }
