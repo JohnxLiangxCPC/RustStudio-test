@@ -238,6 +238,35 @@ def check_mixed_tail(evidence, published, submitted, profile):
     gap["carry_frames"] = overlap(prepared * step, coverage["mixed_frames"])
 
 
+def verify_edit_line(text, lengths):
+    """Confirm the CLI used this attempt's completed files and the presentation clock."""
+    lines = [line for line in text.splitlines() if line.startswith("Linux AAC edits")]
+    if len(lines) != 1 or not lengths or min(lengths) <= 0:
+        raise ValueError("missing or duplicate AAC edit report")
+    row = re.fullmatch(r"Linux AAC edits: (\d+) stereo frames at 48000 Hz including lead-in\. "
+                       r"Last file (\d+)\.mp4 presents (\d+) frames\. "
+                       r"Use a player that supports MP4 edit lists\.", lines[0])
+    total = sum(lengths)
+    if not row or row.groups() != (str(total), f"{len(lengths):05d}", str(lengths[-1])):
+        raise ValueError("AAC edit report disagrees with presented files")
+    return total
+
+
+def linux_edit_report(text, result):
+    """Older logs can omit the summary. If present it must describe this edited take."""
+    if not any(line.startswith("Linux AAC edits") for line in text.splitlines()):
+        return {}
+    counts = result.get("video_frames_by_file")
+    if (result.get("aac_leading_frames") != 0 or not counts
+            or len(counts) != result["segments"] or sum(counts) != result["frames"]):
+        raise ValueError("expected Linux edit lists and confirmed video cuts")
+    step = MODES[result["profile"]].step
+    lengths = [n*step for n in counts]
+    total = verify_edit_line(text, lengths)
+    return dict(reported_aac_edits=dict(frames=total, last_file=f"{len(counts):05d}.mp4",
+                                        last_frames=lengths[-1]))
+
+
 def reconcile_failure(path, result, *, platform=None):
     return match_failure(read_report(path), result, platform=platform)
 
@@ -279,6 +308,7 @@ def match_failure(output, result, *, platform=None):
     evidence.update(interrupted_audio(output, result, platform))
     evidence.update(source_pictures(output, result, platform=platform, partial=result["partial"] is not None, retry=retry))
     if platform == "Linux":
+        evidence.update(linux_edit_report(output, result))
         published = result["captured_frames"]
         pictures = evidence.get("reported_source_pictures")
         if pictures or result["partial"] is None:

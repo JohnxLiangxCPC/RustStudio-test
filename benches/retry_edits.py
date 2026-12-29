@@ -1,27 +1,17 @@
 """Compare a Linux retry's edited MP4 presentations with one continuous AAC decode."""
 from array import array
 import math
-import re
 import subprocess
 import sys
 
 import seek_frames
+from segment_tools import verify_edit_line
 from recording_content import LEAD_IN, SHORT, joined_aac, recovery_edges, weak_stereo_windows
 from windows_segments import check_edit, inspect_packets
 
 
 def verify_report(text, edits):
-    """Confirm the CLI used this attempt's completed files and the presentation clock."""
-    lines = [line for line in text.splitlines() if line.startswith("Linux AAC edits:")]
-    if len(lines) != 1 or not edits:
-        raise ValueError("missing or duplicate AAC edit report")
-    row = re.fullmatch(r"Linux AAC edits: (\d+) stereo frames at 48000 Hz including lead-in\. "
-                       r"Last file (\d+)\.mp4 presents (\d+) frames\. "
-                       r"Use a player that supports MP4 edit lists\.", lines[0])
-    total = sum(s["frames"] for s in edits)
-    if not row or row.groups() != (str(total), f"{len(edits):05d}", str(edits[-1]["frames"])):
-        raise ValueError("AAC edit report disagrees with presented files")
-    return total
+    return verify_edit_line(text, [s["frames"] for s in edits])
 
 
 def segment(path, fps, previous):
