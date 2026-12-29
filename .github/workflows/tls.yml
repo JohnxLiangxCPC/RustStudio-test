@@ -1,7 +1,7 @@
-name: Debian TLS certificate and SNI checks
+name: Local TLS certificate checks with Network.framework and GnuTLS
 on:
   push:
-    branches: [probe/debian-tls-handshake-20261229]
+    branches: [probe/native-tls-local-20261229]
 permissions:
   contents: read
 jobs:
@@ -25,3 +25,25 @@ jobs:
             tail -15 "$RUNNER_TEMP/result" | sed -E 's@/tmp/[^ ]+@<temporary>@g;s/^/::error::/' | cut -c1-180
             exit 1
           }
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -eo pipefail
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          export MACOSX_DEPLOYMENT_TARGET=14.0
+          echo "::notice::SDK $(xcrun --sdk macosx --show-sdk-version) $(openssl version)"
+          python3 -B macos/tls_handshake.py > "$RUNNER_TEMP/result" 2> "$RUNNER_TEMP/err" || {
+            grep -E 'error:|Error:|Exception:|Warning:|warning:' "$RUNNER_TEMP/err" | head -9 | sed -E 's@/var/folders/[^ ]+@<temporary>@g;s/^/::error::/' | cut -c1-260
+            exit 1
+          }
+          echo "::notice::HANDSHAKES $(cat "$RUNNER_TEMP/result")"
