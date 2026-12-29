@@ -414,6 +414,7 @@ def interrupted_coverage(report, *, require_classes=False):
     return result
 
 
+# The reduced recording fixture reports positions without packet history.
 def mix_losses(output, inputs, both, total, *, check_longest=True, shared=None, allow_unclassified=False):
     """Read optional Linux loss traces and check the actual intersection of both sources."""
     names = ("system", "microphone")
@@ -440,12 +441,12 @@ def mix_losses(output, inputs, both, total, *, check_longest=True, shared=None, 
             raise ValueError(f"incomplete {name} mix loss trace")
         intervals = []
         spans = []
-        counts = dict(observed=0, unseen=0)
+        counts = dict(observed=0, unseen=0, unchecked=0)
         if fallback:
             counts["unknown"] = 0
             pattern = rf"{name} mix range: (\d+) for (\d+) frames"
         else:
-            pattern = rf"{name} mix loss: (\d+) for (\d+) frames, (observed|unseen)"
+            pattern = rf"{name} mix loss: (\d+) for (\d+) frames, (observed|unseen|unchecked)"
         for line in rows[1:]:
             match = re.fullmatch(pattern, line)
             if not match:

@@ -77,14 +77,13 @@ def profiles(records):
     return result
 
 
-def follower_observation(cycles, node, i, previous):
-    cycle = cycles[i]
+def follower_observation(cycle, prior, node, previous):
     item = cycle["followers"].get(node)
     status = item.get("status") if item else None
     timed = status in ("triggered", "finished")
     signal = unsigned(item, "signal") if timed else 0
     state = follower_state(item) if item else "absent"
-    sample = dict(cycle=i, state=state, finished=status == "finished" if timed else None,
+    sample = dict(state=state, finished=status == "finished" if timed else None,
                   signal_ns=None, signal_state="unknown", signal_in_cycle_ns=None,
                   wake_ns=None, work_ns=None)
     if not signal or not cycle["stamp"]:
@@ -98,9 +97,8 @@ def follower_observation(cycles, node, i, previous):
         # Require both observed bounds and the previous actual quantum.
         # Never move the counter change to the signal's cycle.
         sample["signal_state"] = "early"
-        if not i:
+        if prior is None:
             return sample
-        prior = cycles[i-1]
         offset = signal - prior["stamp"]
         if (node not in prior["followers"] or not prior["stamp"] or offset < 0
                 or ticks(cycle["stamp"]) - ticks(prior["stamp"]) != prior["duration"]
@@ -132,8 +130,7 @@ def wake_stats(observations, wakes):
 
 def observe_wake(cycle, prior, node, latest):
     """Qualify one observation without resetting history at a summary boundary."""
-    pair = [prior, cycle] if prior else [cycle]
-    sample = follower_observation(pair, node, len(pair)-1, latest)
+    sample = follower_observation(cycle, prior, node, latest)
     # A late signal may recur as an apparently current one in the next row.
     if sample["signal_ns"] is not None:
         latest = max(latest, cycle["stamp"] + sample["signal_ns"])
@@ -201,7 +198,10 @@ def mixer_report(text, tracks):
     for name in names:
         spans = losses[name]["spans"]
         pending[name] = iter(spans)
-        for part in spans + tracks[name]["gaps"]:
+        # A later clock reset could put an omitted jump anywhere on the
+        # mix timeline, invalidating even apparently unique earlier matches.
+        jumps = [] if tracks[name].get("omitted_gaps") else tracks[name]["gaps"]
+        for part in spans + jumps:
             cuts.update((part["start"], part["start"] + part["frames"]))
     current = {name: next(pending[name], None) for name in names}
     ranges = []
@@ -214,6 +214,9 @@ def mixer_report(text, tracks):
             if span and start >= span["start"] + span["frames"]:
                 span = current[name] = next(pending[name], None)
             if not span or start < span["start"]:
+                continue
+            if tracks[name].get("omitted_gaps"):
+                part[name] = dict(packet=span["status"], gaps=None)
                 continue
             owners = [i for i, gap in enumerate(tracks[name]["gaps"])
                       if gap["start"] <= start < gap["start"] + gap["frames"]]
@@ -233,14 +236,26 @@ def mixer_report(text, tracks):
     return summary
 
 
-def gap_pairs(text, name):
+def gap_history(text, name, *, allow_prefix=False):
     headers = re.findall(rf"^{name} gap trace: (.*)$", text, re.M)
-    if len(headers) != 1 or not (m := re.fullmatch(r"(\d+) intervals, 0 omitted", headers[0])):
-        raise ValueError("expected one complete gap trace for each input")
+    if len(headers) != 1 or not (m := re.fullmatch(r"(\d{1,2}) intervals, (\d{1,20}) omitted", headers[0])):
+        raise ValueError("expected one gap trace for each input")
+    size, omitted = map(int, m.groups())
+    if size > 64 or (omitted and (not allow_prefix or size != 64)):
+        raise ValueError("invalid or incomplete gap trace")
+    totals = re.findall(rf"^{name} input: (.*)$", text, re.M)
+    if totals or omitted:
+        if len(totals) != 1 or not (t := re.match(r"(\d+) packets, forward gaps (\d+),", totals[0])):
+            raise ValueError("expected one independent gap total")
+        if int(t[2]) != size + omitted or int(t[2]) > int(t[1]):
+            raise ValueError("inconsistent gap total")
+    positions = re.findall(rf"^{name} gap positions: (.*)$", text, re.M)
+    if (positions or omitted) and positions != [f"{size} from mix start"]:
+        raise ValueError("inconsistent gap position count")
     pairs = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing \d+ input frames$", text, re.M)
-    if len(pairs) != int(m[1]) or len(pairs) > 64:
+    if len(pairs) != size:
         raise ValueError("invalid trace length")
-    return pairs
+    return pairs, omitted
 
 
 def gap_edges(text, name, counts, pairs):
@@ -261,7 +276,7 @@ def report(text, records):
         cycles = observed[node]
         counts = {ticks(c["stamp"]): c["inputs"].get(node) for c in cycles}
         total = cycles[-1]["inputs"][node] - cycles[0]["inputs"][node]
-        pairs = gap_pairs(text, name)
+        pairs, _ = gap_history(text, name)
         edges = gap_edges(text, name, counts, pairs)
         timeline = counter_timeline(cycles, node, pairs, edges, total)
         samples, stats = follower_report(cycles, node, timeline["changes"])

@@ -1794,6 +1794,28 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     if check.returncode:
                         raise ValueError("offline check failed " + check.stderr.splitlines()[-1][-128:])
                     saved = json.loads(check.stdout)
+                    check = sp.run([sys.executable, "-B", str(HERE/"recording_xrun_windows.py"), str(trace), str(profile_file)],
+                                   capture_output=True, text=True)
+                    if check.returncode:
+                        raise ValueError("windowed check failed " + check.stderr.splitlines()[-1][-128:])
+                    streamed = json.loads(check.stdout)
+                    assert streamed["mix_loss"] == saved["mix_loss"]
+                    row["window_results"] = []
+                    for name in ("system", "microphone"):
+                        long_track = streamed[name]
+                        short_track = saved[name]
+                        assert long_track["omitted_gaps"] == 0
+                        for field in ("cycles", "xruns", "gaps"):
+                            assert long_track[field]==short_track[field]
+                        window, = long_track["windows"]
+                        assert window["xruns"] == short_track["xruns"]
+                        assert window["absent_before"]+window["visible"] == short_track["cycles"]
+                        for key, group in window["wake_stats"].items():
+                            orig = dict(short_track["wake_stats"][key])
+                            if key=="unpaired":
+                                orig["observations"] -= window["absent_before"]
+                            assert group==orig
+                        row["window_results"].append([window[k] for k in ("visible","absent_before","xruns","unpaired_xruns")])
                     mix = saved["mix_loss"]
                     actual = {name:set() for name in ("system","microphone")}
                     seen_positions = set()

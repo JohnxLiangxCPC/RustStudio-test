@@ -93,3 +93,37 @@ class WindowReports(unittest.TestCase):
                 windows.report(self.text, rows)
         with self.assertRaises(ValueError):
             windows.report(self.text.replace("0 omitted", "1 omitted"), self.rows)
+
+    def bounded_log(self):
+        rows = ["system input: 300 packets, forward gaps 67, widest 480 frames, overlaps 0",
+                "system gap trace: 64 intervals, 3 omitted", "system gap positions: 64 from mix start"]
+        for i in range(64):
+            rows.extend([f"system gap position: {i} starts {i*1000+4} for 480 frames",
+                         "system gap cycles: 48000 to 48960, missing 480 input frames",
+                         f"system gap dispatch: {i} unavailable"])
+        return "\n".join(rows) + "\n" + self.text[self.text.index("microphone gap trace:"):]
+
+    def test_omissions_only_disable_ownership_for_the_affected_channel(self):
+        text = self.bounded_log()
+        with self.assertRaises(ValueError):
+            recording_xruns.report(text, self.rows)
+        result = windows.report(text, self.rows)
+        self.assertEqual(result["system"]["omitted_gaps"], 3)
+        self.assertEqual(len(result["system"]["gaps"]), 64)
+        self.assertEqual(result["system"]["gaps"][0]["xrun_delta"], 0)
+        self.assertEqual(result["microphone"]["omitted_gaps"], 0)
+        self.assertEqual(result["microphone"]["xruns"], 2)
+        ranges = result["mix_loss"]["ranges"]
+        self.assertEqual(sum(r["frames"] for r in ranges), 20)
+        self.assertEqual(ranges[1]["system"], dict(packet="unseen", gaps=None))
+        self.assertEqual(ranges[1]["microphone"], dict(packet="unseen", gaps=[0]))
+        self.assertTrue(all(r["system"]["gaps"] is None for r in ranges if "system" in r))
+
+    def test_retained_prefix_needs_independent_totals_and_all_rows(self):
+        text = self.bounded_log()
+        for invalid in (text.split("\n", 1)[1], text.replace("67,", "64,"),
+                        text.replace("64 from", "63 from"), text.replace("300 packets", "2 packets"),
+                        text.replace("3 omitted", "0 omitted"), text.replace("64 intervals", "63 intervals"),
+                        text.replace("dispatch: 63", "dispatch: 64"), text.replace("position: 63", "bad: 63")):
+            with self.assertRaises(ValueError):
+                windows.report(invalid, self.rows)

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-from recording_xruns import (NODES, gap_edges, gap_pairs, mixer_report, observe_wake,
+from recording_xruns import (NODES, gap_edges, gap_history, mixer_report, observe_wake,
                              profile_cycles, ticks, wake_stats)
 
 
@@ -63,7 +63,7 @@ class Track:
     def __init__(self, name, node, text):
         self.name = name
         self.node = node
-        self.pairs = gap_pairs(text, name)
+        self.pairs, self.omitted = gap_history(text, name, allow_prefix=True)
         self.endpoints = {int(t) for pair in self.pairs for t in pair}
         self.counts = {}
         self.clock = None
@@ -147,7 +147,7 @@ class Track:
         cycles = visible + sum(w["absent_before"] for w in self.windows)
         counts = {t: n for t, n in self.counts.items() if t <= self.last_frame}
         return dict(cycles=cycles, visible=visible, xruns=self.last-self.baseline,
-                    gaps=gap_edges(text, self.name, counts, self.pairs), windows=self.windows)
+                    omitted_gaps=self.omitted, gaps=gap_edges(text, self.name, counts, self.pairs), windows=self.windows)
 
 
 def report(text, items):
