@@ -161,8 +161,64 @@ def route_window(records, graph, ticks, source, first_ns, active):
     return report
 
 
+def continuous_audio(text, take, cycles):
+    """Join mixer loss to captured timestamps without assuming a route interruption."""
+    from lite_shutdown import refresh_report
+    from probe_pressure import joint_loss, pressure_edges, trace_limits
+    from stall_profile import shared_frames
+
+    if trace_limits(text, take["mix_frames"]):
+        raise ValueError("incomplete continuous recording trace")
+    mixed = shared_frames(text, take["mix_frames"])
+    if len(mixed) != take["both"] or take["system"] + take["microphone"] - len(mixed) > take["mix_frames"]:
+        raise ValueError("continuous recording loss disagrees with mix duration")
+    totals, outcomes = refresh_report(text)
+    links, result = {}, {}
+    # A video slot fetches either three or four blocks at 30 fps, one or
+    # two at 60 fps. The previous slot may still have a buffered suffix.
+    bound = 1920 if take["fps"] == 30 else 960
+    for name in ROUTES:
+        jumps, = re.findall(rf"^{name} input: \d+ packets, forward gaps (\d+),", text, re.M)
+        header, = re.findall(rf"^{name} gap trace: (.*)$", text, re.M)
+        if header != f"{jumps} intervals, 0 omitted" or int(jumps) > 64:
+            raise ValueError("incomplete recording input trace")
+        counts, = re.findall(rf"^{name} missing frames: expired (\d+), holes (\d+), underrun (\d+)$",
+                             text, re.M)
+        if sum(map(int, counts)) != take[name] or len(mixed) > take[name]:
+            raise ValueError("continuous recording loss disagrees with input totals")
+        track = result[name] = dict(zip(("expired", "holes", "underrun"), map(int, counts)))
+        track["jumps"] = int(jumps)
+        track["edges"], track["shared"] = pressure_edges(text, name, track, cycles[name], mixed, links=links)
+        if refresh := totals.get(name):
+            if (name not in outcomes or refresh["attempts"] > take["retry_frames"]
+                    or refresh["pending"] > take["mix_frames"]
+                    or refresh["covered"] > bound * refresh["extended"]
+                    or refresh["pending"] - refresh["covered"] > take[name]
+                    or any(q["pending"] > bound*q["attempts"] for q in outcomes[name].values())):
+                raise ValueError("refresh exceeds video slot or input loss")
+            track["refresh"] = dict(**refresh, outcomes=outcomes[name])
+    result["shared_scheduling"] = joint_loss(mixed, links)
+    return result
+
+
+def capture_priority(task, nice, *, apply=False):
+    """Change only the identified worker on this trial's disposable PipeWire server."""
+    tid = int(task.parent.name)
+    if (nice not in (0, 19) or tid == int(task.parents[2].name)
+            or (task.parent / "comm").read_bytes().strip() != b"pipewire-audio"
+            or os.sched_getscheduler(tid) != os.SCHED_OTHER):
+        raise ValueError("unexpected capture worker")
+    if apply:
+        if os.getpriority(os.PRIO_PROCESS, tid) != 0:
+            raise ValueError("unexpected initial capture priority")
+        if nice:
+            os.setpriority(os.PRIO_PROCESS, tid, nice)
+    if os.getpriority(os.PRIO_PROCESS, tid) != nice:
+        raise ValueError("unexpected recording priority")
+
+
 def schedule(records, graph, points, relink, *, traced=None, cut="microphone", clients=None, split=None,
-             link_events=None):
+             link_events=None, continuous=None):
     """Use observed counter edges bracketing the commands, including absent cycles."""
     if len(points) != 4:
         raise ValueError("need four worker samples")
@@ -196,6 +252,10 @@ def schedule(records, graph, points, relink, *, traced=None, cut="microphone", c
                            irregular=options["drivers"][key]["other_steps"])
         if split is not None:
             result["phases"][key] = phase_counters(ticks[before:after+1], name, bounds)
+    if continuous is not None:
+        if relink or traced is not None:
+            raise ValueError("continuous recording cannot include a route cut")
+        result["continuous"] = continuous_audio(*continuous, cycles)
     if traced is not None:
         text, raw = traced
         if cut == "both":
@@ -1229,6 +1289,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 origin = time.monotonic()
                 objects = json.loads(run(audio, "pw-dump"))
                 task = capture_task(objects, graph)
+                if "worker_nice" in row:
+                    capture_priority(task, row["worker_nice"], apply=True)
                 if observer:
                     row["stage"] = "observe-links"
                     original_links = capture_links(objects, graph)
@@ -1274,6 +1336,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     notifications = events.read()
                 if capture_task(objects, graph) != task:
                     raise ValueError("changed capture worker")
+                if "worker_nice" in row:
+                    capture_priority(task, row["worker_nice"])
             if relink:
                 if nodes(audio)["tone-mic"] != mic:
                     raise ValueError("microphone replaced during relink")
@@ -1344,11 +1408,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if profiler.wait(timeout=3):
                     raise RuntimeError("profiler exit")
                 raw.seek(0)
-                trace = (text, row["input"]) if standalone else None
+                trace = (text, row["input"]) if standalone and relink else None
+                continuous = (text, row) if standalone and not relink else None
                 events = (notifications, original_links, restored_links, before_cut) if observer else None
                 row["schedule"] = schedule(json.load(raw), graph, points, relink, traced=trace, cut=cut,
-                                           clients=clients if standalone else None, split=split,
-                                           link_events=events)
+                                           clients=clients if trace else None, split=split,
+                                           link_events=events, continuous=continuous)
                 if observer:
                     row["active"] = row["schedule"].pop("active")
                     if row.get("fixed_quantum") and any(row["schedule"][k]["quanta"] != [512] for k in ROUTES):
@@ -1371,6 +1436,8 @@ if __name__ == "__main__":
     parser.add_argument("portal", type=Path)
     parser.add_argument("--relink", action="store_true", help="briefly disconnect an audio input on retry")
     parser.add_argument("--profile", action="store_true", help="observe retry xrun and worker counters")
+    parser.add_argument("--trace-continuous", type=int, choices=(0, 19),
+                        help="record both routes without relinking at capture worker nice 0 or 19")
     parser.add_argument("--trace-take", action="store_true",
                         help="trace a separate two-second recording with profiler and brief relink")
     parser.add_argument("--hold-ms", type=int, choices=(110, 120, 145),
@@ -1398,6 +1465,10 @@ if __name__ == "__main__":
     parser.add_argument("--link-observer", type=Path,
                         help="time first active callbacks for both inputs on the private traced graph")
     args = parser.parse_args()
+    continuous = args.trace_continuous is not None
+    if continuous and (args.relink or args.profile or args.trace_take or args.stop_on_retry
+                       or args.final_collision or args.cancel_retry or args.aac_edits):
+        parser.error("--trace-continuous runs a separate uninterrupted recording")
     if args.fixed_quantum and not args.link_observer:
         parser.error("--fixed-quantum requires --link-observer")
     if args.link_observer and not (args.trace_take and args.cut == "both"):
@@ -1427,7 +1498,9 @@ if __name__ == "__main__":
         parser.error("--trace-take already includes profiling and relinking")
     failures = 0
     for fps in (30, 60):
-        row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take, stage="start")
+        row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take or continuous, stage="start")
+        if continuous:
+            row["worker_nice"] = args.trace_continuous
         if args.final_collision:
             row["final_collision"] = True
         if args.cancel_retry:
@@ -1448,7 +1521,7 @@ if __name__ == "__main__":
                 row["fixed_quantum"] = args.fixed_quantum
         try:
             trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row,
-                  relink=row["relink"], profile=args.profile or args.trace_take, standalone=args.trace_take,
+                  relink=row["relink"], profile=args.profile or row["traced"], standalone=row["traced"],
                   hold_ms=args.hold_ms or 120, cut=args.cut or "microphone",
                   observer=args.link_observer.resolve(strict=True) if args.link_observer else None)
         except Exception as error:

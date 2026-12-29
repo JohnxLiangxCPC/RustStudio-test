@@ -318,6 +318,8 @@ impl AudioReport {
                 gaps.longest_frames
             );
             println!("{}", rate_summary(name, rates[index]));
+            #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+            levels.refresh[index].print(name);
             println!("{}", late_summary(name, late[index]));
             println!(
                 "{}",
@@ -1296,8 +1298,8 @@ impl Inputs {
                 trace_empty,
                 consume,
             )?;
-            if let Some(clock) = &mut self.levels.test_clock {
-                let traces = &mut clock.refresh;
+            {
+                let traces = &mut self.levels.refresh;
                 let (skip, deferred) = match result {
                     RefreshResult::Exchanged(timing) => (None, timing.deferred),
                     RefreshResult::Skipped(reason) => (Some(reason), None),
@@ -1449,6 +1451,8 @@ pub mod host_mix;
 struct Levels {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     test_clock: Option<test_clock::Clock>,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    refresh: [test_refresh::Trace; 2],
     control: crate::Control,
     origin: Option<u64>,
     sources: [studio_core::audio::Source; 2],
@@ -2535,7 +2539,6 @@ mod test_clock {
     type Arrival = (std::ops::Range<u64>, bool, [Instant; 3]);
     type Read = (Instant, (u64, u64));
     pub(super) struct Clock {
-        pub(super) refresh: [super::test_refresh::Trace; 2],
         pub(super) stall: Option<(u64, u128, bool)>,
         packets: [Vec<Arrival>; 2],
         pub(super) reads: [Vec<Read>; 2],
@@ -2543,7 +2546,6 @@ mod test_clock {
     impl Clock {
         pub(super) fn new() -> Self {
             Self {
-                refresh: Default::default(),
                 stall: None,
                 packets: std::array::from_fn(|_| Vec::with_capacity(1024)),
                 reads: std::array::from_fn(|_| Vec::with_capacity(300)),
@@ -2565,7 +2567,6 @@ mod test_clock {
                 return;
             }
             for (i, name) in ["system", "microphone"].into_iter().enumerate() {
-                self.refresh[i].print(name);
                 assert_eq!(self.reads[i].len(), 300);
                 let mut lines = Vec::new();
                 for (id, (span, ok, times)) in self.packets[i].iter().enumerate() {

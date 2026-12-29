@@ -626,6 +626,7 @@ fn play_active(
                 error
             }
         })?;
+        devices.refresh_before_mix(audio.next_reads(step as usize))?;
         let (samples, clipping) = buffers.fill(audio, |first| devices.sum_for_playout(first))?;
         let mixed = Instant::now();
         let mut submitted = mixed;

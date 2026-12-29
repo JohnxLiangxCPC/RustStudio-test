@@ -166,6 +166,14 @@ impl Audio {
         Ok(out)
     }
 
+    /// Mixer blocks that fill() will actually fetch, including the new
+    /// lookahead but excluding any unconsumed samples from the previous fill.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn next_reads(&self, frames: usize) -> std::ops::Range<u64> {
+        let blocks = frames.saturating_sub(FRAMES - self.offset).div_ceil(FRAMES);
+        self.next..self.next.saturating_add((blocks * FRAMES) as u64)
+    }
+
     /// Carry the unused tail of each mixer block into the next video interval.
     pub fn fill(
         &mut self,

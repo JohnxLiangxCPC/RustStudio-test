@@ -30,6 +30,40 @@ Source pictures: {3*fps} submitted, repeats 0
 Recovery completed separately."""
 
 
+class ContinuousRecording(unittest.TestCase):
+    def setUp(self):
+        self.take = dict(both=32, system=32, microphone=32, mix_frames=96000, fps=60, retry_frames=120)
+        self.cycles = {"system": [], "microphone": []}
+        self.text = ("Shared mix trace: 1 intervals, 0 omitted\nBoth inputs missing: 32 stereo frames\n"
+                     "Shared mix gap: 0 starts 960 for 32 frames\n")
+        for name in self.cycles:
+            self.text += (f"{name} input: 90 packets, forward gaps 0, widest 0 frames,\n"
+                          f"{name} gap trace: 0 intervals, 0 omitted\n"
+                          f"{name} missing frames: expired 0, holes 0, underrun 32\n")
+
+    def parse(self, text):
+        from pipewire_retry_recording import continuous_audio
+        return continuous_audio(text, self.take, self.cycles)
+
+    def test_shared_without_input_jump_is_unmatched(self):
+        result = self.parse(self.text)
+        self.assertEqual(result["shared_scheduling"]["unmatched"], 32)
+        self.assertEqual(result["system"]["underrun"], 32)
+        self.assertNotIn("refresh", result["microphone"])
+
+    def test_video_slot_excludes_previously_fetched_blocks(self):
+        text = self.text + ("system pre-mix refresh: 1 attempts, 1 extensions, 928 of 960 pending frames covered\n"
+                            "system refresh outcome: exchanged 1 attempts, 960 pending frames\n")
+        self.assertEqual(self.parse(text)["system"]["refresh"]["covered"], 928)
+        larger = text.replace("928 of", "929 of").replace("960 pending", "961 pending")
+        for bad in [larger, text.replace("928 of", "927 of"), text.replace("underrun 32", "underrun 31"),
+                    text.replace("forward gaps 0", "forward gaps 1")]:
+            with self.assertRaises(ValueError):
+                self.parse(bad)
+        self.take.update(fps=30, retry_frames=60)
+        self.assertEqual(self.parse(larger)["system"]["refresh"]["covered"], 929)
+
+
 class Retry(unittest.TestCase):
     def test_collision_is_a_failure_even_when_the_partial_file_was_synced(self):
         for fps in (30, 60):
