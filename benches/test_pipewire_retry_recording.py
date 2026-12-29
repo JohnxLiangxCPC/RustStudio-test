@@ -385,6 +385,44 @@ MP4 segment 2 failed while publishing 00002.mp4. 00002.partial.mp4 was finalized
                 inventory(root, True)
 
 
+class StartupCycles(unittest.TestCase):
+    def setUp(self):
+        self.packets = [[0, -512, 512, 2], [1, 0, 512, 2], [2, 512, 512, 0]]
+        self.ticks = [dict(stamp=n*10000000, duration=480, inputs={"ruststudio-mic": n//2})
+                      for n in (1, 2, 3)]
+        self.text = """microphone startup timing: packet 0 cycle 480, unavailable
+microphone startup timing: packet 1 cycle 960, elapsed 100 ns, CPU 22 ns, runnable wait 0 ns, timeslices 1
+microphone startup timing: packet 2 cycle 1440, elapsed 80 ns, CPU 8 ns, runnable wait 14 ns, timeslices 2"""
+
+    def read(self, text=None):
+        from pipewire_retry_recording import startup_cycles
+        return startup_cycles(text or self.text, "microphone", self.packets, self.ticks)
+
+    def test_first_window_and_both_adjacent_dispatches(self):
+        result = self.read()
+        self.assertEqual([p["overlap"] for p in result], [0, 480, 0])
+        self.assertEqual([p["xruns"] for p in result], [None, 1, 0])
+        self.assertEqual([p["timing"] for p in result], [None, [100, 22, 0, 1], [80, 8, 14, 2]])
+
+    def test_no_interpolation_or_pairing_across_rejected_packets(self):
+        for line in (self.text.replace("cycle 960", "cycle 961"), self.text.replace("cycle 960", "cycle 480")):
+            self.assertIsNone(self.read(line)[1]["xruns"])
+        self.ticks[1]["inputs"] = {}
+        self.assertTrue(all(p["xruns"] is None for p in self.read()))
+        self.packets[-1][0] = 3
+        result = self.read(self.text.replace("packet 2", "packet 3"))
+        self.assertIsNone(result[-1]["timing"])
+
+    def test_reject_mispaired_or_ambiguous_cycles(self):
+        for bad in (self.text.replace("packet 2", "packet 3"), self.text + "\n" + self.text,
+                    self.text.replace("unavailable", "elapsed 50 ns, CPU 4 ns, runnable wait 0 ns, timeslices 1")):
+            with self.assertRaises(ValueError):
+                self.read(bad)
+        self.ticks.append(self.ticks[-1])
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.read()
+
+
 class Startup(unittest.TestCase):
     trace = """microphone first read: starts 0, pre-gain zeros neither 256, left 0, right 210, both 4, missing 10, first nonzero offsets 10 and 224
 microphone startup accepted: 2 retained, 0 omitted

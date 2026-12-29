@@ -597,6 +597,74 @@ def first_read(text, source, losses):
                 zeros=[neither, left, right, both], missing=missing)
 
 
+def startup_cycles(text, source, packets, ticks):
+    """Match only exact driver cycles. A wait belongs to the preceding raw delivery pair."""
+    from pipewire_cycles import ticks as frame
+    from recording_content import SHORT
+
+    positions = {frame(t["stamp"]): i for i, t in enumerate(ticks)}
+    if len(positions) != len(ticks):
+        raise ValueError("ambiguous startup driver cycle")
+    lines = re.findall(rf"^{source} startup timing: (.*)$", text, re.M)
+    node = FOLLOWER[source]
+    result = []
+    last_cycle = None
+    for (seq, start, frames, mask), line in zip(packets, lines, strict=True):
+        timing = re.fullmatch(rf"packet {seq} cycle (\d+), (?:unavailable|elapsed ([1-9]\d*) ns, "
+                              r"CPU (\d+) ns, runnable wait (\d+) ns, timeslices (\d+))", line)
+        if not timing or (seq == 0 and timing[2] is not None):
+            raise ValueError("invalid startup dispatch timing")
+        cycle = int(timing[1])
+        index = positions.get(cycle)
+        previous = result[-1] if result else None
+        if previous and seq <= previous["seq"]:
+            raise ValueError("unordered startup deliveries")
+        overlap = max(0, min(SHORT, start+frames) - max(0, start))
+        count = ticks[index]["inputs"].get(node) if index is not None else None
+        entry = dict(seq=seq, mask=mask, overlap=overlap, index=index, counter=count,
+                     xruns=None, timing=None)
+        # A rejected delivery can precede this one. Its timing must not
+        # be attributed to the previous accepted packet.
+        if previous and seq == previous["seq"]+1:
+            if timing[2] is not None:
+                entry["timing"] = list(map(int, timing.groups()[1:]))
+            if previous["counter"] is not None and count is not None and cycle > last_cycle:
+                left = previous["index"]
+                if count < previous["counter"] or left >= index:
+                    raise ValueError("nonmonotonic startup counters")
+                if all(frame(ticks[j+1]["stamp"])-frame(ticks[j]["stamp"]) == ticks[j]["duration"]
+                       and node in ticks[j]["inputs"] for j in range(left, index)):
+                    entry["xruns"] = count - previous["counter"]
+        result.append(entry)
+        last_cycle = cycle
+    return result
+
+
+def startup_schedule(text, row, records, graph, points, links):
+    """Sample the same capture worker before linking and through initial playout."""
+    worker = worker_intervals(points)
+    lower, upper = points[0][1], points[-1][0]
+    if not all(lower <= a < b <= points[1][0] for a, b in links.values()):
+        raise ValueError("startup worker samples do not bracket both link commands")
+    options = dict(separate="shared", switch=True)
+    cycles = verify(records, lower, upper, graph, options)
+    overlap = min(b for _, b in links.values()) - max(a for a, _ in links.values())
+    if (overlap > 0) != row["startup_parallel"]:
+        raise ValueError("unexpected startup link overlap")
+    result = dict(worker=worker, overlap_ns=overlap)
+    for name in ROUTES:
+        ticks = cycles[name]
+        packets = row["startup"][name]["packets"]
+        entries = startup_cycles(text, name, packets, ticks)
+        offsets = None
+        if entries and entries[0]["index"] is not None:
+            stamp = ticks[entries[0]["index"]]["stamp"]
+            offsets = {port: [a-stamp, b-stamp] for port, (a, b) in links.items()}
+        result[name] = dict(packets=entries, link_offsets_ns=offsets,
+                            xruns=options["drivers"][name]["xruns"])
+    return result
+
+
 def check_delayed_start(row, mic):
     """The delayed private microphone port must be silent throughout the first read."""
     from recording_content import SHORT
@@ -1720,9 +1788,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             raise RuntimeError("recording exited early or graph timeout")
 
         preserved = None
+        startup_points = []
+        startup_links = {}
+        startup_task = None
 
         def connect(previous=None):
-            nonlocal preserved
+            nonlocal preserved, startup_task
             def ready():
                 graph = nodes(audio)
                 if set(NODES) <= graph.keys() and graph[NODES[1]][1] != previous:
@@ -1735,7 +1806,13 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 raise ValueError("synthetic microphone changed")
             for name in NODES:
                 run(audio, "pw-cli", "set-param", str(graph[name][0]), "PortConfig", PORTS)
+            if row.get("startup_profile"):
+                row["stage"] = "startup-worker"
+                startup_task = capture_task(json.loads(run(audio, "pw-dump")), graph)
+                startup_handle = stack.enter_context(startup_task.open("rb", buffering=0))
+                startup_points.append(sample(startup_handle))
             link("test-output:monitor", "ruststudio-system:input")
+
             def mic_link(port):
                 source, target = ROUTES["microphone"]
                 run(audio, "pw-link", source+"_"+port, target+"_"+port)
@@ -1743,9 +1820,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if "startup_mic_first" in row:
                 first = row["startup_mic_first"]
                 second = "FR" if first == "FL" else "FL"
-                mic_link(first)
-                if not row["startup_delay_ms"]:
-                    mic_link(second)
+                if row.get("startup_profile"):
+                    row["stage"] = "startup-links"
+                    startup_links.update(connect_channels((first, second), mic_link,
+                                                          row["startup_parallel"], 0))
+                    startup_points.append(sample(startup_handle))
+                else:
+                    mic_link(first)
+                    if not row["startup_delay_ms"]:
+                        mic_link(second)
             else:
                 link(*ROUTES["microphone"])
 
@@ -1814,6 +1897,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 origin = time.monotonic()
                 objects = json.loads(run(audio, "pw-dump"))
                 task = capture_task(objects, graph)
+                if startup_task is not None and task != startup_task:
+                    raise ValueError("capture worker changed during startup")
                 if "worker_nice" in row:
                     capture_priority(task, row["worker_nice"], apply=True)
                 if pressure:
@@ -1974,6 +2059,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 row["schedule"] = schedule(records, graph, points, relink, traced=trace, cut=cut,
                                            clients=clients if trace else None, split=split,
                                            link_events=events, continuous=continuous, single_take=single_take)
+                if startup_points:
+                    row["stage"] = "startup-cycles"
+                    row["schedule"]["startup"] = startup_schedule(
+                        text, row, records, graph, [*startup_points, points[0]], startup_links)
                 if pressure:
                     row["stage"] = "driver-window"
                     row["schedule"]["extended"] = recording_window(
@@ -2010,6 +2099,10 @@ if __name__ == "__main__":
                           help="record both routes without relinking at capture worker nice 0 or 19")
     parser.add_argument("--startup-mic-first", choices=("FL", "FR"),
                         help="choose the first microphone link in a continuous recording")
+    parser.add_argument("--startup-profile", action="store_true",
+                        help="observe capture counters before startup links and match the first driver cycles")
+    parser.add_argument("--startup-parallel", action="store_true",
+                        help="release both microphone links together during --startup-profile")
     parser.add_argument("--startup-delay-ms", type=int, choices=(0, 96), default=0,
                         help="defer the other microphone link until this long after connecting video")
     parser.add_argument("--trace-take", action="store_true",
@@ -2047,6 +2140,10 @@ if __name__ == "__main__":
     if continuous and (args.relink or args.profile or args.trace_take or args.stop_on_retry
                        or args.final_collision or args.cancel_retry):
         parser.error("--trace-continuous runs a separate uninterrupted recording")
+    if args.startup_parallel and not args.startup_profile:
+        parser.error("--startup-parallel requires --startup-profile")
+    if args.startup_profile and (args.trace_continuous != 0 or args.startup_delay_ms):
+        parser.error("--startup-profile requires --trace-continuous 0 without a delayed link")
     if (args.startup_mic_first or args.startup_delay_ms) and args.trace_continuous is None:
         parser.error("startup microphone controls require --trace-continuous")
     if args.fixed_quantum and not args.link_observer:
@@ -2085,6 +2182,8 @@ if __name__ == "__main__":
             row.update(recording_pressure(args.pressure_trial))
         elif continuous:
             row["worker_nice"] = args.trace_continuous
+            if args.startup_profile:
+                row.update(startup_profile=True, startup_parallel=args.startup_parallel)
             row.update(startup_mic_first=args.startup_mic_first or "FL", startup_delay_ms=args.startup_delay_ms)
         if args.final_collision:
             row["final_collision"] = True
