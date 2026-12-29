@@ -1,0 +1,33 @@
+name: Check dual-clock recovery and decoded AAC after packet length changes
+on:
+  push:
+    branches: [ci/pipewire-period-aac-20261229]
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install native test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-numpy ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-plugins-good
+          gst-inspect-1.0 voaacenc | grep Version
+      - name: Build locked release replay
+        run: |
+          cargo test --locked --release -p studio-core --example period_recovery
+          cargo build --locked --release -p studio-core --example period_recovery
+      - name: Compare corrected ranges with decoded markers
+        run: |
+          for seconds in 60 3600; do
+            for mode in control marked; do
+              /usr/bin/python3 -B benches/period_recovery.py target/release/examples/period_recovery "$seconds" "$mode" 2> "$RUNNER_TEMP/diagnostic" || {
+                tail -8 "$RUNNER_TEMP/diagnostic" | cut -c1-240 | while read -r line; do echo "::error::$line"; done
+                exit 1
+              }
+            done
+          done
