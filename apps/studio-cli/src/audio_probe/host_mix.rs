@@ -754,7 +754,24 @@ mod pulse_tests {
         let rejected = trial(PulseMode::Trace, true);
         assert!(rejected.pulses.unwrap().is_err());
         let counts = rejected.rejected_pulses.unwrap();
-        assert_eq!(counts.lines().count(), 3);
+        let mut rows = counts.lines();
+        for second in 0..3 {
+            assert!(
+                rows.next()
+                    .unwrap()
+                    .starts_with(&format!("Rejected pulse second {second}: "))
+            );
+        }
+        for input in ["system", "microphone"] {
+            for kind in ["reset", "guard"] {
+                assert!(
+                    rows.next()
+                        .unwrap()
+                        .starts_with(&format!("Rejected pulse {kind} {input}: "))
+                );
+            }
+        }
+        assert!(rows.next().is_none());
         assert!(
             counts.contains(
                 "second 1: system missing 0, markers 1, microphone missing 480, markers 0"
