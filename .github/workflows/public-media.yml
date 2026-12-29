@@ -1,0 +1,59 @@
+name: Public Linux media checks
+on:
+  push:
+    branches: [probe/public-audio-check-20261229]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+jobs:
+  public-media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install GStreamer build headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Build existing codec tests
+        shell: bash
+        run: |
+          python3 .github/cargo-check.py test --locked --release -p studio-platform --features linux-codecs --lib linux_codecs::
+          cargo test --locked --release -p studio-platform --features linux-codecs --lib --no-run --message-format=json |
+            jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/binary"
+          test "$(wc -l < "$RUNNER_TEMP/binary")" -eq 1
+      - name: Run public audio and video plugin cases
+        shell: bash
+        run: |
+          docker run --rm -v "$(cat "$RUNNER_TEMP/binary"):/cases:ro" debian:trixie-slim sh -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-tools
+            for plugin in voaacenc openh264enc; do
+              gst-inspect-1.0 "$plugin" >/dev/null || { echo "::error::Unavailable plugin $plugin"; exit 1; }
+            done
+            /cases --ignored --test-threads=1 only_one_pending_input_per_track paired_access_units_match_serial_encoding_and_drain system_codecs_produce_one_access_unit_per_input_and_drain
+          ' 2>&1 | tee "$RUNNER_TEMP/plugin.log"
+          grep -F 'test result: ok. 3 passed' "$RUNNER_TEMP/plugin.log"
+          echo "::notice::Three public GStreamer codec integration tests passed"
+      - name: Build public diagnostic CLI
+        run: python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-codecs
+      - name: Decode generated MP4 and FLV audio independently
+        run: |
+          docker run --rm -v "$PWD/target/release/studio-cli:/cli:ro" debian:trixie-slim sh -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-bad
+            /cli test-encode-linux /tmp/trial --profile 720p30 || { echo "::error::Synthetic recording failed"; exit 1; }
+            cd /tmp/trial
+            for video in *.mp4 shared.flv; do
+              info=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels -of csv=p=0 "$video")
+              test "$info" = "aac,48000,2"
+              ffmpeg -nostdin -v error -xerror -i "$video" -map 0:a:0 -f f32le /tmp/check.f32 -y
+              bytes=$(stat -c %s /tmp/check.f32)
+              test "$bytes" -gt 0
+              echo "::notice::$video $info decoded $((bytes / 8)) stereo frames"
+            done
+          '
