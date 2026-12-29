@@ -34,10 +34,18 @@ def prepare(row, stack, root):
         pair = sorted(allowed)[:2]
         row["worker_slot"] = pair.index(cpus[0])
         row["encoder_slot"] = None if mode == "idle" else pair.index(cpus[1])
+    prefix = ["taskset", "-c", str(cpus[1])]
+    if "encoder_nice" in row:
+        target = row["encoder_nice"]
+        if (mode != "shared" or row.get("worker_nice") != 0 or type(target) is not int
+                or target not in (0, 10, 19) or os.getpriority(os.PRIO_PROCESS, 0) != 0):
+            raise ValueError("invalid encoder priority comparison")
+        # Lower only this child before FFmpeg creates any threads.
+        prefix.extend(["nice", "-n", str(target)])
     if mode == "idle":
         return cpus, None, None
     progress = stack.enter_context(tempfile.TemporaryFile())
-    encoder = sp.Popen(["taskset", "-c", str(cpus[1]), "ffmpeg", "-nostdin", "-loglevel", "error",
+    encoder = sp.Popen([*prefix, "ffmpeg", "-nostdin", "-loglevel", "error",
                         "-nostats", "-stats_period", "0.1", "-progress", "pipe:1", "-re", "-f", "lavfi",
                         "-i", "testsrc2=size=1920x1080:rate=60", "-an", "-c:v", "libx264",
                         "-preset", "veryfast", "-threads", "4", "-bf", "0", "-tune", "zerolatency",

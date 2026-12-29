@@ -1,9 +1,11 @@
+from contextlib import ExitStack
+from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
-from probe_pressure import measure
-from probe_pressure_placement import MODES, cases, measurement
-from worker_trace_pair import placement
+from probe_pressure import measure, prepare
+from probe_pressure_placement import MODES, cases, measurement, priority_cases
+from worker_trace_pair import capture_nice, check_encoder_nice, placement
 
 
 class Placement(unittest.TestCase):
@@ -70,3 +72,70 @@ class Placement(unittest.TestCase):
         self.assertEqual(result["missing"]["both"], 512)
         self.assertEqual(result["omitted_shared"], [0, 0, 128])
         self.assertNotIn("peak_change", result)
+
+
+class EncoderPriority(unittest.TestCase):
+    def test_mirrored_quartets_keep_capture_priority_and_cpu(self):
+        rows = priority_cases()
+        self.assertEqual(len(rows), 24)
+        keys = [(r["pressure_quantum"], r.get("encoder_nice")) for r in rows]
+        self.assertEqual(keys[12:], keys[:12][::-1])
+        for i in range(0, 24, 4):
+            group = rows[i:i+4]
+            self.assertEqual({q for q, _ in keys[i:i+4]}, {(512, 256, 128, 128, 256, 512)[i//4]})
+            self.assertEqual({n for _, n in keys[i:i+4]}, {None, 0, 10, 19})
+            for row in group:
+                self.assertEqual(row["mode"], "shared" if "encoder_nice" in row else "idle")
+                self.assertEqual((row["capture_frames"], row["worker_nice"]), (960, 0))
+                cpus = placement({2, 3}, "shared", row["attempt"], block_size=row["placement_block_size"])
+                self.assertEqual(cpus, (2, 2) if i < 12 else (3, 3))
+
+    @patch("probe_pressure.os.sched_getaffinity", return_value={2, 3})
+    @patch("probe_pressure.os.getpriority", return_value=0)
+    @patch("probe_pressure.sp.Popen")
+    def test_lower_only_the_pinned_child_before_ffmpeg_starts(self, popen, priority, affinity):
+        with patch("probe_pressure.wait_for"), patch("probe_pressure.stop"), ExitStack() as stack:
+            row = priority_cases()[2]
+            prepare(row, stack, Path("."))
+            self.assertEqual(popen.call_args.args[0][:7], ["taskset", "-c", "2", "nice", "-n", "10", "ffmpeg"])
+            for changes in (dict(worker_nice=19), dict(encoder_nice=-1), dict(encoder_nice=False),
+                            dict(encoder_nice=20), dict(mode="idle"), dict(mode="separate")):
+                with self.assertRaisesRegex(ValueError, "encoder priority"):
+                    prepare(dict(row, **changes), stack, Path("."))
+            priority.return_value = 1
+            with self.assertRaisesRegex(ValueError, "encoder priority"):
+                prepare(row, stack, Path("."))
+            popen.assert_called_once()
+
+    def test_check_each_encoder_thread_including_idle_helpers(self):
+        encoder = Mock(pid=100)
+        encoder.poll.return_value = None
+        tasks = [Path("100"), Path("103")]
+        with (patch("worker_trace_pair.os.getpriority", return_value=10) as nice,
+              patch("worker_trace_pair.os.sched_getscheduler", return_value=0) as scheduler):
+            check_encoder_nice(encoder, tasks, 10)
+            for invalid in ([], tasks[1:]):
+                with self.assertRaises(ValueError):
+                    check_encoder_nice(encoder, invalid, 10)
+            nice.side_effect = lambda _, tid: 10 if tid == 100 else 0
+            with self.assertRaisesRegex(ValueError, "priority"):
+                check_encoder_nice(encoder, tasks, 10)
+            nice.side_effect = None
+            scheduler.side_effect = lambda tid: int(tid != 100)
+            with self.assertRaisesRegex(ValueError, "policy"):
+                check_encoder_nice(encoder, tasks, 10)
+
+    def test_encoder_setting_does_not_relax_worker_check(self):
+        probe, encoder = Mock(pid=100), Mock(pid=200)
+        probe.poll.return_value = encoder.poll.return_value = None
+        path = "/proc/100/task/101/schedstat"
+        values = {100: 0, 101: 0, 200: 19}
+        with (patch("worker_trace_pair.worker", return_value=path),
+              patch("worker_trace_pair.os.getpriority", side_effect=lambda _, tid: values[tid]),
+              patch("worker_trace_pair.os.sched_getscheduler", return_value=0)):
+            capture_nice(probe, path, encoder, 0, encoder_nice=19)
+            with self.assertRaisesRegex(ValueError, "policy"):
+                capture_nice(probe, path, encoder, 0)
+            values[101] = 19
+            with self.assertRaisesRegex(ValueError, "capture priority"):
+                capture_nice(probe, path, encoder, 0, encoder_nice=19)

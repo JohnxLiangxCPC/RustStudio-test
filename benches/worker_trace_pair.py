@@ -149,14 +149,26 @@ def check_placement(probe, path, encoder, cpus, *, apply=False):
         raise ValueError("encoder placement changed")
 
 
-def capture_nice(probe, path, encoder, target, *, apply=False):
+def check_encoder_nice(encoder, tasks, target):
+    """Check all FFmpeg threads, including sleeping helpers, at both snapshots."""
+    if type(target) is not int or target not in (0, 10, 19):
+        raise ValueError("invalid encoder nice value")
+    tids = {int(task.name) for task in tasks}
+    if (encoder.poll() is not None or encoder.pid not in tids
+            or any(os.getpriority(os.PRIO_PROCESS, tid) != target
+                   or os.sched_getscheduler(tid) != os.SCHED_OTHER for tid in tids)):
+        raise ValueError("encoder priority or scheduling policy changed")
+
+
+def capture_nice(probe, path, encoder, target, *, apply=False, encoder_nice=0):
     """Only lower the identified private capture thread for its own lifetime."""
     task = Path(path).parent
     tid = int(task.name)
     proc = Path("/proc") / str(probe.pid)
     if (target not in (0, 19) or task.parent != proc / "task" or tid == probe.pid
             or probe.poll() is not None or encoder.poll() is not None or worker(proc) != path
-            or any(os.getpriority(os.PRIO_PROCESS, pid) != 0 for pid in (probe.pid, encoder.pid))
+            or os.getpriority(os.PRIO_PROCESS, probe.pid) != 0
+            or os.getpriority(os.PRIO_PROCESS, encoder.pid) != encoder_nice
             or os.sched_getscheduler(tid) != os.SCHED_OTHER):
         raise ValueError("unexpected private worker or scheduling policy")
     if apply:
@@ -174,12 +186,15 @@ def observe(probe, row, progress, encoder, cpus, interrupt=None):
     if cpus:
         check_placement(probe, path, encoder, cpus, apply=True)
         if "worker_nice" in row:
-            capture_nice(probe, path, encoder, row["worker_nice"], apply=True)
+            capture_nice(probe, path, encoder, row["worker_nice"], apply=True,
+                         encoder_nice=row.get("encoder_nice", 0))
     with open(path, "rb") as handle, ExitStack() as stack:
         time.sleep(.1)
         if cpus:
             tasks = Path("/proc") / str(encoder.pid) / "task"
             handles = {t: stack.enter_context((t / "schedstat").open("rb")) for t in tasks.iterdir()}
+            if "encoder_nice" in row:
+                check_encoder_nice(encoder, handles, row["encoder_nice"])
         start, lower, first = sample(handle)
         if progress:
             first_frame = frame_count(progress)
@@ -213,8 +228,10 @@ def observe(probe, row, progress, encoder, cpus, interrupt=None):
         upper, end, last = sample(handle)
         if cpus:
             check_placement(probe, path, encoder, cpus)
+            if "encoder_nice" in row:
+                check_encoder_nice(encoder, handles, row["encoder_nice"])
             if "worker_nice" in row:
-                capture_nice(probe, path, encoder, row["worker_nice"])
+                capture_nice(probe, path, encoder, row["worker_nice"], encoder_nice=row.get("encoder_nice", 0))
         if worker(proc) != path or any(a > b for a, b in zip(first, last)):
             raise ValueError("worker changed or counters reset")
     cpu, wait, slices = (b - a for a, b in zip(first, last))

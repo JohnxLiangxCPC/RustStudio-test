@@ -24,6 +24,23 @@ def cases():
             for i, (q, nice, mode) in enumerate(block + block[::-1], 1)]
 
 
+def priority_cases():
+    """Keep capture at nice 0 and vary only the competing process on the same CPU."""
+    block = []
+    for i, quantum in enumerate((512, 256, 128)):
+        arms = [None, 0, 10, 19]
+        block.extend((quantum, nice) for nice in arms[i:] + arms[:i])
+    rows = []
+    for attempt, (quantum, nice) in enumerate(block + block[::-1], 1):
+        row = dict(event="pulses", fixed=True, cut=None, trace_fixed=True, capture_frames=960,
+                   stall="pressure", mode="idle" if nice is None else "shared", worker_nice=0,
+                   pressure_quantum=quantum, placement_block_size=len(block), attempt=attempt)
+        if nice is not None:
+            row["encoder_nice"] = nice
+        rows.append(row)
+    return rows
+
+
 def measurement(row):
     """Export only relative placement, counts and durations, never raw clock stamps."""
     mode = row["mode"]
@@ -44,7 +61,7 @@ def measurement(row):
                 or not 0 < encoder["cpu_ns"] <= encoder["outer_ns"]):
             raise ValueError("invalid pinned encoder observation")
     fields = ("attempt", "mode", "worker_slot", "encoder_slot", "pressure_quantum", "worker_nice",
-              "exit", "stage", "calibration", "worker", "encoder", "encoded_frames",
+              "exit", "stage", "calibration", "worker", "encoder", "encoder_nice", "encoded_frames",
               "worker_xruns", "probe_xruns", "xrun_intervals")
     result = {k: row[k] for k in fields if k in row}
     if row["stage"] == "trace-limit":
@@ -65,13 +82,16 @@ def measurement(row):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    binary = parser.parse_args().binary.resolve(strict=True)
+    parser.add_argument("--encoder-priority", action="store_true",
+                        help="compare idle and shared FFmpeg nice 0, 10 and 19 at fixed capture priority")
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
     pair = sorted(os.sched_getaffinity(0))[:2]
     if len(pair) != 2:
         parser.error("two logical CPUs required")
     failures = 0
     controls = set()
-    for row in cases():
+    for row in priority_cases() if args.encoder_priority else cases():
         try:
             if sorted(os.sched_getaffinity(0))[:2] != pair:
                 raise RuntimeError("CPU pair changed")
@@ -82,7 +102,7 @@ def main():
                 controls.add(row["worker_slot"])
         except (ValueError, RuntimeError, KeyError, OSError, subprocess.SubprocessError) as error:
             failures += 1
-            result = {k: row.get(k) for k in ("attempt", "stage", "mode", "pressure_quantum", "worker_nice", "exit")}
+            result = {k: row.get(k) for k in ("attempt", "stage", "mode", "pressure_quantum", "worker_nice", "encoder_nice", "exit")}
             result["error"] = str(error)[:100]
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if failures or controls != {0, 1}:
