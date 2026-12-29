@@ -312,7 +312,7 @@ def unilateral_losses(text, take, shared, edges, *, check_waits=False):
     return result
 
 
-def recording_window(text, result, records, graph, points, start, end, shared, *, take=None):
+def recording_window(text, result, records, graph, points, start, end, shared, *, take=None, native=None):
     """Expand the driver window while keeping schedstat limited to its actual samples."""
     from probe_pressure import extended_pressure
 
@@ -321,6 +321,9 @@ def recording_window(text, result, records, graph, points, start, end, shared, *
     inner = result["continuous"]
     edges = {}
     outer = extended_pressure(text, inner, records, start, end, graph, shared, edge_output=edges)
+    if native is not None:
+        from native_capture import describe
+        native["capture"] = describe(native["traces"], edges)
     if take is not None:
         outer["unilateral"] = unilateral_losses(text, take, shared, edges, check_waits=True)
     for name in ROUTES:
@@ -1796,7 +1799,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     row["stage"] = "driver-window"
                     row["schedule"]["extended"] = recording_window(
                         text, row["schedule"], records, graph, points, driver_start, driver_end, shared,
-                        take=row if pressure else None)
+                        take=row if pressure else None, native=row.get("native"))
                 if pressure:
                     import sys
                     trace = root / "saved.log"

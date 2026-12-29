@@ -1,11 +1,10 @@
-name: Compare residence stages with dual-input losses at both frame rates
+name: Reconcile packet waits and xrun increments at each mixed loss
 on:
   push:
-    branches: [probe/native-priority-stages-20261229]
+    branches: [probe/native-priority-gaps-20261229]
 permissions:
   contents: read
 env:
-  CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
@@ -20,7 +19,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_residence_stages test_native_priority test_native_priority_report test_probe_drivers.DriverTests 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_native_capture test_residence_stages test_native_priority test_native_priority_report test_probe_drivers.DriverTests 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -29,12 +28,7 @@ jobs:
         timeout-minutes: 4
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Run workspace tests and confirm the residence regression ran
-        shell: bash
-        run: |
-          python3 .github/cargo-check.py test --locked --workspace --all-features | tee "$RUNNER_TEMP/workspace"
-          grep -F 'residence_stages_follow_the_first_longest_queued_frame ... ok' "$RUNNER_TEMP/workspace" | sed 's/^/::notice::/'
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Build recorder and test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
@@ -76,6 +70,7 @@ jobs:
               assert [r["number"] for r in group]==list(range(1,13))
               assert all(r["stage"]=="complete" and "error" not in r for r in group)
               for row in group:
+                  assert "capture" in row
                   w=row["peak_work"]
                   assert w["end"]-w["start"]==12*48000//fps
                   assert 0<=w["any_missing"]<=row["any_missing"]

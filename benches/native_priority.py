@@ -68,6 +68,7 @@ def verify_recording(text, row, level, fps, seconds):
     if total != seconds * 48000:
         raise ValueError("inconsistent full recording duration")
     traces = positions(text, row, shared)
+    result["traces"] = traces
     result["peak_work"] = overlap(traces, shared, timing, fps)
     result["timing"] = timing
     return result
@@ -94,7 +95,8 @@ def compact(row):
     def stages(source):
         return dict(video=source["video_ms"], audio=source["audio_ms"], output=source["mux_ms"])
 
-    result.update(slowest=dict(index=timing["slowest_index"], work_ms=timing["slowest_ms"],
+    result.update(capture=native["capture"],
+                  slowest=dict(index=timing["slowest_index"], work_ms=timing["slowest_ms"],
                                stages_ms=stages(timing)),
                   window_stages_ms=stages(timing["windows"]), finalization=timing.get("finalization"),
                   any_missing=row["system"] + row["microphone"] - row["both"],

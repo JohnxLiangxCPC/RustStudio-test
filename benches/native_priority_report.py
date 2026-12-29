@@ -104,6 +104,9 @@ def validate(row):
             or (residence["over_100_ms"] and peak < 100)):
         raise ValueError("inconsistent encoder residence")
     validate_details(row, frames, full, subset)
+    if "capture" in row:
+        from native_capture import reconcile
+        reconcile(row)
 
 
 def compare(rows, fps):
