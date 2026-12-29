@@ -1,5 +1,7 @@
 //! Compare the driver, monotonic cycle and delay-adjusted timestamps
 //! only in terms of elapsed 48 kHz frames. Their origins may differ.
+mod recording_wait;
+pub(super) use recording_wait::recording_waits;
 mod sizes;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};

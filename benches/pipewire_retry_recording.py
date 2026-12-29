@@ -201,7 +201,34 @@ def continuous_audio(text, take, cycles):
     return result
 
 
-def unilateral_losses(text, take, shared, edges):
+def check_recording_waits(text, shared, exclusive, edges):
+    """Verify the CLI's interval summary independently, one missing frame at a time."""
+    from collections import Counter
+    from probe_pressure import locate_gap
+
+    lines = [line for line in text.splitlines() if "capture wait overlap" in line]
+    expected = []
+    for name, label in (("system", "System audio"), ("microphone", "Microphone")):
+        for kind, positions in (("single-input", exclusive[name]), ("shared", shared)):
+            if not positions:
+                continue
+            counts = Counter()
+            for pos in positions:
+                match = locate_gap(edges[name], pos)
+                key = match["status"]
+                if key == "unique":
+                    key = match["waited_period"] if match["prior_frames"] else None
+                counts[key] += 1
+            expected.append(f"{label} capture wait overlap for {len(positions)} {kind} missing frames. "
+                            f"At least one packet period {counts[True]}, shorter {counts[False]}, "
+                            f"unmeasured {counts[None]}, ambiguous timestamp gap {counts['ambiguous']}, "
+                            f"no timestamp gap {counts['unmatched']}.")
+    if lines != expected:
+        raise ValueError("incorrect recording wait overlap summary")
+    return len(lines)
+
+
+def unilateral_losses(text, take, shared, edges, *, check_waits=False):
     """Separate either input's actual mixer misses from coincident raw timestamp jumps."""
     from audio_gaps import mix_losses
     from probe_pressure import locate_gap
@@ -232,6 +259,8 @@ def unilateral_losses(text, take, shared, edges):
                                 independent=w["independent"], continuous=w["continuous"]))
 
     result = dict(windows=windows)
+    if check_waits:
+        result["wait_reports"] = check_recording_waits(text, shared, exclusive, edges)
     for name, positions in exclusive.items():
         # Clocks can restart. Split even a continuous loss at every raw edge
         # so a partial or overlapping jump never claims the entire interval.
@@ -261,7 +290,7 @@ def recording_window(text, result, records, graph, points, start, end, shared, *
     edges = {}
     outer = extended_pressure(text, inner, records, start, end, graph, shared, edge_output=edges)
     if take is not None:
-        outer["unilateral"] = unilateral_losses(text, take, shared, edges)
+        outer["unilateral"] = unilateral_losses(text, take, shared, edges, check_waits=True)
     for name in ROUTES:
         profile = outer["profiles"][name]
         if profile["xruns"] < sum(result[name]["xruns"]) or profile["cycles"] < result[name]["cycles"]:

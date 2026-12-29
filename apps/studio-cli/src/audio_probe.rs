@@ -420,6 +420,10 @@ impl AudioReport {
         if let Some(trace) = graph::mix_trace(levels) {
             println!("{trace}");
         }
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        if levels.control.trace_recording_gaps() {
+            let _ = graph::recording_waits(&mut std::io::stderr().lock(), self);
+        }
         println!("limited mix peak {:.4}", levels.master);
     }
 }

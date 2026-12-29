@@ -1,7 +1,7 @@
-name: Check per-input recording loss against worker waits and weak AAC windows
+name: Verify recording wait summaries against each lost frame
 on:
   push:
-    branches: [ci/linux-unilateral-recording-loss-20261229]
+    branches: [ci/linux-queue-wait-coverage-20261229]
 permissions:
   contents: read
 env:
@@ -80,12 +80,14 @@ jobs:
                       assert sum(s["frames"] for s in single[name]) == r[name]-r["both"]
                   brief["extra"] = single["windows"][:8]
                   brief["extra_count"] = len(single["windows"])
+                  brief["wait_reports"] = single["wait_reports"]
+                  assert single["wait_reports"] == 2*(r["both"]>0)+sum(r[n]>r["both"] for n in ("system","microphone"))
                   assert sum(w["shared"]==0 for w in single["windows"]) == sum(w["shared_frames"]==0 for w in windows)
                   assert all(w["shared"]+w["system"]+w["microphone"]<=480 for w in single["windows"])
                   brief["drivers"] = [[outer["profiles"][n]["xruns"],outer[n]["new_intervals"],outer[n]["outside"],outer[n]["mismatched"],outer["profiles"][n]["quanta"]] for n in ("system","microphone")]
               summaries.append(brief)
           for i in range(0,len(summaries),2):
-              print("::notice::UNILATERAL " + json.dumps(summaries[i:i+2],separators=(",",":")))
+              print("::notice::WAITREPORT " + json.dumps(summaries[i:i+2],separators=(",",":")))
           assert [(r["attempt"],r["fps"]) for r in rows] == [(i,f) for i in range(1,9) for f in (30,60)]
           assert all(r["stage"]=="complete" for r in rows)
           assert rows[0]["capture_cpu"] != rows[-1]["capture_cpu"]

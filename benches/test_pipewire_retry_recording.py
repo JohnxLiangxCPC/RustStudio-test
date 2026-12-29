@@ -169,6 +169,21 @@ class UnilateralLoss(unittest.TestCase):
                          [(32, 0, 0), (480, 0, 0), (0, 32, 32), (0, 0, 0)])
         self.assertEqual(result["windows"][1]["continuous"], ["system_right"])
 
+    def test_verify_wait_categories_per_position_and_reject_duplicate_reports(self):
+        from pipewire_retry_recording import check_recording_waits
+        self.edges["system"] += [
+            dict(self.edge, start=959, frames=1),
+            dict(self.edge, start=992, frames=1, wait_ns=None),
+            dict(self.edge, start=993, frames=1, wait_ns=0)]
+        exclusive = dict(system={447, 448, 959, 992, 993}, microphone=set())
+        text = ("System audio capture wait overlap for 5 single-input missing frames. "
+                "At least one packet period 1, shorter 1, unmeasured 1, ambiguous timestamp gap 1, "
+                "no timestamp gap 1.\n")
+        self.assertEqual(check_recording_waits(text, set(), exclusive, self.edges), 1)
+        for invalid in ("", text*2, text.replace("shorter 1", "shorter 2")):
+            with self.assertRaisesRegex(ValueError, "incorrect recording wait"):
+                check_recording_waits(invalid, set(), exclusive, self.edges)
+
     def test_unique_ambiguous_and_unmatched_ranges_are_separate(self):
         self.edge.update(frames=300, window="unmatched", xrun_delta=None, wait_ns=None)
         self.edge.pop("aligned")
