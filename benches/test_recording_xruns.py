@@ -241,3 +241,37 @@ microphone mix losses: 0 spans"""
                         text.split("microphone mix losses:")[0], text + "\nBoth inputs missing: 6 stereo frames"]:
             with self.assertRaises(ValueError):
                 report(damaged, self.records)
+
+    def test_unclassified_mix_positions_never_claim_packet_visibility(self):
+        from audio_gaps import mix_losses
+
+        text = self.mix_trace().split("microphone mix losses:")[0] + """microphone mix losses: unavailable
+microphone mix ranges: 1 spans
+microphone mix range: 454 for 10 frames"""
+        saved = report(text, self.records)
+        loss = saved["mix_loss"]
+        self.assertEqual(loss["shared"], 6)
+        self.assertEqual(loss["ranges"][1]["microphone"], dict(packet="unknown", gaps=[0]))
+        self.assertEqual(loss["ranges"][1]["system"], dict(packet="unseen", gaps=[0]))
+        legacy = mix_losses(text, dict(system=dict(missing=16), microphone=dict(missing=10)),
+                            6, 1000, check_longest=False)
+        self.assertEqual(legacy["microphone"], dict(complete=False))
+        for damaged in [text.replace("unavailable", "0 spans"), text.replace("ranges: 1", "ranges: 2"),
+                        text.replace("454 for 10", "455 for 10"), text + ", observed",
+                        text + "\nsystem mix ranges: 0 spans"]:
+            with self.assertRaises(ValueError):
+                report(damaged, self.records)
+
+    def test_zero_losses_with_unavailable_packets(self):
+        text = self.trace + """
+system: 1000/1000 aligned frames, missing 0
+microphone: 1000/1000 aligned frames, missing 0
+Both inputs missing: 0 stereo frames
+system mix losses: unavailable
+system mix ranges: 0 spans
+microphone mix losses: 0 spans"""
+        self.assertEqual(report(text, self.records)["mix_loss"]["ranges"], [])
+        for broken in [text.replace("system mix losses: unavailable\n", ""),
+                       text.replace("system mix ranges: 0", "system mix ranges: 1")]:
+            with self.assertRaises(ValueError):
+                report(broken, self.records)

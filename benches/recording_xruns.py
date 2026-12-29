@@ -147,7 +147,7 @@ def follower_report(cycles, node, changes):
 def mixer_report(text, tracks):
     """Join only mixer-confirmed losses to raw jumps. Work per boundary, never per frame."""
     names = ("system", "microphone")
-    if not re.search(r"^(system|microphone) mix loss", text, re.M):
+    if not re.search(r"^(system|microphone) mix (?:loss|range)", text, re.M):
         return None
     inputs = {}
     total = None
@@ -169,7 +169,7 @@ def mixer_report(text, tracks):
         raise ValueError("impossible mix intersection")
     peak = shared_gap(text, both, total)
     common = shared_trace(text, both, total, peak)
-    losses = mix_losses(text, inputs, both, total, check_longest=False, shared=peak)
+    losses = mix_losses(text, inputs, both, total, check_longest=False, shared=peak, allow_unclassified=True)
     summary = dict(system_only=left-both, microphone_only=right-both, shared=both, ranges=None)
     if not all(losses[name]["complete"] for name in names):
         return summary

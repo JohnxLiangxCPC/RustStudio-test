@@ -414,30 +414,44 @@ def interrupted_coverage(report, *, require_classes=False):
     return result
 
 
-# Reduced recording fixture can report unchecked packet arrival.
-def mix_losses(output, inputs, both, total, *, check_longest=True, shared=None):
+def mix_losses(output, inputs, both, total, *, check_longest=True, shared=None, allow_unclassified=False):
     """Read optional Linux loss traces and check the actual intersection of both sources."""
     names = ("system", "microphone")
     lines = [line for line in output.splitlines() if line.startswith(("system mix loss", "microphone mix loss"))]
-    if not lines:
+    # Only opt-in readers can distinguish positional coverage from packet evidence.
+    ranges = ([line for line in output.splitlines() if line.startswith(("system mix range", "microphone mix range"))]
+              if allow_unclassified else [])
+    if not lines and not ranges:
         return None
     traces = {}
     runs = {}
     for name in names:
         rows = [line for line in lines if line.startswith(name + " ")]
-        if rows == [f"{name} mix losses: unavailable"]:
+        fallback = [line for line in ranges if line.startswith(name + " ")]
+        if fallback:
+            if rows != [f"{name} mix losses: unavailable"] or len(fallback) > 257:
+                raise ValueError(f"conflicting {name} mix ranges")
+            rows = fallback
+        elif rows == [f"{name} mix losses: unavailable"]:
             traces[name] = dict(complete=False)
             continue
-        if not rows or rows[0] != f"{name} mix losses: {len(rows) - 1} spans" or len(rows) > 769:
+        label = "ranges" if fallback else "losses"
+        if not rows or rows[0] != f"{name} mix {label}: {len(rows) - 1} spans" or len(rows) > 769:
             raise ValueError(f"incomplete {name} mix loss trace")
         intervals = []
         spans = []
-        counts = dict(observed=0, unseen=0, unchecked=0)
+        counts = dict(observed=0, unseen=0)
+        if fallback:
+            counts["unknown"] = 0
+            pattern = rf"{name} mix range: (\d+) for (\d+) frames"
+        else:
+            pattern = rf"{name} mix loss: (\d+) for (\d+) frames, (observed|unseen)"
         for line in rows[1:]:
-            match = re.fullmatch(rf"{name} mix loss: (\d+) for (\d+) frames, (observed|unseen|unchecked)", line)
+            match = re.fullmatch(pattern, line)
             if not match:
                 raise ValueError(f"invalid {name} mix loss")
-            start, frames, status = int(match[1]), int(match[2]), match[3]
+            start, frames = int(match[1]), int(match[2])
+            status = "unknown" if fallback else match[3]
             end = start + frames
             if not frames or end > total or (intervals and start < intervals[-1][1]):
                 raise ValueError(f"invalid {name} mix loss bounds")
