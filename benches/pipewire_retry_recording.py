@@ -157,6 +157,33 @@ def native_span(text, index, raw, source="microphone"):
                 empty=empty_span(neutral, reasons[1], raw["prior"], raw["frames"]))
 
 
+def return_payload(text, source, index, before, after, raw):
+    """Match zero-channel PCM by packet sequence, never by a nearby timestamp."""
+    packet, = re.findall(rf"^{source} gap native: {index} packet (\d+) driver ", text, re.M)
+    retained, = re.findall(rf"^{source} zero packets: (\d+) retained, 0 omitted$", text, re.M)
+    positions = re.findall(rf"^{source} zero packet: (.*)$", text, re.M)
+    cycles = re.findall(rf"^{source} zero cycles: (.*)$", text, re.M)
+    if len(positions) != int(retained) or len(cycles) != len(positions):
+        raise ValueError("incomplete zero-channel trace")
+    found = dict(zero_channels=0)
+    previous = -1
+    for i, (position, clock) in enumerate(zip(positions, cycles, strict=True)):
+        row = re.fullmatch(rf"{i} starts (-?\d+) for ([1-9]\d*) frames, channels ([123])"
+                           r"(?:, clock (accepted|rejected))?", position)
+        cycle = re.fullmatch(rf"{i} packet (\d+) cycle (\d+), previous (none|\d+ offset -?\d+), "
+                             r"next (none|\d+ offset -?\d+)", clock)
+        if not row or not cycle or int(cycle[1]) <= previous:
+            raise ValueError("invalid zero-channel packet order")
+        previous = int(cycle[1])
+        if previous != int(packet):
+            continue
+        if (int(row[1]) != raw["start"] + raw["frames"] or int(cycle[2]) != after
+                or cycle[3] != f"{before} offset {raw['frames']}"):
+            raise ValueError("zero-channel packet disagrees with return boundary")
+        found = dict(zero_channels=int(row[3]), frames=int(row[2]), clock=row[4])
+    return found
+
+
 def follower_edges(records, ticks, before, after, source="microphone"):
     """Identify scheduled followers relative to the bordering packets, never by nearest time."""
     from pipewire_cycles import follower_state, ticks as frame
@@ -200,6 +227,7 @@ def packet_pair(text, raw, ticks, records, source="microphone"):
         raise ValueError("widest gap disagrees with packet pair")
     result = match_cycles(ticks, before, after, source)
     result.update(dequeue_ns=dequeue, delivery_ns=delivery,
+                  payload=return_payload(text, source, index, before, after, raw),
                   native=native_span(text, index, raw, source),
                   followers=follower_edges(records, ticks, before, after, source))
     return result

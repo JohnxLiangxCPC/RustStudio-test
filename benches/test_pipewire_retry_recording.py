@@ -7,7 +7,7 @@ import unittest
 from recording_content import LEAD_IN, recovery_edges
 from pipewire_retry_recording import (align, combined_gap, dropout, follower_edges, input_gap, inventory,
                                       native_span,
-                                      packet_pair, retry_report, schedule)
+                                      packet_pair, retry_report, return_payload, schedule)
 
 
 def output(fps):
@@ -59,6 +59,7 @@ class PacketEdges(unittest.TestCase):
         self.text = """microphone gap offsets: widest input 44800, longest missing 44803 frames from mix start
 microphone widest graph gap: length 480 driver 1920 cycle 1920 timestamp 1920
 microphone input: 10 packets, forward gaps 1, widest 1440 frames, overlaps 0
+microphone zero packets: 0 retained, 0 omitted
 microphone gap trace: 1 intervals, 0 omitted
 microphone gap position: 0 starts 44800 for 1440 frames
 microphone gap native: 0 packet 3 driver 1920, available 0 to 0, discontinuity false to false, reasons none to none, empty none
@@ -73,6 +74,25 @@ microphone gap handoff: 0 prior producer 5 ns consumer 10 ns, next held 40 ns pr
         for i in (1, 4, 5):
             self.records.extend([dict(type="clock", nsec=self.ticks[i]["stamp"]),
                                  dict(type="follower", name="ruststudio-mic", xrun_count=i)])
+
+    def test_distinguish_delivered_zero_samples_from_skipped_buffers(self):
+        raw = input_gap(self.text, self.gap)
+        def read(text):
+            return return_payload(text, "microphone", 0, 480, 2400, raw)
+
+        self.assertEqual(read(self.text), dict(zero_channels=0))
+        trace = self.text.replace("0 retained", "1 retained") + (
+            "\nmicrophone zero packet: 0 starts 46240 for 512 frames, channels 3"
+            "\nmicrophone zero cycles: 0 packet 3 cycle 2400, previous 480 offset 1440, next 2912 offset 0")
+        self.assertEqual(read(trace), dict(zero_channels=3, frames=512, clock=None))
+        single = trace.replace("channels 3", "channels 2, clock rejected")
+        self.assertEqual(read(single), dict(zero_channels=2, frames=512, clock="rejected"))
+        unrelated = trace.replace("packet 3 cycle", "packet 4 cycle")
+        self.assertEqual(read(unrelated), dict(zero_channels=0))
+        for a, b in (("0 omitted", "1 omitted"), ("cycle 2400", "cycle 2401"),
+                     ("starts 46240", "starts 46241"), ("offset 1440", "offset 0"), ("1 retained", "2 retained")):
+            with self.subTest(field=a), self.assertRaises(ValueError):
+                read(trace.replace(a, b))
 
     def test_native_declaration_belongs_to_next_packet(self):
         raw = input_gap(self.text, self.gap)
@@ -120,6 +140,7 @@ microphone gap handoff: 0 prior producer 5 ns consumer 10 ns, next held 40 ns pr
         self.assertEqual(raw["overlap"], 1437)
         pair = packet_pair(self.text, raw, self.ticks, self.records)
         self.assertEqual(pair.pop("native")["empty"], {"status": "none"})
+        self.assertEqual(pair.pop("payload"), {"zero_channels": 0})
         self.assertEqual(pair.pop("followers")[1], [1440, "unknown", None])
         self.assertEqual(pair, dict(interior=3, visible=[3], absent_frames=960, outside=0,
                                     endpoints=[True, True], xruns=4,
