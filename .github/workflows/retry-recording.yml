@@ -1,7 +1,7 @@
-name: Preserve complete relative follower summaries with bounded Checks notices
+name: Verify offline mixer losses against each recorded stereo frame
 on:
   push:
-    branches: [probe/cpu-wake-distribution-20261229]
+    branches: [probe/mix-loss-candidates-20261229]
 permissions:
   contents: read
 env:
@@ -51,8 +51,10 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for trial in 1 2 3 4 5 6 7 8; do
-                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --pressure-trial "$trial" --aac-edits || result=1
+              for item in 1:0 1:55 4:0 5:0 8:55 8:0; do
+                set --
+                if [ "${item#*:}" != 0 ]; then set -- --recorder-pause-ms "${item#*:}"; fi
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --pressure-trial "${item%:*}" --aac-edits "$@" || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -64,7 +66,8 @@ jobs:
           summaries = []
           for r in rows:
               brief = {k:r.get(k) for k in ("attempt","mode","fps","worker_nice","stage","reason","error","capture_cpu","encoder_cpu","external_frames","system","microphone","both","repeats","peak_ms")}
-              brief["wake_stats"] = r.get("wake_stats")
+              brief["verified_mix"] = r.get("verified_mix")
+              brief["pause"] = r.get("pause")
               brief["change_ends"] = r.get("change_ends")
               if r.get("followers"):
                   brief["rising_wakes"] = [[s for s in samples if s[0] in ends]
@@ -126,7 +129,7 @@ jobs:
           assert len(chunks)<=10 and zlib.decompress(base64.b64decode("".join(chunks)))==payload
           for i,chunk in enumerate(chunks):
               print(f"::notice::WAKE {i+1}/{len(chunks)} {chunk}")
-          assert [(r["attempt"],r.get("pause_ms",0),r["fps"]) for r in rows] == [(i,0,f) for i in range(1,9) for f in (30,60)]
+          assert [(r["attempt"],r.get("pause_ms",0),r["fps"]) for r in rows] == [(i,p,f) for i,p in ((1,0),(1,55),(4,0),(5,0),(8,55),(8,0)) for f in (30,60)]
           assert all(r["stage"]=="complete" for r in rows)
           assert all(len(r["saved_xruns"])==2 for r in rows)
           assert rows[0]["capture_cpu"] != rows[-1]["capture_cpu"]
@@ -135,7 +138,7 @@ jobs:
               assert r["capture_cpu"]==cpu
               n=min(r["attempt"],9-r["attempt"])
               assert (r["mode"],r["worker_nice"])==[("idle",0),("separate",0),("shared",0),("shared",19)][n-1]
-              assert len(r["wake_stats"])==2
+              assert r["verified_mix"][1]==r["system"]+r["microphone"]-r["both"]
               if r["mode"]=="idle":
                   assert r["encoder_cpu"] is None
               else:

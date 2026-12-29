@@ -414,27 +414,60 @@ def interrupted_coverage(report, *, require_classes=False):
     return result
 
 
-def mix_losses(output, inputs, both, total, *, check_longest=False):
-    """Test-only position adapter. The recording fixture does not classify packet arrival."""
-    if check_longest:
-        raise ValueError("no longest-range check on the recording fixture")
-    result = {}
-    for name in inputs:
-        lines = [line for line in output.splitlines() if line.startswith(name + " mix loss")]
-        if not lines or lines == [f"{name} mix losses: unavailable"]:
-            return None
-        if lines[0] != f"{name} mix losses: {len(lines)-1} spans":
-            raise ValueError("incomplete recording fixture")
+# Reduced recording fixture can report unchecked packet arrival.
+def mix_losses(output, inputs, both, total, *, check_longest=True, shared=None):
+    """Read optional Linux loss traces and check the actual intersection of both sources."""
+    names = ("system", "microphone")
+    lines = [line for line in output.splitlines() if line.startswith(("system mix loss", "microphone mix loss"))]
+    if not lines:
+        return None
+    traces = {}
+    runs = {}
+    for name in names:
+        rows = [line for line in lines if line.startswith(name + " ")]
+        if rows == [f"{name} mix losses: unavailable"]:
+            traces[name] = dict(complete=False)
+            continue
+        if not rows or rows[0] != f"{name} mix losses: {len(rows) - 1} spans" or len(rows) > 769:
+            raise ValueError(f"incomplete {name} mix loss trace")
+        intervals = []
         spans = []
-        end = 0
-        for line in lines[1:]:
-            match = re.fullmatch(rf"{name} mix loss: (\d+) for (\d+) frames, (?:observed|unseen|unchecked)", line)
+        counts = dict(observed=0, unseen=0, unchecked=0)
+        for line in rows[1:]:
+            match = re.fullmatch(rf"{name} mix loss: (\d+) for (\d+) frames, (observed|unseen|unchecked)", line)
             if not match:
-                raise ValueError("invalid recording fixture")
-            start, frames = map(int, match.groups())
-            if start < end or not frames or start + frames > total:
-                raise ValueError("recording fixture bounds")
-            spans.append(dict(start=start, frames=frames))
+                raise ValueError(f"invalid {name} mix loss")
+            start, frames, status = int(match[1]), int(match[2]), match[3]
             end = start + frames
-        result[name] = dict(complete=True, spans=spans)
-    return result
+            if not frames or end > total or (intervals and start < intervals[-1][1]):
+                raise ValueError(f"invalid {name} mix loss bounds")
+            if intervals and start == intervals[-1][1]:
+                if spans[-1]["status"] == status:
+                    raise ValueError(f"unmerged {name} mix losses")
+                intervals[-1] = intervals[-1][0], end
+            else:
+                intervals.append((start, end))
+            counts[status] += frames
+            spans.append(dict(start=start, frames=frames, status=status))
+        track = inputs[name]
+        longest = max(intervals, key=lambda item: item[1] - item[0], default=(None, None))
+        width = longest[1] - longest[0] if intervals else 0
+        if (len(intervals) > 256 or sum(counts.values()) != track["missing"]
+                or (check_longest and width != track["longest_gap"])
+                or track.get("missing_runs", len(intervals)) != len(intervals)
+                or track.get("longest_gap_start", longest[0]) != longest[0]):
+            raise ValueError(f"inconsistent {name} mix losses")
+        runs[name] = intervals
+        traces[name] = dict(complete=True, spans=spans, **counts)
+    if len(runs) == 2:
+        # Each input's adjacent observed and unseen spans were merged above.
+        # Intersections are in mix order, so max keeps the earliest equal peak.
+        common = [(max(a, c), min(b, d)) for a, b in runs["system"] for c, d in runs["microphone"]
+                  if a < d and c < b]
+        if sum(end - start for start, end in common) != both:
+            raise ValueError("inconsistent shared mix losses")
+        if shared is not None:
+            peak = max(common, key=lambda pair: pair[1] - pair[0], default=None)
+            if peak != (shared["start"], shared["start"] + shared["frames"]):
+                raise ValueError("longest shared gap differs from mixer loss trace")
+    return traces

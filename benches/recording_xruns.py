@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 
+from audio_gaps import mix_losses, shared_gap, shared_trace
 from pipewire_cycles import follower_state, ticks
 from probe_drivers import unsigned
 from probe_pressure import counter_timeline
@@ -143,6 +144,75 @@ def follower_report(cycles, node, changes):
     return samples, {key: wake_stats(count, wakes[key]) for key, count in counts.items()}
 
 
+def mixer_report(text, tracks):
+    """Join only mixer-confirmed losses to raw jumps. Work per boundary, never per frame."""
+    names = ("system", "microphone")
+    if not re.search(r"^(system|microphone) mix loss", text, re.M):
+        return None
+    inputs = {}
+    total = None
+    for name in names:
+        rows = re.findall(rf"^{name}: (\d+)/(\d+) aligned frames, missing (\d+)(?:,|$)", text, re.M)
+        if len(rows) != 1:
+            raise ValueError(f"expected one {name} mix report")
+        received, size, missing = map(int, rows[0])
+        if not size or received + missing != size or total not in (None, size):
+            raise ValueError("inconsistent mix length")
+        total = size
+        inputs[name] = dict(missing=missing)
+    totals = re.findall(r"^Both inputs missing: (\d+) stereo frames$", text, re.M)
+    if len(totals) != 1:
+        raise ValueError("expected shared mix total")
+    both = int(totals[0])
+    left, right = (inputs[name]["missing"] for name in names)
+    if both > min(left, right) or left + right - both > total:
+        raise ValueError("impossible mix intersection")
+    peak = shared_gap(text, both, total)
+    common = shared_trace(text, both, total, peak)
+    losses = mix_losses(text, inputs, both, total, check_longest=False, shared=peak)
+    summary = dict(system_only=left-both, microphone_only=right-both, shared=both, ranges=None)
+    if not all(losses[name]["complete"] for name in names):
+        return summary
+
+    # Cut at changes in actual coverage, packet visibility or possible gap owners.
+    # Independent drivers have different cycle origins. Use mixer positions only.
+    cuts = set()
+    pending = {}
+    for name in names:
+        spans = losses[name]["spans"]
+        pending[name] = iter(spans)
+        for part in spans + tracks[name]["gaps"]:
+            cuts.update((part["start"], part["start"] + part["frames"]))
+    current = {name: next(pending[name], None) for name in names}
+    ranges = []
+    shared = []
+    bounds = sorted(cuts)
+    for start, end in zip(bounds, bounds[1:]):
+        part = {}
+        for name in names:
+            span = current[name]
+            if span and start >= span["start"] + span["frames"]:
+                span = current[name] = next(pending[name], None)
+            if not span or start < span["start"]:
+                continue
+            owners = [i for i, gap in enumerate(tracks[name]["gaps"])
+                      if gap["start"] <= start < gap["start"] + gap["frames"]]
+            part[name] = dict(packet=span["status"], gaps=owners)
+        if part:
+            ranges.append(dict(start=start, frames=end-start, **part))
+        if len(part) == 2:
+            if shared and shared[-1]["start"] + shared[-1]["frames"] == start:
+                shared[-1]["frames"] += end-start
+            else:
+                shared.append(dict(start=start, frames=end-start))
+    if common:
+        n = len(common["intervals"])
+        if shared[:n] != common["intervals"] or len(shared)-n != common["omitted"]:
+            raise ValueError("shared loss positions disagree")
+    summary["ranges"] = ranges
+    return summary
+
+
 def report(text, records):
     result = {}
     observed = profiles(records)
@@ -168,6 +238,7 @@ def report(text, records):
         samples, stats = follower_report(cycles, node, timeline["changes"])
         result[name] = dict(cycles=len(cycles), xruns=total, gaps=edges, counter_timeline=timeline,
                             follower_samples=samples, wake_stats=stats)
+    result["mix_loss"] = mixer_report(text, result)
     return result
 
 

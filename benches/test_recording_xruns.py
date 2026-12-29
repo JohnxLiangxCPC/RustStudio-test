@@ -184,3 +184,60 @@ microphone gap dispatch: 0 unavailable"""
         stats = wake_stats(24, list(range(20, 0, -1)))
         self.assertEqual(stats, dict(observations=24, measured=20, p50_ns=10, p95_ns=19, peak_ns=20))
         self.assertEqual(wake_stats(21, list(range(21)))["p95_ns"], 19)
+
+    def mix_trace(self):
+        return self.trace + """
+system: 984/1000 aligned frames, missing 16, peak 0.3000
+microphone: 990/1000 aligned frames, missing 10, peak 0.3000
+Both inputs missing: 6 stereo frames
+Longest shared gap: 6 stereo frames from 454 at 48000 Hz
+Shared mix trace: 1 intervals, 0 omitted
+Shared mix gap: 0 starts 454 for 6 frames
+system mix losses: 2 spans
+system mix loss: 444 for 12 frames, unseen
+system mix loss: 456 for 4 frames, observed
+microphone mix losses: 1 spans
+microphone mix loss: 454 for 10 frames, unseen"""
+
+    def test_mixer_boundaries_keep_visibility_and_independent_gap_indices(self):
+        saved = report(self.mix_trace(), self.records)
+        system = dict(packet="unseen", gaps=[0])
+        mic = dict(packet="unseen", gaps=[0])
+        self.assertEqual(saved["mix_loss"], dict(system_only=10, microphone_only=4, shared=6, ranges=[
+            dict(start=444, frames=10, system=system),
+            dict(start=454, frames=2, system=system, microphone=mic),
+            dict(start=456, frames=4, system=dict(packet="observed", gaps=[]), microphone=mic),
+            dict(start=460, frames=4, microphone=mic)]))
+        self.assertEqual(saved["system"]["gaps"][0]["wait_ns"], 0)
+        self.assertIsNone(saved["microphone"]["gaps"][0]["wait_ns"])
+
+    def test_overlapping_packet_jumps_keep_both_candidates(self):
+        text = self.mix_trace().replace("system gap trace: 1", "system gap trace: 2") + """
+system gap position: 1 starts 455 for 480 frames
+system gap cycles: 48000 to 48960, missing 480 input frames
+system gap dispatch: 1 unavailable"""
+        ranges = report(text, self.records)["mix_loss"]["ranges"]
+        self.assertEqual([(r["start"], r["system"]["gaps"]) for r in ranges if "system" in r],
+                         [(444, [0]), (454, [0]), (455, [0, 1]), (456, [1])])
+
+    def test_missing_incomplete_and_empty_mix_evidence_are_distinct(self):
+        self.assertIsNone(report(self.trace, self.records)["mix_loss"])
+        text = self.mix_trace().split("microphone mix losses:")[0] + "microphone mix losses: unavailable"
+        self.assertEqual(report(text, self.records)["mix_loss"],
+                         dict(system_only=10, microphone_only=4, shared=6, ranges=None))
+        empty = self.trace + """
+system: 1000/1000 aligned frames, missing 0
+microphone: 1000/1000 aligned frames, missing 0
+Both inputs missing: 0 stereo frames
+system mix losses: 0 spans
+microphone mix losses: 0 spans"""
+        self.assertEqual(report(empty, self.records)["mix_loss"]["ranges"], [])
+
+    def test_inconsistent_mix_evidence_fails_closed(self):
+        text = self.mix_trace()
+        for damaged in [text.replace("984/1000", "980/1000"), text.replace("990/1000", "991/1001"),
+                        text.replace("from 454", "from 455").replace("starts 454", "starts 455"),
+                        text.replace("loss: 454", "loss: 455"), text.replace("loss: 444", "loss: 445"),
+                        text.split("microphone mix losses:")[0], text + "\nBoth inputs missing: 6 stereo frames"]:
+            with self.assertRaises(ValueError):
+                report(damaged, self.records)

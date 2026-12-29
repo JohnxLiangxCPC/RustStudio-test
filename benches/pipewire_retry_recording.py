@@ -1794,6 +1794,34 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     if check.returncode:
                         raise ValueError("offline check failed " + check.stderr.splitlines()[-1][-128:])
                     saved = json.loads(check.stdout)
+                    mix = saved["mix_loss"]
+                    actual = {name:set() for name in ("system","microphone")}
+                    seen_positions = set()
+                    counts = {name:[0,0,0] for name in actual}
+                    for piece in mix["ranges"]:
+                        first = piece["start"]
+                        region = set(range(first,first+piece["frames"]))
+                        assert region and not seen_positions.intersection(region)
+                        seen_positions.update(region)
+                        for name in actual:
+                            if name not in piece:
+                                continue
+                            assert piece[name]["packet"]=="unchecked"
+                            actual[name].update(region)
+                            candidates = piece[name]["gaps"]
+                            counts[name][min(len(candidates),2)] += len(region)
+                            for pos in region:
+                                assert candidates==[i for i,g in enumerate(saved[name]["gaps"])
+                                                    if g["start"]<=pos<g["start"]+g["frames"]]
+                    assert actual["system"] & actual["microphone"] == shared
+                    for name in actual:
+                        expected = set()
+                        for pos,n in re.findall(rf"^{name} mix loss: (\d+) for (\d+) frames, unchecked$",text,re.M):
+                            expected.update(range(int(pos),int(pos)+int(n)))
+                        assert actual[name]==expected and len(expected)==row[name]
+                        assert mix[name+"_only"]==len(expected-shared)
+                    assert mix["shared"]==len(shared)==row["both"]
+                    row["verified_mix"]=[len(mix["ranges"]),len(seen_positions),counts]
                     row["saved_xruns"] = []
                     row["wake_stats"] = []
                     row["followers"] = []
