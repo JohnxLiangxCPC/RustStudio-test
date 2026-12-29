@@ -106,6 +106,7 @@ class StallTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "discontinuity"):
             counters(rows, 0, 20000000)
 
+
 class LatePairTests(unittest.TestCase):
     def setUp(self):
         self.stats = dict(jumps=2, late=[32, 64, 16], intervals_ns=[[480, 22, 27], [480, 8, 9]])
@@ -118,6 +119,8 @@ class LatePairTests(unittest.TestCase):
                      "next held 1 ns producer 2 ns consumer 14 ns\n"
                      "system gap late: 0 packet 2 prior rejected [0, 0, 0], "
                      "next accepted [32, 64, 0], dispatch interval 24 ns\n"
+                     "system gap following: 0 packet 3 accepted [0, 0, 16]\n"
+                     "system gap following: 1 packet 4 rejected [0, 0, 0]\n"
                      "system gap late: 1 packet 3 prior accepted [32, 64, 0], "
                      "next accepted [0, 0, 16], dispatch interval 0 ns\n")
 
@@ -126,6 +129,24 @@ class LatePairTests(unittest.TestCase):
         self.assertIsNone(pairs[0]["prior"])
         self.assertEqual(pairs[0]["next"], pairs[1]["prior"])
         self.assertEqual(pairs[1]["dispatch_ns"], 0)
+        self.assertEqual(pairs[0]["following"], pairs[1]["next"])
+        self.assertIsNone(pairs[1]["following"])
+
+    def test_last_packet_has_no_successor(self):
+        text = self.text.replace("input: 5", "input: 4")
+        with self.assertRaisesRegex(ValueError, "unexpected successor"):
+            gap_late_pairs(text, "system", self.stats)
+        text = text.replace("packet 4 rejected [0, 0, 0]", "unavailable")
+        pairs = gap_late_pairs(text, "system", self.stats)
+        self.assertNotIn("following", pairs[1])
+
+    def test_following_must_match_a_shared_packet(self):
+        for old, new in [("packet 3 accepted [0, 0, 16]", "packet 3 accepted [0, 0, 15]"),
+                         ("following: 0 packet 3", "following: 0 packet 4"),
+                         ("packet 4 rejected [0, 0, 0]", "unavailable"),
+                         ("packet 4 rejected [0, 0, 0]", "packet 4 accepted [1, 0, 0]")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                gap_late_pairs(self.text.replace(old, new), "system", self.stats)
 
     def test_conflicting_or_incomplete_pairs(self):
         for old, new in [("prior accepted [32", "prior accepted [33"),
