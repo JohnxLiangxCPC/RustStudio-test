@@ -265,6 +265,17 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         report["discontinuity"] = dict(offset_ns=error.before - points[0][1],
                                        clock_step_ns=error.after - error.before,
                                        sequence_step=error.step)
+        if trace_cycles and text:
+            from full_hd_cycles import packet_only
+            from full_hd_dispatch import verify_short_waits
+            try:
+                packets = packet_only(text, SECONDS * RATE)
+                verify_short_waits(text, packets)
+            except ValueError:
+                # Keep the primary failure and never publish a partial trace.
+                report["packet_error"] = "invalid or incomplete recorder trace"
+            else:
+                report["packets"] = packets
         raise
     finally:
         # On a second failure Python retains the original profile error as

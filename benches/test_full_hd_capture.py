@@ -79,6 +79,33 @@ class InterruptedProfile(unittest.TestCase):
                                          discontinuity=dict(offset_ns=880, clock_step_ns=delta, sequence_step=step)))
         self.assertEqual(verify.call_count, 2)
 
+    @patch("full_hd_capture.verify_files", return_value=[])
+    def test_discontinuous_clock_keeps_only_independent_packet_evidence(self, verify):
+        from test_full_hd_cycles import LOG
+        text = LOG.replace("2000/2000", "2880000/2880000").replace("1480/2000", "2879480/2880000")
+        for sample in (text, text.replace("worker: 0", "worker: 1")):
+            report = {}
+            points = [(100, 120, (0, 0, 0))]
+            with patch("full_hd_capture.observe", side_effect=hd.ProfileBreak(130, 130, 1)):
+                with self.assertRaises(hd.ProfileBreak):
+                    hd.finish(report, "folder", io.StringIO("[]"), {}, points, 128, sample, True, None)
+            self.assertEqual(report["stage"], "profile")
+            self.assertNotIn("cycles", report)
+            self.assertNotIn("worker", report)
+            if sample == text:
+                mic = report["packets"]["microphone"]
+                self.assertNotIn("xruns", mic)
+                self.assertEqual(mic["losses"], [dict(start=200, frames=520, gap=0, status="unaligned")])
+                gap, = mic["gaps"]
+                self.assertIsNone(gap["xrun_delta"])
+                self.assertEqual(gap["wait_ns"], 250)
+                self.assertEqual(gap["dispatch"]["cpu_ns"], 9000)
+                self.assertNotIn("signals", gap["dispatch"])
+            else:
+                self.assertIn("packet_error", report)
+                self.assertNotIn("packets", report)
+        self.assertEqual(verify.call_count, 2)
+
     @patch("full_hd_capture.observe", return_value=dict(cycles=30))
     @patch("full_hd_capture.verify_files")
     def test_valid_profile_with_good_and_bad_decodes(self, verify, observe):

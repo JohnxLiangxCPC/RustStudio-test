@@ -71,22 +71,44 @@ def summarize(text, records, worker, lower, upper, expected_frames, driver, *, p
                              wake_ns=sample["wake_ns"])
             rises.append(event)
         for gap, span in zip(gaps, timeline["spans"], strict=True):
-            # pressure_edges was given no shared-frame set. Count only
-            # unique intersections from the bounded mixer ranges below.
-            del gap["shared"]
-            gap["shared_frames"] = 0
             if span:
                 gap["before"], gap["returning"] = (base+i for i in span)
         tracks[name] = dict(gaps=gaps, xruns=total, worker_xruns=bounds["worker"]["xruns"],
                             rises=rises, flat_wake=stats["flat"], losses=[])
+    match_mixer(text, tracks, expected_frames, clocks, intervals, shared)
+    if pause is not None:
+        window = pause_window(shared, pause, lower, upper)
+        for name in TRACKS:
+            window[name] = pause_counts(tracks[name], window)
+        tracks["pause"] = window
+    return tracks
+
+
+def packet_only(text, expected_frames):
+    """Retain recorder observations without inferring a single profiler cycle."""
+    tracks = {}
+    for name in TRACKS:
+        pairs, _ = gap_history(text, name)
+        gaps, _ = pressure_edges(text, name, dict(jumps=len(pairs)), [], set())
+        tracks[name] = dict(gaps=gaps, losses=[])
+    match_mixer(text, tracks, expected_frames, {}, {}, [])
+    return tracks
+
+
+def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
     total, mix = mixer_report(text, tracks)
     if total != expected_frames or not mix or mix["ranges"] is None:
         raise ValueError("need complete per-input mixer positions")
     for name, node in zip(TRACKS, NODES, strict=True):
-        cycles = clocks[node]
-        base = shared.index(cycles[0]["stamp"])
+        cycles = clocks.get(node, ())
+        base = shared.index(cycles[0]["stamp"]) if cycles else None
         data = tracks[name]
-        spans = intervals[name]
+        for gap in data["gaps"]:
+            # pressure_edges was given no shared-frame set. Count only
+            # unique intersections from the bounded mixer ranges below.
+            del gap["shared"]
+            gap["shared_frames"] = 0
+        spans = intervals.get(name, ())
         for part in mix["ranges"]:
             if name in part:
                 owners = part[name]["gaps"]
@@ -96,12 +118,6 @@ def summarize(text, records, worker, lower, upper, expected_frames, driver, *, p
         if sum(r["frames"] for r in data["losses"]) != mix[name+"_only"] + mix["shared"]:
             raise ValueError("incomplete mixer attribution")
     attach(text, tracks, clocks, intervals, shared)
-    if pause is not None:
-        window = pause_window(shared, pause, lower, upper)
-        for name in TRACKS:
-            window[name] = pause_counts(tracks[name], window)
-        tracks["pause"] = window
-    return tracks
 
 
 def pause_window(stamps, pause, lower, upper):
