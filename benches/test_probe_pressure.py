@@ -4,6 +4,58 @@ from probe_pressure import cases, pressure_edges, pressure_totals
 from worker_trace_pair import placement
 
 
+class TraceLimits(unittest.TestCase):
+    @staticmethod
+    def report(runs, system=1, mic=0):
+        rows = [f"Shared mix trace: {min(runs, 64)} intervals, {max(0, runs-64)} omitted",
+                f"Both inputs missing: {runs*480} stereo frames",
+                "Longest shared gap: 480 stereo frames from 480 at 48000 Hz"]
+        rows.extend(f"Shared mix gap: {i} starts {480+i*960} for 480 frames" for i in range(min(runs, 64)))
+        for name, n in (("system", system), ("microphone", mic)):
+            rows.extend([f"{name} input: 300 packets, forward gaps {n}, widest 480 frames,",
+                         f"{name} gap trace: {min(n,64)} intervals, {max(0,n-64)} omitted",
+                         f"{name} missing frames: expired 0, holes {runs*480}, underrun 0"])
+            rows.extend(f"{name} gap position: {i} starts {480+i*960} for 480 frames" for i in range(min(n,64)))
+        return "\n".join(rows)
+
+    def test_last_complete_and_first_omitted_run(self):
+        from probe_pressure import trace_limits
+        self.assertIsNone(trace_limits(self.report(64, 64, 64)))
+        limits = trace_limits(self.report(65, 66, 2))
+        self.assertEqual(limits["shared"], dict(retained=64, omitted=1, omitted_frames=480, frames=31200))
+        self.assertEqual(limits["system"]["omitted"], 2)
+        self.assertEqual(limits["microphone"]["omitted"], 0)
+
+    def test_one_truncated_track_blocks_frame_attribution(self):
+        from unittest.mock import patch
+        from probe_pressure import require_complete_trace
+
+        row = {"worker": {"wait_ns": 7}}
+
+        def observe(records, lower, upper, nodes, options):
+            options["drivers"] = {"system": {"xruns": 4}, "microphone": {"xruns": 5}}
+
+        with patch("probe_pressure.verify", side_effect=observe):
+            with self.assertRaisesRegex(ValueError, "omitted gap"):
+                require_complete_trace(self.report(2, 0, 66), row, [], 1, 2, {})
+        self.assertEqual(row["stage"], "trace-limit")
+        self.assertEqual(row["trace_limit"]["microphone"]["omitted"], 2)
+        self.assertEqual(row["aggregate_profiles"]["system"]["xruns"], 4)
+        self.assertEqual(row["worker"]["wait_ns"], 7)
+        self.assertNotIn("shared_scheduling", row)
+
+    def test_inconsistent_prefix_or_totals_are_not_accepted(self):
+        from probe_pressure import trace_limits
+        report = self.report(65, 65, 65)
+        for bad in (report.replace("31200 stereo", "30720 stereo"),
+                    report.replace("holes 31200", "holes 31199"),
+                    report.replace("forward gaps 65", "forward gaps 66"),
+                    report.replace("gap position: 1 ", "gap position: 0 "),
+                    report.replace("Shared mix gap: 0 ", "Shared mix gap: 2 ")):
+            with self.assertRaises(ValueError):
+                trace_limits(bad)
+
+
 class ConnectedPressure(unittest.TestCase):
     def test_pinned_request_pairs(self):
         from probe_pressure import periods

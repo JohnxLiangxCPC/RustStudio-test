@@ -262,6 +262,49 @@ def extended_pressure(output, row, records, start, end, nodes, mixed):
     return extended
 
 
+def trace_limits(output, limit=144000):
+    """Keep validated totals when one of the three interval histories filled."""
+    from audio_gaps import shared_gap, shared_trace
+
+    headers = re.findall(r"^(?:Shared mix|system gap|microphone gap) trace: \d+ intervals, "
+                         r"(\d+) omitted$", output, re.M)
+    if not any(map(int, headers)):
+        return None
+    both, = re.findall(r"^Both inputs missing: (\d+) stereo frames$", output, re.M)
+    both = int(both)
+    shared = shared_trace(output, both, limit, shared_gap(output, both, limit))
+    if shared is None or len(headers) != 3:
+        raise ValueError("missing bounded pressure trace")
+    result = dict(shared=dict(retained=len(shared["intervals"]), omitted=shared["omitted"],
+                              omitted_frames=shared["omitted_frames"], frames=both))
+    for name in ("system", "microphone"):
+        count, = re.findall(rf"^{name} input: \d+ packets, forward gaps (\d+),", output, re.M)
+        header, = re.findall(rf"^{name} gap trace: (.*)$", output, re.M)
+        retained, omitted = min(64, int(count)), max(0, int(count) - 64)
+        positions = re.findall(rf"^{name} gap position: (.*)$", output, re.M)
+        if (header != f"{retained} intervals, {omitted} omitted" or len(positions) != retained
+                or any(not re.fullmatch(rf"{i} starts -?\d+ for [1-9]\d* frames", line)
+                       for i, line in enumerate(positions))):
+            raise ValueError(f"inconsistent bounded {name} gap trace")
+        counts, = re.findall(rf"^{name} missing frames: expired (\d+), holes (\d+), underrun (\d+)$",
+                             output, re.M)
+        result[name] = dict(retained=retained, omitted=omitted, missing=sum(map(int, counts)))
+    a, b = (result[name]["missing"] for name in ("system", "microphone"))
+    if not both <= min(a, b) or a + b - both > limit:
+        raise ValueError("inconsistent bounded mix loss")
+    return result
+
+
+def require_complete_trace(output, row, records, lower, upper, nodes):
+    """Preserve aggregate xrun counts but fail before assigning any individual frame."""
+    if limits := trace_limits(output):
+        row.update(stage="trace-limit", trace_limit=limits)
+        options = dict(separate="shared", switch=True)
+        verify(records, lower, upper, nodes, options)
+        row["aggregate_profiles"] = options["drivers"]
+        raise ValueError("omitted gap intervals prevent per-frame pressure analysis")
+
+
 def profile_pressure(output, row, records, lower, upper, nodes, *, probe_window=None):
     options = dict(separate="shared", switch=True)
     cycles = verify(records, lower, upper, nodes, options)

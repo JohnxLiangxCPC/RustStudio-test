@@ -1128,10 +1128,19 @@ def trial(binary, row):
         rejected = (pulses and row.get("stall") == "pressure" and row.get("worker_nice") == 19
                     and cli.returncode == 1)
         if cli.returncode and not rejected:
-            panic = re.search(r"panicked at ([a-zA-Z0-9_./:-]+):", diagnostics)
+            panic = re.search(r"panicked at (apps/studio-cli/src/[\w/.-]+\.rs:\d+:\d+):", diagnostics)
             if panic:
                 raise RuntimeError(f"probe panicked at {panic[1][-72:]}")
             raise RuntimeError("probe failed")
+        if "stall" in row:
+            profile.send_signal(signal.SIGINT)
+            if profile.wait(timeout=3):
+                raise RuntimeError("profiler exit")
+            raw.seek(0)
+            records = json.load(raw)
+            if row["stall"] == "pressure":
+                from probe_pressure import require_complete_trace
+                require_complete_trace(output, row, records, lower, upper, before)
         if event == "channels":
             check_channels(output, diagnostics, row)
         check(output, diagnostics, row)
@@ -1142,17 +1151,13 @@ def trial(binary, row):
         if "stall" in row:
             from stall_profile import compare
             row["stage"] = "profile"
-            profile.send_signal(signal.SIGINT)
-            if profile.wait(timeout=3):
-                raise RuntimeError("profiler exit")
-            raw.seek(0)
             if row["stall"] == "pressure":
                 from probe_pressure import profile_pressure
-                profile_pressure(output, row, json.load(raw), lower, upper, before,
+                profile_pressure(output, row, records, lower, upper, before,
                                  probe_window=(started, finished) if pulses else None)
                 verify_boundary_advice(output, diagnostics, row)
             else:
-                compare(output, row, json.load(raw), lower, upper, pause)
+                compare(output, row, records, lower, upper, pause)
         if "stall" in row or event == "repeat":
             from stall_profile import verify_waits
             row["stage"] = "worker-waits"
