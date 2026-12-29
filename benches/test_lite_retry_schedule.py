@@ -53,6 +53,22 @@ class RetrySchedule(unittest.TestCase):
             self.assertEqual(mic["unassigned"], 2)
             self.assertEqual(take["system"]["unassigned"], 1)
 
+    def test_skipped_cycle_is_not_a_measured_xrun_edge(self):
+        data = deepcopy(self.data)
+        for row in data:
+            if row["type"] == "info" and row["count"] >= 3:
+                row["count"] += 1
+        first, _ = pair_schedules(data, self.observations)
+        mic = first["microphone"]
+        self.assertEqual(mic["skipped_cycles"], 1)
+        self.assertEqual(mic["phases"]["connected"]["xruns"], 0)
+        self.assertEqual(mic["unassigned"], 3)
+        data[5]["count"] = 0
+        with self.assertRaises(ValueError):
+            pair_schedules(data, self.observations)
+        with self.assertRaises(ValueError):
+            pair_schedules(self.data[1:], self.observations)
+
     def test_missing_follower_is_not_a_zero(self):
         data = [r for r in self.data if not (r.get("id") == 3 and r["xrun_count"] == 48)]
         first, _ = pair_schedules(data, self.observations)

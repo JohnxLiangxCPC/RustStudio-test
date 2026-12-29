@@ -74,22 +74,26 @@ def unsigned(item, key):
     return value
 
 
-def verify(records, lower, upper, nodes, row):
+def verify(records, lower, upper, nodes, row, *, sequence=False):
     # Profiler records for distinct clocks can interleave. A new info
     # record ends the preceding cycle, even if its clock was out of range.
     cycles = []
-    current = None
+    current = info = None
     for item in records:
         kind = item.get("type")
         if kind == "info":
             current = None
+            info = item
         elif kind == "clock":
             current = None
+            header, info = info, None
             stamp = unsigned(item, "nsec")
             if lower <= stamp <= upper:
                 if item.get("rate") != "1/48000" or not unsigned(item, "duration"):
                     raise ValueError("unexpected clock format")
                 current = dict(clock=unsigned(item, "id"), stamp=stamp, duration=item["duration"], inputs={})
+                if sequence:
+                    current["sequence"] = unsigned(header or {}, "count")
                 cycles.append(current)
         elif current is not None and kind == "driver":
             if "driver" in current or unsigned(item, "id") != current["clock"]:
