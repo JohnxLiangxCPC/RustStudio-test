@@ -323,7 +323,9 @@ def recording_window(text, result, records, graph, points, start, end, shared, *
     outer = extended_pressure(text, inner, records, start, end, graph, shared, edge_output=edges)
     if native is not None:
         from native_capture import describe
+        from native_cycles import context
         native["capture"] = describe(native["traces"], edges)
+        native["cycles"] = context(records, start, end, outer, native["capture"])
     if take is not None:
         outer["unilateral"] = unilateral_losses(text, take, shared, edges, check_waits=True)
     for name in ROUTES:

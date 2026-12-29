@@ -1,7 +1,7 @@
-name: Check driver sequence and follower deltas in fresh 60 fps trials
+name: Compare native follower wakes before and after packet loss
 on:
   push:
-    branches: [probe/native-clock-sequence-20261229]
+    branches: [probe/native-cycle-wakes-20261229]
 permissions:
   contents: read
 env:
@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_native_capture test_residence_stages test_native_priority test_native_priority_report test_probe_drivers.DriverTests 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_native_cycles test_native_capture test_residence_stages test_native_priority test_native_priority_report test_probe_drivers.DriverTests 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -33,7 +33,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check 12 fresh 60 fps takes at three driver periods
+      - name: Check 24 fresh 30 and 60 fps takes at three driver periods
         shell: bash
         run: |
           failed=0
@@ -47,7 +47,7 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for rate in 60; do
+              for rate in 30 60; do
                 python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" || result=1
               done
               exit "$result"
@@ -63,14 +63,18 @@ jobs:
               print("::notice::NATIVE " + json.dumps(rows[i:i+3], separators=(",", ":")))
           sys.path.insert(0, "benches")
           from native_priority_report import compare
-          assert len(rows)==12
-          for fps in (60,):
+          assert len(rows)==24
+          for fps in (30,60):
               group=[r for r in rows if r["fps"]==fps]
               print("::notice::PAIRS " + json.dumps(compare(group,fps),separators=(",",":")))
               assert [r["number"] for r in group]==list(range(1,13))
               assert all(r["stage"]=="complete" and "error" not in r for r in group)
               for row in group:
                   assert "capture" in row
+                  for source,count in zip(("system", "microphone"),row["xruns"],strict=True):
+                      track=row["cycles"][source]
+                      assert sum(e["delta"] for e in track["events"])==count
+                      assert track["flat"]["measured"] <= track["flat"]["observations"] <= track["cycles"]
                   w=row["peak_work"]
                   assert w["end"]-w["start"]==12*48000//fps
                   assert 0<=w["any_missing"]<=row["any_missing"]

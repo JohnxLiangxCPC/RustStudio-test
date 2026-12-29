@@ -95,7 +95,7 @@ def compact(row):
     def stages(source):
         return dict(video=source["video_ms"], audio=source["audio_ms"], output=source["mux_ms"])
 
-    result.update(capture=native["capture"],
+    result.update(capture=native["capture"], cycles=native["cycles"],
                   slowest=dict(index=timing["slowest_index"], work_ms=timing["slowest_ms"],
                                stages_ms=stages(timing)),
                   window_stages_ms=stages(timing["windows"]), finalization=timing.get("finalization"),
