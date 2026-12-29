@@ -1,0 +1,92 @@
+"""Pair synthetic MP4 cuts by input event, frame rate, AAC policy and capture CPU."""
+import argparse
+from itertools import product
+import json
+from pathlib import Path
+from statistics import median
+
+
+def parse(line):
+    tag, rate, policy, edited, full, shared, *values = line.split()
+    if (tag != "MATCH" or rate not in ("30", "60") or policy not in ("hide", "destroy")
+            or any(flag not in ("0", "1") for flag in (edited, full, shared))):
+        raise ValueError("unexpected interruption condition")
+    rate = int(rate)
+    counts = {}
+    for field in values:
+        name, raw = field.split("=")
+        if name in counts or not all(v.isascii() and v.isdecimal() for v in raw.split("/")):
+            raise ValueError("invalid or repeated measurement")
+        counts[name] = tuple(map(int, raw.split("/")))
+    shapes = dict(cpus=2, encoded=1, load_us=1, mix=1, packets=2, jumps=2, missing=3,
+                  cycles=1, xruns=2, wall_us=1, cpu_us=1, wait_us=1, slices=1)
+    if "quantum" in counts:
+        shapes["quantum"] = 1
+        if counts["quantum"] not in ((128,), (256,), (512,)):
+            raise ValueError("unrecognized graph period")
+    if {k: len(v) for k, v in counts.items()} != shapes:
+        raise ValueError("missing or unexpected measurement")
+    capture, external = counts["cpus"]
+    if (capture == external) != bool(int(shared)):
+        raise ValueError("incorrect external CPU")
+    expected = (1 if policy == "hide" else 2)*48000 + 6*(48000//rate)
+    system, mic, both = counts["missing"]
+    if (counts["mix"] != (expected,) or both > min(system, mic) or system + mic - both > expected
+            or counts["cycles"][0] < 2 or min(counts["packets"]) < 2
+            or any(j >= p for j, p in zip(counts["jumps"], counts["packets"]))
+            or any(counts[k][0] == 0 for k in ("wall_us", "slices", "load_us", "encoded"))):
+        raise ValueError("inconsistent mixed duration, coverage or load")
+    key = (rate, policy, int(edited), int(full), int(shared))
+    return key, dict(quantum=counts.get("quantum", (None,))[0], capture=capture, external=external, mixed=expected, both=both,
+                     missing=system + mic - both, xruns=counts["xruns"], jumps=counts["jumps"],
+                     wait=counts["wait_us"][0], encoded=counts["encoded"][0])
+
+
+def report(lines):
+    rows = {}
+    for line in lines:
+        key, row = parse(line)
+        if key in rows:
+            raise ValueError("duplicate interruption")
+        rows[key] = row
+    if len(rows) != 32:
+        raise ValueError("expected all 32 recordings")
+    blocks = list(product((30, 60), ("hide", "destroy"), (0, 1)))
+    cpus = {row["capture"] for row in rows.values()}
+    if len(cpus) != 2:
+        raise ValueError("expected two capture CPUs")
+    for key in blocks:
+        group = [rows[key + tail] for tail in product((0, 1), repeat=2)]
+        if (len({r["capture"] for r in group}) != 1
+                or {r["external"] for r in group} != cpus):
+            raise ValueError("changed CPU placement inside quartet")
+    if any(sum(r["capture"] == cpu for r in rows.values()) != 16 for cpu in cpus):
+        raise ValueError("unbalanced capture CPUs")
+
+    def aggregate(group):
+        return dict(mixed=sum(r["mixed"] for r in group),
+                    missing=sum(r["missing"] for r in group),
+                    both=sum(r["both"] for r in group),
+                    affected=sum(r["missing"] > 0 for r in group),
+                    xruns=[sum(r["xruns"][i] for r in group) for i in range(2)],
+                    jumps=[sum(r["jumps"][i] for r in group) for i in range(2)],
+                    median_wait_us=median(r["wait"] for r in group),
+                    encoded=sum(r["encoded"] for r in group))
+
+    periods = {row["quantum"] for row in rows.values()}
+    if len(periods) != 1:
+        raise ValueError("recordings have inconsistent graph periods")
+    result = dict(quantum=periods.pop())
+    for full in (0, 1):
+        separate, shared = [[rows[key + (full, flag)] for key in blocks] for flag in (0, 1)]
+        deltas = [b["wait"]-a["wait"] for a, b in zip(separate, shared)]
+        result["full" if full else "empty"] = dict(
+            separate=aggregate(separate), shared=aggregate(shared),
+            longer_shared_wait=sum(d > 0 for d in deltas), median_delta_us=median(deltas))
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("results", type=Path)
+    print(json.dumps(report(parser.parse_args().results.read_text().splitlines()), indent=2))

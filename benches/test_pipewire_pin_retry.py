@@ -43,6 +43,21 @@ class Startup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "follower changed"):
             profile()
 
+    def test_requested_cut_period_must_match_every_measured_cycle(self):
+        def read():
+            return cut_profile(self.records, self.graph, (0, 0, (0, 0, 0)),
+                               (30_000_000, 30_000_100, (1000, 1000, 4)),
+                               "BEFORE 480 1440 4 3 0 0 0 0 0", quantum=256)
+
+        with self.assertRaisesRegex(ValueError, "quantum"):
+            read()
+        self.records[1]["duration"] = self.records[5]["duration"] = 256
+        self.records[9]["duration"] = 512  # outside the half-open mix
+        self.assertIn("cycles=2", read())
+        self.records[5]["duration"] = 128
+        with self.assertRaisesRegex(ValueError, "quantum"):
+            read()
+
     def test_only_the_gap_edge_and_its_own_follower(self):
         result = self.measure()
         self.assertEqual(result["system"]["jumps"], [[53, 0, 25]])

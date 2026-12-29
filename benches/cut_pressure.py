@@ -25,7 +25,8 @@ def cases():
 
 
 class Load:
-    def __init__(self, stack, index, shared):
+    def __init__(self, stack, index, shared, quantum):
+        self.quantum = quantum
         cpus = sorted(os.sched_getaffinity(0))
         if len(cpus) < 2:
             raise ValueError("two allowed CPUs required")
@@ -90,13 +91,18 @@ def check_count(rate, policy, queued, row, metrics):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    binary = parser.parse_args().binary.resolve(strict=True)
+    parser.add_argument("--quantum", type=int, choices=(128, 256, 512),
+                        help="set and verify the private graph period in 48 kHz frames")
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
     for rate, policy, edited, queued, shared, index in cases():
         mode = "queued-mp4" if queued else "interrupted-mp4"
         with ExitStack() as stack:
-            load = Load(stack, index, shared)
+            load = Load(stack, index, shared, args.quantum)
             row, metrics = trial(binary, policy, mode, rate=rate, edited=edited,
                                  profile_cuts=True, load=load)
             check_count(rate, policy, queued, row, metrics)
+            if args.quantum is not None:
+                metrics += f" quantum={args.quantum}"
             print(f"MATCH {rate} {policy} {edited} {int(queued)} {int(shared)} {load.summary} {metrics}",
                   flush=True)

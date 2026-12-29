@@ -108,7 +108,7 @@ def check_published_tracks(root, policy, rate, edited):
     return audio-video
 
 
-def cut_profile(records, graph, first, last, output):
+def cut_profile(records, graph, first, last, output, *, quantum=None):
     """Keep mixed frames, packet discontinuities and xrun deltas separate."""
     row, = [line for line in output.splitlines() if line.startswith("BEFORE ")]
     start, end, system, mic, sg, mg, sm, mm, both = map(int, row.split()[1:])
@@ -127,6 +127,11 @@ def cut_profile(records, graph, first, last, output):
     if not first[1] <= lower < upper <= last[0]:
         raise ValueError("mix lies outside the thread observation")
     ticks = counters(records, lower, upper)
+    if quantum is not None:
+        periods = [item.get("duration") for item in records
+                   if item.get("type") == "clock" and lower <= item["nsec"] <= upper]
+        if len(periods) != ticks["cycles"] or any(q != quantum for q in periods):
+            raise ValueError("inconsistent PipeWire quantum in measured mix")
     cpu, wait, slices = (b-a for a, b in zip(first[2], last[2], strict=True))
     if min(cpu, wait, slices) < 0 or not slices:
         raise ValueError("invalid audio thread sample")
@@ -167,6 +172,9 @@ def trial(binary, policy, mode, *, rate=None, edited=False, profile_cuts=False, 
                               stderr=sp.DEVNULL)
             stack.callback(stop, daemon)
             wait_for(daemon, (root / REMOTE).is_socket)
+            if load is not None and load.quantum is not None:
+                run("pw-metadata", "-r", REMOTE, "-n", "settings", "0",
+                    "clock.force-quantum", str(load.quantum))
             wait_for(daemon, lambda: "tone-mic" in nodes())
             link("tone-player:capture", "test-output:playback")
             return daemon
@@ -249,7 +257,8 @@ def trial(binary, policy, mode, *, rate=None, edited=False, profile_cuts=False, 
                     if profiler.wait(timeout=3):
                         raise RuntimeError("profiler exit")
                     raw.seek(0)
-                    metrics = cut_profile(json.load(raw), graph, first, last, output)
+                    metrics = cut_profile(json.load(raw), graph, first, last, output,
+                                          quantum=load.quantum if load is not None else None)
                     if load is not None:
                         return row, metrics
                     print(f"::notice::CUT {rate} {policy} {int(edited)} {metrics}", flush=True)
