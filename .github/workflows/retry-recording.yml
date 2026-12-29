@@ -1,7 +1,7 @@
 name: Check recovered Linux MP4 with synthetic PipeWire inputs
 on:
   push:
-    branches: [probe/linux-link-native-20261229]
+    branches: [probe/linux-dual-relink-20261229]
 permissions:
   contents: read
 env:
@@ -45,12 +45,13 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for hold in 110 120 145; do
-                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --hold-ms "$hold" || result=1
+              for route in system both; do
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut "$route" || result=1
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --profile --relink --cut "$route" || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" | tee "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               exit 1
             }
-          test "$(grep -c '^::notice::RECORD .*"stage":"complete"' "$RUNNER_TEMP/results")" -eq 6
+          test "$(grep -c '^::notice::RECORD .*"stage":"complete"' "$RUNNER_TEMP/results")" -eq 8

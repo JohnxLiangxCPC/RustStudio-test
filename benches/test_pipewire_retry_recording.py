@@ -3,7 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from pipewire_retry_recording import (align, dropout, follower_edges, input_gap, inventory, native_span,
+from pipewire_retry_recording import (align, combined_gap, dropout, follower_edges, input_gap, inventory,
+                                      native_span,
                                       packet_pair, retry_report, schedule)
 
 
@@ -97,6 +98,21 @@ microphone gap handoff: 0 prior producer 5 ns consumer 10 ns, next held 40 ns pr
         with self.assertRaises(ValueError):
             follower_edges(records[:-1], self.ticks, 480, 2400)
 
+    def test_system_pair_uses_monitor_clocks_and_counts(self):
+        text = self.text.replace("microphone", "system")
+        for tick in self.ticks:
+            tick["inputs"] = {"ruststudio-system": v for v in tick["inputs"].values()}
+            tick["inputs"]["ruststudio-mic"] = 0
+        for item in self.records:
+            if item["type"] == "follower":
+                item["name"] = "ruststudio-system"
+        raw = input_gap(text, self.gap, "system")
+        pair = packet_pair(text, raw, self.ticks, self.records, "system")
+        self.assertEqual(pair["absent_frames"], 960)
+        self.assertEqual(pair["xruns"], 4)
+        with self.assertRaises(ValueError):
+            packet_pair(text, raw, self.ticks, self.records)
+
     def test_match_relative_cycle_and_delivery(self):
         raw = input_gap(self.text, self.gap)
         self.assertEqual(raw["overlap"], 1437)
@@ -156,6 +172,46 @@ class Scheduling(unittest.TestCase):
                          self.graph, self.points, True)
 
 
+class Both(unittest.TestCase):
+    def setUp(self):
+        self.row = dict(system=6000, microphone=5800, both=5600, remaining=2)
+        self.gaps = dict(system=dict(start=42200, length=6000),
+                         microphone=dict(start=42600, length=5800))
+        self.text = """Longest gap on one or both inputs: 6200 stereo frames from 42200 at 48000 Hz
+Longest shared gap: 5600 stereo frames from 42600 at 48000 Hz
+Shared mix trace: 1 intervals, 0 omitted
+Shared mix gap: 0 starts 42600 for 5600 frames"""
+
+    def test_compare_intersection_and_union_by_position(self):
+        gap = combined_gap(self.text, self.row, self.gaps, True)
+        self.assertEqual(gap["length"], 5600)
+        self.assertEqual(gap["union"], dict(start=42200, frames=6200))
+        untraced = self.text.split("Shared mix trace")[0]
+        self.assertEqual(combined_gap(untraced, self.row, self.gaps, False), gap)
+        for old, new in [("from 42200", "from 42199"), ("from 42600", "from 42599"),
+                         ("starts 42600", "starts 42601"), ("6200", "6199")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                combined_gap(self.text.replace(old, new), self.row, self.gaps, True)
+        with self.assertRaises(ValueError):
+            combined_gap(self.text, self.row, self.gaps, False)
+        with self.assertRaises(ValueError):
+            combined_gap(self.text, dict(self.row, both=5601), self.gaps, True)
+
+    def test_both_tones_must_drop_on_both_sides(self):
+        gap = combined_gap(self.text, self.row, self.gaps, True)
+        audio = dict(windows=200)
+        for mode in ("independent", "continuous"):
+            audio[mode] = {name: dict(left=list(range(89, 100)), right=list(range(89, 100)))
+                           for name in ("system", "microphone")}
+        result = align(audio, gap, "both")
+        self.assertEqual(result["continuous"]["system_weak"], [11, 11])
+        self.assertEqual(result["independent"]["mic_weak"], [11, 11])
+        self.assertTrue(result["crosses_cut"])
+        audio["continuous"]["system"]["left"] = []
+        with self.assertRaises(ValueError):
+            align(audio, gap, "both")
+
+
 class Relink(unittest.TestCase):
     def setUp(self):
         self.gap = dict(start=44800, length=5760)
@@ -171,6 +227,16 @@ class Relink(unittest.TestCase):
         self.assertEqual(result["inside"], 11)
         self.assertEqual(result["continuous"]["recovered_after"], 320)
         self.assertEqual(result["independent"]["recovered_after"], 2240)
+
+    def test_disconnect_only_the_monitor(self):
+        for mode in ("independent", "continuous"):
+            signals = self.audio[mode]
+            signals["system"], signals["microphone"] = signals["microphone"], signals["system"]
+        stats = align(self.audio, self.gap, "system")
+        self.assertEqual(stats["continuous"]["system_weak"], [11, 11])
+        self.assertEqual(stats["independent"]["mic_strong"], [11, 11])
+        with self.assertRaises(ValueError):
+            align(self.audio, self.gap)
 
     def test_wrong_speaker_and_stale_counts_are_detected(self):
         self.audio["continuous"]["microphone"]["right"] = []
