@@ -5,6 +5,8 @@
 use super::{FRAMES, MixBlock};
 use studio_media::Stereo;
 
+mod interruptions;
+pub use interruptions::InterruptionStats;
 mod recovery;
 pub use recovery::SharedRecovery;
 mod presence;
@@ -238,6 +240,7 @@ fn missing_runs(base: u64, mut bits: u64) -> impl Iterator<Item = std::ops::Rang
 /// indices and counters, never PCM or earlier block masks.
 #[derive(Default)]
 pub struct SharedGaps {
+    interruptions: interruptions::Tracker,
     incomplete: std::ops::Range<u64>,
     longest_incomplete: std::ops::Range<u64>,
     current: std::ops::Range<u64>,
@@ -277,6 +280,7 @@ impl SharedGaps {
         let end = left.first.checked_add(FRAMES as u64)?;
         let previous = self.longest.clone();
         if self.incomplete.end != left.first {
+            self.interruptions.discontinuity();
             self.incomplete = left.first..left.first;
         }
         let mut missing = 0;
@@ -285,6 +289,7 @@ impl SharedGaps {
             // A handoff from one missing input to the other can continue
             // a single interruption even without any simultaneous loss.
             for run in missing_runs(base, a | b) {
+                self.interruptions.miss(&run);
                 if self.incomplete.end != run.start {
                     self.incomplete.start = run.start;
                 }
@@ -326,6 +331,7 @@ impl SharedGaps {
                 missing += (run.end - start) as usize;
             }
         }
+        self.interruptions.advance(end);
         if self.incomplete.end != end {
             self.incomplete = end..end;
         }
@@ -344,6 +350,12 @@ impl SharedGaps {
     /// Unavailable before a gap or if reads skipped time during recovery.
     pub fn recovery(&self) -> Option<SharedRecovery> {
         Some(self.recovery.as_ref()?.snapshot(self.longest.end))
+    }
+
+    /// All observed interruptions, including those beyond the trace limit.
+    /// Skipped reads leave an unconfirmed episode in the totals.
+    pub fn interruptions(&self) -> InterruptionStats {
+        self.interruptions.stats
     }
 
     /// Length of the trailing run with at least one input missing.

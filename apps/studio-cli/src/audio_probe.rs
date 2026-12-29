@@ -406,6 +406,16 @@ impl AudioReport {
             stat.write_delivery(&mut std::io::stdout().lock(), name)
                 .expect("failed to print audio delivery timing");
         }
+        let interruptions = levels.shared.interruptions();
+        if interruptions.episodes > 0 {
+            println!(
+                "Mix interruptions (10 ms return): {} confirmed, {} unconfirmed, wait {} frames total, {} frames longest",
+                interruptions.confirmed,
+                interruptions.episodes - interruptions.confirmed,
+                interruptions.total_wait_frames,
+                interruptions.max_wait_frames,
+            );
+        }
         println!(
             "Both inputs missing: {} stereo frames",
             levels.control.both_missing_frames()
