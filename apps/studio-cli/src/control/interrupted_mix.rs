@@ -236,11 +236,66 @@ mod tests {
         );
     }
 
+    fn write_first_segment(session: &mut studio_core::recording::RecordingSession) {
+        use studio_media::codec::Track;
+
+        session
+            .header(&[0, 0, 1, 0x67, 66, 0, 31, 0, 0, 1, 0x68, 0x80])
+            .unwrap();
+        let mut audio = 0;
+        for i in 0..33 {
+            let pts = i * 1600;
+            session
+                .push(Track::Video, pts, vec![0, 0, 1, 0x65, 1])
+                .unwrap();
+            while audio < pts + 1600 {
+                session.push(Track::Audio, audio, vec![1]).unwrap();
+                audio += 1024;
+            }
+        }
+    }
+
+    #[test]
+    fn published_mix_excludes_preroll_and_unconfirmed_audio_even_without_gaps() {
+        use std::num::NonZeroU32;
+        use studio_core::recording::RecordingSession;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut session =
+            RecordingSession::segmented(&root.path().join("take"), NonZeroU32::MIN).unwrap();
+        let control = Control::default();
+        control.submitted(33);
+        control.set_mix_preroll(120);
+        control.0.mixed_frames.store(52_800, Ordering::Relaxed);
+        assert_eq!(control.published_mix_report(), None);
+        control.track_publication(session.progress()).unwrap();
+        assert_eq!(
+            control.published_mix_report().unwrap(),
+            "Published mix (48000 Hz, end excluded): 120..120 of 52800 stereo frames, 52680 after the published range"
+        );
+        write_first_segment(&mut session);
+        let end = if cfg!(target_os = "linux") {
+            46_520
+        } else {
+            48_120
+        };
+        assert_eq!(control.interrupted_mix(), None);
+        assert_eq!(
+            control.published_mix_report().unwrap(),
+            format!(
+                "Published mix (48000 Hz, end excluded): 120..{end} of 52800 stereo frames, {} after the published range",
+                52_800 - end
+            )
+        );
+        assert_eq!(control.next_attempt().published_mix_report(), None);
+        control.0.mixed_frames.store(end - 1, Ordering::Relaxed);
+        assert_eq!(control.published_mix_report(), None);
+    }
+
     #[test]
     fn interrupted_report_tracks_the_actual_published_part_of_the_gap() {
         use std::num::NonZeroU32;
         use studio_core::recording::RecordingSession;
-        use studio_media::codec::Track;
 
         let root = tempfile::tempdir().unwrap();
         let control = Control::default();
@@ -257,20 +312,7 @@ mod tests {
         control.track_publication(session.progress()).unwrap();
         assert!(report().ends_with("0 in published MP4s, 480 outside"));
 
-        session
-            .header(&[0, 0, 1, 0x67, 66, 0, 31, 0, 0, 1, 0x68, 0x80])
-            .unwrap();
-        let mut audio = 0;
-        for i in 0..33 {
-            let pts = i * 1600;
-            session
-                .push(Track::Video, pts, vec![0, 0, 1, 0x65, 1])
-                .unwrap();
-            while audio < pts + 1600 {
-                session.push(Track::Audio, audio, vec![1]).unwrap();
-                audio += 1024;
-            }
-        }
+        write_first_segment(&mut session);
         // Before the second publication neither the first AAC packet's
         // overhang nor the partial successor counts towards saved time.
         assert!(report().ends_with(

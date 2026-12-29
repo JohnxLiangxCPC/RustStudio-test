@@ -680,6 +680,27 @@ impl Control {
         (frames.is_multiple_of(step) && frames <= u64::from(submitted) * step).then_some(frames)
     }
 
+    pub fn published_mix_range(&self) -> Option<std::ops::Range<u64>> {
+        let frames = self.published_submission_frames()?;
+        let start = self.0.mix_preroll.load(Ordering::Relaxed);
+        Some(start..start.checked_add(frames)?)
+    }
+
+    /// Locate saved audio on the same 48 kHz clock as input gaps. Read
+    /// after join, even on a failed attempt with no missing input samples.
+    pub fn published_mix_report(&self) -> Option<String> {
+        let saved = self.published_mix_range()?;
+        let mixed = self.0.mixed_frames.load(Ordering::Relaxed);
+        if mixed <= saved.start {
+            return None;
+        }
+        let tail = mixed.checked_sub(saved.end)?;
+        Some(format!(
+            "Published mix (48000 Hz, end excluded): {}..{} of {mixed} stereo frames, {tail} after the published range",
+            saved.start, saved.end
+        ))
+    }
+
     /// Read after the recorder exits, before replacing this attempt on retry.
     /// Pending files and submitted frames do not establish a saved duration.
     pub fn published_video_report(&self) -> Option<String> {
