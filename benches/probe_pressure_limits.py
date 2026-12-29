@@ -31,6 +31,7 @@ def observe(binary, row):
             raise ValueError("missing complete pressure window")
         worker = {name: row[name]["profile"] for name in names}
         probe = row["extended"]["profiles"]
+        row["xrun_intervals"] = {name: row["extended"][name]["xrun_intervals"] for name in names}
     for name in names:
         inner, outer = worker[name], probe[name]
         if (inner["quanta"] != [row["pressure_quantum"]] or inner["quanta"] != outer["quanta"]
@@ -47,7 +48,7 @@ def main():
     rows = cases()
     failures = 0
     fields = ("attempt", "pressure_quantum", "worker_nice", "stage", "exit", "error", "worker",
-              "encoded_frames", "worker_xruns", "probe_xruns", "trace_limit", "aggregate_pulses", "window")
+              "encoded_frames", "worker_xruns", "probe_xruns", "xrun_intervals", "trace_limit", "aggregate_pulses", "window")
     for row in rows:
         try:
             observe(binary, row)

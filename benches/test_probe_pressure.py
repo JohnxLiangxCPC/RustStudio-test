@@ -142,6 +142,7 @@ class TraceLimits(unittest.TestCase):
         self.assertEqual(row["aggregate_profiles"]["system"]["xruns"], 3)
         self.assertEqual(row["aggregate_probe_profiles"]["system"]["xruns"], 10)
         self.assertEqual(row["aggregate_probe_profiles"]["microphone"]["xruns"], 0)
+        self.assertEqual([g["xruns"] for g in row["xrun_intervals"]["system"].values()], [0, 2, 3, 5, 0])
         with self.assertRaisesRegex(ValueError, "outside probe"):
             inspect({}, (21000000, 50000000))
         records[-2]["xrun_count"] = 1
@@ -173,6 +174,36 @@ class TraceLimits(unittest.TestCase):
         with patch.object(experiment, "trial", side_effect=ValueError("bad prefix")):
             with self.assertRaisesRegex(ValueError, "bad prefix"):
                 experiment.observe(None, row)
+
+    def test_boundary_rises_are_not_charged_to_either_neighbor(self):
+        from probe_pressure import counter_timeline, xrun_intervals
+
+        # Both worker endpoints are inclusive. Other rises can straddle
+        # either endpoint even when no profiler records were dropped.
+        cycles = [dict(stamp=i*10000000, duration=480, inputs={"mic": value})
+                  for i, value in enumerate((4, 6, 9, 14, 21, 32, 45))]
+        changes = counter_timeline(cycles, "mic", [], [], 41)["changes"]
+        groups = xrun_intervals(cycles, changes, 20000000, 40000000, 12, 41)
+        self.assertEqual({k: g["xruns"] for k, g in groups.items()},
+                         dict(before=2, entry=3, worker=12, exit=11, after=13))
+        self.assertEqual(sum(g["unpaired"] for g in groups.values()), 0)
+        self.assertNotIn("stamp", str(groups))
+        for lower, upper, worker, probe in [(4, 4, 0, 41), (20000000, 40000000, 13, 41),
+                                            (20000000, 40000000, 12, 42)]:
+            with self.assertRaises(ValueError):
+                xrun_intervals(cycles, changes, lower, upper, worker, probe)
+
+    def test_missing_follower_at_edges_preserves_only_unpaired_increments(self):
+        from probe_pressure import counter_timeline, xrun_intervals
+
+        cycles = [dict(stamp=i*10000000, duration=480, inputs={} if value is None else {"mic": value})
+                  for i, value in enumerate((1, None, 4, None, 6, None, 13))]
+        changes = counter_timeline(cycles, "mic", [], [], 12)["changes"]
+        groups = xrun_intervals(cycles, changes, 10000000, 50000000, 2, 12)
+        for key, count in (("entry", 3), ("worker", 2), ("exit", 7)):
+            self.assertEqual(groups[key], dict(xruns=count, unpaired=count))
+        with self.assertRaisesRegex(ValueError, "entire worker"):
+            xrun_intervals(cycles, changes, 21000000, 39000000, 0, 12)
 
 
 class ConnectedPressure(unittest.TestCase):

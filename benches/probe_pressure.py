@@ -284,7 +284,37 @@ def counter_timeline(cycles, follower, pairs, edges, total):
     return dict(spans=spans, changes=changes)
 
 
-def extended_pressure(output, row, records, start, end, nodes, mixed, *, edge_output=None):
+def xrun_intervals(cycles, changes, lower, upper, worker_total, probe_total):
+    """Partition observed rises by both driver timestamps. Leave boundary rises separate."""
+    if not lower < upper:
+        raise ValueError("invalid worker interval")
+    groups = {key: dict(xruns=0, unpaired=0) for key in ("before", "entry", "worker", "exit", "after")}
+    for change in changes:
+        start = cycles[change["start"]]["stamp"]
+        end = cycles[change["end"]]["stamp"]
+        if end < lower:
+            key = "before"
+        elif start > upper:
+            key = "after"
+        elif start < lower:
+            # The verified worker sample must have at least two visible readings.
+            if end > upper:
+                raise ValueError("counter change spans entire worker interval")
+            key = "entry"
+        elif end > upper:
+            key = "exit"
+        else:
+            key = "worker"
+        groups[key]["xruns"] += change["delta"]
+        if change["gaps"] is None:
+            groups[key]["unpaired"] += change["delta"]
+    if (groups["worker"]["xruns"] != worker_total
+            or sum(group["xruns"] for group in groups.values()) != probe_total):
+        raise ValueError("xrun intervals disagree with observed increments")
+    return groups
+
+
+def extended_pressure(output, row, records, start, end, nodes, mixed, *, edge_output=None, worker_window=None):
     """Re-read the same profile from process launch through exit, without extrapolation."""
     from pipewire_retry_recording import FOLLOWER
 
@@ -301,6 +331,10 @@ def extended_pressure(output, row, records, start, end, nodes, mixed, *, edge_ou
         extended[name] = compare_windows(track["edges"], edges)
         extended[name]["counter_timeline"] = counter_timeline(
             observations, FOLLOWER[name], links[name][1], edges, options["drivers"][name]["xruns"])
+        if worker_window is not None:
+            extended[name]["xrun_intervals"] = xrun_intervals(
+                observations, extended[name]["counter_timeline"]["changes"], *worker_window,
+                track["profile"]["xruns"], options["drivers"][name]["xruns"])
         if edge_output is not None:
             edge_output[name] = edges
         if points:
@@ -415,12 +449,17 @@ def require_complete_trace(output, row, records, lower, upper, nodes, *, probe_w
             start, end = probe_window
             if not start <= lower < upper <= end:
                 raise ValueError("worker observation outside probe lifetime")
+            from pipewire_retry_recording import FOLLOWER
             outer = dict(separate="shared", switch=True)
-            verify(records, start, end, nodes, outer)
-            for name, profile in options["drivers"].items():
-                if outer["drivers"][name]["xruns"] < profile["xruns"]:
-                    raise ValueError("probe xrun count excludes worker increments")
-            row["aggregate_probe_profiles"] = outer["drivers"]
+            cycles = verify(records, start, end, nodes, outer)
+            intervals = {}
+            for name, observations in cycles.items():
+                total = outer["drivers"][name]["xruns"]
+                # No timestamp jumps can be assigned when the history is incomplete.
+                timeline = counter_timeline(observations, FOLLOWER[name], [], [], total)
+                intervals[name] = xrun_intervals(observations, timeline["changes"], lower, upper,
+                                                 options["drivers"][name]["xruns"], total)
+            row.update(aggregate_probe_profiles=outer["drivers"], xrun_intervals=intervals)
         raise TraceLimit("omitted gap intervals prevent per-frame pressure analysis")
 
 
@@ -444,4 +483,5 @@ def profile_pressure(output, row, records, lower, upper, nodes, *, probe_window=
         start, end = probe_window
         if not start <= lower < upper <= end:
             raise ValueError("worker observation outside probe lifetime")
-        row["extended"] = extended_pressure(output, row, records, start, end, nodes, mixed)
+        row["extended"] = extended_pressure(output, row, records, start, end, nodes, mixed,
+                                            worker_window=(lower, upper))
