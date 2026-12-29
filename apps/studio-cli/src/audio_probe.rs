@@ -125,6 +125,14 @@ fn run_with(
     let report = inputs.finish(frames)?;
     report.print();
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+        let _ = report.levels.stereo_tail[i].report(
+            &mut std::io::stderr().lock(),
+            name,
+            report.levels.single_side[i],
+        );
+    }
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     let _ = advice::write(
         &mut std::io::stderr().lock(),
         studio_platform::linux::audio::AudioLatency::default(),
@@ -1171,6 +1179,10 @@ struct Levels {
     control: crate::Control,
     origin: Option<u64>,
     sources: [studio_core::audio::Source; 2],
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    stereo_tail: [advice::StereoTail; 2],
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    single_side: [[u64; 2]; 2],
     activity: [crate::InputActivity; 2],
     silent_blocks: [u16; 2],
     shared: studio_core::audio::SharedGaps,
@@ -1277,6 +1289,20 @@ impl Levels {
                 } else {
                     activity.signal_blocks += 1;
                 }
+            }
+            #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+            {
+                let both = if count == FRAMES && gain > 0.0 && !silent {
+                    let [left, right] =
+                        [0, 1].map(|c| pcm.iter().any(|frame| frame[c] * gain != 0.0));
+                    if left != right {
+                        self.single_side[i][usize::from(right)] += 1;
+                    }
+                    left && right
+                } else {
+                    false
+                };
+                self.stereo_tail[i].observe(both);
             }
             self.silent_blocks[i] = if silent {
                 self.silent_blocks[i].saturating_add(1)

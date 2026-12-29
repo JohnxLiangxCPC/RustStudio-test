@@ -4,6 +4,33 @@ use std::io::{self, Write};
 use studio_core::audio::GapStats;
 use studio_platform::linux::audio::AudioLatency;
 
+/// Count complete 10 ms blocks. One-sided signal can be intentional, and
+/// neither a zero-filled gap nor a fully silent block confirms stereo return.
+#[derive(Default)]
+pub(super) struct StereoTail(u64);
+
+impl StereoTail {
+    pub(super) fn observe(&mut self, both: bool) {
+        self.0 = if both { self.0 + 1 } else { 0 };
+    }
+
+    pub(super) fn report(
+        &self,
+        out: &mut impl Write,
+        name: &str,
+        [left, right]: [u64; 2],
+    ) -> io::Result<()> {
+        if left == 0 && right == 0 {
+            return Ok(());
+        }
+        writeln!(
+            out,
+            "{name}: signal in complete 10 ms blocks: left only {left}, right only {right}, both channels in the final {} consecutive blocks. If unexpected, check channel routing and balance.",
+            self.0
+        )
+    }
+}
+
 pub(super) fn write(
     out: &mut impl Write,
     request: AudioLatency,
@@ -84,6 +111,32 @@ mod tests {
         let mut out = Vec::new();
         write(&mut out, request, stats, &gaps).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn stereo_tail_counts_only_consecutive_blocks_and_skips_clean_inputs() {
+        let mut tail = StereoTail::default();
+        let mut text = Vec::new();
+        tail.observe(true);
+        tail.report(&mut text, "System audio", [0, 0]).unwrap();
+        assert!(text.is_empty());
+        for both in [true, false, true, true, false, true, true, true] {
+            tail.observe(both);
+        }
+        tail.report(&mut text, "Microphone", [2, 1]).unwrap();
+        let line = String::from_utf8(text).unwrap();
+        assert!(line.starts_with("Microphone: signal"));
+        assert!(line.contains(
+            "left only 2, right only 1, both channels in the final 3 consecutive blocks"
+        ));
+        tail.observe(false);
+        let mut text = Vec::new();
+        tail.report(&mut text, "System audio", [0, 1]).unwrap();
+        assert!(
+            String::from_utf8(text)
+                .unwrap()
+                .contains("final 0 consecutive blocks")
+        );
     }
 
     const HOLE: u64 = 512;

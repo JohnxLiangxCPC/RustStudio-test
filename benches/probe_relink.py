@@ -15,6 +15,32 @@ ROUTES = {"system": ("test-output:monitor", "ruststudio-system:input"),
           "microphone": ("tone-mic:capture", "ruststudio-mic:input")}
 
 
+def check_channels(output, diagnostics, row):
+    phrase = "signal in complete 10 ms blocks"
+    if phrase in output:
+        raise ValueError("unexpected channel diagnostics on stdout")
+    lines = [line for line in diagnostics.splitlines() if phrase in line]
+    row["channels"] = re.findall(
+        rf"^(System audio|Microphone): {phrase}: left only (\d+), right only (\d+), "
+        r"both channels in the final (\d+) consecutive blocks\.", diagnostics, re.M)
+    if len(lines) != len(row["channels"]):
+        raise ValueError("unrecognized channel diagnostics")
+    if not row.get("side"):
+        if lines:
+            raise ValueError("unexpected one-sided signal during stereo control")
+        return
+    label, left, right, tail = row["channels"][0] if len(lines) == 1 else (None, 0, 0, 0)
+    expected = "Microphone" if row["route"] == "microphone" else "System audio"
+    affected, opposite = (int(right), int(left)) if row["side"] == "FL" else (int(left), int(right))
+    if label != expected or opposite or affected + int(tail) > 300:
+        raise ValueError("unexpected input or active channel")
+    if row["hold_ms"] is None:
+        if affected < 150 or int(tail):
+            raise ValueError("expected one-sided signal through the end")
+    elif affected < 8 or int(tail) < 100:
+        raise ValueError("insufficient one-sided signal or stereo recovery")
+
+
 def check(output, diagnostics, row):
     expected = []
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
@@ -151,7 +177,17 @@ def trial(binary, row):
         event = row.get("event")
         source_lost = event in ("hide", "hide-unlinked", "remove")
         late = event in ("remove", "hide-unlinked")
-        if late:
+        if row.get("side"):
+            row["stage"] = "channel"
+            time.sleep(.95)
+            ports = [port + "_" + row["side"] for port in ROUTES[row["route"]]]
+            run("pw-link", "-d", *ports)
+            if row["hold_ms"] is not None:
+                time.sleep(row["hold_ms"] / 1000)
+                run("pw-link", *ports)
+            if graph() != initial:
+                raise ValueError("source changed during channel trial")
+        elif late:
             row["stage"] = event
             # Stop delivery with less than one stall timeout left in the probe.
             time.sleep(2.55)
@@ -230,6 +266,8 @@ def trial(binary, row):
             return
         if cli.returncode:
             raise RuntimeError("probe failed")
+        if event == "channels":
+            check_channels(output, diagnostics, row)
         check(output, diagnostics, row)
         row["stage"] = "complete"
 
@@ -237,9 +275,15 @@ def trial(binary, row):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--identity", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--identity", action="store_true")
+    mode.add_argument("--channels", action="store_true")
     args = parser.parse_args()
-    if args.identity:
+    if args.channels:
+        rows = [dict(event="channels", fixed=True, cut=None)]
+        rows.extend(dict(event="channels", fixed=True, cut=None, route=route, side=side, hold_ms=hold)
+                    for route in ROUTES for side in ("FL", "FR") for hold in (120, None))
+    elif args.identity:
         rows = [dict(fixed=fixed, event=event, cut="microphone", hold_ms=25)
                 for fixed, event in [(True, "reconnect"), (False, "switch"), (True, "replace")]]
         rows.extend(dict(fixed=True, event=event, cut=None) for event in ("conflict", "hide"))
