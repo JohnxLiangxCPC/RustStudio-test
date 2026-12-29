@@ -300,11 +300,11 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         report["worker"] = worker
         if trace_cycles:
             from full_hd_cycles import summarize
-            from full_hd_dispatch import verify_short_waits
+            from full_hd_dispatch import verify_recorder
             report["stage"] = "cycles"
             report["cycles"] = summarize(text, records, worker, points[0][1], points[1][0],
                                          SECONDS * RATE, graph["Dummy-Driver"][0], pause=pause)
-            verify_short_waits(text, report["cycles"])
+            verify_recorder(text, report["cycles"])
         del records
     except ProfileBreak as error:
         # The input samples delimit the inner interval, independent of
@@ -317,10 +317,10 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             report["discontinuity"]["steps"] = context
         if trace_cycles and text:
             from full_hd_cycles import packet_only
-            from full_hd_dispatch import verify_short_waits
+            from full_hd_dispatch import verify_recorder
             try:
                 packets = packet_only(text, SECONDS * RATE)
-                verify_short_waits(text, packets)
+                verify_recorder(text, packets)
             except ValueError:
                 # Keep the primary failure and never publish a partial trace.
                 report["packet_error"] = "invalid or incomplete recorder trace"

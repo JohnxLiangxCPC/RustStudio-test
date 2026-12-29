@@ -58,6 +58,23 @@ def attach(text, tracks, clocks, intervals, shared):
             gap["dispatch"]["signals"] = signals
 
 
+def verify_recorder(text, tracks):
+    """Check recorder-only summaries on both sides of a profile failure."""
+    expected = []
+    for name, label in (("system", "System audio"), ("microphone", "Microphone")):
+        track = tracks[name]
+        values = track["empty_mix"]
+        total = sum(loss["frames"] for loss in track["losses"])
+        if sum(values.values()) != total:
+            raise ValueError("inconsistent EMPTY coverage")
+        if total:
+            expected.append(f"{label} EMPTY declarations for {total} missing mix frames. "
+                            f"Covered {values['covered']}, outside {values['outside']}, unknown {values['unknown']}.")
+    if [s for s in text.splitlines() if " EMPTY declarations for " in s] != expected:
+        raise ValueError("EMPTY report disagrees with mixed frames")
+    verify_short_waits(text, tracks)
+
+
 def verify_short_waits(text, tracks):
     """Rebuild the CLI peaks from mixed positions after splitting them by cycle."""
     expected, earlier = [], []

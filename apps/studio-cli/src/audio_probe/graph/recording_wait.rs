@@ -1,6 +1,6 @@
 //! Classify missing mix frames after capture, without collecting more worker samples.
 use super::super::AudioReport;
-use super::{DispatchTiming, NativePollTiming};
+use super::{DispatchTiming, EmptySpan, NativePollTiming};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::time::Duration;
@@ -33,6 +33,7 @@ impl EventWait {
 }
 
 struct Jump {
+    empty: EmptySpan,
     intervening: Option<Duration>,
     event: Option<EventWait>,
     range: Range<u64>,
@@ -86,6 +87,10 @@ fn write_poll(
 
 #[derive(Default, Debug, PartialEq)]
 struct Counts {
+    // Only unique raw gaps can establish the presence or absence of a
+    // positioned EMPTY declaration for a missing mixer interval.
+    empty_known: u64,
+    empty_covered: u64,
     // Independent of schedstat coverage. Only count unique mixer positions.
     measured_frames: u64,
     worker: Option<WorkerPeak>,
@@ -124,6 +129,20 @@ impl Counts {
         if matches.next().is_some() {
             self.ambiguous += frames;
             return;
+        }
+        match jump.empty {
+            EmptySpan::None => self.empty_known += frames,
+            EmptySpan::Positioned {
+                first,
+                frames: length,
+                ..
+            } => {
+                if let Some(end) = first.checked_add(length) {
+                    self.empty_known += frames;
+                    self.empty_covered += end.min(at + frames).saturating_sub(first.max(at));
+                }
+            }
+            _ => {}
         }
         if let Some((cpu, [lower, upper])) = jump.worker_cpu {
             self.measured_frames += frames;
@@ -299,6 +318,7 @@ fn input(report: &AudioReport, index: usize, missing: u64, both: u64) -> Option<
     let mut jumps = Vec::with_capacity(trace.len());
     for gap in trace {
         jumps.push(Jump {
+            empty: gap.native[1].empty_span,
             range: gap.first_missing..gap.first_missing.checked_add(gap.missing)?,
             prior: gap.prior_frames,
             timing: gap.scheduler,
@@ -316,6 +336,18 @@ fn input(report: &AudioReport, index: usize, missing: u64, both: u64) -> Option<
         &jumps,
         origin..origin.checked_add(report.expected)?,
         [missing.checked_sub(both)?, both],
+    )
+}
+
+fn write_empty(out: &mut impl Write, name: &str, counts: &[Counts; 2]) -> io::Result<()> {
+    let total = counts.iter().map(Counts::total).sum::<u64>();
+    let known = counts.iter().map(|c| c.empty_known).sum::<u64>();
+    let covered = counts.iter().map(|c| c.empty_covered).sum::<u64>();
+    writeln!(
+        out,
+        "{name} EMPTY declarations for {total} missing mix frames. Covered {covered}, outside {}, unknown {}.",
+        known - covered,
+        total - known
     )
 }
 
@@ -338,6 +370,7 @@ pub(in crate::audio_probe) fn recording_waits(
             )?;
             continue;
         };
+        write_empty(out, name, &counts)?;
         for (kind, c) in ["single-input", "shared"].into_iter().zip(counts) {
             c.write(out, name, kind)?;
             if let Some(peak) = &c.worker
@@ -358,6 +391,7 @@ mod tests {
     fn jump(range: Range<u64>, wait: Option<u64>) -> Jump {
         Jump {
             range,
+            empty: EmptySpan::Untraced,
             prior: 512,
             worker_cpu: None,
             event: None,
@@ -369,6 +403,33 @@ mod tests {
                 timeslices: 1,
             }),
         }
+    }
+
+    #[test]
+    fn empty_coverage_excludes_reused_positions_and_unpositioned_declarations() {
+        let mut jumps = [
+            jump(0..10, None),
+            jump(5..7, Some(0)),
+            jump(10..12, None),
+            jump(12..14, None),
+        ];
+        jumps[0].empty = EmptySpan::Positioned {
+            first: 3,
+            frames: 6,
+            chunks: 1,
+        };
+        jumps[2].empty = EmptySpan::None;
+        jumps[3].empty = EmptySpan::Disjoint;
+        let counts = classify(&[2..15], &[4..8], &jumps, 2..15, [9, 4]).unwrap();
+        // Covered at 3, 4, 7, 8. Unknown at 5, 6, 12, 13, 14.
+        assert_eq!(counts[0].empty_covered, 2);
+        assert_eq!(counts[1].empty_covered, 2);
+        let mut out = Vec::new();
+        write_empty(&mut out, "Microphone", &counts).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Microphone EMPTY declarations for 13 missing mix frames. Covered 4, outside 4, unknown 5.\n"
+        );
     }
 
     #[test]

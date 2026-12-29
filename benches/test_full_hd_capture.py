@@ -106,7 +106,8 @@ class InterruptedProfile(unittest.TestCase):
     def test_discontinuous_clock_keeps_only_independent_packet_evidence(self, verify):
         from test_full_hd_cycles import LOG
         text = LOG.replace("2000/2000", "2880000/2880000").replace("1480/2000", "2879480/2880000")
-        for sample in (text, text.replace("worker: 0", "worker: 1")):
+        text += "\nMicrophone EMPTY declarations for 520 missing mix frames. Covered 0, outside 520, unknown 0."
+        for sample in (text, text.replace("worker: 0", "worker: 1"), text.replace("outside 520", "outside 0")):
             report = {}
             points = [(100, 120, (0, 0, 0)), (200, 210, (1, 1, 1))]
             with patch("full_hd_capture.observe", side_effect=hd.ProfileBreak(130, 130, 1)):
@@ -127,7 +128,7 @@ class InterruptedProfile(unittest.TestCase):
             else:
                 self.assertIn("packet_error", report)
                 self.assertNotIn("packets", report)
-        self.assertEqual(verify.call_count, 2)
+        self.assertEqual(verify.call_count, 3)
 
     @patch("full_hd_capture.observe", return_value=dict(cycles=30))
     @patch("full_hd_capture.verify_files")
