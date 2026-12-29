@@ -1068,11 +1068,17 @@ impl eframe::App for Desktop {
 
 fn main() -> eframe::Result {
     let report_startup = std::env::args_os().any(|arg| arg == "--benchmark");
+    // Disposable idle comparison only. Match the observed OBS outer size.
+    let mut target = [900.0, 600.0];
+    if report_startup && let Ok(size) = std::env::var("LITE_IDLE_INNER") {
+        let (width, height) = size.split_once('x').unwrap();
+        target = [width.parse::<f32>().unwrap(), height.parse::<f32>().unwrap()];
+    }
     let options = eframe::NativeOptions {
         // Install the same native provider lazily after egui exhausts its own fonts.
         system_font_fallback: false,
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([900.0, 600.0])
+            .with_inner_size(target)
             .with_min_inner_size([730.0, 500.0]),
         ..Default::default()
     };

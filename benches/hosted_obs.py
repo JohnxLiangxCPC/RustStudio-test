@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 import os
+import platform
 from pathlib import Path
 import signal
 import subprocess
@@ -10,6 +11,7 @@ import tempfile
 import time
 
 HASHES = {
+    ("30.2.3", "arm64"): "6714f8fcbc8dc1f6b92ac1da58e2c7570dc65fefb819d68536375711973be0fb",
     ("30.2.3", "win32"): "c5bf721258f6d8b2342ed39f04e65cdd3a07a9d1300654471d4be91d87fee65b",
     ("31.0.3", "win32"): "b7086a6b6162d5122eedf7773e96c723e455ad1a931b59d1097f020ee7ff145e",
     ("30.2.3", "darwin"): "656e7b06bf6060e6bee101e7917ca50701656fb6fe9788bceb3376f24595e9d3",
@@ -21,6 +23,9 @@ SEED = Path("tests/fixtures/obs-native/seed.json")
 
 def install(root, version):
     suffix = "Windows.zip" if WINDOWS else "macOS-Intel.dmg"
+    apple = sys.platform == "darwin" and platform.machine() == "arm64"
+    if apple:
+        suffix = "macOS-Apple.dmg"
     asset = f"OBS-Studio-{version}-{suffix}"
     url = f"https://github.com/obsproject/obs-studio/releases/download/{version}/{asset}"
     package = root / asset
@@ -29,7 +34,7 @@ def install(root, version):
         digest = sha256()
         for block in iter(lambda: stream.read(1048576), b""):
             digest.update(block)
-    if digest.hexdigest() != HASHES[version, sys.platform]:
+    if digest.hexdigest() != HASHES[version, "arm64" if apple else sys.platform]:
         raise ValueError("unexpected OBS archive hash")
     print("::notice::Verified official archive SHA-256")
     if WINDOWS:

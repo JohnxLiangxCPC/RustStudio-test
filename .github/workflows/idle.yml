@@ -1,7 +1,7 @@
-name: Visible blank windows
+name: Apple Silicon paired visible blank windows
 on:
   push:
-    branches: [probe/idle]
+    branches: [probe/apple-silicon-idle-pairs-20261229]
 permissions:
   contents: read
 env:
@@ -10,16 +10,16 @@ env:
   PYTHONIOENCODING: utf-8
 jobs:
   measure:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - run: cargo build --locked --release --all-features -p desktop
-      - run: python3 -B benches/hosted_idle.py smoke
-      - run: python3 -B benches/hosted_idle.py full
+      - name: Check native architecture and build the instrumented Lite binary
+        run: |
+          test "$(uname -m)" = arm64
+          python3 .github/cargo-check.py build --locked --release --all-features -p desktop
+          lipo -verify_arch arm64 target/release/desktop
+      - name: Calibrate window dimensions and alternate six idle trials
+        run: python3 -B benches/hosted_idle.py paired

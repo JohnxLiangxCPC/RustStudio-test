@@ -129,10 +129,20 @@ def main():
           machine=platform.machine(), version=platform.version(), binary=sha256(lite.read_bytes()).hexdigest())))
     obs, config = install(root, "30.2.3")
     binaries = {"obs": obs, "lite": lite}
-    smoke = sys.argv[1] == "smoke"
-    order = ["lite", "obs"] if smoke else ["lite", "obs", "obs", "lite", "lite", "obs"]
-    for i, app in enumerate(order, start=0 if smoke else 2):
-        row = trial(i, app, binaries[app], root, config, i < 2)
+    if sys.argv[1] != "paired" or platform.machine() != "arm64":
+        raise RuntimeError("expected paired arm64 trial")
+    subprocess.run(["lipo", "-verify_arch", "arm64", obs], check=True)
+    os.environ.pop("LITE_IDLE_INNER", None)
+    smoke = [trial(i, app, binaries[app], root, config, True)["window"]
+             for i, app in enumerate(("lite", "obs"))]
+    inner = [d+b-a for d,a,b in zip((900,600), *smoke)]
+    if not (730 <= inner[0] <= 4096 and 500 <= inner[1] <= 2160):
+        raise ValueError("unusable window calibration")
+    print("::notice::Calibration " + json.dumps(dict(lite=smoke[0],obs=smoke[1],inner=inner)))
+    os.environ["LITE_IDLE_INNER"] = f"{inner[0]}x{inner[1]}"
+    order = ["lite", "obs", "obs", "lite", "lite", "obs"]
+    for i, app in enumerate(order, start=2):
+        row = trial(i, app, binaries[app], root, config, False)
         report = json.dumps(row, separators=(",", ":"))
         if len(report) > 4000:
             raise RuntimeError("oversize sample report")
