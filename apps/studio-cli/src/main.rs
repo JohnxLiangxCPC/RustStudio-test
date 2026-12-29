@@ -1700,6 +1700,69 @@ fn pinned_capture_latency_preserves_the_trace_choice() {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+fn fixed_pulse_request(
+    extra: &[std::ffi::OsString],
+) -> Option<(studio_platform::linux::audio::AudioLatency, bool)> {
+    let [pin, rest @ ..] = extra else { return None };
+    if pin != "--same-microphone" {
+        return None;
+    }
+    let (latency, rest) = match rest {
+        [flag, frames, rest @ ..] if flag == "--audio-frames" => {
+            (linux_audio_latency(frames.to_str()?)?, rest)
+        }
+        _ => (Default::default(), rest),
+    };
+    match rest {
+        [pulses] if pulses == "--trace-pulses" => Some((latency, false)),
+        [pulses, gaps] if pulses == "--trace-pulses" && gaps == "--trace-gaps" => {
+            Some((latency, true))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+fn fixed_pulse_request_keeps_defaults_and_rejects_conflicting_flags() {
+    let parse = |flags: &[&str]| {
+        fixed_pulse_request(
+            &flags
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let pin = "--same-microphone";
+    let frames = "--audio-frames";
+    let pulses = "--trace-pulses";
+    let gaps = "--trace-gaps";
+    assert_eq!(parse(&[pin, pulses]), Some((Default::default(), false)));
+    assert_eq!(
+        parse(&[pin, pulses, gaps]),
+        Some((Default::default(), true))
+    );
+    for size in ["960", "1024", "2048"] {
+        let request = linux_audio_latency(size).unwrap();
+        assert_eq!(parse(&[pin, frames, size, pulses]), Some((request, false)));
+        assert_eq!(
+            parse(&[pin, frames, size, pulses, gaps]),
+            Some((request, true))
+        );
+    }
+    for flags in [
+        &[pin, frames, "512", pulses][..],
+        &[pin, frames, "960", gaps, pulses],
+        &[pin, pulses, pulses],
+        &[pin, frames, "1024", frames, "2048", pulses],
+        &[frames, "2048", pulses],
+        &[pin, frames, "960", pulses, gaps, gaps],
+    ] {
+        assert_eq!(parse(flags), None);
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
@@ -2212,13 +2275,11 @@ fn main() -> ExitCode {
             studio_recorder::probe_audio_fixed_with_latency(seconds, latency, trace)
         }
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-        [cmd, flag, option, value, pin, pulses, extra @ ..]
+        [cmd, flag, option, value, extra @ ..]
             if cmd == "probe-audio"
                 && flag == "--system-and-mic"
                 && option == "--seconds"
-                && pin == "--same-microphone"
-                && pulses == "--trace-pulses"
-                && (extra.is_empty() || matches!(extra, [gaps] if gaps == "--trace-gaps")) =>
+                && let Some((latency, gaps)) = fixed_pulse_request(extra) =>
         {
             let Some(seconds) = value
                 .to_str()
@@ -2228,7 +2289,7 @@ fn main() -> ExitCode {
                 eprintln!("Pulse probes require 3 through 28800 whole seconds.");
                 return ExitCode::from(2);
             };
-            studio_recorder::trace_audio_fixed_pulses(seconds, !extra.is_empty())
+            studio_recorder::trace_audio_fixed_pulses_with_latency(seconds, latency, gaps)
         }
         [cmd, flag, option, value, extra @ ..]
             if cmd == "probe-audio"

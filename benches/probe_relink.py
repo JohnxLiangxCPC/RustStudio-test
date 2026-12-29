@@ -598,7 +598,8 @@ def trial(binary, row):
 
         row["stage"] = "daemon"
         config = Path(__file__).with_name("pipewire-audio.conf").resolve()
-        profiling = "stall" in row or "separate" in row
+        pulse_period = pulses and "capture_frames" in row
+        profiling = pulse_period or "stall" in row or "separate" in row
         if profiling:
             marker = "{ name = libpipewire-module-metadata }"
             text = config.read_text()
@@ -669,7 +670,24 @@ def trial(binary, row):
         event = row.get("event")
         source_lost = event in ("hide", "hide-unlinked", "remove")
         late = event in ("remove", "hide-unlinked")
-        if "separate" in row:
+        if pulse_period:
+            from probe_drivers import verify
+            row["stage"] = "pulse-period"
+            time.sleep(.3)
+            before = snapshot()
+            lower = time.monotonic_ns()
+            time.sleep(2)
+            upper = time.monotonic_ns()
+            if graph() != initial or snapshot().get("Dummy-Driver") != before["Dummy-Driver"]:
+                raise ValueError("changed pulse graph")
+            profile.send_signal(signal.SIGINT)
+            if profile.wait(timeout=3):
+                raise RuntimeError("pulse profiler exit")
+            raw.seek(0)
+            options = dict(separate="shared")
+            verify(json.load(raw), lower, upper, before, options)
+            row["drivers"] = options["drivers"]
+        elif "separate" in row:
             from probe_drivers import DRIVERS, verify, window
             row["stage"] = "drivers"
             before = snapshot()
@@ -990,6 +1008,8 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
+    mode.add_argument("--pulse-periods", action="store_true",
+                      help="compare calibrated pulse pairs at three pinned capture requests")
     mode.add_argument("--identity-periods", action="store_true",
                       help="verify fixed source failure and reopening for each capture frame request")
     mode.add_argument("--channels", action="store_true")
@@ -1050,6 +1070,9 @@ if __name__ == "__main__":
                 for trace in (False, True)
                 for fault, cut in (("mask", "system"), ("mask", "microphone"),
                                    ("replace", "microphone"), ("hide", "microphone"))]
+    elif args.pulse_periods:
+        rows = [dict(event="pulses", fixed=True, cut=None, trace_fixed=trace, capture_frames=frames)
+                for trace in (False, True) for frames in ((2048, 1024, 960) if trace else (960, 1024, 2048))]
     elif args.pulses:
         rows = [dict(event="pulses", fixed=True, cut=cut, trace_fixed=trace, hold_ms=120)
                 for trace in (False, True) for cut in (None, "system", "microphone")]
@@ -1097,7 +1120,7 @@ if __name__ == "__main__":
             trial(args.binary.resolve(strict=True), row)
         except (ValueError, RuntimeError, sp.SubprocessError, KeyError) as error:
             row["error"] = type(error).__name__
-            if row.get("stall") == "pressure":
+            if row.get("stall") == "pressure" or row.get("event") == "pulses":
                 row["reason"] = str(error)[:100]
             if (row["stage"] == "profile" or "seconds" in row or
                     row.get("event") in ("dual-repeat", "return-channel")) and isinstance(error, ValueError):

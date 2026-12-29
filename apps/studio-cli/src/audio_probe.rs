@@ -61,10 +61,20 @@ pub fn run_fixed_with_latency(
 /// Trace a calibrated pulse train without switching to a different microphone.
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub fn trace_fixed_pulses(seconds: u32, gaps: bool) -> std::io::Result<()> {
+    trace_fixed_pulses_with_latency(seconds, Default::default(), gaps)
+}
+
+/// Use the selected capture request without relaxing the microphone pin.
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+pub fn trace_fixed_pulses_with_latency(
+    seconds: u32,
+    latency: studio_platform::linux::audio::AudioLatency,
+    gaps: bool,
+) -> std::io::Result<()> {
     let pulses = pulses::Comparison::traced(seconds)?;
     fixed_probe(
         seconds,
-        Default::default(),
+        latency,
         |inputs| {
             if gaps {
                 inputs.enable_gap_trace();

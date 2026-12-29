@@ -1,7 +1,7 @@
-name: Verify pinned microphone capture latency requests under encoder load
+name: Compare pinned pulse alignment and observed driver periods
 on:
   push:
-    branches: [probe/linux-pinned-period-results-20261229]
+    branches: [ci/linux-fixed-pulse-periods-20261229]
 permissions:
   contents: read
 env:
@@ -31,7 +31,7 @@ jobs:
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
       - name: Build CLI
         run: python3 .github/cargo-check.py build --release --locked -p studio-cli --features linux-pipewire --bin studio-cli
-      - name: Compare pinned audio capture with an independent H.264 encoder
+      - name: Verify both inputs with calibrated pulses
         shell: bash
         run: |
           result=0
@@ -40,8 +40,8 @@ jobs:
             -v "$PWD/benches:/bench:ro" \
             debian:trixie-slim sh -ec '
               apt-get update -qq
-              apt-get install -y --no-install-recommends python3 ffmpeg util-linux pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /cli --pressure-periods
+              apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
+              python3 -B /bench/probe_relink.py /cli --pulse-periods
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1
@@ -50,24 +50,11 @@ jobs:
           import json, sys
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
-          def compact(row):
-              item = {k:row.get(k) for k in ("attempt","stage","reason","capture_frames","worker_nice","encoded_frames","shared_frames")}
-              item["wait_ns"] = row.get("worker",{}).get("wait_ns")
-              for name in ("system","microphone"):
-                  t = row.get(name,{})
-                  item[name] = {k:t.get(k) for k in ("jumps","holes","expired","underrun","empty_overlap")}
-                  item[name].update(quanta=t.get("profile",{}).get("quanta"),xruns=t.get("profile",{}).get("xruns"))
-              return item
-          for i in range((len(rows)+1)//2):
-              pair = [compact(rows[i]),compact(rows[-1-i])]
-              print("::notice::PAIRED " + json.dumps(pair,separators=(",",":")))
-              assert len({(r["capture_frames"],r["worker_nice"]) for r in pair}) == 1
-          assert len(rows) == 12 and all(r["stage"] == "complete" for r in rows)
-          for row in rows:
-              for name in ("system","microphone"):
-                  t = row[name]
-                  assert sum(v["gaps"] for v in t["pressure"].values()) == t["jumps"]
-                  for group in t["pressure"].values():
-                      assert sum(group[k] for k in ("unaligned","absent","visible_plain","visible_declared","visible_uncertain")) == group["frames"]
+          for r in rows:
+              summary = {k:r.get(k) for k in ("stage","reason","capture_frames","trace_fixed","drivers","offsets","seconds")}
+              print("::notice::PULSE " + json.dumps(summary,separators=(",",":")))
+          assert len(rows) == 6 and all(r["stage"] == "complete" for r in rows)
+          assert {(r["capture_frames"],r["trace_fixed"]) for r in rows} == {
+              (n, trace) for n in (960,1024,2048) for trace in (False,True)}
           PY
           exit "$result"
