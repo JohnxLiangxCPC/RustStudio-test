@@ -81,6 +81,10 @@ name = "test_audio_dispatch"
 required-features = ["linux-pipewire"]
 
 [[example]]
+name = "test_audio_pin_retry"
+required-features = ["linux-pipewire"]
+
+[[example]]
 name = "test_openh264"
 required-features = ["linux-codecs"]
 

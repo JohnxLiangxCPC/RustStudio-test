@@ -1,7 +1,7 @@
 name: Verify pinned microphone startup and retry routes
 on:
   push:
-    branches: [ci/pipewire-initial-routes-20261229]
+    branches: [ci/pipewire-same-process-pin-20261229]
 permissions:
   contents: read
 env:
@@ -29,19 +29,22 @@ jobs:
             exit 1
           }
           grep -E 'test result: ok. [1-9][0-9]* passed' "$RUNNER_TEMP/pin" | while read -r line; do echo "::notice::$line"; done
-      - name: Build Linux probe
-        run: python3 .github/cargo-check.py build --release --locked -p studio-cli --bin studio-cli --features linux-pipewire
-      - name: Verify disconnected, changed and hidden sources
+      - name: Build private-graph retry example
+        run: cargo build --release --locked -p studio-platform --example test_audio_pin_retry --features linux-pipewire
+      - name: Exercise both pin policies in one process per policy
         shell: bash
         run: |
           docker run --rm \
-            -v "$PWD/target/release/studio-cli:/probe:ro" \
+            -v "$PWD/target/release/examples/test_audio_pin_retry:/probe:ro" \
             -v "$PWD/benches/pipewire-audio.conf:/bench/pipewire-audio.conf:ro" \
             -v "$PWD/benches/worker_trace_pair.py:/bench/worker_trace_pair.py:ro" \
-            -v "$PWD/benches/probe_relink.py:/bench/probe_relink.py:ro" \
+            -v "$PWD/benches/pipewire_pin_retry.py:/bench/pipewire_pin_retry.py:ro" \
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --identity --trace-fixed
-            ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 7
+              python3 -B /bench/pipewire_pin_retry.py /probe
+            ' 2> "$RUNNER_TEMP/pin-errors" | tee "$RUNNER_TEMP/attempts" || {
+              tail -8 "$RUNNER_TEMP/pin-errors" | cut -c1-180 | while read -r line; do echo "::error::$line"; done
+              exit 1
+            }
+          test "$(grep -c '^::notice::PIN ' "$RUNNER_TEMP/attempts")" -eq 2
