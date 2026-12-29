@@ -41,6 +41,38 @@ def check_channels(output, diagnostics, row):
         raise ValueError("insufficient one-sided signal or stereo recovery")
 
 
+def repeated_gaps(output, row, name, missing, runs, offsets):
+    """Derive the last gap independently of the CLI's stderr advice."""
+    terminal = row["holds"][1] is None
+    expected = 1 if terminal else 2
+    trace, = re.findall(rf"^{name} gap trace: (\d+) intervals, 0 omitted$", output, re.M)
+    raw = [tuple(map(int, values)) for values in re.findall(
+        rf"^{name} gap position: (\d+) starts (-?\d+) for (\d+) frames$", output, re.M)]
+    if (int(trace) != expected or row[name]["jumps"] != expected or
+            [i for i, _, _ in raw] != list(range(expected)) or runs[0] != "2"):
+        raise ValueError("expected two distinct mixer gaps and a complete input trace")
+    _, first, length = raw[0]
+    last = missing - length
+    # A terminal gap has no next packet to establish a timestamp jump.
+    start = 144000 - last if terminal else raw[1][1]
+    tail = 144000 - start - last
+    row.update(first_gap=[first, length], last_gap=[start, last], continuous_tail=tail)
+    if not (first >= 12000 and 0 < length < 24000 and first + length + 12000 <= start
+            and 0 < last < 24000 and (tail == 0 if terminal else tail >= 24000)):
+        raise ValueError("unexpected repeated gap bounds")
+    if not terminal and last != raw[1][2]:
+        raise ValueError("last input gap differs from mixer loss")
+    shorter = terminal or row["holds"][1] < row["holds"][0]
+    if not (last < length if shorter else last > length):
+        raise ValueError("did not exercise the planned ordering of gap sizes")
+    widest = (first, length) if shorter else (start, last)
+    initial, = re.findall(rf"^{name} first gaps: .*?, mix (\d+), buffered end ", output, re.M)
+    if (int(initial) != first or offsets != (str(widest[0]), str(widest[0]))
+            or int(runs[1]) != widest[1] or row[name]["widest"] != widest[1]):
+        raise ValueError("mix and input gap locations disagree")
+    return last, tail
+
+
 def check(output, diagnostics, row):
     expected = []
     tails = []
@@ -67,25 +99,29 @@ def check(output, diagnostics, row):
                 raise ValueError("diagnostic mismatch")
         if holes and int(stamps[0]) > 0 and 0 < int(sizes[0]) <= int(sizes[1]) < 1024:
             expected.append((label, sizes[1], "1024"))
-        if row["cut"] == name and row.get("event") == "terminal":
-            if (runs != ("1", str(missing)) or offsets[1] == "none" or
-                    int(offsets[1]) + missing != 144000 or not 0 < missing < 48000):
-                raise ValueError("expected one terminal gap")
-            row["continuous_tail"] = 0
-            tails.append(f"{label} last gap lasted {missing} frames and continued through the end of the probe.")
-        elif row["cut"] == name:
-            # Only a single missing run proves the entire remaining tail
-            # was read without a second interruption.
-            if (runs != ("1", str(missing)) or stamps != ("1", str(missing))
-                    or offsets[0] != offsets[1] or offsets[0] == "none"
-                    or not 0 < missing < 24000):
-                raise ValueError("expected one measured gap on the reconnected input")
-            row["gap_start"] = int(offsets[0])
-            row["continuous_tail"] = 144000 - row["gap_start"] - missing
-            if row["gap_start"] < 24000 or row["continuous_tail"] < 48000:
-                raise ValueError("insufficient coverage around gap")
-            tails.append(f"{label} last gap lasted {missing} frames, followed by "
-                         f"{row['continuous_tail']} consecutive input frames.")
+        if row["cut"] == name:
+            last = missing
+            if row.get("event") == "repeat":
+                last, tail = repeated_gaps(output, row, name, missing, runs, offsets)
+            elif row.get("event") == "terminal":
+                if (runs != ("1", str(missing)) or offsets[1] == "none" or
+                        int(offsets[1]) + missing != 144000 or not 0 < missing < 48000):
+                    raise ValueError("expected one terminal gap")
+                tail = 0
+            else:
+                if (runs != ("1", str(missing)) or stamps != ("1", str(missing))
+                        or offsets[0] != offsets[1] or offsets[0] == "none"
+                        or not 0 < missing < 24000):
+                    raise ValueError("expected one measured gap on the reconnected input")
+                row["gap_start"] = int(offsets[0])
+                tail = 144000 - row["gap_start"] - missing
+                if row["gap_start"] < 24000 or tail < 48000:
+                    raise ValueError("insufficient coverage around gap")
+            row["continuous_tail"] = tail
+            if tail:
+                tails.append(f"{label} last gap lasted {last} frames, followed by {tail} consecutive input frames.")
+            else:
+                tails.append(f"{label} last gap lasted {last} frames and continued through the end of the probe.")
         elif missing:
             raise ValueError("unexpected gap on connected input")
     if ("last gap lasted" in output or
@@ -165,6 +201,8 @@ def trial(binary, row):
         command = [binary, "probe-audio", "--system-and-mic", "--seconds", "3"]
         if row.get("fixed"):
             command.append("--same-microphone")
+        elif row.get("event") == "repeat":
+            command.append("--trace-gaps")
 
         def open_probe(source):
             cli = sp.Popen(command, env=env, cwd=root, text=True, stdout=sp.PIPE, stderr=sp.PIPE)
@@ -199,6 +237,19 @@ def trial(binary, row):
                 run("pw-link", *ports)
             if graph() != initial:
                 raise ValueError("source changed during channel trial")
+        elif event == "repeat":
+            started = time.monotonic()
+            route = ROUTES[row["cut"]]
+            for index, hold in enumerate(row["holds"]):
+                row["stage"] = f"cut-{index + 1}"
+                due = .6 if index == 0 else (2.9 if hold is None else 1.65)
+                time.sleep(max(0, started + due - time.monotonic()))
+                link(*route, "-d")
+                if hold is not None:
+                    time.sleep(hold / 1000)
+                    link(*route)
+                if graph() != initial:
+                    raise ValueError("unexpected source change between interruptions")
         elif event == "terminal":
             row["stage"] = event
             time.sleep(2.55)
@@ -297,8 +348,13 @@ if __name__ == "__main__":
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--channels", action="store_true")
     mode.add_argument("--tails", action="store_true")
+    mode.add_argument("--repeat", action="store_true")
     args = parser.parse_args()
-    if args.channels:
+    if args.repeat:
+        rows = [dict(cut=None)]
+        rows.extend(dict(event="repeat", cut=route, holds=holds)
+                    for holds in ((160, 25), (25, 160), (280, None)) for route in ROUTES)
+    elif args.channels:
         rows = [dict(event="channels", fixed=True, cut=None)]
         rows.extend(dict(event="channels", fixed=True, cut=None, route=route, side=side, hold_ms=hold)
                     for route in ROUTES for side in ("FL", "FR") for hold in (120, None))

@@ -1,7 +1,7 @@
-name: Check final coverage on each PipeWire input
+name: Check repeated PipeWire losses and final coverage
 on:
   push:
-    branches: [ci/pipewire-coverage-tail-20261229]
+    branches: [probe/pipewire-repeated-relink-20261229]
 permissions:
   contents: read
 env:
@@ -35,6 +35,6 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --tails
+              python3 -B /bench/probe_relink.py /probe --repeat
             ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 9
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 7
