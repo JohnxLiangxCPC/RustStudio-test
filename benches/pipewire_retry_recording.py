@@ -465,6 +465,37 @@ def retry_commands(clients, routes, row):
     return result
 
 
+def gap_coverage(ticks, before, after, raw, source, empty):
+    """Partition the raw gap only on a confirmed one-to-one driver timeline."""
+    from pipewire_cycles import ticks as frame
+
+    if (empty["status"] != "positioned" or raw["driver"] != raw["timestamp"]
+            or after-before != raw["timestamp"]):
+        return None
+    # match_cycles already checked the contiguous clock steps. The first
+    # packet must consume its whole step to align the first missing frame.
+    start = before + raw["prior"]
+    first, = [t for t in ticks if frame(t["stamp"]) == before]
+    if first["duration"] != raw["prior"]:
+        return None
+    low = start + empty["offset"]
+    high = low + empty["frames"]
+    counts = dict(absent=0, absent_empty=0, visible_empty=0, visible=0)
+    for tick in ticks:
+        left = frame(tick["stamp"])
+        if not start <= left < after:
+            continue
+        right = left + tick["duration"]
+        overlap = max(0, min(right, high) - max(left, low))
+        key = "visible" if FOLLOWER[source] in tick["inputs"] else "absent"
+        counts[key+"_empty"] += overlap
+        counts[key] += right-left-overlap
+    if (sum(counts.values()) != raw["frames"]
+            or counts["absent_empty"] + counts["visible_empty"] != empty["overlap"]):
+        raise ValueError("incomplete driver coverage of raw input gap")
+    return counts
+
+
 def packet_pair(text, raw, ticks, records, source="microphone", *, clients=None):
     total, = re.findall(rf"^{source} gap trace: (\d+) intervals, 0 omitted$", text, re.M)
     positions = re.findall(rf"^{source} gap position: (\d+) starts (-?\d+) for (\d+) frames$", text, re.M)
@@ -485,6 +516,9 @@ def packet_pair(text, raw, ticks, records, source="microphone", *, clients=None)
                   payload=return_payload(text, source, index, before, after, raw, ticks=ticks),
                   native=native_span(text, index, raw, source),
                   followers=follower_edges(records, ticks, before, after, source))
+    coverage = gap_coverage(ticks, before, after, raw, source, result["native"]["empty"])
+    if coverage is not None:
+        result["coverage"] = coverage
     if clients is not None and "run" in result["payload"]:
         result["boundaries"] = channel_boundaries(clients, ticks, records, after,
                                                    result["payload"]["run"], source)

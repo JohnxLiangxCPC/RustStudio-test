@@ -243,6 +243,26 @@ microphone zero cycles: 1 packet 4 cycle 2880, previous 2400 offset 0, next 3360
             with self.assertRaises(ValueError):
                 native_span(variant, 0, raw)
 
+    def test_partition_empty_span_across_missing_and_visible_followers(self):
+        raw = input_gap(self.text, self.gap)
+        for offset, expected in ((960, (960, 0, 480, 0)), (720, (720, 240, 240, 240)),
+                                 (-240, (720, 240, 0, 480)), (1200, (960, 0, 240, 240))):
+            line = self.text.replace("false to false, reasons none to none, empty none",
+                                     f"false to true, reasons none to empty_sized, empty 1 chunks 480 frames at {offset}")
+            pair = packet_pair(line, raw, self.ticks, self.records)
+            self.assertEqual(pair["coverage"], dict(zip(("absent", "absent_empty", "visible_empty", "visible"),
+                                                        expected, strict=True)))
+
+    def test_unknown_or_unaligned_clocks_cannot_partition_an_empty_span(self):
+        from pipewire_retry_recording import gap_coverage
+
+        raw = input_gap(self.text, self.gap)
+        empty = dict(status="positioned", frames=480, offset=960, overlap=480)
+        for variant in (dict(driver=None), dict(driver=960), dict(timestamp=1440, driver=1440), dict(prior=240)):
+            self.assertIsNone(gap_coverage(self.ticks, 480, 2400, dict(raw, **variant), "microphone", empty))
+        with self.assertRaises(ValueError):
+            gap_coverage(self.ticks, 480, 2400, raw, "microphone", dict(empty, overlap=120))
+
     def test_signal_order_and_unobserved_cycle(self):
         records = []
         for i in (1, 4, 5):

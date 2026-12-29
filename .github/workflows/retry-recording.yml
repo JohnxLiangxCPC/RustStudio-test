@@ -1,7 +1,7 @@
 name: Check recovered Linux MP4 with synthetic PipeWire inputs
 on:
   push:
-    branches: [probe/linux-fixed-period-pcm-20261229]
+    branches: [probe/linux-gap-coverage-20261229]
 permissions:
   contents: read
 env:
@@ -39,7 +39,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check pre-gain readings between raw and decoded recovery
+      - name: Compare empty buffer declarations and missing follower cycles
         shell: bash
         run: |
           failed=0
@@ -54,8 +54,8 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for mode in "" "--mic-first" "--right-first" "--right-first --mic-first"; do
-                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut both --fixed-quantum --channel-delay-ms 32 --link-observer /observe $mode || result=1
+              for mode in "" "--fixed-quantum" "--mic-first --fixed-quantum" "--mic-first"; do
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut both --link-observer /observe --parallel-channels $mode || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -73,19 +73,19 @@ jobs:
                                ports=pair.get("ports"), edges=r.get("standalone",{}).get("edges"))
                   print("::notice::MISS " + json.dumps(first, separators=(",", ":")))
                   continue
-              a = r["staggered"]
-              key = a["source"]
-              pair = r["schedule"]["pairs"][key]
-              assert pair["boundaries"]["first"]["offsets_ns"] == pair["ports"]["offsets_ns"]
-              read = pair["payload"]["pre_gain"]
-              assert r["fixed_quantum"] and r["schedule"][key]["quanta"] == [512]
-              assert read[a["delayed"]] + read["both"] == pair["payload"]["run"]["frames"]
-              summary = dict(a, fps=r["fps"], worker=r["schedule"]["worker"][1], payload=pair["payload"],
-                             route=pair["route"], active=r["active"][key], gap_xruns=pair["xruns"], gap=r["input"][key]["frames"], bounds=pair["boundaries"],
-                             mixed=r["gaps"][key]["length"], wait=r["channel_delay_ns"])
-              print("::notice::PCM " + json.dumps(summary, separators=(",", ":")))
-          assert all("pre_gain" in r["schedule"]["pairs"][r["staggered"]["source"]]["payload"] for r in rows if r["stage"] == "complete")
+              summary = {key:r[key] for key in ("fps","mic_first","fixed_quantum")}
+              summary["worker"] = r["schedule"]["worker"][1]
+              for source, pair in r["schedule"]["pairs"].items():
+                  edge = r["standalone"]["edges"]
+                  deltas = {k:[v[source][side]["center_delta"] for side in ("left","right")] for k,v in edge.items()}
+                  summary[source] = dict(active=r["active"][source], payload=pair["payload"], gap_xruns=pair["xruns"],
+                                         gap=r["input"][source]["frames"], mixed=r["gaps"][source]["length"],
+                                         coverage=pair.get("coverage"), empty=pair["native"]["empty"],
+                                         clock=[r["input"][source][k] for k in ("driver","cycle","timestamp","prior","overlap")],
+                                         periods=pair["route"]["period_frames"], decoded=deltas,
+                                         quanta=r["schedule"][source]["quanta"], absent=pair["absent_frames"])
+              print("::notice::COVERAGE " + json.dumps(summary, separators=(",", ":")))
           assert len(rows) == 8 and all(r["stage"] == "complete" for r in rows)
-          assert len({(r["fps"], r["mic_first"], r["right_first"]) for r in rows}) == 8
+          assert len({(r["fps"], r["mic_first"], r["fixed_quantum"]) for r in rows}) == 8
           PY
           exit "$failed"
