@@ -6,7 +6,7 @@ import unittest
 
 from recording_content import LEAD_IN, recovery_edges
 from pipewire_retry_recording import (active_offsets, align, cancel_report, capture_links,
-                                      check_staggered_return, collision_report,
+                                      check_staggered_return, collision_report, failed_mix,
                                       channel_boundaries, combined_gap, connect_channels, retained_files,
                                       dropout, follower_edges, input_gap, inventory, native_span, return_timing,
                                       packet_pair, restore_links, retry_report, return_payload, schedule,
@@ -281,6 +281,37 @@ class ContinuousRecording(unittest.TestCase):
 
 
 class Retry(unittest.TestCase):
+    def test_failed_mix_uses_the_published_video_cut_without_aac_overhang(self):
+        report = """Published mix (48000 Hz, end excluded): 0..46400 of 67200 stereo frames, 20800 after the published range
+Interrupted mix (48 kHz, before volume). May include unsaved audio.
+Microphone missing 5760 frames (120 ms), longest 120 ms at 00:00:00.920
+Microphone loss in frames: expired 0, holes 0, underrun 5760 (0 arrived late)
+Interrupted input coverage: 67200 mixed, 0 preroll, 5760 incomplete, longest 5760 from 44160 at 48000 Hz
+Longest input gap (stereo frames): 2240 in published MP4s, 3520 outside
+Published gap range: 00001.mp4 frame 45760 to 00001.mp4 frame 48000 (end excluded)"""
+        for fps in (30, 60):
+            first = dict(video_packets=fps, audio_packets=47)
+            for edited in (True, False):
+                def check(text, cut="microphone", files=(first,)):
+                    return failed_mix(text, fps, 7*fps//5, files, edited=edited, cut=cut)
+
+                gap = check(report)["gap"]
+                self.assertEqual(gap["files"], [dict(file="00001.mp4", start=45760, frames=2240)])
+                self.assertEqual(gap["submitted_unpublished_frames"], 3520)
+                line = report.splitlines()[0]
+                self.assertEqual(check(line, None)["tail"], 20800)
+                for bad in (line, report.replace(line, ""), line+"\n"+report,
+                            report.replace("46400", "46528").replace("20800", "20672"),
+                            report.replace("2240", "2368").replace("3520", "3392").replace("frame 48000", "frame 48128"),
+                            report.replace("0..46400", "1..46401"), report.replace("20800", "20799"),
+                            report.replace("67200 mixed", "67680 mixed"), report.split("Longest input gap")[0]):
+                    with self.subTest(bad=bad), self.assertRaises(ValueError):
+                        check(bad)
+                with self.assertRaises(ValueError):
+                    check(report, "system")
+                with self.assertRaises(ValueError):
+                    check(report, files=[first, dict(video_packets=3, audio_packets=5)])
+
     def test_collision_is_a_failure_even_when_the_partial_file_was_synced(self):
         for fps in (30, 60):
             text = output(fps).split("Playout start:")[0] + f"""Source pictures: {3*fps//2} submitted, repeats 0

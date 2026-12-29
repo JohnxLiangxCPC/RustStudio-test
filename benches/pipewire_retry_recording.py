@@ -1328,8 +1328,50 @@ def stereo_bookends(audio, gaps):
     return result
 
 
+def failed_mix(text, fps, submitted, published, *, edited=False, cut=None):
+    """Use only decoded, published pictures to locate a failed attempt on its mix clock."""
+    from audio_gaps import interrupted_coverage
+    from segment_tools import check_mixed_tail, interrupted_audio
+
+    rows = [line for line in text.splitlines() if line.startswith("Published mix")]
+    pattern = (r"Published mix \(48000 Hz, end excluded\): 0\.\.(\d+) of (\d+) stereo frames, "
+               r"(\d+) after the published range")
+    if len(rows) != 1 or not (match := re.fullmatch(pattern, rows[0])):
+        raise ValueError("missing or invalid Linux mix publication")
+    saved, mixed, tail = map(int, match.groups())
+    step = 48000 // fps
+    video = [s["video_packets"] for s in published]
+    frames = sum(video)
+    if (not 0 < saved == frames * step - 1600 or mixed != saved + tail or mixed % 480
+            or not saved <= submitted * step <= mixed < (submitted+1)*step + 480):
+        raise ValueError("mix disagrees with published video or submitted pictures")
+    result = dict(saved=saved, mixed=mixed, tail=tail)
+    measured = interrupted_coverage(text, require_classes=True)
+    if measured is None and cut is None:
+        return result
+    if not measured or "publication" not in measured or "coverage" not in measured:
+        raise ValueError("missing published input gap")
+    profile = f"720p{fps}"
+    media = dict(profile=profile, frames=frames, segments=len(video), video_frames_by_file=video,
+                 audio_packets_by_file=[s["audio_packets"] for s in published])
+    if edited:
+        media["aac_leading_frames"] = 0
+    evidence = interrupted_audio(text, media, "Linux")
+    check_mixed_tail(evidence, frames - fps//30, submitted, profile)
+    coverage = evidence["reported_interrupted_mix"]
+    gap = coverage["longest_incomplete_gap"]
+    if mixed != coverage["mixed_frames"]:
+        raise ValueError("inconsistent interrupted mix length")
+    if cut is not None:
+        if (measured["missing"] != {cut.title(): gap["frames"]} or gap["frames"] < 4800
+                or gap["start"] < 4800 or gap["start"] + gap["frames"] > submitted * step - 4800):
+            raise ValueError("expected one isolated interruption on the selected input")
+    result["gap"] = gap
+    return result
+
+
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
-            retry=False, history=False, edited=False, shared=None):
+            retry=False, history=False, edited=False, shared=None, failure=None):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -1365,6 +1407,16 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         raise ValueError("picture count disagrees with CLI")
     if any(s["video_packets"] != fps for s in (segments if interrupted else segments[:-1])):
         raise ValueError("unexpected one-second rotation")
+    if failure is not None:
+        text, source = failure
+        # In the retry directory only the first file is confirmed. The
+        # synced partial is decoded from a copy solely as a negative control.
+        published = segments if interrupted else segments[:1]
+        publication = failed_mix(text, fps, submitted, published, edited=edited, cut=source)
+        if source is not None:
+            loss = publication["gap"]
+            gap = dict(start=loss["start"], length=loss["frames"])
+            cut = source
     starts = ends = None
     if gap is not None:
         sources = gaps if cut == "both" else {cut: gap}
@@ -1386,6 +1438,8 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
             if sum(n < 50 for n in indices) >= 25 or (not interrupted and len(indices)*2 >= audio["windows"]):
                 raise ValueError(f"expected both tones on each speaker, weak windows {weak}")
     result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
+    if failure is not None:
+        result["publication"] = publication
     if shared is not None:
         if interrupted:
             raise ValueError("expected a complete continuous take")
@@ -1483,14 +1537,15 @@ def inspect_collision(text, folder, fps, row, first_digest, edited):
             or (folder / "00002.mp4").read_bytes() != b"existing"):
         raise ValueError("unexpected files after collision")
     original = folder.with_name("first")
-    row["initial"] = inspect(original, fps, row["submitted"], interrupted=True, edited=edited)
+    row["initial"] = inspect(original, fps, row["submitted"], interrupted=True, edited=edited,
+                             failure=(before, None))
     if row["initial"]["pictures"] != row["saved"]:
         raise ValueError("incorrect initial picture count")
     copies = folder.with_name("verification")
     copies.mkdir()
     shutil.copyfile(folder / "00001.mp4", copies / "00001.mp4")
     shutil.copyfile(folder / "00002.partial.mp4", copies / "00002.mp4")
-    decoded = inspect(copies, fps, row["retry_frames"], edited=edited)
+    decoded = inspect(copies, fps, row["retry_frames"], edited=edited, failure=(after, row.get("cut")))
     if decoded["segments"] != 2 or snapshot(folder) != files:
         raise ValueError("unexpected change during verification")
     row["decoded_copies"] = decoded
@@ -2005,7 +2060,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 time.sleep(max(0, origin + .92 - time.monotonic()))
                 points.append(sample(handle))
             elif relink:
-                time.sleep(.92)
+                time.sleep(row.get("collision_cut_ms", 920) / 1000)
             split = None
             if relink:
                 row["stage"] = "relink"
@@ -2223,6 +2278,8 @@ if __name__ == "__main__":
                         help="send Enter after the first recovered segment and check finalization time")
     parser.add_argument("--cancel-retry", action="store_true",
                         help="cancel the replacement picker after hashing the interrupted output")
+    parser.add_argument("--collision-cut-ms", type=int, choices=(640, 920, 1180),
+                        help="wait before cutting one retry input with --final-collision --relink")
     parser.add_argument("--final-collision", action="store_true",
                         help="occupy the second replacement filename before sending Enter")
     parser.add_argument("--link-observer", type=Path,
@@ -2244,9 +2301,12 @@ if __name__ == "__main__":
         parser.error("--fixed-quantum requires --link-observer")
     if args.link_observer and not (args.trace_take and args.cut == "both"):
         parser.error("--link-observer requires --trace-take --cut both")
-    if args.final_collision and (args.stop_on_retry or args.trace_take or args.relink or args.profile
-                                 or args.cancel_retry):
-        parser.error("--final-collision runs a separate early stop trial")
+    if args.collision_cut_ms is not None and not (args.final_collision and args.relink):
+        parser.error("--collision-cut-ms requires --final-collision --relink")
+    if args.final_collision and (args.stop_on_retry or args.trace_take or args.profile or args.cancel_retry
+                                 or args.cut == "both" or args.parallel_channels or args.right_first
+                                 or args.channel_delay_ms):
+        parser.error("--final-collision allows only a single standard input cut")
     if args.cancel_retry and (args.stop_on_retry or args.trace_take or args.relink or args.profile):
         parser.error("--cancel-retry cannot record or profile a replacement")
     if args.stop_on_retry and args.trace_take:
@@ -2283,6 +2343,8 @@ if __name__ == "__main__":
             row.update(startup_mic_first=args.startup_mic_first or "FL", startup_delay_ms=args.startup_delay_ms)
         if args.final_collision:
             row["final_collision"] = True
+            if args.relink:
+                row["collision_cut_ms"] = args.collision_cut_ms or 920
         if args.cancel_retry:
             row["cancel_retry"] = True
         if args.stop_on_retry:
