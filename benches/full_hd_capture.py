@@ -11,6 +11,7 @@ import socket
 import subprocess as sp
 import tempfile
 import time
+from types import SimpleNamespace
 
 from linux_encoder import verify_worker
 from pipewire_retry_recording import (VIDEO, capture_task, inventory, take_report, worker_intervals)
@@ -99,7 +100,8 @@ def observe(records, graph, first, last, quantum):
                 cpu_us=cpu//1000, wait_us=wait//1000, slices=slices)
 
 
-def trial(cli, portal, pattern, quantum, report):
+def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False):
+    from cut_pressure import Load
     from native_priority import recorder_error
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -155,6 +157,9 @@ def trial(cli, portal, pattern, quantum, report):
         player_id = wait_for(player, lambda: nodes(audio).get("pw-play"))[0]
         run(audio, "pw-cli", "set-param", str(player_id), "PortConfig", PORTS.replace("Input", "Output"))
         link("pw-play:output", "test-output:playback")
+        # The extra encoder consumes only its private test pattern. The
+        # baseline must exercise exactly the same affinity checks.
+        load = Load(stack, 0, extra_encoder, quantum, unpinned=True)
         raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, stdout=raw, stderr=sp.DEVNULL)
         folder = root / "segments"
@@ -182,8 +187,10 @@ def trial(cli, portal, pattern, quantum, report):
             run(video, "pw-link", origin, target)
             report["stage"] = "recording"
             task = capture_task(json.loads(run(audio, "pw-dump")), graph)
-            mask = os.sched_getaffinity(0)
-            report["allowed"] = len(mask)
+            # The child handle belongs to dbus-run-session. Use the recorder
+            # PID from the server's client credentials for placement checks.
+            recorder = SimpleNamespace(pid=int(task.parents[2].name), poll=proc.poll)
+            report["allowed"] = len(load.allowed)
             with task.open("rb", buffering=0) as handle:
                 points = []
                 epoch = time.monotonic()
@@ -191,9 +198,12 @@ def trial(cli, portal, pattern, quantum, report):
                     try:
                         proc.wait(timeout=max(0, epoch+second-time.monotonic()))
                     except sp.TimeoutExpired:
-                        if os.sched_getaffinity(int(task.parent.name)) != mask:
-                            raise ValueError("capture affinity changed")
+                        if not points:
+                            load.begin(recorder, task.parent)
                         points.append(sample(handle))
+                        if len(points) == 2:
+                            load.end(recorder, task.parent)
+                            report["external"] = load.summary
                     else:
                         raise RuntimeError("early recorder exit")
             if proc.wait(timeout=18) or player.poll() is not None:
@@ -202,6 +212,10 @@ def trial(cli, portal, pattern, quantum, report):
             if proc.poll() not in (None, 0):
                 log.seek(0)
                 report["failure"] = recorder_error(proc.returncode, log.read())
+        if load.encoder is not None:
+            if load.encoder.poll() is not None:
+                raise RuntimeError("external encoder stopped before the recorder")
+            stop(load.encoder)
         report["stage"] = "counters"
         log.seek(0)
         report["capture"] = recording(log.read())
@@ -229,11 +243,14 @@ if __name__ == "__main__":
     for name in ("cli", "portal", "pattern"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--quantum", type=int, choices=(128, 256, 512), default=256)
+    parser.add_argument("--extra-encoder", action="store_true",
+                        help="run a second synthetic 1080p30 x264 workload without pinning CPUs")
     parser.add_argument("--require-complete-audio", action="store_true")
     args = parser.parse_args()
-    result = dict(quantum=args.quantum)
+    result = dict(quantum=args.quantum, extra_encoder=args.extra_encoder)
     try:
-        trial(*(p.resolve(strict=True) for p in (args.cli, args.portal, args.pattern)), args.quantum, result)
+        trial(*(p.resolve(strict=True) for p in (args.cli, args.portal, args.pattern)),
+              args.quantum, result, extra_encoder=args.extra_encoder)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:
