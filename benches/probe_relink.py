@@ -1016,6 +1016,7 @@ def trial(binary, row):
                 raise ValueError("source identity changed")
         row["stage"] = "report"
         output, diagnostics = cli.communicate(timeout=seconds + 5 if "seconds" in row else 6)
+        finished = time.monotonic_ns()
         row["exit"] = cli.returncode
         if ("Keeping the first microphone" in diagnostics) != row.get("fixed", False):
             raise ValueError("unexpected pin policy")
@@ -1123,7 +1124,8 @@ def trial(binary, row):
             raw.seek(0)
             if row["stall"] == "pressure":
                 from probe_pressure import profile_pressure
-                profile_pressure(output, row, json.load(raw), lower, upper, before)
+                profile_pressure(output, row, json.load(raw), lower, upper, before,
+                                 probe_window=(started, finished) if pulses else None)
                 verify_boundary_advice(output, diagnostics, row)
             else:
                 compare(output, row, json.load(raw), lower, upper, pause)

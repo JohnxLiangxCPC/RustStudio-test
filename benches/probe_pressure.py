@@ -225,7 +225,44 @@ def joint_loss(mixed, links):
     return totals
 
 
-def profile_pressure(output, row, records, lower, upper, nodes):
+def compare_windows(inner, outer):
+    """Keep the worker sample as the reference, and count newly covered gaps."""
+    extra = dict(new_intervals=0, outside=0, mismatched=0)
+    for old, new in zip(inner, outer, strict=True):
+        if any(old[k] != new[k] for k in ("start", "frames", "prior_frames", "wait_ns", "shared")):
+            raise ValueError("changed raw gap between profiler windows")
+        if old["window"] == "matched":
+            if old != new:
+                raise ValueError("conflicting profiler observations inside the worker sample")
+        elif new["window"] == "matched":
+            extra["new_intervals"] += 1
+        if new["window"] == "unmatched":
+            extra["outside"] += new["shared"]
+        elif not new["aligned"]:
+            extra["mismatched"] += new["shared"]
+    return extra
+
+
+def extended_pressure(output, row, records, start, end, nodes, mixed):
+    """Re-read the same profile from process launch through exit, without extrapolation."""
+    options = dict(separate="shared", switch=True)
+    cycles = verify(records, start, end, nodes, options)
+    extended = dict(span_ns=end-start, profiles=options["drivers"])
+    links = {}
+    for name, observations in cycles.items():
+        track = row[name]
+        # Copy only the detector input positions. The narrow-window
+        # observations must remain intact, even on the same raw gap.
+        points = {k: dict(missing=v["missing"]) for k, v in row.get("boundaries", {}).get(name, {}).items()}
+        edges, _ = pressure_edges(output, name, track, observations, mixed, boundaries=points, links=links)
+        extended[name] = compare_windows(track["edges"], edges)
+        if points:
+            extended[name]["boundaries"] = points
+    extended["shared_scheduling"] = joint_loss(mixed, links)
+    return extended
+
+
+def profile_pressure(output, row, records, lower, upper, nodes, *, probe_window=None):
     options = dict(separate="shared", switch=True)
     cycles = verify(records, lower, upper, nodes, options)
     mixed = shared_frames(output)
@@ -241,3 +278,8 @@ def profile_pressure(output, row, records, lower, upper, nodes):
         track["profile"] = options["drivers"][name]
         track["pressure"] = pressure_totals(track["edges"])
     row["shared_scheduling"] = joint_loss(mixed, links)
+    if probe_window is not None:
+        start, end = probe_window
+        if not start <= lower < upper <= end:
+            raise ValueError("worker observation outside probe lifetime")
+        row["extended"] = extended_pressure(output, row, records, start, end, nodes, mixed)

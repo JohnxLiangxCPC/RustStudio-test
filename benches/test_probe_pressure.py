@@ -108,6 +108,23 @@ system gap dispatch: 0 elapsed 20000000 ns, CPU 100 ns, runnable wait 18000000 n
         self.assertEqual(result["groups"], [dict(xruns=["flat", "flat"], waits=["long", "long"], frames=2)])
         self.assertEqual(joint_loss(set(), links)["groups"], [])
 
+    def test_full_span_keeps_worker_evidence_and_restores_only_observed_counters(self):
+        from probe_pressure import compare_windows
+
+        (outer,), _ = self.read()
+        self.cycles.pop(0)
+        (inner,), _ = self.read()
+        self.assertEqual(compare_windows([inner], [outer]), dict(new_intervals=1, outside=0, mismatched=0))
+        self.assertIsNone(inner["xrun_delta"])
+        self.assertEqual(compare_windows([inner], [inner])["outside"], 2)
+        self.assertEqual(compare_windows([inner], [dict(outer, aligned=False)])["mismatched"], 2)
+        for other in (inner, dict(outer, wait_ns=None), dict(outer, xrun_delta=0),
+                      dict(outer, start=21), dict(outer, shared=1)):
+            with self.assertRaises(ValueError):
+                compare_windows([outer], [other])
+        with self.assertRaises(ValueError):
+            compare_windows([inner], [])
+
     def test_aligned_gap_and_independent_mixer_loss(self):
         (edge,), shared = self.read()
         self.assertEqual(edge["coverage"]["visible_empty"], 480)
