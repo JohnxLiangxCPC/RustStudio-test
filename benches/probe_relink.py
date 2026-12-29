@@ -43,6 +43,7 @@ def check_channels(output, diagnostics, row):
 
 def check(output, diagnostics, row):
     expected = []
+    tails = []
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
         counts, = re.findall(rf"^{name} missing frames: expired (\d+), holes (\d+), underrun (\d+)$",
                              output, re.M)
@@ -66,7 +67,13 @@ def check(output, diagnostics, row):
                 raise ValueError("diagnostic mismatch")
         if holes and int(stamps[0]) > 0 and 0 < int(sizes[0]) <= int(sizes[1]) < 1024:
             expected.append((label, sizes[1], "1024"))
-        if row["cut"] == name:
+        if row["cut"] == name and row.get("event") == "terminal":
+            if (runs != ("1", str(missing)) or offsets[1] == "none" or
+                    int(offsets[1]) + missing != 144000 or not 0 < missing < 48000):
+                raise ValueError("expected one terminal gap")
+            row["continuous_tail"] = 0
+            tails.append(f"{label} last gap lasted {missing} frames and continued through the end of the probe.")
+        elif row["cut"] == name:
             # Only a single missing run proves the entire remaining tail
             # was read without a second interruption.
             if (runs != ("1", str(missing)) or stamps != ("1", str(missing))
@@ -77,8 +84,13 @@ def check(output, diagnostics, row):
             row["continuous_tail"] = 144000 - row["gap_start"] - missing
             if row["gap_start"] < 24000 or row["continuous_tail"] < 48000:
                 raise ValueError("insufficient coverage around gap")
+            tails.append(f"{label} last gap lasted {missing} frames, followed by "
+                         f"{row['continuous_tail']} consecutive input frames.")
         elif missing:
             raise ValueError("unexpected gap on connected input")
+    if ("last gap lasted" in output or
+            [line for line in diagnostics.splitlines() if "last gap lasted" in line] != tails):
+        raise ValueError("incorrect last gap or continuous input tail")
     row["offers"] = re.findall(r"^(System audio|Microphone): observed packets up to (\d+) frames\. Try a (\d+)-frame",
                                diagnostics, re.M)
     if any(row[k]["expired"] or row[k]["underrun"] for k in ROUTES):
@@ -187,6 +199,12 @@ def trial(binary, row):
                 run("pw-link", *ports)
             if graph() != initial:
                 raise ValueError("source changed during channel trial")
+        elif event == "terminal":
+            row["stage"] = event
+            time.sleep(2.55)
+            link(*ROUTES[row["cut"]], "-d")
+            if graph() != initial:
+                raise ValueError("unexpected source change before probe end")
         elif late:
             row["stage"] = event
             # Stop delivery with less than one stall timeout left in the probe.
@@ -278,6 +296,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--channels", action="store_true")
+    mode.add_argument("--tails", action="store_true")
     args = parser.parse_args()
     if args.channels:
         rows = [dict(event="channels", fixed=True, cut=None)]
@@ -292,6 +311,8 @@ if __name__ == "__main__":
     else:
         rows = [dict(cut=cut, hold_ms=hold)
                 for cut, hold in [(None, 0), *[(key, ms) for ms in (8, 25, 120) for key in ROUTES]]]
+        if args.tails:
+            rows.extend(dict(event="terminal", cut=route) for route in ROUTES)
     failures = 0
     for row in rows:
         try:

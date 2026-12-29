@@ -126,6 +126,13 @@ fn run_with(
     report.print();
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+        let _ = advice::last_gap(
+            &mut std::io::stderr().lock(),
+            name,
+            &report.gaps[i],
+            report.levels.origin,
+            frames,
+        );
         let _ = report.levels.stereo_tail[i].report(
             &mut std::io::stderr().lock(),
             name,

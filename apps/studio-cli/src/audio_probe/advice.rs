@@ -31,6 +31,42 @@ impl StereoTail {
     }
 }
 
+/// A completed standalone probe reads one continuous timeline. Coverage
+/// includes silence, so describe received frames without claiming audible sound.
+pub(super) fn last_gap(
+    out: &mut impl Write,
+    name: &str,
+    gap: &GapStats,
+    origin: Option<u64>,
+    frames: u64,
+) -> io::Result<()> {
+    let Some(((start, length), origin)) = gap.latest_run.zip(origin) else {
+        return Ok(());
+    };
+    let Some(tail) = start
+        .checked_sub(origin)
+        .and_then(|offset| frames.checked_sub(offset))
+        .and_then(|remaining| remaining.checked_sub(length))
+    else {
+        return Ok(());
+    };
+    let terminal = if tail == 0 { length } else { 0 };
+    if length == 0 || gap.current_frames != terminal {
+        return Ok(());
+    }
+    if tail == 0 {
+        writeln!(
+            out,
+            "{name} last gap lasted {length} frames and continued through the end of the probe."
+        )
+    } else {
+        writeln!(
+            out,
+            "{name} last gap lasted {length} frames, followed by {tail} consecutive input frames."
+        )
+    }
+}
+
 pub(super) fn write(
     out: &mut impl Write,
     request: AudioLatency,
@@ -137,6 +173,33 @@ mod tests {
                 .unwrap()
                 .contains("final 0 consecutive blocks")
         );
+    }
+
+    #[test]
+    fn last_gap_tracks_the_final_interruption_even_after_a_longer_one() {
+        let origin = 1_u64 << 55;
+        let mut buffer = studio_core::audio::TimelineBuffer::default();
+        let mut silent = [[0.0; 2]; studio_core::audio::FRAMES];
+        let render = |gap: GapStats, frames| {
+            let mut out = Vec::new();
+            last_gap(&mut out, "Microphone", &gap, Some(origin), frames).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert!(render(buffer.gaps(), 0).is_empty());
+        buffer.push(origin + 960, &silent);
+        buffer.push(origin + 1920, &silent);
+        for block in 0..4 {
+            buffer.read_coverage(origin + 480 * block, &mut silent);
+        }
+        assert_eq!(buffer.gaps().longest_frames, 960);
+        assert!(render(buffer.gaps(), 1920).contains("480 frames and continued through the end"));
+        buffer.read_coverage(origin + 1920, &mut silent);
+        assert_eq!(
+            render(buffer.gaps(), 2400),
+            "Microphone last gap lasted 480 frames, followed by 480 consecutive input frames.\n"
+        );
+        assert!(render(buffer.gaps(), 1919).is_empty());
+        assert!(render(buffer.gaps(), 1920).is_empty());
     }
 
     const HOLE: u64 = 512;
