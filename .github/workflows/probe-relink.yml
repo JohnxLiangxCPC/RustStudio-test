@@ -1,7 +1,7 @@
-name: Check repeated PipeWire losses and final coverage
+name: Verify gap traces on a fixed PipeWire microphone
 on:
   push:
-    branches: [probe/pipewire-repeated-relink-20261229]
+    branches: [ci/pipewire-fixed-gap-trace-20261229]
 permissions:
   contents: read
 env:
@@ -24,7 +24,14 @@ jobs:
         run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire audio_probe::advice
       - name: Build Linux probe
         run: python3 .github/cargo-check.py build --locked -p studio-cli --bin studio-cli --features linux-pipewire
-      - name: Check continuous coverage after reconnection and terminal loss
+      - name: Reject invalid gap and microphone flag combinations before capture
+        run: |
+          for options in "--trace-gaps --same-microphone" "--same-microphone --same-microphone" "--same-microphone --trace-gaps --trace-gaps"; do
+            status=0
+            target/debug/studio-cli probe-audio --system-and-mic --seconds 1 $options >/dev/null 2>&1 || status=$?
+            test "$status" -eq 2
+          done
+      - name: Trace the pinned probe through repeated gaps and identity changes
         shell: bash
         run: |
           docker run --rm \
@@ -35,6 +42,15 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --repeat
-            ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 7
+              status=0
+              python3 -B /bench/probe_relink.py /probe --repeat --trace-fixed || status=1
+              python3 -B /bench/probe_relink.py /probe --identity --trace-fixed || status=1
+              exit "$status"
+            ' | tee "$RUNNER_TEMP/relink" | sed 's/^::notice::RELINK /RELINK /'
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 14
+      - name: Publish repeated gap observations
+        if: always()
+        run: grep '^::notice::RELINK ' "$RUNNER_TEMP/relink" | sed -n '1,7p'
+      - name: Publish microphone identity observations
+        if: always()
+        run: grep '^::notice::RELINK ' "$RUNNER_TEMP/relink" | sed -n '8,14p'

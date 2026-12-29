@@ -54,7 +54,10 @@ pub use audio_probe::delays::run as compare_audio_delays;
 pub use audio_probe::host_mix;
 pub use audio_probe::run as probe_audio;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-pub use audio_probe::run_fixed_microphone as probe_audio_fixed_microphone;
+pub use audio_probe::{
+    run_fixed_microphone as probe_audio_fixed_microphone,
+    trace_fixed_microphone as trace_audio_fixed_microphone,
+};
 
 /// Optional timing evidence for the dual-input host probe.
 #[derive(Clone, Copy, PartialEq, Eq)]

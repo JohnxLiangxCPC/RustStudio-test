@@ -76,6 +76,11 @@ def repeated_gaps(output, row, name, missing, runs, offsets):
 def check(output, diagnostics, row):
     expected = []
     tails = []
+    if row.get("trace_fixed"):
+        if "Keeping the first microphone" not in diagnostics:
+            raise ValueError("missing microphone constraint")
+        if output.splitlines().count("Shared mix trace: 0 intervals, 0 omitted") != 1:
+            raise ValueError("missing or unexpected shared loss trace")
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
         counts, = re.findall(rf"^{name} missing frames: expired (\d+), holes (\d+), underrun (\d+)$",
                              output, re.M)
@@ -90,6 +95,9 @@ def check(output, diagnostics, row):
         missing = sum(map(int, counts))
         row[name] = dict(expired=expired, holes=holes, underrun=underrun, jumps=int(stamps[0]),
                          widest=int(stamps[1]))
+        if row.get("trace_fixed"):
+            if output.splitlines().count(f"{name} gap trace: {stamps[0]} intervals, 0 omitted") != 1:
+                raise ValueError("missing or incomplete gap trace")
         if missing != int(total[1]) or int(total[0]) + missing != 144000:
             raise ValueError("mix counters do not reconcile")
         for value, phrase in ((expired, "were older"), (holes, "were missing inside"),
@@ -201,7 +209,7 @@ def trial(binary, row):
         command = [binary, "probe-audio", "--system-and-mic", "--seconds", "3"]
         if row.get("fixed"):
             command.append("--same-microphone")
-        elif row.get("event") == "repeat":
+        if row.get("trace_fixed") or row.get("event") == "repeat":
             command.append("--trace-gaps")
 
         def open_probe(source):
@@ -326,7 +334,7 @@ def trial(binary, row):
             output, diagnostics = fresh.communicate(timeout=6)
             if fresh.returncode or "Keeping the first microphone" not in diagnostics:
                 raise RuntimeError("new pinned probe failed")
-            recovery = dict(cut=None)
+            recovery = dict(cut=None, trace_fixed=row.get("trace_fixed", False))
             check(output, diagnostics, recovery)
             row["reopened"] = "original" if source_lost else "alternate"
             if event == "remove":
@@ -349,7 +357,11 @@ if __name__ == "__main__":
     mode.add_argument("--channels", action="store_true")
     mode.add_argument("--tails", action="store_true")
     mode.add_argument("--repeat", action="store_true")
+    parser.add_argument("--trace-fixed", action="store_true",
+                        help="trace gaps on probes that must keep their first microphone")
     args = parser.parse_args()
+    if args.trace_fixed and not (args.identity or args.repeat):
+        parser.error("--trace-fixed requires --identity or --repeat")
     if args.repeat:
         rows = [dict(cut=None)]
         rows.extend(dict(event="repeat", cut=route, holds=holds)
@@ -371,6 +383,8 @@ if __name__ == "__main__":
             rows.extend(dict(event="terminal", cut=route) for route in ROUTES)
     failures = 0
     for row in rows:
+        if args.trace_fixed and (args.repeat or row.get("fixed")):
+            row.update(fixed=True, trace_fixed=True)
         try:
             trial(args.binary.resolve(strict=True), row)
         except (ValueError, RuntimeError, sp.SubprocessError) as error:
