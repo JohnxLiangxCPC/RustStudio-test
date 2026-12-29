@@ -1,6 +1,6 @@
 import unittest
 
-from probe_pressure import cases, pressure_edges
+from probe_pressure import cases, pressure_edges, pressure_totals
 from worker_trace_pair import placement
 
 
@@ -50,3 +50,25 @@ system gap dispatch: 0 elapsed 20000000 ns, CPU 100 ns, runnable wait 18000000 n
         self.cycles.pop(1)
         with self.assertRaises(ValueError):
             self.read()
+
+    def test_totals_separate_the_visibility_of_frames_from_counter_availability(self):
+        (edge,), _ = self.read()
+        self.assertTrue(edge["aligned"])
+        groups = pressure_totals([edge, dict(edge, empty="none", wait_ns=10_000_000),
+                                  dict(edge, xrun_delta=0, empty="untraced", absent=120, wait_ns=None),
+                                  dict(edge, xrun_delta=None, aligned=False)])
+        rise = groups["rise"]
+        self.assertEqual((rise["frames"], rise["visible_plain"], rise["visible_declared"]), (960, 480, 480))
+        self.assertEqual((rise["long_waits"], rise["waits"]), (2, 2))
+        flat = groups["flat"]
+        self.assertEqual((flat["waits"], flat["visible_uncertain"], flat["absent"]), (0, 360, 120))
+        self.assertEqual(groups["unknown"]["unaligned"], 480)
+        for bad in (dict(absent=481), dict(absent=1)):
+            with self.assertRaises(ValueError):
+                pressure_totals([dict(edge, **bad)])
+
+    def test_missing_driver_position_retains_xrun_without_inferred_visibility(self):
+        self.output = self.output.replace("driver 960", "driver unknown")
+        group = pressure_totals(self.read()[0])["rise"]
+        self.assertEqual((group["unaligned"], group["visible_declared"]), (480, 0))
+        self.assertEqual(pressure_totals([]), {})

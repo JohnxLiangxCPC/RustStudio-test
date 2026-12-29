@@ -1,7 +1,7 @@
-name: Verify PipeWire empty buffer advice against raw and mixer positions
+name: Measure connected synthetic capture with and without encoder contention
 on:
   push:
-    branches: [ci/linux-probe-empty-overlap-20261229]
+    branches: [probe/linux-connected-xrun-coverage-20261229]
 permissions:
   contents: read
 env:
@@ -24,32 +24,46 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_probe_relink 2>&1 | tee "$RUNNER_TEMP/tests"
+          python3 -B -m unittest test_probe_relink test_probe_pressure 2>&1 | tee "$RUNNER_TEMP/tests" || {
+            tail -14 "$RUNNER_TEMP/tests" | cut -c1-170 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Check audio probe diagnostics
-        run: python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib audio_probe
       - name: Build CLI
-        run: python3 .github/cargo-check.py build --locked -p studio-cli --features linux-pipewire --bin studio-cli
-      - name: Check repeated, separate and overlapping input cuts
+        run: python3 .github/cargo-check.py build --release --locked -p studio-cli --features linux-pipewire --bin studio-cli
+      - name: Compare pinned audio capture with an independent H.264 encoder
         shell: bash
         run: |
+          result=0
           docker run --rm \
-            -v "$PWD/target/debug/studio-cli:/cli:ro" \
+            -v "$PWD/target/release/studio-cli:/cli:ro" \
             -v "$PWD/benches:/bench:ro" \
             debian:trixie-slim sh -ec '
               apt-get update -qq
-              apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /cli --dual
-              python3 -B /bench/probe_relink.py /cli --dual-repeat
-            ' 2>"$RUNNER_TEMP/errors" | tee "$RUNNER_TEMP/results" || {
+              apt-get install -y --no-install-recommends python3 ffmpeg util-linux pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
+              python3 -B /bench/probe_relink.py /cli --profile-pressure
+            ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-              exit 1
+              result=1
             }
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/results")" -eq 12
           python3 - "$RUNNER_TEMP/results" <<'PY'
           import json, sys
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
-          for name in ("system","microphone"):
-              assert any(r[name].get("empty_overlap") for r in rows)
+          for r in rows:
+              summary = {key:r.get(key) for key in ("mode","attempt","worker_nice","stage","error","reason","encoded_frames","worker","shared_frames")}
+              for name in ("system","microphone"):
+                  t = r.get(name,{})
+                  summary[name] = {key:t.get(key) for key in ("jumps","expired","holes","underrun","shared","profile")}
+                  summary[name]["pressure"] = t.get("pressure")
+                  summary[name]["empty_overlap"] = t.get("empty_overlap")
+              print("::notice::WINDOW " + json.dumps(summary,separators=(",",":")))
+          assert len(rows) == 8 and all(r["stage"] == "complete" for r in rows)
+          for row in rows:
+              for name in ("system","microphone"):
+                  t = row[name]
+                  assert sum(v["gaps"] for v in t["pressure"].values()) == t["jumps"]
+                  for group in t["pressure"].values():
+                      assert sum(group[k] for k in ("unaligned","absent","visible_plain","visible_declared","visible_uncertain")) == group["frames"]
           PY
+          exit "$result"

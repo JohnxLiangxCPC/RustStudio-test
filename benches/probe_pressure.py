@@ -72,15 +72,55 @@ def pressure_edges(output, name, track, cycles, mixed):
                    timestamp=interval[0]+edge["frames"])
         empty = native_span(output, i, raw, name)["empty"]
         edge["empty"] = empty["status"]
+        edge["prior_frames"] = interval[0]
         if before not in stamps or after not in stamps or before >= after:
             edge["window"] = "unmatched"
             continue
         bracket = match_cycles(cycles, before, after, name)
         if bracket["xruns"] != edge["xrun_delta"]:
             raise ValueError("conflicting pressure counters")
-        edge.update(window="matched", absent=bracket["absent_frames"], visible=len(bracket["visible"]),
+        aligned = (raw["timestamp"] == driver == after-before and stamps[before]["duration"] == interval[0])
+        edge.update(window="matched", aligned=aligned, absent=bracket["absent_frames"],
+                    visible=len(bracket["visible"]),
                     coverage=gap_coverage(cycles, before, after, raw, name, empty))
     return edges, shared
+
+
+def pressure_totals(edges):
+    """Count raw forward jumps, including repeats after resets, never unique mixer positions."""
+    totals = {}
+    for edge in edges:
+        delta = edge["xrun_delta"]
+        kind = "unknown" if delta is None else "rise" if delta else "flat"
+        group = totals.setdefault(kind, dict(gaps=0, frames=0, unaligned=0, absent=0,
+                                             visible_plain=0, visible_declared=0, visible_uncertain=0,
+                                             waits=0, long_waits=0))
+        group["gaps"] += 1
+        frames = edge["frames"]
+        group["frames"] += frames
+        wait = edge["wait_ns"]
+        if wait is not None:
+            group["waits"] += 1
+            group["long_waits"] += int(wait*48000 >= edge["prior_frames"]*1_000_000_000)
+        if not edge.get("aligned"):
+            group["unaligned"] += frames
+            continue
+        absent = edge["absent"]
+        if not 0 <= absent <= frames:
+            raise ValueError("capture absence exceeds raw gap")
+        group["absent"] += absent
+        visible = frames-absent
+        if edge["empty"] == "none":
+            group["visible_plain"] += visible
+        elif edge["empty"] == "positioned":
+            coverage = edge["coverage"]
+            if coverage["visible_empty"] + coverage["visible"] != visible:
+                raise ValueError("conflicting visible cycle totals")
+            group["visible_declared"] += coverage["visible_empty"]
+            group["visible_plain"] += coverage["visible"]
+        else:
+            group["visible_uncertain"] += visible
+    return totals
 
 
 def profile_pressure(output, row, records, lower, upper, nodes):
@@ -94,3 +134,4 @@ def profile_pressure(output, row, records, lower, upper, nodes):
             raise ValueError("shared frames exceed track loss")
         track["edges"], track["shared"] = pressure_edges(output, name, track, observations, mixed)
         track["profile"] = options["drivers"][name]
+        track["pressure"] = pressure_totals(track["edges"])
