@@ -1,7 +1,7 @@
-name: Keep all twelve matched follower summaries within the Checks notice limit
+name: Preserve complete relative follower summaries with bounded Checks notices
 on:
   push:
-    branches: [probe/all-period-samples-20261229]
+    branches: [probe/complete-period-report-20261229]
 permissions:
   contents: read
 env:
@@ -119,8 +119,13 @@ jobs:
                   assert all(w["shared"]+w["system"]+w["microphone"]<=480 for w in single["windows"])
                   brief["drivers"] = [[outer["profiles"][n]["xruns"],outer[n]["new_intervals"],outer[n]["outside"],outer[n]["mismatched"],outer["profiles"][n]["quanta"]] for n in ("system","microphone")]
               summaries.append(brief)
-          for i in range(0,len(summaries),2):
-              print("::notice::WAITREPORT " + json.dumps(summaries[i:i+2],separators=(",",":")))
+          import base64, zlib
+          payload = json.dumps(summaries,separators=(",",":")).encode()
+          encoded = base64.b64encode(zlib.compress(payload)).decode()
+          chunks = [encoded[i:i+3500] for i in range(0,len(encoded),3500)]
+          assert len(chunks)<=10 and zlib.decompress(base64.b64decode("".join(chunks)))==payload
+          for i,chunk in enumerate(chunks):
+              print(f"::notice::WAKE {i+1}/{len(chunks)} {chunk}")
           assert [(r["attempt"],r.get("pause_ms",0),r["fps"]) for r in rows] == [(i,p,f) for i,p in ((1,0),(1,55),(1,95),(8,95),(8,55),(8,0)) for f in (30,60)]
           assert all(r["stage"]=="complete" for r in rows)
           assert all(len(r["saved_xruns"])==2 for r in rows)
