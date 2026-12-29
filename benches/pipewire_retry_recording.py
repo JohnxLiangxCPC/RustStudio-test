@@ -1827,6 +1827,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                                   r["id"]==outer["profiles"][name]["driver"] and
                                   min(raw_samples)<=r["nsec"]<=max(raw_samples)]
                         assert len(stamps)==entry["cycles"]
+                        lengths = {r["nsec"]:r["duration"] for r in records if r.get("type")=="clock" and
+                                   r["id"]==outer["profiles"][name]["driver"]}
                         for observation in samples:
                             at = stamps[observation["cycle"]]
                             item = raw_samples.get(at)
@@ -1835,14 +1837,25 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                                 continue
                             if observation["signal_ns"] is not None:
                                 assert item["signal"]==at+observation["signal_ns"]
+                            if observation["signal_in_cycle_ns"] is not None:
+                                source_index = observation["cycle"]
+                                if observation["signal_state"]=="previous":
+                                    assert source_index>0 and item["signal"]<at
+                                    source_index -= 1
+                                else:
+                                    assert observation["signal_state"]=="current"
+                                anchor = stamps[source_index]
+                                assert anchor in raw_samples
+                                assert anchor + observation["signal_in_cycle_ns"] == item["signal"]
+                                assert anchor <= item["signal"] and (item["signal"]-anchor)*48000 < lengths[anchor]*10**9
                             if observation["wake_ns"] is not None:
-                                assert observation["signal_state"]=="current"
+                                assert observation["signal_in_cycle_ns"] is not None
                                 assert item["awake"]==item["signal"]+observation["wake_ns"]>=item["signal"]
                             if observation["work_ns"] is not None:
                                 assert item["status"]=="finished"
                                 assert item["finish"]==item["awake"]+observation["work_ns"]>=item["awake"]
                         row["followers"].append([[s[k] for k in ("cycle","state","finished","signal_ns",
-                                                                 "signal_state","wake_ns","work_ns")] for s in samples])
+                                                                 "signal_state","wake_ns","work_ns","signal_in_cycle_ns")] for s in samples])
                 if observer:
                     row["active"] = row["schedule"].pop("active")
                     if row.get("fixed_quantum") and any(row["schedule"][k]["quanta"] != [512] for k in ROUTES):

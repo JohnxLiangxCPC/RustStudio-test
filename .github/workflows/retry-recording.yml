@@ -1,7 +1,7 @@
-name: Check follower timing at each PipeWire counter transition
+name: Verify preceding driver periods for observed follower signals
 on:
   push:
-    branches: [probe/xrun-wake-followers-20261229]
+    branches: [probe/previous-period-wake-20261229]
 permissions:
   contents: read
 env:

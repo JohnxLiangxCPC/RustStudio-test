@@ -79,23 +79,39 @@ def follower_samples(cycles, node, changes):
             continue
         state = follower_state(item) if item else "absent"
         sample = dict(cycle=i, state=state, finished=status == "finished" if timed else None,
-                      signal_ns=None, signal_state="unknown", wake_ns=None, work_ns=None)
+                      signal_ns=None, signal_state="unknown", signal_in_cycle_ns=None,
+                      wake_ns=None, work_ns=None)
         samples.append(sample)
         if not signal or not cycle["stamp"]:
             continue
         offset = sample["signal_ns"] = signal - cycle["stamp"]
         if signal <= previous:
             sample["signal_state"] = "repeated" if signal == previous else "reversed"
-        elif offset < 0:
+            continue
+        if offset < 0:
+            # The profiler can publish a follower from the previous cycle.
+            # Require both observed bounds and the previous actual quantum.
+            # Never move the counter change to the signal's cycle.
             sample["signal_state"] = "early"
+            if not i:
+                continue
+            prior = cycles[i-1]
+            offset = signal - prior["stamp"]
+            if (node not in prior["followers"] or not prior["stamp"] or offset < 0
+                    or ticks(cycle["stamp"]) - ticks(prior["stamp"]) != prior["duration"]
+                    or offset * 48000 >= prior["duration"] * 1_000_000_000):
+                continue
+            sample["signal_state"] = "previous"
         elif offset * 48000 >= cycle["duration"] * 1_000_000_000:
             sample["signal_state"] = "late"
+            continue
         else:
             sample["signal_state"] = "current"
-            if state in ("ordered", "finish_before_wake"):
-                sample["wake_ns"] = item["awake"] - signal
-            if state == "ordered" and status == "finished":
-                sample["work_ns"] = item["finish"] - item["awake"]
+        sample["signal_in_cycle_ns"] = offset
+        if state in ("ordered", "finish_before_wake"):
+            sample["wake_ns"] = item["awake"] - signal
+        if state == "ordered" and status == "finished":
+            sample["work_ns"] = item["finish"] - item["awake"]
     return samples
 
 

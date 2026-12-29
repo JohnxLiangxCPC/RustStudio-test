@@ -97,7 +97,7 @@ microphone gap dispatch: 0 unavailable"""
                 status=status, signal=signal, awake=signal+10, finish=signal+40)})
 
         rows = [observation(1, 10_000_020, "triggered"), observation(10_000_001, 10_000_020),
-                observation(20_000_001, 10_000_019), observation(30_000_001, 30_000_000),
+                observation(20_000_001, 10_000_019), observation(30_000_001, 20_000_000),
                 observation(40_000_001, 50_000_001), observation(50_000_001, 50_000_002)]
         samples = follower_samples(rows, "node", [dict(start=2, end=3), dict(start=3, end=4)])
         self.assertEqual([s["cycle"] for s in samples], [1, 2, 3, 4, 5])
@@ -116,3 +116,36 @@ microphone gap dispatch: 0 unavailable"""
         self.records[29]["awake"] = True
         with self.assertRaises(ValueError):
             report(self.trace, self.records)
+
+    def test_previous_period_uses_actual_boundaries_not_current_duration(self):
+        self.records[16]["duration"] = 96
+        self.records[19].update(status="finished", signal=1_000_000_000,
+                                awake=1_000_000_003, finish=1_000_000_009)
+        self.records[29].update(status="finished", signal=1_010_000_001,
+                                awake=1_010_000_003, finish=1_010_000_010)
+        mic = report(self.trace, self.records)["microphone"]
+        _, first, second = mic["follower_samples"]
+        self.assertEqual(first, dict(cycle=1, state="ordered", finished=True, signal_ns=-10_000_000,
+                                     signal_state="previous", signal_in_cycle_ns=0, wake_ns=3, work_ns=6))
+        self.assertEqual(second["signal_state"], "early")
+        self.assertIsNone(second["wake_ns"])
+        self.assertIsNone(mic["counter_timeline"]["changes"][1]["gaps"])
+        self.assertEqual(mic["counter_timeline"]["changes"][0]["end"], 1)
+
+    def test_no_previous_attribution_across_an_absent_node_or_stale_wake(self):
+        self.records[29].update(status="triggered", signal=1_010_000_010,
+                                awake=1_010_000_005, finish=1_010_000_009)
+        last = report(self.trace, self.records)["microphone"]["follower_samples"][-1]
+        self.assertEqual((last["signal_state"], last["signal_in_cycle_ns"]), ("previous", 10))
+        self.assertIsNone(last["wake_ns"])
+        self.assertIsNone(last["work_ns"])
+        self.records[29].update(awake=1_010_000_012, finish=1_010_000_014)
+        from recording_xruns import follower_samples, profiles
+
+        node = "ruststudio-mic"
+        del self.records[19]
+        rows = profiles(self.records)[node]
+        samples = follower_samples(rows, node, [dict(start=0, end=2)])
+        self.assertEqual(samples[-1]["signal_state"], "early")
+        self.assertIsNone(samples[-1]["wake_ns"])
+        self.assertIsNone(samples[-1]["signal_in_cycle_ns"])
