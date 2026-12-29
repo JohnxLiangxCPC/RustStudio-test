@@ -1,0 +1,63 @@
+import unittest
+
+from native_priority import cases, compact, overlap
+from pipewire_retry_recording import trial
+
+
+class NativePriority(unittest.TestCase):
+    def test_reverse_order_with_fixed_period_pairs(self):
+        for fps in (30, 60):
+            rows = cases(fps)
+            self.assertEqual([r["number"] for r in rows], list(range(1, 13)))
+            self.assertEqual({r["fps"] for r in rows}, {fps})
+            pairs = [(r["period"], r["nice"]) for r in rows]
+            self.assertEqual(pairs[:6], [(q, n) for q in (512, 256, 128) for n in (0, 5)])
+            self.assertEqual(pairs[6:], pairs[:6][::-1])
+
+    def test_reject_other_modes_before_launch(self):
+        args = dict(profile=True, standalone=True, native_priority=(5, 256))
+        for change in (dict(relink=True), dict(standalone=False), dict(profile=False),
+                       dict(native_priority=(True, 256)), dict(native_priority=(10, 256)),
+                       dict(native_priority=(0, 512.0)), dict(native_priority=(0, 480))):
+            with self.assertRaisesRegex(ValueError, "priority trial"):
+                trial(None, None, 30, dict(worker_nice=0), **dict(args, **change))
+        for extra in (dict(worker_nice=19), dict(attempt=1), dict(fixed_quantum=True), dict(aac_edits=True)):
+            with self.assertRaisesRegex(ValueError, "priority trial"):
+                trial(None, None, 30, dict(dict(worker_nice=0), **extra), **args)
+
+    def test_both_rates_clip_without_lead_and_without_double_counting(self):
+        for fps in (30, 60):
+            step = 48000 // fps
+            start, end = 2 * step, 14 * step
+            timing = dict(frames=2*fps, windows=dict(first=2, last=13))
+            traces = dict(system=dict(complete=True, spans=[dict(start=start-5, frames=12),
+                                                           dict(start=end-1, frames=8)]),
+                          microphone=dict(complete=True, spans=[dict(start=start+2, frames=8)]))
+            shared = set(range(start+2, start+7))
+            result = overlap(traces, shared, timing, fps)
+            self.assertEqual(result, dict(first=2, last=13, start=start, end=end,
+                                          system=8, microphone=8, both=5, any_missing=11))
+            with self.assertRaisesRegex(ValueError, "incorrect shared"):
+                overlap(traces, {p + 1 for p in shared}, timing, fps)
+            traces["system"]["complete"] = False
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                overlap(traces, shared, timing, fps)
+
+    def test_missing_encoder_wait_is_not_a_zero(self):
+        graph = dict(quanta=[128], xruns=1)
+        timing = dict(frames=60, over_budget=0, residence={}, p95_upper_ms={}, windows=dict(peak_ms=40),
+                      runqueue_wait_ns=dict(peak_window=None))
+        row = dict(number=1, fps=30, nice=5, worker_nice=0, period=128, stage="complete",
+                   repeats=0, over=0, peak_ms=2, system=5, microphone=4, both=2,
+                   standalone=dict(pictures=60, segments=3, windows=200, weak={}),
+                   native=dict(nice=5, verified_pictures=61, timing=timing, peak_work={}),
+                   schedule=dict(worker=[[10, 1, 3, 2]]*3, system=graph, microphone=graph,
+                                 extended=dict(profiles=dict(system=graph, microphone=graph))))
+        result = compact(row)
+        self.assertIsNone(result["encoder_wait_ns"])
+        self.assertEqual((result["capture_wait_ns"], result["any_missing"]), (9, 7))
+        with self.assertRaisesRegex(ValueError, "driver period"):
+            compact(dict(row, period=512))
+        row["native"]["verified_pictures"] = 60
+        with self.assertRaisesRegex(ValueError, "recording"):
+            compact(row)

@@ -1,0 +1,111 @@
+"""Compare OpenH264 scheduling and dual-input audio on the same presentation clock."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+
+from audio_gaps import mix_losses
+
+
+TRACKS = ("system", "microphone")
+
+
+def cases(fps):
+    if fps not in (30, 60):
+        raise ValueError("unsupported frame rate")
+    block = [(q, n) for q in (512, 256, 128) for n in (0, 5)]
+    return [dict(number=i, fps=fps, period=q, nice=n)
+            for i, (q, n) in enumerate(block + block[::-1], 1)]
+
+
+def overlap(traces, shared, timing, fps):
+    """Encoder indices exclude the black lead. Count half-open mix positions once."""
+    step = 48000 // fps
+    window = timing["windows"]
+    first, last = window["first"], window["last"]
+    if last != first + 11 or first < 0 or last >= timing["frames"]:
+        raise ValueError("invalid peak work window")
+    start, stop = first * step, (last + 1) * step
+    positions = {}
+    for name in TRACKS:
+        if not traces[name]["complete"]:
+            raise ValueError("incomplete mixer history")
+        positions[name] = {i for span in traces[name]["spans"]
+                           for i in range(max(start, span["start"]), min(stop, span["start"] + span["frames"]))}
+    system, mic = positions.values()
+    both = system & mic
+    if both != {i for i in shared if start <= i < stop}:
+        raise ValueError("incorrect shared loss in peak work window")
+    return dict(first=first, last=last, start=start, end=stop, both=len(both),
+                system=len(system), microphone=len(mic), any_missing=len(system | mic))
+
+
+def verify_recording(text, row, level, fps, seconds):
+    from linux_encoder import verify_nice, verify_worker
+    from stall_profile import shared_frames
+    from video_modes import MODES
+
+    timing = verify_worker(text, seconds, fps=fps)
+    result = verify_nice(text, level, MODES[f"720p{fps}"], timing["frames"])
+    total = row["mix_frames"]
+    shared = shared_frames(text, total)
+    inputs = {name: dict(missing=row[name]) for name in TRACKS}
+    traces = mix_losses(text, inputs, row["both"], total, check_longest=False)
+    if not traces or len(shared) != row["both"] or total != seconds * 48000:
+        raise ValueError("inconsistent full recording duration or loss")
+    result["peak_work"] = overlap(traces, shared, timing, fps)
+    result["timing"] = timing
+    return result
+
+
+def compact(row):
+    schedule = row["schedule"]
+    outer = schedule["extended"]["profiles"]
+    take, native = row["standalone"], row["native"]
+    timing = native["timing"]
+    if (row["stage"] != "complete" or native["nice"] != row["nice"] or row["worker_nice"] != 0
+            or take["pictures"] != 2 * row["fps"] or timing["frames"] != take["pictures"]
+            or native["verified_pictures"] != take["pictures"] + row["fps"] // 30
+            or take["segments"] != 3 or take["windows"] != 200):
+        raise ValueError("incomplete or mismatched recording")
+    for name in TRACKS:
+        if outer[name]["quanta"] != [row["period"]] or schedule[name]["quanta"] != [row["period"]]:
+            raise ValueError("unexpected driver period")
+    result = {k: row[k] for k in ("number", "fps", "nice", "period", "stage", "system", "microphone", "both",
+                                   "repeats", "over", "peak_ms")}
+    result.update(any_missing=row["system"] + row["microphone"] - row["both"],
+                  xruns=[outer[name]["xruns"] for name in TRACKS],
+                  capture_wait_ns=sum(p[2] for p in schedule["worker"]),
+                  measured_ns=sum(p[0] for p in schedule["worker"]),
+                  verified_pictures=native["verified_pictures"], weak=take["weak"],
+                  over_budget=timing["over_budget"], residence=timing["residence"],
+                  p95_ms=timing["p95_upper_ms"], work_ms=timing["windows"]["peak_ms"],
+                  encoder_wait_ns=timing["runqueue_wait_ns"]["peak_window"], peak_work=native["peak_work"])
+    return result
+
+
+def main():
+    from pipewire_retry_recording import trial
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cli", type=Path)
+    parser.add_argument("portal", type=Path)
+    parser.add_argument("--fps", type=int, choices=(30, 60), required=True)
+    args = parser.parse_args()
+    cli, portal = (p.resolve(strict=True) for p in (args.cli, args.portal))
+    failed = False
+    for plan in cases(args.fps):
+        row = dict(plan, stage="start", worker_nice=0)
+        try:
+            trial(cli, portal, args.fps, row, profile=True, standalone=True,
+                  native_priority=(row["nice"], row["period"]))
+            result = compact(row)
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, KeyError, StopIteration) as error:
+            failed = True
+            result = dict(plan, stage=row["stage"], error=type(error).__name__, reason=str(error)[:120])
+        print(json.dumps(result, separators=(",", ":"), allow_nan=False), flush=True)
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

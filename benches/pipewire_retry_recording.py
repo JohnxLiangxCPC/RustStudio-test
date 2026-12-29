@@ -1445,7 +1445,15 @@ def restore_links(routes, row, connect):
 
 
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
-          cut="microphone", observer=None):
+          cut="microphone", observer=None, native_priority=None):
+    if native_priority is not None:
+        level, period = native_priority
+        if (type(level) is not int or level not in (0, 5) or type(period) is not int
+                or period not in (128, 256, 512) or not profile or not standalone or relink
+                or observer is not None or type(row.get("worker_nice")) is not int or row["worker_nice"] != 0
+                or any(k in row for k in ("attempt", "fixed_quantum", "aac_edits", "pause_ms",
+                                          "cancel_retry", "stop_on_retry", "final_collision"))):
+            raise ValueError("invalid continuous OpenH264 priority trial")
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (root / "video").mkdir(mode=0o700)
@@ -1489,8 +1497,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["encoder_cpu"] = cpus[1] if encoder else None
         row["stage"] = "servers"
         audio = server(config, root, REMOTE)
-        if row.get("fixed_quantum"):
-            run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", "512")
+        if row.get("fixed_quantum") or native_priority is not None:
+            quantum = period if native_priority is not None else 512
+            run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(quantum))
         video = server(VIDEO, root / "video", "pipewire-0")
         pattern = nodes(video)["studio-mock"][0]
         mic = nodes(audio)["tone-mic"]
@@ -1535,8 +1544,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         if cancel:
             scenario += "-cancel"
         seconds = 2 if standalone else SECONDS
+        options = [scenario, folder] if native_priority is None else ["trace-nice", folder, str(level)]
         proc = start(["dbus-run-session", "--", portal, cli, str(pattern), str(seconds),
-                      scenario, folder, "1", f"720p{fps}"], audio, log, stdin=sp.PIPE if early or cancel else sp.DEVNULL)
+                      *options, "1", f"720p{fps}"], audio, log, stdin=sp.PIPE if early or cancel else sp.DEVNULL)
 
         def wait(read, seconds=10):
             end = time.monotonic() + seconds
@@ -1616,7 +1626,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 profiler = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], cwd=root, env=audio,
                                     stdout=raw, stderr=sp.DEVNULL)
                 stack.callback(stop, profiler)
-            if pressure:
+            if pressure or native_priority is not None:
                 driver_start = time.monotonic_ns()
             graph = connect(serial)
             if profile:
@@ -1705,7 +1715,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["stage"] = "finish"
             if proc.wait(timeout=20) != int(collision):
                 raise RuntimeError("recorder failed")
-            if pressure:
+            if pressure or native_priority is not None:
                 driver_end = time.monotonic_ns()
             if pressure and encoder:
                 if encoder.poll() is not None:
@@ -1720,6 +1730,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if "Retry after " in text or text.count("Software preflight:") != 1:
                     raise ValueError("unexpected retry in traced control")
                 row.update(take_report(text, fps, seconds))
+                if native_priority is not None:
+                    from native_priority import verify_recording
+                    row["native"] = verify_recording(text, row, level, fps, seconds)
             else:
                 if snapshot(folder) != preserved or hashlib.sha256(first.read_bytes()).digest() != saved:
                     raise ValueError("published segment changed")
@@ -1779,10 +1792,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 row["schedule"] = schedule(records, graph, points, relink, traced=trace, cut=cut,
                                            clients=clients if trace else None, split=split,
                                            link_events=events, continuous=continuous)
-                if pressure:
+                if pressure or native_priority is not None:
                     row["stage"] = "driver-window"
                     row["schedule"]["extended"] = recording_window(
                         text, row["schedule"], records, graph, points, driver_start, driver_end, shared, take=row)
+                if pressure:
                     import sys
                     trace = root / "saved.log"
                     trace.write_text(text)
