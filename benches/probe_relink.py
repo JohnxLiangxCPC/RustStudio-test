@@ -144,6 +144,65 @@ def check(output, diagnostics, row):
 
 
 
+def pulse_source(root, env, stack, run, snapshot):
+    """One generated source continuously feeds the monitor and the direct mic input."""
+    import math
+    import struct
+    import wave
+
+    path = root / "markers.wav"
+    marker = b"".join(struct.pack("<hh", *([round(15000 * math.sin(math.tau * i / 48))] * 2))
+                      for i in range(480))
+    with wave.open(str(path), "wb") as out:
+        out.setparams((2, 2, 48000, 0, "NONE", ""))
+        out.writeframes((bytes(24000 * 4) + marker + bytes(23520 * 4)) * 10)
+    player = sp.Popen(["pw-play", "--target", "0", "-P",
+                       "{ media.class=Audio/Source node.name=markers }", path],
+                      cwd=root, env=env, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    stack.callback(stop, player)
+    node, _ = wait_for(player, lambda: snapshot().get("markers"))
+    run("pw-cli", "set-param", str(node), "PortConfig", PORTS.replace("Input", "Output"))
+    ports = run("pw-link", "-o").decode().splitlines()
+    source, = ["markers:" + role for role in ("output", "capture")
+               if all("markers:" + role + "_" + side in ports for side in ("FL", "FR"))]
+    return source
+
+
+def check_pulses(output, row):
+    pairs = [tuple(map(int, values)) for values in re.findall(
+        r"^Pulse pair (\d+): system (\d+), microphone (\d+)$", output, re.M)]
+    seconds = [tuple(map(int, values)) for values in re.findall(
+        r"^Pulse second (\d+): system missing (\d+), microphone missing (\d+)(?:, both missing 0)?$",
+        output, re.M)]
+    if [p[0] for p in pairs] != [0, 1, 2] or [s[0] for s in seconds] != [0, 1, 2]:
+        raise ValueError("incomplete calibration trace")
+    if not row["trace_fixed"] and " gap trace: " in output:
+        raise ValueError("unexpected gap trace")
+    delta = [m - s for _, s, m in pairs]
+    row.update(offsets=delta, seconds=seconds)
+    for channel, name in enumerate(ROUTES, 1):
+        expected = sum(row[name][k] for k in ("expired", "holes", "underrun"))
+        if sum(s[channel] for s in seconds) != expected:
+            raise ValueError("per-second coverage disagrees with probe")
+        if any(not i * 48000 <= pair[channel] < (i + 1) * 48000 for i, pair in enumerate(pairs)):
+            raise ValueError("marker outside its second")
+    if row["cut"]:
+        first = row["gap_start"]
+        end = 144000 - row["continuous_tail"]
+        if not max(pairs[0][1:]) + 480 < first < end < min(pairs[1][1:]):
+            raise ValueError("gap overlapped a calibration marker")
+        column = 1 if row["cut"] == "system" else 2
+        for i, *loss in seconds:
+            overlap = max(0, min(end, (i + 1) * 48000) - max(first, i * 48000))
+            if loss[column - 1] != overlap:
+                raise ValueError("misplaced per-second loss")
+    summary = (f"Input pulses: 3 pairs at 48000 Hz, system {pairs[0][1]}..{pairs[-1][1]}, "
+               f"mic minus system first {delta[0]}, last {delta[-1]}, min {min(delta)}, "
+               f"max {max(delta)}, change {delta[-1] - delta[0]} frames")
+    if output.splitlines().count(summary) != 1:
+        raise ValueError("incorrect calibration summary")
+
+
 def trial(binary, row):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
@@ -157,9 +216,13 @@ def trial(binary, row):
             return {v["info"]["props"]["node.name"]: (v["id"], v["info"]["props"]["object.serial"])
                     for v in json.loads(run("pw-dump")) if v["type"] == "PipeWire:Interface:Node"}
 
+        pulses = row.get("event") == "pulses"
+
         def graph():
             nodes = snapshot()
             names = (*NODES, "test-output", "tone-mic", "tone-player")
+            if pulses:
+                names += ("markers",)
             return {n: nodes[n] for n in names} if all(n in nodes for n in names) else None
 
         def link(source, destination, *options):
@@ -204,11 +267,17 @@ def trial(binary, row):
                           env=env, cwd=root, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         stack.callback(stop, daemon)
         wait_for(daemon, (root / REMOTE).is_socket)
-        link("tone-player:capture", "test-output:playback")
+        mic = "tone-mic:capture"
+        if pulses:
+            row["stage"] = "markers"
+            mic = pulse_source(root, env, stack, run, snapshot)
+        link(mic if pulses else "tone-player:capture", "test-output:playback")
         row["stage"] = "open"
         command = [binary, "probe-audio", "--system-and-mic", "--seconds", "3"]
         if row.get("fixed"):
             command.append("--same-microphone")
+        if pulses:
+            command.append("--trace-pulses")
         if row.get("trace_fixed") or row.get("event") == "repeat":
             command.append("--trace-gaps")
 
@@ -219,7 +288,7 @@ def trial(binary, row):
             for name in NODES:
                 run("pw-cli", "set-param", str(nodes[name][0]), "PortConfig", PORTS)
             link(*ROUTES["system"])
-            link(source + ":capture", ROUTES["microphone"][1])
+            link(mic if pulses else source + ":capture", ROUTES["microphone"][1])
 
             def active():
                 links = [v["info"] for v in json.loads(run("pw-dump"))
@@ -231,7 +300,7 @@ def trial(binary, row):
             wait_for(cli, active)
             return cli, nodes
 
-        cli, initial = open_probe("tone-mic")
+        cli, initial = open_probe("markers" if pulses else "tone-mic")
         event = row.get("event")
         source_lost = event in ("hide", "hide-unlinked", "remove")
         late = event in ("remove", "hide-unlinked")
@@ -291,6 +360,8 @@ def trial(binary, row):
             row["stage"] = "relink"
             time.sleep(.95)
             route = ROUTES[row["cut"]]
+            if pulses and row["cut"] == "microphone":
+                route = (mic, route[1])
             link(*route, "-d")
             time.sleep(row["hold_ms"] / 1000)
             if event == "replace":
@@ -346,6 +417,9 @@ def trial(binary, row):
         if event == "channels":
             check_channels(output, diagnostics, row)
         check(output, diagnostics, row)
+        if pulses:
+            row["stage"] = "calibration"
+            check_pulses(output, row)
         row["stage"] = "complete"
 
 
@@ -357,12 +431,16 @@ if __name__ == "__main__":
     mode.add_argument("--channels", action="store_true")
     mode.add_argument("--tails", action="store_true")
     mode.add_argument("--repeat", action="store_true")
+    mode.add_argument("--pulses", action="store_true")
     parser.add_argument("--trace-fixed", action="store_true",
                         help="trace gaps on probes that must keep their first microphone")
     args = parser.parse_args()
     if args.trace_fixed and not (args.identity or args.repeat):
         parser.error("--trace-fixed requires --identity or --repeat")
-    if args.repeat:
+    if args.pulses:
+        rows = [dict(event="pulses", fixed=True, cut=cut, trace_fixed=trace, hold_ms=120)
+                for trace in (False, True) for cut in (None, "system", "microphone")]
+    elif args.repeat:
         rows = [dict(cut=None)]
         rows.extend(dict(event="repeat", cut=route, holds=holds)
                     for holds in ((160, 25), (25, 160), (280, None)) for route in ROUTES)

@@ -30,20 +30,39 @@ pub fn run(seconds: u32) -> std::io::Result<()> {
 /// Pin the first directly connected microphone for this probe alone.
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub fn run_fixed_microphone(seconds: u32) -> std::io::Result<()> {
-    fixed_probe(seconds, |_| {})
+    fixed_probe(seconds, |_| {}, None)
 }
 
 /// Keep the same microphone identity checks while collecting the normal gap trace.
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub fn trace_fixed_microphone(seconds: u32) -> std::io::Result<()> {
-    fixed_probe(seconds, Inputs::enable_gap_trace)
+    fixed_probe(seconds, Inputs::enable_gap_trace, None)
+}
+
+/// Trace a calibrated pulse train without switching to a different microphone.
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+pub fn trace_fixed_pulses(seconds: u32, gaps: bool) -> std::io::Result<()> {
+    let pulses = pulses::Comparison::traced(seconds)?;
+    fixed_probe(
+        seconds,
+        |inputs| {
+            if gaps {
+                inputs.enable_gap_trace();
+            }
+        },
+        Some(pulses),
+    )
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-fn fixed_probe(seconds: u32, configure: impl FnOnce(&mut Inputs)) -> std::io::Result<()> {
+fn fixed_probe(
+    seconds: u32,
+    configure: impl FnOnce(&mut Inputs),
+    pulses: Option<pulses::Comparison>,
+) -> std::io::Result<()> {
     let control = crate::Control::fixed_microphone_probe();
     eprintln!("Keeping the first microphone for this probe only. A new probe selects again.");
-    run_with(seconds, &control, configure, None)
+    run_with(seconds, &control, configure, pulses)
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]

@@ -57,6 +57,7 @@ pub use audio_probe::run as probe_audio;
 pub use audio_probe::{
     run_fixed_microphone as probe_audio_fixed_microphone,
     trace_fixed_microphone as trace_audio_fixed_microphone,
+    trace_fixed_pulses as trace_audio_fixed_pulses,
 };
 
 /// Optional timing evidence for the dual-input host probe.
