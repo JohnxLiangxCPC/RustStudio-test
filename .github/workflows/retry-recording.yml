@@ -1,7 +1,7 @@
-name: Verify recording wait summaries against each lost frame
+name: Check recording waits on separate system and microphone cuts
 on:
   push:
-    branches: [ci/linux-queue-wait-coverage-20261229]
+    branches: [probe/linux-single-input-wait-20261229]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check audio and video through rotation without a route cut
+      - name: Disconnect each input across rotation while keeping its peer connected
         shell: bash
         run: |
           failed=0
@@ -46,8 +46,8 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for trial in 1 2 3 4 5 6 7 8; do
-                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --pressure-trial "$trial" --aac-edits || result=1
+              for source in system microphone microphone system; do
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut "$source" || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -56,69 +56,31 @@ jobs:
           prefix = "::notice::RECORD "
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
-          summaries = []
           for r in rows:
-              brief = {k:r.get(k) for k in ("attempt","mode","fps","worker_nice","stage","reason","error","capture_cpu","encoder_cpu","external_frames","system","microphone","both","repeats","peak_ms")}
-              take = r.get("standalone",{})
+              info = {k:r.get(k) for k in ("cut","fps","stage","reason","error","gap","system","microphone","both")}
               sched = r.get("schedule",{})
-              brief["weak"] = take.get("weak")
-              windows = take.get("weak_positions",[])
-              brief["overlap"] = [len(windows),sum(w["shared_frames"]>0 for w in windows),sum(w["shared_frames"] for w in windows)]
-              if sched:
-                  brief["wait"] = sum(x[2] for x in sched["worker"])
-                  brief["span"] = sum(x[0] for x in sched["worker"])
-                  report = sched["continuous"]
-                  brief["joint"] = report["shared_scheduling"]
-                  for name in ("system","microphone"):
-                      track = report[name]
-                      brief[name+"_detail"] = [sum(sched[name]["xruns"]), track["jumps"],track["expired"],track["holes"],track["underrun"],track.get("refresh",{}).get("covered",0)]
-              if outer := sched.get("extended"):
-                  brief["outer"] = outer["shared_scheduling"]
-                  single = outer["unilateral"]
-                  for name in ("system","microphone"):
-                      brief[name+"_only"] = single[name][:5]
-                      assert sum(s["frames"] for s in single[name]) == r[name]-r["both"]
-                  brief["extra"] = single["windows"][:8]
-                  brief["extra_count"] = len(single["windows"])
-                  brief["wait_reports"] = single["wait_reports"]
-                  assert single["wait_reports"] == 2*(r["both"]>0)+sum(r[n]>r["both"] for n in ("system","microphone"))
-                  assert sum(w["shared"]==0 for w in single["windows"]) == sum(w["shared_frames"]==0 for w in windows)
-                  assert all(w["shared"]+w["system"]+w["microphone"]<=480 for w in single["windows"])
-                  brief["drivers"] = [[outer["profiles"][n]["xruns"],outer[n]["new_intervals"],outer[n]["outside"],outer[n]["mismatched"],outer["profiles"][n]["quanta"]] for n in ("system","microphone")]
-              summaries.append(brief)
-          for i in range(0,len(summaries),2):
-              print("::notice::WAITREPORT " + json.dumps(summaries[i:i+2],separators=(",",":")))
-          assert [(r["attempt"],r["fps"]) for r in rows] == [(i,f) for i in range(1,9) for f in (30,60)]
-          assert all(r["stage"]=="complete" for r in rows)
-          assert rows[0]["capture_cpu"] != rows[-1]["capture_cpu"]
+              take = r.get("standalone",{})
+              side = r["cut"]
+              if single := sched.get("unilateral"):
+                  info["reports"] = single["wait_reports"]
+                  info["runs"] = single[side][:4]
+                  info["weak"] = take["weak"]
+                  info["windows"] = len(single["windows"])
+                  info["overlap"] = sum(w[side] for w in single["windows"])
+                  info["outside"] = [w["start"] for w in single["windows"] if not w[side]]
+                  info["absent"] = sched[side]["absent_frames"]
+              print("::notice::ONECUT " + json.dumps(info,separators=(",",":")))
+          assert len(rows)==8 and all(r["stage"]=="complete" for r in rows)
+          assert [(r["cut"],r["fps"]) for r in rows] == [(n,f) for n in ("system","microphone","microphone","system") for f in (30,60)]
           for r in rows:
-              if r["mode"]=="idle":
-                  assert r["encoder_cpu"] is None
-              else:
-                  assert (r["capture_cpu"]==r["encoder_cpu"]) == (r["mode"]=="shared")
-                  assert r["external_frames"]>0
+              side = r["cut"]
+              peer = "system" if side=="microphone" else "microphone"
+              single = r["schedule"]["unilateral"]
+              assert r["both"]==r[peer]==0 and r[side]>=4800
+              assert not single[peer] and single["wait_reports"]==1
+              assert sum(g["frames"] for g in single[side])==r[side]
+              assert any(w[side]==480 for w in single["windows"])
+              assert sum(w[side] for w in single["windows"])<=r[side]
               assert r["standalone"]["pictures"]==2*r["fps"]
-              assert r["standalone"]["windows"]>0 and r["standalone"]["segments"]>=2
-              assert r["traced"] and not r["relink"]
-              take = r["standalone"]
-              assert set(take["history"]) == {"0","1","2","3"}
-              assert r["presented"] == r["mix_frames"] + 1600
-              assert len(take["edits"]) == take["segments"]
-              assert all(x["seeks"]>0 and x["peak"]<=0.001 for x in take["edits"])
-              for report in take["history"].values():
-                  cuts = report["cuts"]
-                  assert len(cuts)==take["segments"]-1
-                  assert all(a["start"]+a["frames"]==b["start"] for a,b in zip(cuts,cuts[1:]))
-                  assert cuts[-1]["start"]+cuts[-1]["frames"] == r["mix_frames"]
-              for mode in ("independent","continuous"):
-                  counts = [[sum(f"{n}_{side}" in w[mode] for w in take["weak_positions"]) for side in ("left","right")] for n in ("system","microphone")]
-                  assert counts == take["weak"][mode]
-              for w in take["weak_positions"]:
-                  assert sum(p["frames"] for p in w["files"])==480 and w["shared_frames"]<=r["both"]
-              assert sum(x[3] for x in r["schedule"]["worker"]) > 0
-              extended = r["schedule"]["extended"]["shared_scheduling"]
-              assert r["both"] == sum(v for k,v in extended.items() if k!="groups")
-              assert extended["paired"] == sum(g["frames"] for g in extended["groups"])
-              assert r["both"] == sum(v for k,v in r["schedule"]["continuous"]["shared_scheduling"].items() if k!="groups")
           PY
           exit "$failed"

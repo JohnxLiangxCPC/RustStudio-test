@@ -162,7 +162,7 @@ def route_window(records, graph, ticks, source, first_ns, active):
 
 
 def continuous_audio(text, take, cycles):
-    """Join mixer loss to captured timestamps without assuming a route interruption."""
+    """Join mixer loss to captured timestamps on a single recording timeline."""
     from lite_shutdown import refresh_report
     from probe_pressure import joint_loss, pressure_edges, trace_limits
     from stall_profile import shared_frames
@@ -350,7 +350,7 @@ def pressure_placement(task, load, *, apply=False):
 
 
 def schedule(records, graph, points, relink, *, traced=None, cut="microphone", clients=None, split=None,
-             link_events=None, continuous=None):
+             link_events=None, continuous=None, single_take=None):
     """Use observed counter edges bracketing the commands, including absent cycles."""
     if len(points) != 4:
         raise ValueError("need four worker samples")
@@ -396,6 +396,15 @@ def schedule(records, graph, points, relink, *, traced=None, cut="microphone", c
         else:
             result["pair"] = packet_pair(text, raw, cycles[cut], records, cut,
                                          clients=clients[cut] if clients else None)
+    if single_take is not None:
+        if not relink or traced is None or cut not in ROUTES:
+            raise ValueError("expected one traced input interruption")
+        from stall_profile import shared_frames
+        text, _ = traced
+        tracks = continuous_audio(text, single_take, cycles)
+        edges = {name: tracks[name]["edges"] for name in ROUTES}
+        shared = shared_frames(text, single_take["mix_frames"])
+        result["unilateral"] = unilateral_losses(text, single_take, shared, edges, check_waits=True)
     if link_events is not None:
         log, initial, final, before_cut = link_events
         pairs = result["pairs"]
@@ -1075,7 +1084,8 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         if interrupted:
             raise ValueError("expected a complete continuous take")
         result["weak_positions"] = weak_positions(audio, segments, shared, edits=audio.get("edits"))
-        result["history"] = continuous_history(folder, segments, audio, shared, edited=edited)
+        if gap is None:
+            result["history"] = continuous_history(folder, segments, audio, shared, edited=edited)
     if edited:
         result["edits"] = audio["edits"]
     if gap is not None:
@@ -1671,7 +1681,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             output = folder if standalone else root / "recovered"
             row["stage"] = "decode"
             shared = None
-            if standalone and not relink:
+            single_take = row if standalone and relink and cut in ROUTES else None
+            if standalone and (not relink or single_take is not None):
                 from stall_profile import shared_frames
                 shared = shared_frames(text, row["mix_frames"])
             row["standalone" if standalone else "retry"] = inspect(
@@ -1704,7 +1715,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 records = json.load(raw)
                 row["schedule"] = schedule(records, graph, points, relink, traced=trace, cut=cut,
                                            clients=clients if trace else None, split=split,
-                                           link_events=events, continuous=continuous)
+                                           link_events=events, continuous=continuous, single_take=single_take)
                 if pressure:
                     row["stage"] = "driver-window"
                     row["schedule"]["extended"] = recording_window(
