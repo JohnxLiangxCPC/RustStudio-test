@@ -1492,6 +1492,91 @@ use studio_platform::Yuv420Layout::Nv12;
     feature = "linux-pipewire"
 ))]
 #[test]
+fn stopping_an_edited_retry_waits_for_the_last_publication() {
+    use std::{fs, num::NonZeroU32};
+    use studio_media::codec::Track;
+
+    for mode in crate::RecordingMode::ALL {
+        let step = mode.ticks_per_frame();
+        let submitted = mode.fps() + 6;
+        let frames = submitted + mode.fps() / 30;
+        let cut = mode.fps() + 3;
+        for (rotate, collision) in [(false, false), (true, false), (true, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join(mode.name());
+            let last = path.join("00002.mp4");
+            let first = Control(Arc::new(Shared {
+                mode,
+                ..Default::default()
+            }))
+            .with_linux_aac_edits()
+            .unwrap();
+            let retry = first.next_attempt();
+            let result = crate::record_with_progress(&path, NonZeroU32::MIN, &retry, |mut session| {
+                session.header(&[0, 0, 1, 0x67, 66, 0, 31, 0, 0, 1, 0x68, 0x80])?;
+                let mut audio = 0;
+                // Hold audio at one second. Even a queued late IDR cannot
+                // publish a cut until the encoder drains the missing AAC.
+                for i in 0..frames {
+                    let idr = i == 0 || (rotate && i == cut);
+                    let data = vec![0, 0, 1, if idr { 0x65 } else { 0x41 }, 1];
+                    session.push(Track::Video, i64::from(i * step), data)?;
+                    while audio < ((i + 1) * step).min(48_000) {
+                        session.push(Track::Audio, i64::from(audio), vec![1])?;
+                        audio += 1024;
+                    }
+                }
+                retry.submitted(submitted);
+                first.stop();
+                assert!(retry.stopping_at(submitted, mode));
+                assert_eq!(retry.completed_segments(), 0);
+                assert_eq!(retry.linux_aac_edit_report(), None);
+                assert_eq!(retry.stop_to_finalization(), None);
+                while audio < frames * step {
+                    session.push(Track::Audio, i64::from(audio), vec![1])?;
+                    audio += 1024;
+                }
+                assert_eq!(retry.completed_segments(), u32::from(rotate));
+                assert_eq!(retry.stop_to_finalization(), None);
+                if collision {
+                    fs::write(&last, b"existing")?;
+                }
+                session.finish(frames)
+            });
+            let count = if rotate && !collision { 2 } else { 1 };
+            if collision {
+                let kind = result.unwrap_err().kind();
+                assert_eq!(kind, std::io::ErrorKind::AlreadyExists);
+                assert_eq!(fs::read(&last).unwrap(), b"existing");
+                assert!(path.join("00002.partial.mp4").is_file());
+                assert_eq!(retry.stop_to_finalization(), None);
+            } else {
+                assert_eq!(result.unwrap(), count);
+                assert!(retry.stop_to_finalization().is_some());
+                assert_eq!(last.exists(), rotate);
+                assert!(!path.join("00002.partial.mp4").exists());
+            }
+            assert!(path.join("00001.mp4").is_file());
+            assert_eq!(first.stop_to_finalization(), None);
+            assert_eq!(first.completed_segments(), 0);
+            assert_eq!(retry.completed_segments(), count);
+            let total = if collision { cut } else { frames } * step;
+            let tail = total - if count == 2 { cut * step } else { 0 };
+            let saved = retry.published_submission_frames();
+            assert_eq!(saved, Some(u64::from(total - 1600)));
+            let report = retry.linux_aac_edit_report().unwrap();
+            assert!(report.starts_with(&format!("Linux AAC edits: {total} stereo frames ")));
+            assert!(report.contains(&format!("Last file {count:05}.mp4 presents {tail} frames.")));
+        }
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "linux-codecs",
+    feature = "linux-pipewire"
+))]
+#[test]
 fn edited_retry_reports_only_its_own_presented_audio() {
     use std::num::NonZeroU32;
     use studio_media::codec::Track;
