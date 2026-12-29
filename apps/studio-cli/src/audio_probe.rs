@@ -433,6 +433,10 @@ impl AudioReport {
                 interruptions.total_wait_frames,
                 interruptions.max_wait_frames,
             );
+            println!(
+                "Mix brief returns in confirmed waits: {} frames",
+                interruptions.brief_return_frames,
+            );
         }
         println!(
             "Both inputs missing: {} stereo frames",

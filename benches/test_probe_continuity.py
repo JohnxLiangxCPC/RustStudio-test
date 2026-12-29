@@ -64,6 +64,25 @@ class InterruptionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source intervals"):
             interruptions(counters(2, 1, 481, 480), 1922, 4, spans)
 
+    def test_short_coverage_is_confined_to_completed_waits(self):
+        spans = [(0, 1), (480, 481), (961, 962), (970, 971)]
+        base = counters(1, 1, 481, 481)
+        line = "\nMix brief returns in confirmed waits: 479 frames"
+        self.assertNotIn("brief_frames", interruptions(base, 1200, 4, spans))
+        self.assertEqual(interruptions(base+line, 1200, 4, spans)["brief_frames"], 479)
+        # With only totals, a third confirmed missing frame would also fit.
+        with self.assertRaisesRegex(ValueError, "source intervals"):
+            interruptions(base+line.replace("479", "478"), 1200, 4, spans)
+
+    def test_reject_orphan_duplicate_and_inconsistent_brief_counts(self):
+        line = "\nMix brief returns in confirmed waits: 1 frames"
+        base = counters(1, 0, 3, 3)
+        self.assertEqual(interruptions(base+line, 483, 2)["brief_frames"], 1)
+        for bad in (line, base+line*2, base+line[:-1], base+line.replace("1", "0"),
+                    base+line.replace("1", "2"), counters(0, 1, 0, 0)+line):
+            with self.assertRaises(ValueError):
+                interruptions(bad, 1000, 2)
+
     def test_reject_impossible_and_ambiguous_reports(self):
         good = counters(1, 0, 2, 2)
         for text in [good + "\n" + good, good[:-1], counters(0, 2, 0, 0),

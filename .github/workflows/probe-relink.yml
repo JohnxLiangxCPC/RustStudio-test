@@ -1,7 +1,7 @@
-name: Interleave both PipeWire periods and CPU placements on one runner
+name: Reconcile confirmed brief coverage on live synthetic PipeWire inputs
 on:
   push:
-    branches: [probe/interleaved-mix-minutes-20261229]
+    branches: [probe/confirmed-brief-returns-20261229]
 permissions:
   contents: read
 env:
@@ -11,7 +11,7 @@ env:
 jobs:
   relink:
     runs-on: ubuntu-24.04
-    timeout-minutes: 23
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -24,14 +24,14 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_probe_relink test_probe_continuity test_probe_schedule test_probe_schedule_report 2>&1 | tee "$RUNNER_TEMP/tests" || {
+          python3 -B -m unittest test_probe_relink test_probe_continuity 2>&1 | tee "$RUNNER_TEMP/tests" || {
             tail -14 "$RUNNER_TEMP/tests" | cut -c1-170 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
       - name: Build CLI
         run: python3 .github/cargo-check.py build --release --locked -p studio-cli --features linux-pipewire --bin studio-cli
-      - name: Compare separate and shared capture CPU under synthetic load
+      - name: Validate repeated cuts on both synthetic inputs
         shell: bash
         run: |
           result=0
@@ -41,16 +41,33 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_schedule.py /cli --interleave
+              python3 -B /bench/probe_relink.py /cli --dual-repeat
+              cd /bench
+              python3 -B - <<"PY"
+          from pathlib import Path
+          import json
+          from probe_relink import trial
+          row = dict(seconds=60, fixed=True, trace_fixed=True, cut=None, stall="series",
+                     pressure_quantum=128, slot=0, shared_cpu=True)
+          trial(Path("/cli"), row)
+          if row["either"]:
+              assert "brief_frames" in row["interruptions"]
+          print("::notice::MINUTE " + json.dumps({k:row.get(k) for k in ("either","shared","load","interruptions")}))
+          PY
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1
             }
-          grep '^SCHEDULE ' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || result=1
-          test "$result" = 0
-          grep '^SCHEDULE ' "$RUNNER_TEMP/results" > "$RUNNER_TEMP/seconds"
-          test "$(wc -l < "$RUNNER_TEMP/seconds")" -eq 8
-          for q in 128 256; do
-            grep -F "\"pressure_quantum\":$q," "$RUNNER_TEMP/seconds" > "$RUNNER_TEMP/period"
-            python3 -B benches/probe_schedule_report.py "$RUNNER_TEMP/period" | jq -c . | sed 's/^/::notice::PAIRED /'
-          done
+          python3 - "$RUNNER_TEMP/results" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
+          for r in rows:
+              data = {k:r.get(k) for k in ("first","shape","stage","reason","error","affected","interruptions")}
+              for key in ("system","microphone"):
+                  data[key] = r.get(key,{}).get("spans")
+              print("::notice::RETURNS "+json.dumps(data,separators=(",",":")))
+          assert len(rows)==4 and all(r.get("stage")=="complete" and "brief_frames" in r.get("interruptions", {}) for r in rows)
+          PY
+          grep "^::notice::MINUTE " "$RUNNER_TEMP/results"
+          exit "$result"
