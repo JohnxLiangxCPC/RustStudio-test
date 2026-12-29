@@ -1,7 +1,7 @@
-name: Compare residence stages with dual-input losses at both frame rates
+name: Check saved Lite reports with optional residence stages
 on:
   push:
-    branches: [probe/native-priority-stages-20261229]
+    branches: [probe/native-residence-lite-20261229]
 permissions:
   contents: read
 env:
@@ -20,65 +20,8 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_residence_stages test_native_priority test_native_priority_report test_probe_drivers.DriverTests 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_lite_pictures test_residence_stages test_native_priority test_native_priority_report test_probe_drivers.DriverTests 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-      - name: Install Linux development libraries
-        timeout-minutes: 4
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Run workspace tests and confirm the residence regression ran
-        shell: bash
-        run: |
-          python3 .github/cargo-check.py test --locked --workspace --all-features | tee "$RUNNER_TEMP/workspace"
-          grep -F 'residence_stages_follow_the_first_longest_queued_frame ... ok' "$RUNNER_TEMP/workspace" | sed 's/^/::notice::/'
-      - name: Build recorder and test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check 24 fresh 30 and 60 fps takes at three driver periods
-        shell: bash
-        run: |
-          failed=0
-          docker run --rm \
-            -v "$PWD/target/release/studio-cli:/cli:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              result=0
-              for rate in 30 60; do
-                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" || result=1
-              done
-              exit "$result"
-            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          if (( failed )); then
-            tail -8 "$RUNNER_TEMP/errors" | cut -c1-200 | while read -r line; do echo "::error::$line"; done
-          fi
-          python3 - "$RUNNER_TEMP/results" <<'PY'
-          import json, sys
-          with open(sys.argv[1]) as f:
-              rows=[json.loads(x) for x in f if x.startswith("{")]
-          for i in range(0,len(rows),3):
-              print("::notice::NATIVE " + json.dumps(rows[i:i+3], separators=(",", ":")))
-          sys.path.insert(0, "benches")
-          from native_priority_report import compare
-          assert len(rows)==24
-          for fps in (30,60):
-              group=[r for r in rows if r["fps"]==fps]
-              print("::notice::PAIRS " + json.dumps(compare(group,fps),separators=(",",":")))
-              assert [r["number"] for r in group]==list(range(1,13))
-              assert all(r["stage"]=="complete" and "error" not in r for r in group)
-              for row in group:
-                  w=row["peak_work"]
-                  assert w["end"]-w["start"]==12*48000//fps
-                  assert 0<=w["any_missing"]<=row["any_missing"]
-                  assert row["verified_pictures"]==2*fps+fps//30
-          PY
-          exit "$failed"
