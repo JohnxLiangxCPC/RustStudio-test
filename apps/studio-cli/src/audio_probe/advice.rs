@@ -1,7 +1,7 @@
 //! Follow-up checks for completed standalone PipeWire probes only.
 use super::EndpointStats;
 use std::io::{self, Write};
-use studio_core::audio::GapStats;
+use studio_core::audio::{GapStats, LateFrames};
 use studio_platform::linux::audio::AudioLatency;
 
 /// Count complete 10 ms blocks. One-sided signal can be intentional, and
@@ -153,6 +153,7 @@ pub(super) fn write(
     request: AudioLatency,
     stats: &[EndpointStats; 2],
     gaps: &[GapStats; 2],
+    late: &[LateFrames; 2],
 ) -> io::Result<()> {
     // A request affects both inputs. Larger packets may leave less time
     // before the read deadline and cannot restore expired samples.
@@ -163,11 +164,9 @@ pub(super) fn write(
     }
     .filter(|_| gaps.iter().all(|g| g.expired == 0 && g.underrun == 0));
     let mut suggested = false;
-    for ((name, gap), input) in ["System audio", "Microphone"]
-        .into_iter()
-        .zip(gaps)
-        .zip(stats)
-    {
+    for (index, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+        let gap = &gaps[index];
+        let input = &stats[index];
         if gap.expired > 0 {
             writeln!(
                 out,
@@ -176,11 +175,27 @@ pub(super) fn write(
             )?;
         }
         if gap.underrun > 0 {
-            writeln!(
+            write!(
                 out,
-                "{name}: {} frames were beyond the available audio at read time. Check late arrivals and CPU load.",
+                "{name}: {} frames were beyond the available audio at read time. ",
                 gap.underrun
             )?;
+            // These are distances on the corrected timeline. Catch-up reads
+            // can consume several blocks in much less than 10 ms each.
+            let arrivals = late[index];
+            let matched = arrivals.total();
+            if matched == 0 {
+                writeln!(
+                    out,
+                    "No late matches observed within 9600 frames of the read cursor. Check source gaps and delivery timing."
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "Late input matched {matched} positions within 9600 frames of the read cursor, including {} within 480. Check packet delivery and mixer wakeups.",
+                    arrivals.within_10ms
+                )?;
+            }
         }
         if gap.holes > 0 {
             writeln!(
@@ -229,7 +244,7 @@ mod tests {
 
     fn report(request: AudioLatency, stats: &[EndpointStats; 2], gaps: [GapStats; 2]) -> String {
         let mut out = Vec::new();
-        write(&mut out, request, stats, &gaps).unwrap();
+        write(&mut out, request, stats, &gaps, &[LateFrames::default(); 2]).unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -405,6 +420,65 @@ mod tests {
         assert!(render(1, None).ends_with("Wait unavailable.\n"));
         assert!(render(1, Some(0)).contains("Peak 0 ns at gap 0."));
         assert!(render(0, Some(1)).is_empty());
+    }
+
+    #[test]
+    fn late_matches_are_specific_to_the_input_and_underrun() {
+        let clean = GapStats::default();
+        let loss = GapStats {
+            underrun: 1440,
+            ..clean
+        };
+        let arrivals = LateFrames {
+            within_10ms: 192,
+            through_50ms: 480,
+            through_200ms: 32,
+        };
+        let inputs = [input(512, 0), input(512, 0)];
+        for gaps in [[clean, loss], [loss, loss]] {
+            let mut out = Vec::new();
+            write(
+                &mut out,
+                Frames960,
+                &inputs,
+                &gaps,
+                &[LateFrames::default(), arrivals],
+            )
+            .unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("Microphone: 1440 frames were beyond the available audio at read time. Late input matched 704 positions within 9600 frames of the read cursor, including 192 within 480."));
+            assert_eq!(
+                text.contains("No late matches observed"),
+                gaps[0].underrun > 0
+            );
+            assert_eq!(text.contains("System audio"), gaps[0].underrun > 0);
+            assert!(!text.contains("Try a"));
+        }
+    }
+
+    #[test]
+    fn late_silent_samples_are_counted_once_after_successive_reads() {
+        let mut buffer = studio_core::audio::TimelineBuffer::default();
+        let mut silent = [[0.0; 2]; studio_core::audio::FRAMES];
+        for start in [0, 480] {
+            buffer.read_coverage(start, &mut silent);
+        }
+        for _ in 0..2 {
+            buffer.push(288, &silent);
+        }
+        let mut out = Vec::new();
+        write(
+            &mut out,
+            Frames960,
+            &[input(480, 0), input(480, 0)],
+            &[buffer.gaps(), GapStats::default()],
+            &[buffer.late_frames(), LateFrames::default()],
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("System audio: 960 frames"));
+        assert!(text.contains("Late input matched 480 positions within 9600 frames of the read cursor, including 288 within 480."));
+        assert!(!text.contains("Microphone"));
     }
 
     #[test]
