@@ -170,7 +170,10 @@ def switch_window(cli, run, row):
             start = observe()
             if i:
                 interval(end, start)
-            time.sleep(.85)
+            # Sweep the second command across roughly one 1024-frame period.
+            # Record the actual preceding clock phase separately from this request.
+            extra = row.get("extra_ms", 0) if i == 1 else 0
+            time.sleep(.85 + extra / 1000)
             end = observe()
             interval(start, end)
             windows.append((start[1], end[0]))
@@ -181,7 +184,7 @@ def switch_window(cli, run, row):
 
 def switch_summary(samples, name, windows, periods):
     """Tally steady and transition counter deltas without losing the crossing edges."""
-    result = dict(cycles=[], switch_ns=[], steady_xruns=[], transition_xruns=[], absent=[])
+    result = dict(cycles=[], before_ns=[], switch_ns=[], steady_xruns=[], transition_xruns=[], absent=[])
     previous = None
     for (low, high), period in zip(windows, periods, strict=True):
         phase = [c for c in samples if low <= c["stamp"] <= high]
@@ -203,6 +206,7 @@ def switch_summary(samples, name, windows, periods):
             if absent and previous["duration"] == period:
                 raise ValueError("missing capture follower without period change")
             result["absent"].append(absent)
+            result["before_ns"].append(last_high - previous["stamp"])
             result["transition_xruns"].append(phase[0]["inputs"][name] - previous["inputs"][name])
             if previous["duration"] == period:
                 result["switch_ns"].append(None)

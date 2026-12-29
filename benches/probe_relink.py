@@ -658,6 +658,7 @@ if __name__ == "__main__":
     mode.add_argument("--clock-groups", action="store_true")
     mode.add_argument("--clock-periods", action="store_true")
     mode.add_argument("--clock-switch", action="store_true")
+    mode.add_argument("--clock-phase", action="store_true")
     mode.add_argument("--continuity", type=int, choices=(5, 3600))
     mode.add_argument("--profile-stalls", action="store_true")
     mode.add_argument("--tails", action="store_true")
@@ -670,7 +671,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.trace_fixed and not (args.identity or args.repeat):
         parser.error("--trace-fixed requires --identity or --repeat")
-    if args.clock_switch:
+    if args.clock_phase:
+        rows = [dict(seconds=6, separate="shared", switch=(512, 1024, 256, 512),
+                     extra_ms=delay, fixed=True, trace_fixed=True, cut=None)
+                for delay in range(0, 20, 2)]
+    elif args.clock_switch:
         rows = [dict(seconds=6, separate=group, switch=(512, a, b, 512),
                      fixed=True, trace_fixed=True, cut=None)
                 for group in ("shared", "microphone") for a, b in ((512, 512), (256, 1024), (1024, 256))]

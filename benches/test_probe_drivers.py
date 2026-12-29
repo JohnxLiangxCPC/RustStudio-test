@@ -82,8 +82,14 @@ class SwitchTests(unittest.TestCase):
 
     def test_crossing_edges_and_first_new_cycle(self):
         result = switch_summary(self.samples, "mic", self.windows, [512, 256])
-        self.assertEqual(result, dict(cycles=[4, 4], switch_ns=[11_000_000],
+        self.assertEqual(result, dict(cycles=[4, 4], before_ns=[0], switch_ns=[11_000_000],
                                       steady_xruns=[2, 1], transition_xruns=[3], absent=[0]))
+
+    def test_last_clock_before_command_and_first_new_clock_are_distinct(self):
+        windows = [(0, 34_000_000), self.windows[1]]
+        result = switch_summary(self.samples, "mic", windows, [512, 256])
+        self.assertEqual(result["before_ns"], [2_000_000])
+        self.assertEqual(result["switch_ns"], [9_000_000])
 
     def test_unobserved_follower_only_between_different_periods(self):
         self.samples[4]["inputs"].clear()
