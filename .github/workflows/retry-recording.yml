@@ -1,113 +1,55 @@
-name: Measure paired Lite capture scheduling under controlled encoder placement
+name: Recompute Lite encoder placement measurements
 on:
   push:
-    branches: [probe/lite-retry-load-20261229]
+    branches: [probe/compare-lite-encoder-20261229]
 permissions:
   contents: read
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  actions: read
 jobs:
-  retry:
+  verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check the profiler parser, missing observations and decoded window splits
-        shell: bash
-        run: |
-          cd benches
-          python3 -B -m unittest test_lite_retry_schedule test_probe_drivers 2>&1 | tee "$RUNNER_TEMP/units" || {
-            tail -30 "$RUNNER_TEMP/units" | sed 's/^/::error::/'
-            exit 1
-          }
-          grep '^Ran ' "$RUNNER_TEMP/units" | sed 's/^/::notice::/'
-      - name: Install Linux development libraries
-        timeout-minutes: 4
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Locate the exact desktop unit test executable reported by Cargo
+      - name: Check CPU pairing, xrun visibility and terminal gap exclusion
         shell: bash
         run: |
           set -eo pipefail
-          cargo test --locked --release -p desktop --bin desktop --features linux-recording --no-run --message-format=json |
-            tee "$RUNNER_TEMP/desktop.jsonl" |
-            jq -r 'select(.reason=="compiler-artifact" and .target.name=="desktop" and .executable!=null) | .executable' > "$RUNNER_TEMP/binary" || {
-                jq -r 'select(.reason=="compiler-message" and .message.level=="error") | "::error::"+.message.message' "$RUNNER_TEMP/desktop.jsonl"
-                exit 1
-            }
-          jq -r 'select(.reason=="compiler-artifact" and .executable!=null) | "::notice::Built \(.target.name) kind=\(.target.kind) test=\(.profile.test)"' "$RUNNER_TEMP/desktop.jsonl"
-          while read -r exe; do
-            if test -x "$exe" && "$exe" --list --exact lite_session | grep -F "lite_session: test"; then
-              echo "$exe" > "$RUNNER_TEMP/lite-binary"
-            fi
-          done < "$RUNNER_TEMP/binary"
-          test -s "$RUNNER_TEMP/lite-binary" || { echo "::error::No desktop executable listed lite_session"; exit 1; }
-      - name: Compile the test portal
-        run: python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check both clipboard actions and decode both first files
+          python3 -B -m unittest discover -s benches -p test_lite_retry_pressure.py 2>&1 | tee "$RUNNER_TEMP/result" || {
+            tail -20 "$RUNNER_TEMP/result" | sed 's/^/::error::/'
+            exit 1
+          }
+          grep -qx 'OK' "$RUNNER_TEMP/result"
+          grep '^Ran 5 tests ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
+      - name: Compare saved pairs from the public measurements
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          docker run --rm \
-            -v "$(cat "$RUNNER_TEMP/lite-binary"):/cli:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends fonts-dejavu-core libfontconfig1 libxkbcommon0 libx11-6 libxcb1 libwayland-client0 libgl1 python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              check_pair() {
-                python3 -B /project/benches/lite_retry_schedule.py /cli /portal "$@" || failed=1
-              }
-              failed=0
-              for low in 1 2; do
-                for order in forward reverse; do
-                  opt=""
-                  if test "$order" = reverse; then opt=--reverse; fi
-                  for pair in 1 2 3 4 5 6; do
-                    echo "Pair $pair low $low order $order"
-                    check_pair --pressure-pair "$pair" --low-priority "$low" $opt
-                  done
-                done
-              done
-              echo "PAIRS_FAILED=$failed"
-            ' 2>&1 | sed 's/^::notice::LITE /LITE /' | tee "$RUNNER_TEMP/lite.log" || {
-              grep -E '(^ {2}File "/project|^[A-Za-z]+Error|^E: |^docker:|^ModuleNotFoundError)' "$RUNNER_TEMP/lite.log" | sed -E 's@/tmp/[^ ]+@<temp>@g;s/^/::error::/' | cut -c1-200
-              exit 1
-            }
-          python3 - "$RUNNER_TEMP/lite.log" <<'PY'
-          import json, sys
-          with open(sys.argv[1]) as f:
-              rows = [json.loads(line[5:]) for line in f if line.startswith("LITE ")]
-          from itertools import product
-          def metrics(row):
-              trace = row["schedule"]
-              worker = trace["worker"]["connected"]
-              inputs = [trace[k] for k in ("system","microphone")]
-              return dict(attempt=row["attempt"], nice=row["nice"], delay=row["delay_ms"],
-                          pressure=row["pressure"], terminal=row["gap_start"], saved_gap=row["saved_gap"],
-                          loss=[row["system_loss"],row["other_mic_loss"]], weak=row["weak"],
-                          worker=worker, total_xruns=[x["xruns"] for x in inputs],
-                          connected=[x["phases"]["connected"] for x in inputs],
-                          skips=inputs[0]["skipped_cycles"], irregular=inputs[0]["irregular"],
-                          absent=inputs[1]["phases"]["disconnected"]["absent"])
-          for i in range(0,len(rows),2):
-              print("::notice::PAIR "+json.dumps([metrics(r) for r in rows[i:i+2]],separators=(",",":")))
-          if len(rows)!=48:
-              print("::error::Only "+str(len(rows))+" of 48 takes measured")
-              with open(sys.argv[1]) as f:
-                  for line in f:
-                      if line.startswith(("ValueError:", "RuntimeError:", "TimeoutError:", "AssertionError:")):
-                          print("::error::"+line.split("/tmp/")[0][:140])
-              sys.exit(1)
-          cells = {(r["attempt"], r["nice"], r["delay_ms"], r["pressure"]["pair"]) for r in rows}
-          assert cells==set(product((1,2),(0,19),(550,680),range(1,7)))
-          for a,b in zip(rows[::2],rows[1::2]):
-              assert a["pressure"]["pair"] == b["pressure"]["pair"] and a["pressure"]["capture_cpu"] == b["pressure"]["capture_cpu"]
-              assert a["nice"] != b["nice"] and a["delay_ms"] != b["delay_ms"]
-          PY
-          grep -qx PAIRS_FAILED=0 "$RUNNER_TEMP/lite.log"
+          set -eo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/162572641469/logs" > "$RUNNER_TEMP/native.log" 2>/dev/null || {
+            echo "::error::Cannot read original job log"
+            exit 1
+          }
+          python3 -B - "$RUNNER_TEMP/native.log" "$RUNNER_TEMP/pairs" <<'PYCODE'
+          import sys, json
+          sys.path.insert(0, "benches")
+          from lite_retry_pressure import read_pairs, compare
+          with open(sys.argv[1], encoding="utf-8-sig") as f:
+              lines = [line.partition(" LITE ")[2] for line in f if ' LITE {"attempt":' in line]
+          print("::notice::Lite rows "+str(len(lines)))
+          pairs=list(read_pairs("::notice::LITE "+line for line in lines))
+          compare(pairs)
+          with open(sys.argv[2], "w") as out:
+              for pair in pairs:
+                  print(json.dumps(pair,separators=(",",":")), file=out)
+          for i in range(0,24,3):
+              print("::notice::TRIPLE "+json.dumps(pairs[i:i+3],separators=(",",":")))
+          PYCODE
+          python3 -B benches/lite_retry_pressure.py "$RUNNER_TEMP/pairs" > "$RUNNER_TEMP/summary" 2> "$RUNNER_TEMP/errors" || {
+            tail -15 "$RUNNER_TEMP/errors" | sed 's/^/::error::/'
+            exit 1
+          }
+          jq -c . "$RUNNER_TEMP/summary" | sed 's/^/::notice::COMPARISON /'
