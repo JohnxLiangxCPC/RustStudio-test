@@ -2112,6 +2112,15 @@ fn lite_session() {
         let signal = monitored.unwrap();
         assert_eq!(signal.completed_segments(), 1);
         let audio = desktop.recorder.interrupted_audio.clone().unwrap();
+        let interval = signal.published_mix_report().unwrap();
+        assert_eq!(
+            audio
+                .lines()
+                .filter(|line| line.starts_with("Published mix"))
+                .collect::<Vec<_>>(),
+            [interval.as_str()]
+        );
+        println!("Lite copied {interval}");
         assert!(audio.contains(&signal.interrupted_mix().unwrap()));
         let copied = retry::click_text(&ctx, &mut desktop, "Copy interrupted audio report");
         assert!(matches!(copied.platform_output.commands.as_slice(),

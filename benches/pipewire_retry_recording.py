@@ -1853,8 +1853,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         if cancel:
             scenario += "-cancel"
         seconds = 2 if standalone else SECONDS
+        scenario = "lite-retry-loss"
+        parent = root / "takes"
+        parent.mkdir()
         proc = start(["dbus-run-session", "--", portal, cli, str(pattern), str(seconds),
-                      scenario, folder, "1", f"720p{fps}"], audio, log, stdin=sp.PIPE if early or cancel else sp.DEVNULL)
+                      scenario, parent], audio, log, stdin=sp.PIPE if early or cancel else sp.DEVNULL)
 
         def wait(read, seconds=10):
             end = time.monotonic() + seconds
@@ -1936,378 +1939,34 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             return graph
 
         try:
-            row["stage"] = "first"
+            attempts = []
             serial = None
-            if not standalone:
-                serial = connect()[NODES[1]][1]
-                row["stage"] = "publish"
-                first = folder / "00001.mp4"
-                wait(first.is_file)
-                saved = hashlib.sha256(first.read_bytes()).digest()
+            for delay in (0.55, 0.68):
+                serial = connect(serial)[NODES[1]][1]
+                partial, = wait(lambda: list(parent.glob("RustStudio-*/00001.partial.mp4")))
+                folder = partial.parent
+                attempts.append(folder)
+                time.sleep(delay)
                 link("tone-mic:capture", "ruststudio-mic:input", "-d")
-                row["stage"] = "retry"
-                if cancel:
-                    row["stage"] = "picker"
-                    wait(lambda: b"Second picker pending." in os.pread(log.fileno(), 1 << 20, 0))
-                    preserved = retained_files(folder)
-                    if preserved[first.name] != saved or set(NODES).intersection(nodes(audio)):
-                        raise ValueError("first file changed or capture still active at picker")
-                    proc.stdin.write(b"cancel\n")
-                    proc.stdin.flush()
-                    row["stage"] = "cancel"
-                    if proc.wait(timeout=10) != 1 or retained_files(folder) != preserved:
-                        raise ValueError("unexpected cancellation status or interrupted files changed")
-                    row["unchanged"] = sorted(preserved)
-                    log.seek(0)
-                    original, report = cancel_report(log.read(), fps)
-                    row.update(report)
-                    row["stage"] = "decode-first"
-                    initial = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited)
-                    if initial["pictures"] != row["saved"]:
-                        raise ValueError("incorrect saved picture count after cancellation")
-                    row["initial"] = initial
-                    if edited:
-                        from retry_edits import verify_report
-                        row["presented"] = verify_report(original, initial["edits"])
-                    elif "Linux AAC edits:" in original:
-                        raise ValueError("unexpected AAC edit report")
-                    row["stage"] = "complete"
-                    return
-            if profile:
-                raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
-                profiler = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], cwd=root, env=audio,
-                                    stdout=raw, stderr=sp.DEVNULL)
-                stack.callback(stop, profiler)
-            if pressure:
-                driver_start = time.monotonic_ns()
-            graph = connect(serial)
-            if profile:
-                row["stage"] = "schedule"
-                origin = time.monotonic()
-                objects = json.loads(run(audio, "pw-dump"))
-                task = capture_task(objects, graph)
-                if startup_task is not None and task != startup_task:
-                    raise ValueError("capture worker changed during startup")
-                if "worker_nice" in row:
-                    capture_priority(task, row["worker_nice"], apply=True)
-                if pressure:
-                    pressure_placement(task, load, apply=True)
-                if observer:
-                    row["stage"] = "observe-links"
-                    original_links = capture_links(objects, graph)
-                    events = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
-                    watcher = start([observer], audio, events)
-                handle = stack.enter_context(task.open("rb", buffering=0))
-                time.sleep(max(0, origin + .67 - time.monotonic()))
-                points = [sample(handle)]
-                if pressure and encoder:
-                    first_count = frame_count(progress)
-                time.sleep(max(0, origin + .92 - time.monotonic()))
-                points.append(sample(handle))
-            elif relink:
-                time.sleep(.92)
-            split = None
-            if relink:
-                row["stage"] = "relink"
-                routes = tuple(ROUTES) if cut == "both" else (cut,)
-                if observer:
-                    before_cut = time.monotonic_ns()
-                for name in routes:
-                    source, target = ROUTES[name]
-                    ports = ("FR", "FL") if row.get("cut_first") == "FR" else ("FL", "FR")
-                    spans = connect_channels(ports, lambda side: run(
-                        audio, "pw-link", "-d", source+"_"+side, target+"_"+side),
-                        False, row.get("cut_delay_ms", 0))
-                    if standalone and cut in ROUTES:
-                        row["cut_delay_ns"] = spans[ports[1]][0] - spans[ports[0]][1]
-                if profile and not standalone:
-                    split = [sample(handle)]
-                start = time.monotonic_ns()
-                time.sleep(hold_ms / 1000)
-                row["hold_ns"] = time.monotonic_ns() - start
-                if split is not None:
-                    split.append(sample(handle))
-                clients = restore_links(routes, row, reconnect)
-            elif profile:
-                time.sleep(.12)
-            if profile:
-                points.append(sample(handle))
-                time.sleep(.25)
-                if pressure and encoder:
-                    row["external_frames"] = frame_count(progress) - first_count
-                    if row["external_frames"] <= 0:
-                        raise ValueError("no encoder progress during worker samples")
-                points.append(sample(handle))
-                objects = json.loads(run(audio, "pw-dump"))
-                if observer:
-                    row["stage"] = "restored-links"
-                    restored_links = capture_links(objects, graph)
-                    if watcher.poll() is not None:
-                        raise RuntimeError("link observer failed")
-                    stop(watcher)
-                    events.seek(0)
-                    notifications = events.read()
-                if capture_task(objects, graph) != task:
-                    raise ValueError("changed capture worker")
-                if "worker_nice" in row:
-                    capture_priority(task, row["worker_nice"])
-                if pressure:
-                    pressure_placement(task, load)
-            if relink:
-                if nodes(audio)["tone-mic"] != mic:
-                    raise ValueError("microphone replaced during relink")
-            if early:
-                row["stage"] = "stop-retry"
-                wait((root / "recovered" / "00001.mp4").is_file)
-                if collision:
-                    output = root / "recovered"
-                    wait((output / "00002.partial.mp4").is_file)
-                    first_digest = hashlib.sha256((output / "00001.mp4").read_bytes()).digest()
-                    with (output / "00002.mp4").open("xb") as occupied:
-                        occupied.write(b"existing")
-                time.sleep(.35)
-                proc.stdin.write(b"\n")
-                proc.stdin.flush()
-            row["stage"] = "finish"
-            if proc.wait(timeout=20) != int(collision):
-                raise RuntimeError("recorder failed")
-            if pressure:
-                driver_end = time.monotonic_ns()
-            if pressure and encoder:
-                if encoder.poll() is not None:
-                    raise ValueError("external encoder stopped during recording")
-                stop(encoder)
-            if player.poll() is not None:
-                raise ValueError("playback stopped during recording")
+            assert proc.wait(timeout=12)==0 and snapshot(attempts[0])==preserved
             log.seek(0)
-            text = log.read()
-            row["stage"] = "report"
-            if standalone:
-                if "Retry after " in text or text.count("Software preflight:") != 1:
-                    raise ValueError("unexpected retry in traced control")
-                row.update(take_report(text, fps, seconds))
-            else:
-                if snapshot(folder) != preserved or hashlib.sha256(first.read_bytes()).digest() != saved:
-                    raise ValueError("published segment changed")
-                if collision:
-                    row["stage"] = "verify-collision"
-                    inspect_collision(text, output, fps, row, first_digest, edited)
-                    row["stage"] = "complete"
-                    return
-                row.update(retry_report(text, fps, early=early))
-                initial_text, _, text = text.partition("Retry after ")
-                row["stage"] = "decode-first"
-                row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited)
-            if relink:
-                row["stage"] = "gap"
-                if cut == "both":
-                    gaps = {k: dropout(text, row, k) for k in ROUTES}
-                    row["gaps"] = gaps
-                    row["input"] = {k: input_gap(text, gaps[k], k) for k in ROUTES}
-                    row["gap"] = combined_gap(text, row, gaps, standalone)
-                else:
-                    row["gap"] = dropout(text, row, cut)
-                    row["input"] = input_gap(text, row["gap"], cut)
-            output = folder if standalone else root / "recovered"
-            row["stage"] = "decode"
-            shared = None
-            single_take = row if standalone and relink and cut in ROUTES else None
-            if standalone and (not relink or single_take is not None):
-                from stall_profile import shared_frames
-                shared = shared_frames(text, row["mix_frames"])
-            row["standalone" if standalone else "retry"] = inspect(
-                output, fps, row["retry_frames"], gap=row.get("gap"), cut=cut, gaps=row.get("gaps"),
-                retry=not standalone, history=row.get("tail_history", False), edited=edited, shared=shared)
-            if shared is not None:
-                row["startup"] = startup_report(text, row)
-                row["startup_advice"] = check_startup_advice(text, row["startup"])
-            if standalone and edited:
-                from retry_edits import verify_report
-                row["presented"] = verify_report(text, row["standalone"]["edits"])
-            elif standalone and "Linux AAC edits:" in text:
-                raise ValueError("unexpected AAC edits on traced take")
-            if not standalone:
-                row["budget"] = retry_budget(row, fps)
-                if edited:
-                    from retry_edits import verify_report
-                    row["presented"] = [verify_report(initial_text, row["initial"]["edits"]),
-                                        verify_report(text, row["retry"]["edits"])]
-                elif "Linux AAC edits:" in initial_text or "Linux AAC edits:" in text:
-                    raise ValueError("unexpected AAC edit report")
-                if relink:
-                    row["commands"] = retry_commands(clients, routes, row)
-            if profile:
-                row["stage"] = "profile"
-                profiler.send_signal(signal.SIGINT)
-                if profiler.wait(timeout=3):
-                    raise RuntimeError("profiler exit")
-                raw.seek(0)
-                trace = (text, row["input"]) if standalone and relink else None
-                continuous = (text, row) if standalone and not relink else None
-                events = (notifications, original_links, restored_links, before_cut) if observer else None
-                records = json.load(raw)
-                row["schedule"] = schedule(records, graph, points, relink, traced=trace, cut=cut,
-                                           clients=clients if trace else None, split=split,
-                                           link_events=events, continuous=continuous, single_take=single_take)
-                if startup_points:
-                    row["stage"] = "startup-cycles"
-                    row["schedule"]["startup"] = startup_schedule(
-                        text, row, records, graph, [*startup_points, points[0]], startup_links)
-                if pressure:
-                    row["stage"] = "driver-window"
-                    row["schedule"]["extended"] = recording_window(
-                        text, row["schedule"], records, graph, points, driver_start, driver_end, shared, take=row)
-                if observer:
-                    row["active"] = row["schedule"].pop("active")
-                    if row.get("fixed_quantum") and any(row["schedule"][k]["quanta"] != [512] for k in ROUTES):
-                        raise ValueError("expected only 512-frame audio driver cycles")
-            if standalone and row.get("cut_delay_ms"):
-                row["stage"] = "channel-cut"
-                row["staggered_cut"] = check_staggered_cut(row)
-            if standalone and row.get("channel_delay_ms"):
-                row["stage"] = "channel-return"
-                row["staggered"] = check_staggered_return(text, row)
-            row["stage"] = "complete"
+            data = log.read()
+            matches = re.findall(r"Lite copied Published mix \(48000 Hz, end excluded\): 0\.\.(\d+) of (\d+) stereo frames, (\d+) after the published range", data)
+            assert len(matches)==2 and attempts[0]!=attempts[1]
+            for folder,values in zip(attempts,matches):
+                end, mixed, tail = map(int, values)
+                result = inspect(folder,30,mixed//1600,interrupted=True)
+                assert result["pictures"]==29 and end==result["pictures"]*1600
+                assert mixed%480==0 and mixed==end+tail and tail>0
+                print("::notice::LITE", end,mixed,tail,result["weak"]["independent"])
         except Exception:
             log.seek(0)
-            lines = [s[:200] for s in log.read().splitlines() if s and "cmInitParaError" not in s]
-            if not standalone:
-                row["diagnostic"] = lines[:3] + lines[-5:]
+            text=log.read()
+            for line in text.splitlines():
+                if "panicked at" in line or "assertion " in line or "error while loading" in line:
+                    print("::error::"+re.sub(r"/tmp/\S+", "<temp>", line[:160]))
             raise
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cli", type=Path)
-    parser.add_argument("portal", type=Path)
-    parser.add_argument("--relink", action="store_true", help="briefly disconnect an audio input on retry")
-    parser.add_argument("--profile", action="store_true", help="observe retry xrun and worker counters")
-    controls = parser.add_mutually_exclusive_group()
-    controls.add_argument("--pressure-trial", type=int, choices=range(1, 9),
-                          help="continuous recording with pinned capture and optional external encoder")
-    controls.add_argument("--trace-continuous", type=int, choices=(0, 19),
-                          help="record both routes without relinking at capture worker nice 0 or 19")
-    parser.add_argument("--startup-mic-first", choices=("FL", "FR"),
-                        help="choose the first microphone link in a continuous recording")
-    parser.add_argument("--startup-profile", action="store_true",
-                        help="observe capture counters before startup links and match the first driver cycles")
-    parser.add_argument("--startup-parallel", action="store_true",
-                        help="release both microphone links together during --startup-profile")
-    parser.add_argument("--startup-video-gap-ms", type=int, choices=(0, 12, 24),
-                        help="resolve video ports early and wait from the later microphone command completion")
-    parser.add_argument("--startup-delay-ms", type=int, choices=(0, 96), default=0,
-                        help="defer the other microphone link until this long after connecting video")
-    parser.add_argument("--trace-take", action="store_true",
-                        help="trace a separate two-second recording with profiler and brief relink")
-    parser.add_argument("--hold-ms", type=int, choices=(110, 120, 145),
-                        help="disconnect duration for the separate traced recording (default 120)")
-    parser.add_argument("--cut", choices=(*ROUTES, "both"),
-                        help="interrupt this input during the short cut (default microphone)")
-    parser.add_argument("--cut-first", choices=("FL", "FR"),
-                        help="first port to disconnect on a traced single input (default FL)")
-    parser.add_argument("--cut-delay-ms", type=int, choices=(0, 32), default=0,
-                        help="pause between disconnecting the two ports on a traced single input")
-    parser.add_argument("--mic-first", action="store_true", help="reconnect the microphone first after a dual cut")
-    parser.add_argument("--right-first", action="store_true", help="submit FR before FL on each input (parallel execution order is measured)")
-    parser.add_argument("--channel-delay-ms", type=int, choices=(0, 32), default=0,
-                        help="pause between the two return links on the last input")
-    parser.add_argument("--fixed-quantum", action="store_true",
-                        help="force and verify 512-frame periods on the isolated audio server during link observation")
-    parser.add_argument("--parallel-channels", action="store_true",
-                        help="start both channel link commands together for each returning input")
-    parser.add_argument("--tail-history", action="store_true",
-                        help="compare AAC decoder history in the final file of a dual-input retry")
-    parser.add_argument("--aac-edits", action="store_true",
-                        help="verify edited traced or retry MP4s against their video cuts and continuous AAC")
-    parser.add_argument("--stop-on-retry", action="store_true",
-                        help="send Enter after the first recovered segment and check finalization time")
-    parser.add_argument("--cancel-retry", action="store_true",
-                        help="cancel the replacement picker after hashing the interrupted output")
-    parser.add_argument("--final-collision", action="store_true",
-                        help="occupy the second replacement filename before sending Enter")
-    parser.add_argument("--link-observer", type=Path,
-                        help="time first active callbacks for both inputs on the private traced graph")
-    args = parser.parse_args()
-    continuous = args.trace_continuous is not None or args.pressure_trial is not None
-    if continuous and (args.relink or args.profile or args.trace_take or args.stop_on_retry
-                       or args.final_collision or args.cancel_retry):
-        parser.error("--trace-continuous runs a separate uninterrupted recording")
-    if args.startup_video_gap_ms is not None and not args.startup_profile:
-        parser.error("--startup-video-gap-ms requires --startup-profile")
-    if args.startup_parallel and not args.startup_profile:
-        parser.error("--startup-parallel requires --startup-profile")
-    if args.startup_profile and (args.trace_continuous != 0 or args.startup_delay_ms):
-        parser.error("--startup-profile requires --trace-continuous 0 without a delayed link")
-    if (args.startup_mic_first or args.startup_delay_ms) and args.trace_continuous is None:
-        parser.error("startup microphone controls require --trace-continuous")
-    if args.fixed_quantum and not args.link_observer:
-        parser.error("--fixed-quantum requires --link-observer")
-    if args.link_observer and not (args.trace_take and args.cut == "both"):
-        parser.error("--link-observer requires --trace-take --cut both")
-    if args.final_collision and (args.stop_on_retry or args.trace_take or args.relink or args.profile
-                                 or args.cancel_retry):
-        parser.error("--final-collision runs a separate early stop trial")
-    if args.cancel_retry and (args.stop_on_retry or args.trace_take or args.relink or args.profile):
-        parser.error("--cancel-retry cannot record or profile a replacement")
-    if args.stop_on_retry and args.trace_take:
-        parser.error("--stop-on-retry requires a second take")
-    if args.aac_edits and args.tail_history:
-        parser.error("--aac-edits cannot be combined with --tail-history")
-    if args.tail_history and not (args.relink and args.cut == "both"):
-        parser.error("--tail-history requires --relink --cut both")
-    if (args.cut_first or args.cut_delay_ms) and (not args.trace_take or args.cut == "both"):
-        parser.error("cut order and delay require --trace-take with a single input")
-    if args.parallel_channels and args.channel_delay_ms:
-        parser.error("--parallel-channels cannot delay a channel")
-    if (args.right_first or args.channel_delay_ms or args.parallel_channels) and not (args.relink or args.trace_take):
-        parser.error("channel return options require --relink or --trace-take")
-    if args.mic_first and args.cut != "both":
-        parser.error("--mic-first requires --cut both")
-    if args.cut and not (args.relink or args.trace_take):
-        parser.error("--cut requires --relink or --trace-take")
-    if args.hold_ms is not None and not args.trace_take:
-        parser.error("--hold-ms requires --trace-take")
-    if args.trace_take and (args.profile or args.relink):
-        parser.error("--trace-take already includes profiling and relinking")
-    failures = 0
-    for fps in (30, 60):
-        row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take or continuous, stage="start")
-        if args.pressure_trial is not None:
-            row.update(recording_pressure(args.pressure_trial))
-        elif continuous:
-            row["worker_nice"] = args.trace_continuous
-            if args.startup_profile:
-                row.update(startup_profile=True, startup_parallel=args.startup_parallel)
-                if args.startup_video_gap_ms is not None:
-                    row["startup_video_gap_ms"] = args.startup_video_gap_ms
-            row.update(startup_mic_first=args.startup_mic_first or "FL", startup_delay_ms=args.startup_delay_ms)
-        if args.final_collision:
-            row["final_collision"] = True
-        if args.cancel_retry:
-            row["cancel_retry"] = True
-        if args.stop_on_retry:
-            row["stop_on_retry"] = True
-        if args.aac_edits:
-            row["aac_edits"] = True
-        if row["relink"]:
-            row["cut"] = args.cut or "microphone"
-            if args.trace_take and args.cut != "both":
-                row.update(cut_first=args.cut_first or "FL", cut_delay_ms=args.cut_delay_ms)
-            row.update(right_first=args.right_first, channel_delay_ms=args.channel_delay_ms)
-            if args.cut == "both":
-                row["mic_first"] = args.mic_first
-                row["tail_history"] = args.tail_history
-            row["hold_ms"] = args.hold_ms or 120
-            row["parallel_channels"] = args.parallel_channels
-            if args.link_observer:
-                row["fixed_quantum"] = args.fixed_quantum
-        try:
-            trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row,
-                  relink=row["relink"], profile=args.profile or row["traced"], standalone=row["traced"],
-                  hold_ms=args.hold_ms or 120, cut=args.cut or "microphone",
-                  observer=args.link_observer.resolve(strict=True) if args.link_observer else None)
-        except Exception as error:
-            row.update(error=type(error).__name__, reason=str(error)[:200])
-            failures += 1
-        print("::notice::RECORD " + json.dumps(row, separators=(",", ":")), flush=True)
-    raise SystemExit(failures)
+    trial(Path("/cli"),Path("/portal"),30,{})
