@@ -1,7 +1,7 @@
 name: Compare 60-second mixer, PipeWire and scheduler observations
 on:
   push:
-    branches: [probe/mix-minute-load-20261229]
+    branches: [probe/mix-minute-pairs-20261229]
 permissions:
   contents: read
 env:
@@ -42,6 +42,7 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
               python3 -B /bench/probe_schedule.py /cli
+              python3 -B /bench/probe_schedule.py /cli --slot 1
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1

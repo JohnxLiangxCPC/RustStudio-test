@@ -36,6 +36,7 @@ class SeriesTests(unittest.TestCase):
         records = cycle(0, NS-1, 0, 0) + cycle(2, NS, 1, 0) + cycle(3, NS+1, 2, 0)
         self.assertEqual(followers(records, 0, 2, GRAPH, 256)[1], [2, None, None])
         records[4]["count"] = 1
+        records[8]["count"] = 2
         self.assertEqual(followers(records, 0, 2, GRAPH, 256)[1], [2, 2, 0])
         del records[7]
         self.assertEqual(followers(records, 0, 2, GRAPH, 256)[1], [2, None, None])
