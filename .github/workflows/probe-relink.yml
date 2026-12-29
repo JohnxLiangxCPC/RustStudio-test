@@ -1,7 +1,7 @@
-name: Check selective pre-mix refresh under capture contention
+name: Reproduce the three-second pulse trace boundary
 on:
   push:
-    branches: [ci/linux-mix-burst-20261229]
+    branches: [probe/linux-shared-gap-limit-20261229]
 permissions:
   contents: read
 env:
@@ -20,67 +20,22 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
-      - name: Check interval validation
+      - name: Build bounded replay
+        run: python3 .github/cargo-check.py test --locked --lib -p studio-cli --features linux-pipewire --no-run
+      - name: Verify old test clock at the first omitted interval
         shell: bash
         run: |
-          cd benches
-          python3 -B -m unittest test_probe_relink test_probe_pressure test_pulse_age test_stall_reads 2>&1 | tee "$RUNNER_TEMP/tests" || {
-            tail -14 "$RUNNER_TEMP/tests" | cut -c1-170 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Build CLI
-        run: python3 .github/cargo-check.py build --release --locked -p studio-cli --features linux-pipewire --bin studio-cli
-      - name: Verify both inputs with calibrated pulses
-        shell: bash
-        run: |
-          result=0
-          docker run --rm \
-            -v "$PWD/target/release/studio-cli:/cli:ro" \
-            -v "$PWD/benches:/bench:ro" \
-            debian:trixie-slim sh -ec '
-              apt-get update -qq
-              apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              export RUSTSTUDIO_TEST_READS=1
-              python3 -B /bench/probe_relink.py /cli --pulse-consumer
-              python3 -B /bench/probe_relink.py /cli --pulse-reads
-            ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
-              tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-              result=1
-            }
-          python3 - "$RUNNER_TEMP/results" <<'PY'
-          import json, sys
-          with open(sys.argv[1]) as f:
-              rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
-          def summary(r):
-              data = {k:r.get(k) for k in ("attempt","worker_nice","encoded_frames","hold_ms","held_ns","window_ms","exit","offsets","shared_by_second","capture_frames","stage","reason","shared_frames")}
-              data["schedule"] = r.get("extended",{}).get("shared_scheduling")
-              data["wait_ns"] = r.get("worker",{}).get("wait_ns")
-              for k in ("system","microphone"):
-                  track = r.get(k,{})
-                  profile = track.get("profile",{})
-                  data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps"),track.get("underrun"),track.get("pre_mix_refresh"),track.get("residual",{}).get("at_read")]
-              return {k:v for k,v in data.items() if v is not None}
-          for i in range(0,len(rows),2):
-              print("::notice::BURST " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
-          held, pressure = rows[:6], rows[6:]
-          assert {(r["capture_frames"],r["hold_ms"]) for r in held} == {
-              (n,ms) for n in (960,1024,2048) for ms in (95,145)}
-          assert all(r["system"].get("pre_mix_refresh",{}).get("covered",0)>0 for r in held if r["hold_ms"]==145)
-          assert len(rows)==18 and all(r["stage"]=="complete" for r in rows)
-          for group in (pressure[:6], pressure[6:]):
-              assert {(r["capture_frames"],r["worker_nice"]) for r in group} == {
-                  (n, nice) for n in (960,1024,2048) for nice in (0,19)}
-          for r in rows:
-              assert r["encoded_frames"]>0 and r["worker"]["slices"]>0
-              assert r["system"]["profile"]["quanta"] == r["microphone"]["profile"]["quanta"]
-              assert sum(r["shared_by_second"])==r["shared_frames"]
-              for key in ("system","microphone"):
-                  track = r[key]
-                  assert sum(track["residual"]["at_read"].values()) == sum(track["residual"]["at_due"].values()) == track["shared"]["unmatched"]
-              if r["exit"]==1:
-                  assert r["worker_nice"]==19 and len(r["rejected_markers"])==3
-              else:
-                  assert r["exit"]==0 and r["age_summary"]["available"]==3
-          PY
-          exit "$result"
+          for n in 63 64 65 72; do
+            code=0
+            log="$RUNNER_TEMP/gaps-$n"
+            REPLAY_GAPS=$n cargo test --locked --lib -p studio-cli --features linux-pipewire replay_shared_gap_limit -- --nocapture > "$log" 2>&1 || code=$?
+            echo "::notice::runs=$n status=$code $(grep '^Shared mix trace:' "$log") $(grep '^Both inputs missing:' "$log") $(grep 'panicked at' "$log" | head -1)"
+            grep -q '^Shared mix trace:' "$log"
+            if (( n <= 64 )); then
+              test "$code" = 0
+              grep -q '^microphone pulse matches: 0 intersections' "$log"
+            else
+              test "$code" = 101
+              grep -q "panicked at apps/studio-cli/src/audio_probe.rs:2563:" "$log"
+            fi
+          done

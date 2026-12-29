@@ -2598,3 +2598,35 @@ mod test_clock {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+fn replay_shared_gap_limit() {
+    use studio_core::audio::{ClockedInput, FRAMES, SharedGaps};
+    let n = std::env::var("REPLAY_GAPS").map_or(64, |s| s.parse::<u64>().unwrap());
+    let epoch = std::time::Instant::now();
+    let mut levels = Levels {
+        test_clock: Some(test_clock::Clock::new()),
+        shared: SharedGaps::traced(),
+        ..Default::default()
+    };
+    let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+    for block in 0..300 {
+        let pos = 12000 + block * FRAMES as u64;
+        if block % 2 == 0 || block >= 2 * n {
+            for buffer in &mut inputs {
+                buffer.push(pos, &[[0.25; 2]; FRAMES], false).unwrap();
+            }
+        }
+        levels.add(&mut inputs, pos).unwrap();
+    }
+    let (spans, omitted) = levels.shared.trace().unwrap();
+    assert_eq!(spans.len() as u64, n.min(64));
+    assert_eq!(omitted, n.saturating_sub(64));
+    let missing = levels.control.both_missing_frames();
+    assert_eq!(missing, n * FRAMES as u64);
+    println!("Both inputs missing: {missing} stereo frames");
+    println!("Longest shared gap: 480 stereo frames from 480 at 48000 Hz");
+    println!("{}", graph::mix_trace(&levels).unwrap());
+    levels.test_clock.as_ref().unwrap().print(epoch, &levels);
+}
