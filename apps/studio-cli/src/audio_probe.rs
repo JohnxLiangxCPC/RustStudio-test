@@ -1469,6 +1469,8 @@ fn rate_summary(name: &str, stats: studio_core::audio::RateStats) -> String {
     )
 }
 
+#[cfg(test)]
+mod activity_cost;
 #[cfg(any(test, all(target_os = "macos", feature = "macos-capture")))]
 pub mod host_mix;
 

@@ -1,0 +1,48 @@
+name: Measure corrected zero tails on silent and active channels
+on:
+  push:
+    branches: [ci/measure-stereo-tail-20261229]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Compile two release builds differing only in clock.rs
+        run: |
+          set -eo pipefail
+          clock=crates/studio-core/src/audio/clock.rs
+          build_pair() {
+            python3 .github/cargo-check.py build --release --locked -p studio-core --example audio_path
+            cp target/release/examples/audio_path "$RUNNER_TEMP/path-$1"
+            cargo test --locked --release -p studio-cli --lib --no-run --message-format=json |
+              tee "$RUNNER_TEMP/tests.jsonl" |
+              jq -r 'select(.reason=="compiler-artifact" and .target.name=="studio_recorder" and .executable!=null) | .executable' > "$RUNNER_TEMP/binary" || {
+                jq -r 'select(.reason=="compiler-message" and .message.level=="error") | "::error::"+.message.message' "$RUNNER_TEMP/tests.jsonl"
+                exit 1
+              }
+            cp "$(cat "$RUNNER_TEMP/binary")" "$RUNNER_TEMP/activity-$1"
+            "$RUNNER_TEMP/activity-$1" --exact audio_probe::activity_cost::activity_patterns_are_distinct | grep '1 passed'
+          }
+          git show "HEAD^:$clock" > "$clock"
+          build_pair before
+          git show "HEAD:$clock" > "$clock"
+          build_pair after
+          git diff --exit-code
+      - name: Alternate builds on one logical CPU and compare sample checksums
+        run: |
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          echo "::notice::CPU $cpu $(lscpu | grep 'Model name:' | head -1)"
+          for mode in path activity; do
+            flags=()
+            if [ "$mode" = activity ]; then flags+=(--activity); fi
+            taskset -c "$cpu" python3 -B benches/audio_path.py "$RUNNER_TEMP/$mode-before" "$RUNNER_TEMP/$mode-after" --pairs 40 "${flags[@]}" |
+              jq -c 'to_entries[]' | sed 's/^/::notice::COST /'
+          done

@@ -195,6 +195,31 @@ pub struct ResampleStats {
     pub limited_input_frames: u64,
 }
 
+/// Count exact trailing zeros in the last received run. The common
+/// stereo case only needs the last sample. For a silent side, combining
+/// magnitudes in chunks avoids a branch per frame and ignores signed zero.
+fn zero_suffix(samples: &[Stereo], side: usize) -> usize {
+    if samples.last().is_some_and(|frame| frame[side] != 0.0) {
+        return 0;
+    }
+    let mut rest = samples;
+    while let Some((prefix, chunk)) = rest.split_last_chunk::<32>() {
+        let bits = chunk
+            .iter()
+            .fold(0_u32, |acc, frame| acc | frame[side].to_bits());
+        if bits & 0x7fff_ffff != 0 {
+            break;
+        }
+        rest = prefix;
+    }
+    samples.len() - rest.len()
+        + rest
+            .iter()
+            .rev()
+            .take_while(|frame| frame[side] == 0.0)
+            .count()
+}
+
 #[derive(Default)]
 pub struct ClockedInput {
     clock: DeviceClock,
@@ -373,11 +398,7 @@ impl ClockedInput {
             };
             let previous = self.zero_tail.unwrap_or_default();
             self.zero_tail = Some(std::array::from_fn(|side| {
-                let zeros = output[start..end]
-                    .iter()
-                    .rev()
-                    .take_while(|frame| frame[side] == 0.0)
-                    .count();
+                let zeros = zero_suffix(&output[start..end], side);
                 let carry = if continuous && zeros == end {
                     previous[side]
                 } else {
@@ -398,6 +419,23 @@ impl ClockedInput {
     /// None without an active gap or an adjacent observed signal.
     pub fn before_gap_zeros(&self) -> Option<[u16; 2]> {
         self.zero_tail.filter(|_| self.gaps().current_frames != 0)
+    }
+}
+
+#[test]
+fn zero_suffix_finds_every_boundary_in_unaligned_runs() {
+    let mut block = [[-0.0, 0.0]; FRAMES];
+    for start in [0, 1, 13, 31, FRAMES - 1, FRAMES] {
+        let samples = &mut block[start..];
+        for side in 0..2 {
+            assert_eq!(zero_suffix(samples, side), samples.len());
+            for i in 0..samples.len() {
+                samples[i][side] = -f32::from_bits(1);
+                assert_eq!(zero_suffix(samples, side), samples.len() - i - 1);
+                assert_eq!(zero_suffix(samples, 1 - side), samples.len());
+                samples[i][side] = -0.0;
+            }
+        }
     }
 }
 
