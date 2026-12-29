@@ -103,6 +103,26 @@ class WeakPositions(unittest.TestCase):
         self.assertEqual(results[1]["continuous"], [])
         self.assertEqual(results[2]["independent"], [])
 
+    def test_edit_list_maps_weak_positions_to_presented_frames_and_coded_samples(self):
+        from pipewire_retry_recording import weak_positions
+
+        edits = [dict(start=0, frames=48000, leading=0, padding=128),
+                 dict(start=48000, frames=48000, leading=2944, padding=256),
+                 dict(start=96000, frames=1600, leading=2816, padding=704)]
+        self.audio["independent"]["system"]["left"] = [96, 197]
+        first, last = weak_positions(self.audio, self.segments, {94560}, edits=edits)
+        self.assertEqual(first["files"], [
+            dict(file="00001.mp4", start=47680, media_start=47680, frames=320),
+            dict(file="00002.mp4", start=0, media_start=2944, frames=160)])
+        self.assertEqual(last["files"], [
+            dict(file="00003.mp4", start=160, media_start=2976, frames=480)])
+        self.assertEqual((first["restart_frames"], last["restart_frames"], last["shared_frames"]), (0, 0, 1))
+        for bad in (edits[:-1], [edits[0], dict(edits[1], leading=3072), edits[2]],
+                    [*edits[:2], dict(edits[2], start=96001)],
+                    [*edits[:2], dict(edits[2], frames=1599, padding=705)]):
+            with self.assertRaisesRegex(ValueError, "AAC edit"):
+                weak_positions(self.audio, self.segments, set(), edits=bad)
+
     def test_require_unique_complete_windows_and_matching_duration(self):
         from pipewire_retry_recording import weak_positions
 

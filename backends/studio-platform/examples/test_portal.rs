@@ -442,10 +442,15 @@ fn main() -> std::process::ExitCode {
         }
         if matches!(
             scenario.to_str(),
-            Some("trace-segments" | "trace-slices" | "trace-hardware" | "trace-nice")
+            Some(
+                "trace-segments" | "trace-edits" | "trace-slices" | "trace-hardware" | "trace-nice"
+            )
         ) {
             assert!(destination.is_some(), "gap tracing requires a recording");
             command.arg("--trace-gaps");
+            if scenario == "trace-edits" {
+                command.arg("--aac-edits");
+            }
         }
         if destination.is_none()
             && let Some(mode) = scenario.to_str().and_then(|s| s.strip_prefix("probe-"))

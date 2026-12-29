@@ -674,7 +674,7 @@ def retry_budget(row, fps):
     return budget
 
 
-def weak_positions(audio, segments, shared):
+def weak_positions(audio, segments, shared, *, edits=None):
     """Compare the same presented 10 ms positions across both AAC decoders."""
     from audio_gaps import file_ranges
     from recording_content import LEAD_IN, SHORT
@@ -684,6 +684,22 @@ def weak_positions(audio, segments, shared):
     if (not sizes or min(sizes) <= 0 or not 0 <= sum(sizes) - LEAD_IN - length < 1024
             or any(not 0 <= pos < length for pos in shared)):
         raise ValueError("invalid continuous AAC range")
+    if edits is not None:
+        if len(edits) != len(sizes):
+            raise ValueError("incomplete AAC edit map")
+        end = 0
+        previous_padding = 0
+        for i, part in enumerate(edits):
+            history = 3072 if i else 0
+            if (part["start"] != end or part["leading"] != history - previous_padding
+                    or not 0 <= part["padding"] < 1024 or part["frames"] <= 0
+                    or part["leading"] + part["frames"] + part["padding"] != history + sizes[i]):
+                raise ValueError("inconsistent AAC edit map")
+            end += part["frames"]
+            previous_padding = part["padding"]
+        if end != length + LEAD_IN:
+            raise ValueError("incomplete AAC edit presentation")
+        sizes = [part["frames"] for part in edits]
     bins = {}
     for mode in ("independent", "continuous"):
         for name in ROUTES:
@@ -698,10 +714,17 @@ def weak_positions(audio, segments, shared):
     for i, labels in sorted(bins.items()):
         start = i * SHORT
         files = file_ranges(sizes, LEAD_IN + start, SHORT)
-        # Only the first AAC packet of a later file starts a fresh decoder
-        # after the one-time lead-in. A window can overlap just its edge.
-        restart = sum(max(0, min(part["frames"], 1024 - part["start"]))
-                      for part in files if part["file"] != "00001.mp4")
+        # file_ranges uses the presentation clock. In an edited file the
+        # decoder starts earlier than the first sample the player presents.
+        restart = 0
+        for part in files:
+            index = int(part["file"].split(".")[0]) - 1
+            offset = part["start"]
+            if edits is not None:
+                offset += edits[index]["leading"]
+                part["media_start"] = offset
+            if index:
+                restart += max(0, min(part["frames"], 1024 - offset))
         positions.append(dict(start=start, files=files, restart_frames=restart,
                               shared_frames=sum(pos in shared for pos in range(start, start+SHORT)), **labels))
     return positions
@@ -790,7 +813,7 @@ def replay_cuts(counts, frames, history, reference, decode):
     return joined, cuts
 
 
-def continuous_history(folder, segments, audio, shared):
+def continuous_history(folder, segments, audio, shared, *, edited=False):
     """Use identical AAC units for all starts. Preserve cross-file analysis windows."""
     from aac_adts import packet_offsets
     from recording_content import SHORT, weak_stereo_windows
@@ -798,7 +821,7 @@ def continuous_history(folder, segments, audio, shared):
     counts = [s["audio_packets"] for s in segments]
     frames = audio["windows"] * SHORT
     result = {}
-    with joined_aac(folder, segments) as stream:
+    with joined_aac(folder, segments, edited=edited) as stream:
         offsets = list(packet_offsets(stream, sum(counts)))
         offsets.append(stream.tell())
 
@@ -811,7 +834,7 @@ def continuous_history(folder, segments, audio, shared):
         for n in (0, 1, 2, 3):
             pcm, cuts = replay_cuts(counts, frames, n, reference, decode)
             weak = weak_stereo_windows(pcm, frames)
-            if n == 0 and weak != audio["independent"]:
+            if n == 0 and not edited and weak != audio["independent"]:
                 raise ValueError("fresh AAC restart disagrees with independent MP4 windows")
             windows = weak_positions(dict(audio, independent=weak), segments, shared)
             result[n] = dict(cuts=cuts, weak_positions=windows)
@@ -917,10 +940,10 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
                 raise ValueError(f"expected both tones on each speaker, weak windows {weak}")
     result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
     if shared is not None:
-        if edited or interrupted:
-            raise ValueError("expected an unedited continuous take")
-        result["weak_positions"] = weak_positions(audio, segments, shared)
-        result["history"] = continuous_history(folder, segments, audio, shared)
+        if interrupted:
+            raise ValueError("expected a complete continuous take")
+        result["weak_positions"] = weak_positions(audio, segments, shared, edits=audio.get("edits"))
+        result["history"] = continuous_history(folder, segments, audio, shared, edited=edited)
     if edited:
         result["edits"] = audio["edits"]
     if gap is not None:
@@ -1292,7 +1315,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         edited = row.get("aac_edits", False)
         scenario = "trace-segments" if standalone else "retry-fixed-mic"
         if edited:
-            scenario = "retry-fixed-mic-edits"
+            scenario = "trace-edits" if standalone else "retry-fixed-mic-edits"
         collision = row.get("final_collision", False)
         early = row.get("stop_on_retry", False) or collision
         if early:
@@ -1495,6 +1518,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["standalone" if standalone else "retry"] = inspect(
                 output, fps, row["retry_frames"], gap=row.get("gap"), cut=cut, gaps=row.get("gaps"),
                 retry=not standalone, history=row.get("tail_history", False), edited=edited, shared=shared)
+            if standalone and edited:
+                from retry_edits import verify_report
+                row["presented"] = verify_report(text, row["standalone"]["edits"])
+            elif standalone and "Linux AAC edits:" in text:
+                raise ValueError("unexpected AAC edits on traced take")
             if not standalone:
                 row["budget"] = retry_budget(row, fps)
                 if edited:
@@ -1558,7 +1586,7 @@ if __name__ == "__main__":
     parser.add_argument("--tail-history", action="store_true",
                         help="compare AAC decoder history in the final file of a dual-input retry")
     parser.add_argument("--aac-edits", action="store_true",
-                        help="verify edited retry MP4s against their video cuts and continuous AAC")
+                        help="verify edited continuous or retry MP4s against their video cuts and continuous AAC")
     parser.add_argument("--stop-on-retry", action="store_true",
                         help="send Enter after the first recovered segment and check finalization time")
     parser.add_argument("--cancel-retry", action="store_true",
@@ -1570,7 +1598,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     continuous = args.trace_continuous is not None
     if continuous and (args.relink or args.profile or args.trace_take or args.stop_on_retry
-                       or args.final_collision or args.cancel_retry or args.aac_edits):
+                       or args.final_collision or args.cancel_retry):
         parser.error("--trace-continuous runs a separate uninterrupted recording")
     if args.fixed_quantum and not args.link_observer:
         parser.error("--fixed-quantum requires --link-observer")
@@ -1584,7 +1612,7 @@ if __name__ == "__main__":
     if args.stop_on_retry and args.trace_take:
         parser.error("--stop-on-retry requires a second take")
     if args.aac_edits and (args.trace_take or args.tail_history):
-        parser.error("--aac-edits requires a retry without --tail-history")
+        parser.error("--aac-edits requires a continuous take or retry without --tail-history")
     if args.tail_history and not (args.relink and args.cut == "both"):
         parser.error("--tail-history requires --relink --cut both")
     if args.parallel_channels and args.channel_delay_ms:
