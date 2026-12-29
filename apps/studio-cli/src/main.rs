@@ -1022,6 +1022,8 @@ fn report_interruption(control: &Control) {
     ))]
     if let Some(report) = control.linux_aac_edit_report() {
         eprintln!("{report}");
+    } else if let Some(advice) = control.linux_aac_restart_advice() {
+        eprintln!("{advice}");
     }
     if let Some(pictures) = control.picture_use() {
         eprintln!("{pictures}");
@@ -1918,6 +1920,8 @@ fn main() -> ExitCode {
                                     #[cfg(all(target_os = "linux", feature = "linux-codecs", feature = "linux-pipewire"))]
                                     if let Some(report) = current.linux_aac_edit_report() {
                                         println!("{report}");
+                                    } else if let Some(advice) = current.linux_aac_restart_advice() {
+                                        eprintln!("{advice}");
                                     }
                                     if let Some(pictures) = current.picture_use() {
                                         println!("{pictures}");

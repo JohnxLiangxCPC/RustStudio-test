@@ -1,4 +1,10 @@
 //! Per-session controls and telemetry shared with the recording worker.
+#[cfg(all(
+    target_os = "linux",
+    feature = "linux-codecs",
+    feature = "linux-pipewire"
+))]
+mod aac_restart;
 mod backlog;
 pub use backlog::EncoderBacklog;
 mod interrupted_mix;
