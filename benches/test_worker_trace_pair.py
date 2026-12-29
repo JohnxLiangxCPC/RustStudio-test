@@ -2,7 +2,8 @@
 import tempfile
 import unittest
 
-from worker_trace_pair import NODES, counters, edges, frame_count, match_edges, parse_audio, placement
+from worker_trace_pair import (NODES, Step, cadence, counters, frame_count, match_edges,
+                               parse_audio, placement, read_steps, tick_index)
 
 
 def cycle(index, runs):
@@ -36,8 +37,8 @@ class WorkerTracePair(unittest.TestCase):
     def test_match_only_same_input_inside_observed_cycles(self):
         data = cycle(1, (5, 3)) + cycle(2, (6, 3))
         data[1]["nsec"], data[5]["nsec"] = 10000000, 20000000
-        events = {"system": [(480, 960, 512, 320), (960, 1400, 120, 500)],
-                  "microphone": [(480, 960, 512, None)]}
+        events = {"system": [Step(480, 960, 512, 512, 0, 320), Step(960, 1400, 512, 120, 0, 500)],
+                  "microphone": [Step(480, 960, 512, 512, 0, None)]}
         result = counters(data, 0, 30000000, events)["gaps"]
         self.assertEqual(result["system"], dict(rise=1, flat=0, unknown=1,
                                                 frames_with_rise=512, peak_wait_ns=320))
@@ -47,17 +48,35 @@ class WorkerTracePair(unittest.TestCase):
     def test_repeated_rounded_clocks_and_resets_are_unknown(self):
         rows = [(stamp, i, 1, {NODES[0]: (1, i)}) for i, stamp in
                 enumerate((10000000, 10000001, 20000000, 30000000))]
-        result = match_edges(rows, NODES[0], [(480, 960, 512, None), (1440, 960, 512, 1)])
+        result = match_edges(tick_index(rows, NODES[0]), [(480, 960, 512, None), (1440, 960, 512, 1)])
         self.assertEqual(result["unknown"], 2)
         self.assertIsNone(result["peak_wait_ns"])
 
-    def test_edge_trace_must_match_the_declared_loss(self):
-        audio = dict(system=dict(gaps=0, missing=0), microphone=dict(gaps=1, missing=512))
-        line = "edge microphone 1000 2024 512 -\n"
-        self.assertEqual(edges(line, audio)["microphone"], [(1000, 2024, 512, None)])
-        for bad in ("", line + line, line.replace("512", "511")):
+    def test_steps_require_a_complete_chain_and_declared_loss(self):
+        audio = dict(system=dict(packets=1, gaps=0, missing=0),
+                     microphone=dict(packets=3, gaps=1, missing=512))
+        lines = "step microphone 1000 2024 512 512 75 -\nstep microphone 2024 2536 512 0 123 0\n"
+        items = read_steps(lines, audio)["microphone"]
+        self.assertEqual(items[0], Step(1000, 2024, 512, 512, 75, None))
+        self.assertEqual(items[1].wait, 0)
+        for bad in ("", lines + lines, lines.replace("512 512", "512 511"),
+                    lines.replace("2024 2536", "2025 2536"), lines.replace("512 0", "0 0")):
             with self.assertRaises(ValueError):
-                edges(bad, audio)
+                read_steps(bad, audio)
+
+    def test_timing_thresholds_follow_previous_packet_length(self):
+        index = {1: 4, 2: 4, 3: 5, 4: 5, 5: 5, 6: None}
+        steps = [Step(1, 2, 480, 0, 14999999, 4999999),
+                 Step(2, 3, 480, 240, 15000000, 5000000),
+                 Step(3, 4, 240, 0, 7500000, 5000000),
+                 Step(4, 5, 480, 0, 0, None),
+                 Step(5, 6, 480, 0, 99999999, 99999999)]
+        result = cadence(index, steps)
+        self.assertEqual(result, dict(matched=4, wait_samples=3, wait_peak_ns=5000000,
+                                     dispatch_peak_ns=15000000, min_frames=240, max_frames=480,
+                                     half_wait=2, full_wait=1, long_dispatch=2,
+                                     long_gaps=1, long_rises=1))
+        self.assertIsNone(cadence(index, steps[-2:])["wait_peak_ns"])
 
     def test_encoder_progress_excludes_unfinished_lines(self):
         with tempfile.TemporaryFile() as f:

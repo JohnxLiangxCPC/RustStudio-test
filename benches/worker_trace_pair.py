@@ -10,6 +10,7 @@ import signal
 import subprocess as sp
 import tempfile
 import time
+from typing import NamedTuple
 
 REMOTE = "ruststudio-audio-test"
 NODES = ("ruststudio-system", "ruststudio-mic")
@@ -140,24 +141,67 @@ def observe(probe, row, progress, encoder, cpus):
                               inner_ns=upper-lower, outer_ns=end-start)
 
 
-def edges(text, audio):
+class Step(NamedTuple):
+    before: int
+    after: int
+    frames: int
+    missing: int
+    dispatch: int
+    wait: int | None
+
+
+def read_steps(text, audio):
     result = {}
     for key in ("system", "microphone"):
-        items = re.findall(rf"^edge {key} (\d+) (\d+) (\d+) (\d+|-)$", text, re.M)
-        result[key] = [(int(a), int(b), int(n), None if w == "-" else int(w))
-                       for a, b, n, w in items]
-        if (len(items) != audio[key]["gaps"] or
-                sum(e[2] for e in result[key]) != audio[key]["missing"]):
-            raise ValueError("incomplete gap trace")
+        pattern = rf"^step {key} (\d+) (\d+) (\d+) (\d+) (\d+) (\d+|-)$"
+        steps = [Step(int(a), int(b), int(n), int(g), int(d), None if w == "-" else int(w))
+                 for a, b, n, g, d, w in re.findall(pattern, text, re.M)]
+        if (len(steps) != audio[key]["packets"] - 1 or any(s.frames == 0 for s in steps)
+                or any(a.after != b.before for a, b in zip(steps, steps[1:]))
+                or sum(s.missing > 0 for s in steps) != audio[key]["gaps"]
+                or sum(s.missing for s in steps) != audio[key]["missing"]):
+            raise ValueError("invalid packet trace")
+        result[key] = steps
     return result
 
 
-def match_edges(rows, node, events):
+def tick_index(rows, node):
     indices = {}
     for stamp, _, _, followers in rows:
         tick = (stamp * 48000 + 500000000) // 1000000000
         # A repeated rounded graph clock cannot identify one cycle.
         indices[tick] = None if tick in indices else followers[node][1]
+    return indices
+
+
+def cadence(indices, steps):
+    # Normalize each measurement by the previous packet's audio duration.
+    # A repeated dispatch can deliver several packets with just one worker read.
+    result = dict(matched=0, wait_samples=0, wait_peak_ns=None, dispatch_peak_ns=None,
+                  min_frames=None, max_frames=None, half_wait=0, full_wait=0,
+                  long_dispatch=0, long_gaps=0, long_rises=0)
+    for step in steps:
+        a, b = indices.get(step.before), indices.get(step.after)
+        if a is None or b is None or step.before >= step.after:
+            continue
+        result["matched"] += 1
+        result["min_frames"] = min(result["min_frames"] or step.frames, step.frames)
+        result["max_frames"] = max(result["max_frames"] or 0, step.frames)
+        result["dispatch_peak_ns"] = max(result["dispatch_peak_ns"] or 0, step.dispatch)
+        period = step.frames * 1_000_000_000
+        if step.dispatch * 48000 * 2 >= 3 * period:
+            result["long_dispatch"] += 1
+            result["long_gaps"] += int(step.missing > 0)
+            result["long_rises"] += int(b > a)
+        if step.wait is not None:
+            result["wait_samples"] += 1
+            result["wait_peak_ns"] = max(result["wait_peak_ns"] or 0, step.wait)
+            result["half_wait"] += int(step.wait * 48000 * 2 >= period)
+            result["full_wait"] += int(step.wait * 48000 >= period)
+    return result
+
+
+def match_edges(indices, events):
     result = dict(rise=0, flat=0, unknown=0, frames_with_rise=0, peak_wait_ns=None)
     for start, stop, length, wait in events:
         a, b = indices.get(start), indices.get(stop)
@@ -174,7 +218,7 @@ def match_edges(rows, node, events):
     return result
 
 
-def counters(records, lower, upper, events=None):
+def counters(records, lower, upper, steps=None):
     """Require uninterrupted observations of both followers inside the sample."""
     def number(item, key):
         value = item[key]
@@ -214,9 +258,13 @@ def counters(records, lower, upper, events=None):
     result = dict(cycles=len(rows), span_ns=rows[-1][0]-rows[0][0],
                 **{key: rows[-1][3][name][1] - rows[0][3][name][1]
                   for key, name in zip(("system", "microphone"), NODES)})
-    if events is not None:
-        result["gaps"] = {key: match_edges(rows, name, events[key])
-                          for key, name in zip(("system", "microphone"), NODES)}
+    if steps is not None:
+        result["gaps"], result["cadence"] = {}, {}
+        for key, name in zip(("system", "microphone"), NODES):
+            indices = tick_index(rows, name)
+            events = ((s.before, s.after, s.missing, s.wait) for s in steps[key] if s.missing)
+            result["gaps"][key] = match_edges(indices, events)
+            result["cadence"][key] = cadence(indices, steps[key])
     return result
 
 
@@ -296,7 +344,7 @@ def measure(binary, row):
         output.seek(0)
         text = output.read()
         row.update(parse_audio(text))
-        events = edges(text, row)
+        steps = read_steps(text, row)
         if progress and encoder.poll() is not None:
             raise RuntimeError("encoder exited early")
         if code:
@@ -308,11 +356,14 @@ def measure(binary, row):
                 if profile.wait(timeout=3):
                     raise ValueError("profiler exit")
                 raw.seek(0)
-                row["xruns"] = counters(json.load(raw), lower, upper, events)
+                row["xruns"] = counters(json.load(raw), lower, upper, steps)
             except (ValueError, KeyError, TypeError, AttributeError, sp.TimeoutExpired) as error:
                 row["profiler"] = type(error).__name__
         else:
             row["profiler"] = "unavailable"
+        if cpus and (not row["xruns"] or not all(
+                data["wait_samples"] for data in row["xruns"]["cadence"].values())):
+            raise RuntimeError("no matched dispatch timing")
         if row["mode"] == "pause":
             if not row["xruns"] or not any(g["rise"] for g in row["xruns"]["gaps"].values()):
                 raise RuntimeError("control found no gap with a follower xrun")
@@ -327,7 +378,11 @@ def main():
                        help="compare shared and separate logical CPUs under paced encoding")
     modes.add_argument("--load-comparison", action="store_true",
                        help="pair idle and paced H.264 runs and include a pause control")
+    parser.add_argument("--pause-control", action="store_true",
+                        help="append a private control to the placement comparison")
     args = parser.parse_args()
+    if args.pause_control and not args.placement:
+        parser.error("--pause-control requires --placement")
     failed = False
     trials = [("idle", trace) for trace in (False, True, True, False)]
     if args.load_comparison:
@@ -336,6 +391,8 @@ def main():
     elif args.placement:
         block = ["shared", "separate", "separate", "shared"]
         trials = [(name, True) for name in block + block]
+        if args.pause_control:
+            trials.append(("pause", True))
     for index, (mode, trace) in enumerate(trials, 1):
         row = dict(attempt=index, mode=mode, trace=trace)
         try:

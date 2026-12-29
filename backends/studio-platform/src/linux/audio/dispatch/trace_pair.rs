@@ -2,50 +2,67 @@
 use super::{AudioLatency, DispatchSample, DualInput, Endpoint};
 use std::time::{Duration, Instant};
 
-struct Edge {
+struct Step {
     before: u64,
     after: u64,
-    frames: u64,
+    previous_frames: u64,
+    missing: u64,
+    dispatch: Duration,
     wait_ns: Option<u64>,
 }
 
 #[derive(Default)]
 struct Track {
-    end: Option<u64>,
+    previous: Option<(u64, u64, Instant)>,
     packets: u64,
     samples: u64,
     previous_cycle: u64,
     previous_sample: Option<DispatchSample>,
-    gaps: Vec<Edge>,
+    steps: Vec<Step>,
+    gaps: u64,
     missing: u64,
     repeats: u64,
     measured: u64,
 }
 
 impl Track {
-    fn observe(&mut self, first: u64, length: u64, cycle: u64, sample: Option<DispatchSample>) {
-        if let Some(end) = self.end {
+    fn observe(
+        &mut self,
+        first: u64,
+        length: u64,
+        cycle: u64,
+        dispatch: Instant,
+        sample: Option<DispatchSample>,
+    ) {
+        if let Some((end, previous_frames, prior)) = self.previous {
+            let tolerance = studio_core::audio::TIMESTAMP_TOLERANCE;
             let gap = first.saturating_sub(end);
-            if gap > studio_core::audio::TIMESTAMP_TOLERANCE {
-                let wait_ns = sample
-                    .zip(self.previous_sample)
-                    .and_then(|(now, prior)| now.since(prior))
-                    .map(|delta| delta.runnable_wait_ns);
-                self.gaps.push(Edge {
-                    before: self.previous_cycle,
-                    after: cycle,
-                    frames: gap,
-                    wait_ns,
-                });
-                self.missing += gap;
-            }
-            if end.saturating_sub(first) > studio_core::audio::TIMESTAMP_TOLERANCE {
-                self.repeats += 1;
-            }
+            let missing = if gap > tolerance { gap } else { 0 };
+            let wait_ns = sample
+                .zip(self.previous_sample)
+                .and_then(|(now, earlier)| now.since(earlier))
+                .map(|delta| delta.runnable_wait_ns);
+            self.steps.push(Step {
+                before: self.previous_cycle,
+                after: cycle,
+                previous_frames,
+                missing,
+                dispatch: dispatch
+                    .checked_duration_since(prior)
+                    .expect("inverted dispatch"),
+                wait_ns,
+            });
+            self.gaps += u64::from(missing > 0);
+            self.missing += missing;
+            self.repeats += u64::from(end.saturating_sub(first) > tolerance);
         }
         self.packets += 1;
         self.samples += length;
-        self.end = first.checked_add(length);
+        self.previous = Some((
+            first.checked_add(length).expect("packet end"),
+            length,
+            dispatch,
+        ));
         self.measured += u64::from(sample.is_some());
         self.previous_cycle = cycle;
         self.previous_sample = sample;
@@ -56,12 +73,30 @@ impl Track {
 fn timestamp_edges_do_not_turn_a_reset_into_a_forward_gap() {
     let mut row = Track::default();
     for first in [1000, 1608, 2720, 1000, 1512] {
-        row.observe(first, 512, first, None);
+        row.observe(first, 512, first, Instant::now(), None);
     }
-    assert_eq!((row.gaps.len(), row.missing, row.repeats), (1, 600, 1));
-    let gap = &row.gaps[0];
-    assert_eq!((gap.before, gap.after, gap.frames), (1608, 2720, 600));
+    assert_eq!((row.gaps, row.missing, row.repeats), (1, 600, 1));
+    let gap = &row.steps[1];
+    assert_eq!((gap.before, gap.after, gap.missing), (1608, 2720, 600));
     assert_eq!(gap.wait_ns, None);
+}
+
+#[test]
+fn adjacent_delivery_uses_the_prior_size_and_never_invents_a_worker_read() {
+    let mut row = Track::default();
+    let start = Instant::now();
+    let first = DispatchSample::mock(start, [0, 100, 1]);
+    let later = start + Duration::from_millis(12);
+    let last = DispatchSample::mock(later, [200, 600, 2]);
+    row.observe(0, 512, 0, start, Some(first));
+    row.observe(512, 256, 512, start, Some(first));
+    row.observe(768, 512, 768, later, Some(last));
+    assert_eq!(row.steps[0].dispatch, Duration::ZERO);
+    assert_eq!(row.steps[0].wait_ns, None);
+    assert_eq!(row.steps[1].previous_frames, 256);
+    assert_eq!(row.steps[1].dispatch, Duration::from_millis(12));
+    assert_eq!(row.steps[1].wait_ns, Some(500));
+    assert_eq!(row.missing, 0);
 }
 
 #[test]
@@ -89,6 +124,9 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
         input.trace_waits();
     }
     let mut tracks = [Track::default(), Track::default()];
+    for track in &mut tracks {
+        track.steps.reserve(1024);
+    }
     let mut polls = 0;
     let mut peak = Duration::ZERO;
     let begin = Instant::now();
@@ -99,6 +137,7 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
                 packet.first_sample,
                 packet.samples.len() as u64,
                 packet.graph.cycle,
+                packet.dispatch,
                 packet.scheduler,
             );
         })?;
@@ -114,22 +153,19 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
     for (name, t) in ["system", "microphone"].into_iter().zip(tracks) {
         println!(
             "pair {name} {} {} {} {} {} {}",
-            t.packets,
-            t.samples,
-            t.gaps.len(),
-            t.missing,
-            t.repeats,
-            t.measured
+            t.packets, t.samples, t.gaps, t.missing, t.repeats, t.measured
         );
         // Only the private observer reads these clock positions. It publishes
         // counts and durations, never host clock values.
-        for gap in t.gaps {
+        for step in t.steps {
             println!(
-                "edge {name} {} {} {} {}",
-                gap.before,
-                gap.after,
-                gap.frames,
-                gap.wait_ns
+                "step {name} {} {} {} {} {} {}",
+                step.before,
+                step.after,
+                step.previous_frames,
+                step.missing,
+                step.dispatch.as_nanos(),
+                step.wait_ns
                     .map_or_else(|| "-".to_owned(), |n| n.to_string())
             );
         }

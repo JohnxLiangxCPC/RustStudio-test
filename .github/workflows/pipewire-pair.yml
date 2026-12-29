@@ -1,7 +1,7 @@
-name: PipeWire worker CPU placement
+name: PipeWire dispatch cadence
 on:
   push:
-    branches: [probe/pipewire-placement-20261229]
+    branches: [probe/pipewire-cadence-20261229]
 
 permissions:
   contents: read
@@ -51,6 +51,6 @@ jobs:
               apt-get install -y --no-install-recommends python3 ffmpeg util-linux pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
               echo "::notice::Runtime $(dpkg-query -W pipewire-bin)"
               pw-profiler --help 2>&1 | grep -q -- "-J" || { echo "::error::Missing JSON profiler"; exit 1; }
-              python3 -B /bench/worker_trace_pair.py /probe --placement
+              python3 -B /bench/worker_trace_pair.py /probe --placement --pause-control
             ' | tee "$RUNNER_TEMP/pairs"
-          test "$(grep -c '^::notice::PAIR .*"xruns":{' "$RUNNER_TEMP/pairs")" -eq 8
+          test "$(grep -c '^::notice::PAIR .*"xruns":{' "$RUNNER_TEMP/pairs")" -eq 9
