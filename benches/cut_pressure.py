@@ -2,12 +2,13 @@
 import argparse
 from contextlib import ExitStack
 import os
+import sys
 from pathlib import Path
 import subprocess as sp
 import tempfile
 
 from pipewire_pin_retry import trial
-from worker_trace_pair import frame_count, group_delta, group_sample, stop, wait_for
+from worker_trace_pair import ProfileBreak, frame_count, group_delta, group_sample, stop, wait_for
 
 
 def cases():
@@ -110,22 +111,52 @@ def first_jumps(rows, metrics, policy):
     return "/".join(str(n) for side in ("0", "1") for n in spans.get(side, (0,)*4))
 
 
+def record_case(binary, quantum, case):
+    rate, policy, edited, queued, shared, index = case
+    mode = "queued-mp4" if queued else "interrupted-mp4"
+    with ExitStack() as stack:
+        load = Load(stack, index, shared, quantum)
+        row, metrics, jumps = trial(
+            binary, policy, mode, rate=rate, edited=edited, profile_cuts=True, load=load)
+        check_count(rate, policy, queued, row, metrics)
+        metrics += " first=" + first_jumps(jumps, metrics, policy)
+        if quantum is not None:
+            metrics += f" quantum={quantum}"
+        return f"MATCH {rate} {policy} {edited} {int(queued)} {int(shared)} {load.summary} {metrics}"
+
+
+def matched_block(block, run, retries, log):
+    """Publish only complete quartets. Preserve rejected observations separately."""
+    for attempt in range(retries + 1):
+        lines = []
+        try:
+            for case in block:
+                lines.append(run(case))
+        except ProfileBreak as error:
+            rate, event, edit, full, shared, _ = case
+            print(f"REJECT {rate} {event} {edit} {int(full)} {int(shared)} attempt={attempt+1} "
+                  f"discarded={len(lines)} delta_ns={error.after-error.before} step={error.step}",
+                  file=log, flush=True)
+            for line in lines:
+                print(f"DISCARD {line}", file=log, flush=True)
+            if attempt == retries:
+                raise
+        else:
+            return lines
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--quantum", type=int, choices=(128, 256, 512),
                         help="set and verify the private graph period in 48 kHz frames")
+    parser.add_argument("--profile-retries", type=int, choices=(0, 1, 2), default=0,
+                        help="repeat a whole quartet after a discontinuous profiler clock")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    for rate, policy, edited, queued, shared, index in cases():
-        mode = "queued-mp4" if queued else "interrupted-mp4"
-        with ExitStack() as stack:
-            load = Load(stack, index, shared, args.quantum)
-            row, metrics, jumps = trial(binary, policy, mode, rate=rate, edited=edited,
-                                 profile_cuts=True, load=load)
-            check_count(rate, policy, queued, row, metrics)
-            metrics += " first=" + first_jumps(jumps, metrics, policy)
-            if args.quantum is not None:
-                metrics += f" quantum={args.quantum}"
-            print(f"MATCH {rate} {policy} {edited} {int(queued)} {int(shared)} {load.summary} {metrics}",
-                  flush=True)
+    plan = list(cases())
+    for i in range(0, len(plan), 4):
+        group = matched_block(plan[i:i+4], lambda case: record_case(binary, args.quantum, case),
+                              args.profile_retries, sys.stderr)
+        for result in group:
+            print(result, flush=True)

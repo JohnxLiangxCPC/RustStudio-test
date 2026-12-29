@@ -1,12 +1,44 @@
 """Matched picture counts and CPU placement for disposable interruption trials."""
 from collections import Counter
+from io import StringIO
 from itertools import product
 import unittest
 
-from cut_pressure import cases, check_count, first_jumps
+from cut_pressure import cases, check_count, first_jumps, matched_block
+from worker_trace_pair import ProfileBreak
 
 
 class MatchedCuts(unittest.TestCase):
+    def test_only_a_complete_fresh_quartet_survives_a_profile_break(self):
+        block = list(cases())[:4]
+        calls = []
+        log = StringIO()
+
+        def run(case):
+            calls.append(case)
+            if len(calls) == 3:
+                raise ProfileBreak(1_000_000, 990_000, 2)
+            return f"MATCH {len(calls)}"
+
+        self.assertEqual(matched_block(block, run, 1, log), [f"MATCH {i}" for i in range(4, 8)])
+        self.assertEqual(calls, block[:3]+block)
+        self.assertIn("discarded=2 delta_ns=-10000 step=2", log.getvalue())
+        self.assertIn("DISCARD MATCH 1", log.getvalue())
+        self.assertNotIn("1000000", log.getvalue())
+
+    def test_exhaustion_and_non_clock_failures_still_fail(self):
+        block = list(cases())[:4]
+        for failure, attempts in ((ProfileBreak(22, 22, 1), 3), (ValueError("MP4"), 1)):
+            calls = []
+
+            def run(case):
+                calls.append(case)
+                raise failure
+
+            with self.assertRaises(type(failure)):
+                matched_block(block, run, 2, StringIO())
+            self.assertEqual(calls, [block[0]]*attempts)
+
     def test_balanced_placement_and_queues(self):
         trials = list(cases())
         expected = product((30, 60), ("hide", "destroy"), (0, 1), (False, True), (False, True))
