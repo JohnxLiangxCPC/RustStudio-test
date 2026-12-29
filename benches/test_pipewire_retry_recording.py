@@ -775,6 +775,30 @@ class ChannelAdvice(unittest.TestCase):
             check_channel_advice("System audio longest confirmed one-sided return", "system", packet)
 
 
+class StaggeredCut(unittest.TestCase):
+    def test_zero_on_both_channels_counts_only_with_full_coverage(self):
+        from pipewire_retry_recording import check_staggered_cut
+
+        read = dict(left=0, right=510, both=2, neither=0, missing=0, unchecked=0)
+        packet = dict(zero_channels=2, clock="accepted", run=dict(frames=512), pre_gain=read)
+        edge = dict(system=dict(left=dict(before_level=.13), right=dict(before_level=.005)))
+        row = dict(cut="system", cut_first="FR", cut_delay_ns=32000001, cut_delay_ms=32,
+                   input=dict(start=1234), gap=dict(start=1234), schedule=dict(pair=dict(prior=packet)),
+                   standalone=dict(edges=dict(continuous=edge, independent=edge)))
+        self.assertEqual(check_staggered_cut(row), dict(first="right", frames=512, both_zero=2))
+        for category in ("missing", "unchecked", "neither", "left"):
+            packet["pre_gain"] = dict(read, both=1, **{category: 1})
+            with self.subTest(category=category), self.assertRaisesRegex(ValueError, "pre-gain"):
+                check_staggered_cut(row)
+        packet["pre_gain"] = read
+        for delta in (dict(cut_first="FL"), dict(cut_delay_ns=12), dict(gap=dict(start=1235))):
+            with self.assertRaisesRegex(ValueError, "unconfirmed"):
+                check_staggered_cut(dict(row, **delta))
+        edge["system"]["right"]["before_level"] = .02
+        with self.assertRaisesRegex(ValueError, "decoding"):
+            check_staggered_cut(row)
+
+
 class StaggeredReturn(unittest.TestCase):
     def setUp(self):
         self.text = "system packet sizes: 96000 raw frames, 0 rejected frames, min 256, max 512, 3 changes"

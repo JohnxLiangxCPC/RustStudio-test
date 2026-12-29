@@ -1366,6 +1366,30 @@ def check_channel_advice(text, source, packet, *, before=False):
     return len(lines)
 
 
+def check_staggered_cut(row):
+    """Verify the intentionally disconnected side before the stereo dropout."""
+    from recording_content import SHORT
+
+    first, peer, mask = ("left", "right", 1) if row["cut_first"] == "FL" else ("right", "left", 2)
+    prior = row["schedule"]["pair"]["prior"]
+    if (row["cut_delay_ns"] < row["cut_delay_ms"] * 1_000_000
+            or row["gap"]["start"] != row["input"]["start"]
+            or prior["zero_channels"] != mask or prior.get("clock") != "accepted"):
+        raise ValueError("unconfirmed single-channel interruption")
+    frames = prior.get("run", {}).get("frames", 0)
+    read = prior.get("pre_gain")
+    # A zero sample on the connected channel puts the frame in the both
+    # bin. It still has a zero on the disconnected channel.
+    if (frames < SHORT or not read or read[first] + read["both"] != frames
+            or not read[first] or any(read[k] for k in (peer, "neither", "missing", "unchecked"))):
+        raise ValueError("incomplete pre-gain evidence before interruption")
+    for mode in ("independent", "continuous"):
+        edge = row["standalone"]["edges"][mode][row["cut"]]
+        if not edge[first]["before_level"] < .02 <= edge[peer]["before_level"]:
+            raise ValueError(f"{mode} decoding did not confirm the first disconnected port")
+    return dict(first=first, frames=frames, both_zero=read["both"])
+
+
 def check_staggered_return(text, row):
     """Require a real one-sided return in the deliberately delayed test."""
     name = row["cut"]
@@ -1843,6 +1867,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     row["active"] = row["schedule"].pop("active")
                     if row.get("fixed_quantum") and any(row["schedule"][k]["quanta"] != [512] for k in ROUTES):
                         raise ValueError("expected only 512-frame audio driver cycles")
+            if standalone and row.get("cut_delay_ms"):
+                row["stage"] = "channel-cut"
+                row["staggered_cut"] = check_staggered_cut(row)
             if standalone and row.get("channel_delay_ms"):
                 row["stage"] = "channel-return"
                 row["staggered"] = check_staggered_return(text, row)

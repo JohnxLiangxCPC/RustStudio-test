@@ -1,7 +1,7 @@
 name: Check Linux channel diagnostics on both sides of a recording gap
 on:
   push:
-    branches: [ci/linux-recording-channel-edges-20261229]
+    branches: [probe/linux-before-cut-coverage-20261229]
 permissions:
   contents: read
 env:
@@ -46,10 +46,14 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for delay in 0 32; do
-                for port in FL FR; do
-                  for source in system microphone; do
-                    python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut "$source" --cut-first "$port" --cut-delay-ms "$delay" || result=1
+              for layout in edited plain; do
+                set --
+                if [ "$layout" = edited ]; then set -- --aac-edits; fi
+                for delay in 0 32; do
+                  for port in FL FR; do
+                    for source in system microphone; do
+                      python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut "$source" --cut-first "$port" --cut-delay-ms "$delay" "$@" || result=1
+                    done
                   done
                 done
               done
@@ -65,6 +69,7 @@ jobs:
           reports = []
           for r in rows:
               info = {k:r.get(k) for k in ("cut","fps","stage","reason","error","cut_first","cut_delay_ms","cut_delay_ns")}
+              info["edited"] = bool(r.get("aac_edits"))
               schedule = r.get("schedule",{})
               side = r["cut"]
               if pair := schedule.get("pair"):
@@ -78,10 +83,10 @@ jobs:
                   info["levels"] = [[round(take["edges"][m][side][s]["before_level"],6) for s in sides] for m in modes]
                   info["weak"] = [[w["start"],w["restart_frames"],w["independent"],w["continuous"]] for w in take["weak_positions"] if w["start"]+480<=r["gap"]["start"]]
               reports.append(info)
-          for i in range(0,len(reports),2):
-              print("::notice::EDGE " + json.dumps(reports[i:i+2],separators=(",",":")))
-          assert len(rows)==16 and all(r["stage"]=="complete" for r in rows)
-          assert [(r["cut_delay_ms"],r["cut_first"],r["cut"],r["fps"]) for r in rows]==[(d,p,n,f) for d in (0,32) for p in ("FL","FR") for n in ("system","microphone") for f in (30,60)]
+          for i in range(0,len(reports),4):
+              print("::notice::COVER " + json.dumps(reports[i:i+4],separators=(",",":")))
+          assert len(rows)==32 and all(r["stage"]=="complete" for r in rows)
+          assert [(bool(r.get("aac_edits")),r["cut_delay_ms"],r["cut_first"],r["cut"],r["fps"]) for r in rows]==[(edit,d,p,n,f) for edit in (True,False) for d in (0,32) for p in ("FL","FR") for n in ("system","microphone") for f in (30,60)]
           for r, info in zip(rows,reports,strict=True):
               take = r["standalone"]
               side = r["cut"]
@@ -91,7 +96,11 @@ jobs:
               assert not single[peer] and single["wait_reports"]==1
               assert sum(g["frames"] for g in single[side])==r[side]
               assert take["pictures"]==2*r["fps"]
-              assert "edits" not in take and None not in info["advice"]
+              if info["edited"]:
+                  assert r["presented"]==97600 and all(e["peak"]<=0.001 and e["seeks"] for e in take["edits"])
+              else:
+                  assert "edits" not in take
+              assert None not in info["advice"]
               assert bool(info["prior"]["zero_channels"])==bool(info["advice"][0])
               assert bool(info["post"])==bool(info["advice"][1])
               assert r["cut_delay_ns"]>=r["cut_delay_ms"]*1000000
@@ -101,7 +110,8 @@ jobs:
                   assert info["advice"][0]==2
                   assert prior["zero_channels"]==1<<weak and prior["clock"]=="accepted"
                   assert prior["run"]["frames"]>=480
-                  assert prior["pre_gain"][sides[weak]]==prior["run"]["frames"]
+                  assert r["staggered_cut"]["first"]==sides[weak]
+                  assert prior["pre_gain"][sides[weak]]+prior["pre_gain"]["both"]==prior["run"]["frames"]
                   assert all(level[weak]<.02<=level[1-weak] for level in info["levels"])
           PY
           exit "$failed"
