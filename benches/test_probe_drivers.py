@@ -193,3 +193,16 @@ class SwitchTests(unittest.TestCase):
         row["system"]["max_frames"] = 1024
         with self.assertRaisesRegex(ValueError, "extremes"):
             check_packet_order(text, row, observed)
+
+    def test_clock_outcomes_are_keyed_to_size_change_packets(self):
+        from probe_drivers import size_clocks
+        row = {key: dict(boundaries=[dict(packet=2)], rejected=0) for key in ("system", "microphone")}
+        text = ("system size clock: packet 2 continuous, marked false, corrected offset -96\n"
+                "microphone size clock: packet 2 reset, marked true, corrected offset 23\n")
+        size_clocks(text, row)
+        self.assertEqual(row["system"]["boundaries"][0]["corrected"], -96)
+        self.assertTrue(row["microphone"]["boundaries"][0]["marked"])
+        for old, new in (("2 reset", "1 reset"), ("false", "true"), ("-96", "-97"),
+                         ("continuous", "rejected"), ("-96", "unknown"), ("reset", "unavailable")):
+            with self.assertRaises(ValueError):
+                size_clocks(text.replace(old, new), row)

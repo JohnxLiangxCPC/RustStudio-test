@@ -642,9 +642,17 @@ impl EndpointStats {
         self.gaps += u64::from(discontinuity);
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
         let late = self.dispatch.graph.late_snapshot(buffer);
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        let prior_end = late.as_ref().and_then(|_| buffer.corrected_end());
         let reading = buffer.push(first, samples, discontinuity);
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
         if let Some(late) = late {
+            self.dispatch.graph.size_clock(
+                self.stamps.packets - 1,
+                discontinuity,
+                reading.map(|clock| clock.reset),
+                prior_end,
+            );
             self.dispatch.graph.observe_late(
                 self.stamps.packets - 1,
                 reading.is_some(),

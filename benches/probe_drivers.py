@@ -353,3 +353,19 @@ def check_size_advice(output, diagnostics, row):
                             "Compare with a fixed PipeWire period.")
         if prefix in output or lines != expected:
             raise ValueError("incorrect period change advice")
+
+
+def size_clocks(output, row):
+    for name in INPUTS:
+        records = re.findall(rf"^{name} size clock: packet (\d+) (reset|continuous|rejected), "
+                             r"marked (true|false), corrected offset (unknown|-?\d+)$", output, re.M)
+        track = row[name]
+        for boundary, values in zip(track["boundaries"], records, strict=True):
+            packet, state, flag, offset = values
+            marked = flag == "true"
+            corrected = None if offset == "unknown" else int(offset)
+            if int(packet) != boundary["packet"] or (state == "rejected" and not track["rejected"]):
+                raise ValueError("inconsistent clock decision at length transition")
+            if state == "continuous" and (marked or corrected is None or abs(corrected) > 96):
+                raise ValueError("invalid continuous clock at length transition")
+            boundary.update(clock=state, marked=marked, corrected=corrected)

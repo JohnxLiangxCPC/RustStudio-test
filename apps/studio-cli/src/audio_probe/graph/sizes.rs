@@ -16,6 +16,35 @@ struct Change {
     offset: i128,
     cycle: u64,
     wait_ns: Option<u64>,
+    clock: Option<Clock>,
+}
+
+struct Clock {
+    marked: bool,
+    reset: Option<bool>,
+    corrected: Option<i128>,
+}
+
+impl super::Stats {
+    // Called after the sample clock decides the fate of this raw packet.
+    // The preceding corrected end must be sampled before the push.
+    pub(in super::super) fn size_clock(
+        &mut self,
+        packet: u64,
+        marked: bool,
+        reset: Option<bool>,
+        previous_end: Option<u64>,
+    ) {
+        if let Some(c) = self.size_trace.changes.last_mut()
+            && c.packet == packet
+        {
+            c.clock = Some(Clock {
+                marked,
+                reset,
+                corrected: previous_end.map(|end| i128::from(c.first) - i128::from(end)),
+            });
+        }
+    }
 }
 
 impl Trace {
@@ -39,6 +68,7 @@ impl Trace {
             offset: i128::from(next.first) - i128::from(prior.first) - i128::from(prior.frames),
             cycle: next.graph.cycle,
             wait_ns: next.scheduler_since(prior).map(|s| s.runnable_wait_ns),
+            clock: None,
         });
     }
 
@@ -59,6 +89,21 @@ impl Trace {
             match c.wait_ns {
                 Some(wait) => writeln!(out, "{wait} ns")?,
                 None => writeln!(out, "unknown")?,
+            }
+            write!(out, "{name} size clock: packet {} ", c.packet)?;
+            if let Some(clock) = &c.clock {
+                let state = match clock.reset {
+                    Some(true) => "reset",
+                    Some(false) => "continuous",
+                    None => "rejected",
+                };
+                write!(out, "{state}, marked {}, corrected offset ", clock.marked)?;
+                match clock.corrected {
+                    Some(value) => writeln!(out, "{value}")?,
+                    None => writeln!(out, "unknown")?,
+                }
+            } else {
+                writeln!(out, "unavailable")?;
             }
         }
         Ok(())
@@ -101,6 +146,36 @@ mod tests {
         assert!(text.contains(
             "mic size change: packet 3 starts -1, 8 to 4 frames, offset -1, cycle 15, wait unknown"
         ));
+    }
+
+    #[test]
+    fn small_offsets_only_restart_a_continuous_clock_when_marked() {
+        for marked in [false, true] {
+            let mut track = super::super::super::EndpointStats::default();
+            track.dispatch.graph.enable_trace();
+            let mut input = studio_core::audio::ClockedInput::default();
+            for (first, length, flag) in [(0, 512, false), (535, 256, marked), (535, 512, false)] {
+                observe(&mut track.dispatch.graph, first, length);
+                track.observe(&mut input, first, &[[0.0; 2]; 512][..length as usize], flag);
+            }
+            let text = report(&track.dispatch.graph);
+            if marked {
+                assert!(
+                    text.contains(
+                        "mic size clock: packet 1 reset, marked true, corrected offset 23"
+                    )
+                );
+            } else {
+                assert!(text.contains(
+                    "mic size clock: packet 1 continuous, marked false, corrected offset 23"
+                ));
+            }
+            assert!(
+                text.contains(
+                    "mic size clock: packet 2 rejected, marked false, corrected offset -"
+                )
+            );
+        }
     }
 
     #[test]
