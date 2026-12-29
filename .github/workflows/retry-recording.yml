@@ -1,7 +1,7 @@
-name: Check default and full Linux workspace with mixer interruption counters
+name: Check default and full Linux workspace with opt-in per-second counters
 on:
   push:
-    branches: [probe/mix-input-interruptions-20261229]
+    branches: [probe/mix-second-counters-20261229]
 permissions:
   contents: read
 env:

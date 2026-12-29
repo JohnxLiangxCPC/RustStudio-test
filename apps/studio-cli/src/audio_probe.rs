@@ -7,6 +7,8 @@ pub(crate) mod delays;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod graph;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+mod mix_seconds;
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod pulse_loss;
 #[cfg(any(
     test,
@@ -150,6 +152,12 @@ fn run_with(
     let mut inputs = Inputs::open(control)?;
     configure(&mut inputs);
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    let mut series = if inputs.levels.shared.trace().is_some() {
+        mix_seconds::Series::requested(seconds)?
+    } else {
+        None
+    };
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     if seconds == 3 && pulses.is_some() && std::env::var_os("RUSTSTUDIO_TEST_READS").is_some() {
         inputs.levels.test_clock = Some(test_clock::Clock::new());
     }
@@ -204,6 +212,12 @@ fn run_with(
                     inputs.mix(first + offset)?;
                 }
                 blocks += 1;
+                #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                if let Some(series) = &mut series
+                    && blocks.is_multiple_of(100)
+                {
+                    series.observe(&inputs.levels);
+                }
             }
         }
         if epoch.is_none() && launched.elapsed() > Duration::from_secs(3) {
@@ -220,6 +234,10 @@ fn run_with(
     let frames = total * FRAMES as u64;
     let report = inputs.finish(frames)?;
     report.print();
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    if let (Some(series), Some((_, first))) = (series, epoch) {
+        series.write(first, std::io::stdout().lock())?;
+    }
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     if let Some(trace) = &report.levels.test_clock {
         trace.print(epoch.unwrap().0, &report.levels);
