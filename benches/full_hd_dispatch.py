@@ -60,7 +60,7 @@ def attach(text, tracks, clocks, intervals, shared):
 
 def verify_short_waits(text, tracks):
     """Rebuild the CLI peaks from mixed positions after splitting them by cycle."""
-    expected = []
+    expected, earlier = [], []
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
         track = tracks[name]
         missing = [0] * len(track["gaps"])
@@ -68,7 +68,7 @@ def verify_short_waits(text, tracks):
             if "gap" in loss:
                 missing[loss["gap"]] += loss["frames"]
         for kind in ("single-input", "shared"):
-            total = measured = 0
+            total = measured = observed = full_period = 0
             peak = None
             for i, gap in enumerate(track["gaps"]):
                 data = gap["dispatch"]
@@ -79,17 +79,28 @@ def verify_short_waits(text, tracks):
                     raise ValueError("shared loss outside mixer coverage")
                 frames = shared if kind == "shared" else missing[i] - shared
                 total += frames
-                wall = (data["poll_ns"] or {}).get("wait")
+                parts = data["poll_ns"] or {}
+                if frames and "intervening" in parts:
+                    observed += frames
+                    if parts["intervening"] * 48000 >= gap["prior_frames"] * 10**9:
+                        full_period += frames
+                wall = parts.get("wait")
                 if not frames or wall is None:
                     continue
                 measured += frames
                 if peak is None or wall > peak[0]:
                     peak = (wall, i, data["phase_cpu_ns"]["wait"])
+            if observed:
+                earlier.append(f"{label} intervening polls measured for {observed} of {total} "
+                               f"{kind} missing frames with short runnable wait. "
+                               f"Combined poll time reached one packet period in {full_period} of them.")
             if peak is not None:
                 wall, index, cpu = peak
                 cost = "unavailable" if cpu is None else f"{cpu} ns"
                 expected.append(f"{label} final event wait measured for {measured} of {total} "
                                 f"{kind} missing frames with short runnable wait. "
                                 f"Longest at gap {index} lasted {wall} ns, thread CPU {cost}.")
+    if [s for s in text.splitlines() if " intervening polls measured for " in s] != earlier:
+        raise ValueError("short-wait intervening poll report disagrees with mixed frames")
     if [s for s in text.splitlines() if " final event wait measured for " in s] != expected:
         raise ValueError("short-wait event report disagrees with mixed frames")

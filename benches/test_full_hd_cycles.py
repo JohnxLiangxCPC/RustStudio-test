@@ -159,6 +159,27 @@ class ReferencePause(unittest.TestCase):
 
 
 class ShortWaitReport(unittest.TestCase):
+    def test_intervening_period_uses_each_packet_and_includes_measured_zero(self):
+        from full_hd_dispatch import verify_short_waits
+
+        def gap(prior, ns, shared):
+            parts = None if ns is None else dict(intervening=ns)
+            return dict(prior_frames=prior, shared_frames=shared,
+                        dispatch=dict(waited_period=False, poll_ns=parts))
+
+        tracks = dict(microphone=dict(gaps=[], losses=[]), system=dict(
+            gaps=[gap(128, 2666666, 2), gap(128, 2666667, 1), gap(480, 10000000, 0),
+                  gap(256, 0, 0), gap(128, None, 1)],
+            losses=[dict(gap=i, frames=3) for i in range(5)]))
+        text = ("System audio intervening polls measured for 9 of 11 single-input missing frames with "
+                "short runnable wait. Combined poll time reached one packet period in 5 of them.\n"
+                "System audio intervening polls measured for 3 of 4 shared missing frames with "
+                "short runnable wait. Combined poll time reached one packet period in 1 of them.")
+        verify_short_waits(text, tracks)
+        for wrong in ("", text.replace("9 of", "6 of"), text.replace("5 of them", "6 of them")):
+            with self.assertRaises(ValueError):
+                verify_short_waits(wrong, tracks)
+
     def test_partial_and_shared_coverage_and_unavailable_cpu(self):
         from full_hd_dispatch import verify_short_waits
 

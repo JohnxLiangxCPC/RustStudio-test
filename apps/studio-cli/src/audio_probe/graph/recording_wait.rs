@@ -33,6 +33,7 @@ impl EventWait {
 }
 
 struct Jump {
+    intervening: Option<Duration>,
     event: Option<EventWait>,
     range: Range<u64>,
     prior: u64,
@@ -94,6 +95,9 @@ struct Counts {
     // elapsed event wait, never by CPU time or number of affected frames.
     event_frames: u64,
     event_peak: Option<(usize, EventWait)>,
+    // These totals include measured zero, independent of final event hooks.
+    intervening_frames: u64,
+    intervening_period: u64,
     // Subset of shorter. Missing schedstat samples stay in unknown.
     zero: u64,
     // Trace index, then the actual dispatch interval on the shared capture worker.
@@ -137,12 +141,18 @@ impl Counts {
         }
         if let Some(timing) = jump.timing.filter(|_| jump.prior > 0) {
             let ns = timing.runnable_wait_ns;
-            if u128::from(ns) * u128::from(studio_media::SAMPLE_RATE)
-                >= u128::from(jump.prior) * 1_000_000_000
-            {
+            let rate = u128::from(studio_media::SAMPLE_RATE);
+            let period = u128::from(jump.prior) * 1_000_000_000;
+            if u128::from(ns) * rate >= period {
                 self.long += frames;
             } else {
                 self.shorter += frames;
+                if let Some(elapsed) = jump.intervening {
+                    self.intervening_frames += frames;
+                    if elapsed.as_nanos() * rate >= period {
+                        self.intervening_period += frames;
+                    }
+                }
                 if let Some(event) = jump.event {
                     self.event_frames += frames;
                     if self.event_peak.is_none_or(|(old_index, old)| {
@@ -158,8 +168,7 @@ impl Counts {
                 // A stopped worker can spend very little time runnable. Compare
                 // full periods without rounding, and break ties by trace order
                 // even if a clock reset reversed the order of the mix positions.
-                if timing.elapsed.as_nanos() * u128::from(studio_media::SAMPLE_RATE)
-                    >= u128::from(jump.prior) * 2_000_000_000
+                if timing.elapsed.as_nanos() * rate >= 2 * period
                     && self.delayed.is_none_or(|(old_index, old)| {
                         timing.elapsed > old.elapsed
                             || (timing.elapsed == old.elapsed && index < old_index)
@@ -195,6 +204,13 @@ impl Counts {
                     peak.minimum.as_nanos(),
                     peak.maximum.as_nanos(),
                     peak.cpu.as_nanos()
+                )?;
+            }
+            if self.intervening_frames > 0 {
+                writeln!(
+                    out,
+                    "{name} intervening polls measured for {} of {} {kind} missing frames with short runnable wait. Combined poll time reached one packet period in {} of them.",
+                    self.intervening_frames, self.shorter, self.intervening_period
                 )?;
             }
             if let Some((index, event)) = self.event_peak {
@@ -287,6 +303,7 @@ fn input(report: &AudioReport, index: usize, missing: u64, both: u64) -> Option<
             prior: gap.prior_frames,
             timing: gap.scheduler,
             worker_cpu: gap.worker_cpu,
+            intervening: gap.native_poll.as_ref().and_then(|p| p.intervening_time),
             event: gap.native_poll.as_ref().and_then(EventWait::read),
         });
     }
@@ -344,6 +361,7 @@ mod tests {
             prior: 512,
             worker_cpu: None,
             event: None,
+            intervening: None,
             timing: wait.map(|runnable_wait_ns| DispatchTiming {
                 elapsed: std::time::Duration::from_millis(10),
                 runtime_ns: 1000,
@@ -538,6 +556,35 @@ mod tests {
         let mut j = jump(range, Some(wait));
         j.timing.as_mut().unwrap().elapsed = std::time::Duration::from_nanos(elapsed);
         j
+    }
+
+    #[test]
+    fn intervening_time_counts_short_wait_positions_even_without_event_hooks() {
+        let mut jumps = [
+            jump(0..6, Some(0)),
+            jump(6..8, Some(1)),
+            jump(8..10, Some(10_666_667)),
+            jump(10..13, Some(0)),
+            jump(13..15, Some(1)),
+            jump(15..17, None),
+        ];
+        for (index, ns) in [(0, 10_666_667), (1, 10_666_666), (2, 99_000_000), (3, 0)] {
+            jumps[index].intervening = Some(Duration::from_nanos(ns));
+        }
+        jumps[5].intervening = Some(Duration::from_secs(1));
+        let [only, shared] = classify(&[0..17], &[3..7], &jumps, 0..17, [13, 4]).unwrap();
+        let mut out = Vec::new();
+        only.write(&mut out, "System audio", "single-input")
+            .unwrap();
+        shared.write(&mut out, "System audio", "shared").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(
+            "intervening polls measured for 7 of 9 single-input missing frames with short runnable wait. Combined poll time reached one packet period in 3 of them."
+        ));
+        assert!(text.contains(
+            "intervening polls measured for 4 of 4 shared missing frames with short runnable wait. Combined poll time reached one packet period in 3 of them."
+        ));
+        assert!(!text.contains("final event wait measured"));
     }
 
     #[test]
