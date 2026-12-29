@@ -1,7 +1,7 @@
 name: Check both relative wait tests and the locked Linux workspace
 on:
   push:
-    branches: [probe/pressure-peak-lib-20261229]
+    branches: [probe/pressure-pulse-assertions-20261229]
 permissions:
   contents: read
 env:

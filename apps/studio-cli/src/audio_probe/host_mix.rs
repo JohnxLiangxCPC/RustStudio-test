@@ -749,7 +749,7 @@ mod pulse_tests {
         let trace = report.pulses.unwrap().unwrap();
         assert_eq!(trace.lines().count(), 7);
         assert!(trace.contains("Pulse pair 2: system 105723, microphone 105771"));
-        assert!(trace.ends_with("Pulse second 2: system missing 0, microphone missing 0"));
+        assert!(trace.ends_with("Pulse second 2: system missing 0, microphone missing 0, both missing 0"));
 
         let rejected = trial(PulseMode::Trace, true);
         assert!(rejected.pulses.unwrap().is_err());

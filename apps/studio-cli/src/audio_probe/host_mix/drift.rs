@@ -155,7 +155,7 @@ fn compare_tone_bursts_across_independent_sample_clocks() {
     for (i, line) in pulses.lines().skip(seconds as usize + 1).enumerate() {
         assert_eq!(
             line,
-            format!("Pulse second {i}: system missing 0, microphone missing 0")
+            format!("Pulse second {i}: system missing 0, microphone missing 0, both missing 0")
         );
     }
     assert!(pulses.starts_with(&format!("Input pulses: {seconds} pairs at 48000 Hz, ")));

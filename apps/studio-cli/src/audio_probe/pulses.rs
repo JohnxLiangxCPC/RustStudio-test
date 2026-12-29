@@ -407,7 +407,7 @@ mod tests {
         assert_eq!(report.lines().count(), 9);
         assert!(report.contains("Pulse pair 2: system 108123, microphone 107931"));
         assert!(report.contains("Pulse second 1: system missing 0, microphone missing 480"));
-        assert!(report.ends_with("Pulse second 3: system missing 0, microphone missing 0"));
+        assert!(report.ends_with("Pulse second 3: system missing 0, microphone missing 0, both missing 0"));
         assert!(compare_with(Comparison::traced(4).unwrap(), [0; 4], Some((1, 125)), 48).is_err());
     }
 
@@ -460,7 +460,7 @@ mod tests {
         assert_eq!(report.lines().count(), 57_601);
         assert!(report.contains("min 0, max 480, change 0 frames"));
         assert!(report.contains("Pulse pair 14400: system 691224000, microphone 691224480"));
-        assert!(report.ends_with("Pulse second 28799: system missing 0, microphone missing 0"));
+        assert!(report.ends_with("Pulse second 28799: system missing 0, microphone missing 0, both missing 0"));
     }
 
     #[test]
