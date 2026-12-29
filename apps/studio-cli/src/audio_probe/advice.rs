@@ -227,6 +227,29 @@ pub(super) fn combined_loss(
     )
 }
 
+// Only report positive matches. A long trace can omit both zero-channel
+// packets and timestamp gaps. This describes raw deliveries before mixing.
+fn silent_returns(
+    out: &mut impl Write,
+    name: &str,
+    matches: impl Iterator<Item = (usize, u8)>,
+) -> io::Result<()> {
+    let mut counts = [0; 3];
+    let mut first = None;
+    for (index, channels) in matches {
+        counts[usize::from(channels) - 1] += 1;
+        first.get_or_insert(index);
+    }
+    if let Some(index) = first {
+        let [left, right, both] = counts;
+        writeln!(
+            out,
+            "{name} had all-zero channels in the first packet after a timestamp gap. Retained traces show left only {left}, right only {right}, both channels {both}. First match at gap {index}. If unexpected, check the input links for each channel."
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn write(
     out: &mut impl Write,
     request: AudioLatency,
@@ -246,6 +269,7 @@ pub(super) fn write(
     for (index, name) in ["System audio", "Microphone"].into_iter().enumerate() {
         let gap = &gaps[index];
         let input = &stats[index];
+        silent_returns(out, name, input.dispatch.graph.silent_returns())?;
         if gap.expired > 0 {
             writeln!(
                 out,
@@ -318,6 +342,18 @@ pub(super) fn write(
 mod tests {
     use super::*;
     use AudioLatency::{Frames960, Frames1024, Frames2048};
+
+    #[test]
+    fn silent_return_advice_counts_only_matched_first_packets() {
+        let mut out = Vec::new();
+        silent_returns(&mut out, "Microphone", std::iter::empty()).unwrap();
+        assert!(out.is_empty());
+        let matches = [(2, 2), (4, 1), (5, 2), (6, 3)];
+        silent_returns(&mut out, "Microphone", matches.into_iter()).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("left only 1, right only 2, both channels 1"));
+        assert!(text.contains("First match at gap 2."));
+    }
 
     fn input(length: usize, jump: u64) -> EndpointStats {
         let mut stats = EndpointStats::default();

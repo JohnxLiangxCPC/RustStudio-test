@@ -356,6 +356,22 @@ impl Stats {
         )
     }
 
+    /// Join the two bounded traces after capture. A packet can share its
+    /// timestamp with an earlier delivery after a clock reset.
+    pub(super) fn silent_returns(&self) -> impl Iterator<Item = (usize, u8)> + '_ {
+        let mut zeros = self.zero_packets.iter().peekable();
+        self.trace
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter_map(move |(i, gap)| {
+                while zeros.next_if(|p| p.sequence < gap.packet).is_some() {}
+                zeros
+                    .next_if(|p| p.sequence == gap.packet)
+                    .map(|p| (i, p.channels))
+            })
+    }
+
     pub(super) fn late_snapshot(&self, buffer: &ClockedInput) -> Option<LateFrames> {
         self.trace.as_ref().map(|_| buffer.late_frames())
     }
@@ -1303,6 +1319,27 @@ mod tests {
             .map(|p| (p.first, p.frames, p.channels))
             .collect();
         assert_eq!(packets, [(5, 2, 1), (7, 1, 2), (8, 512, 3)]);
+    }
+
+    #[test]
+    fn silent_returns_match_delivery_indices_even_after_clock_resets() {
+        let mut stats = Stats::default();
+        assert_eq!(stats.silent_returns().next(), None);
+        stats.enable_trace();
+        for (cycle, first, frame) in [
+            (0, 0, [1.0, 1.0]),
+            (1, 480, [0.0, 1.0]),
+            (2, 0, [1.0, 1.0]),
+            (3, 480, [1.0, 1.0]),
+            (4, 481, [0.0, 0.0]),
+            (5, 960, [1.0, 0.0]),
+            (6, 1440, [0.0, 0.0]),
+        ] {
+            trace(&mut stats, cycle, first, &[frame]);
+            stats.observe(time(cycle, cycle), first, 1);
+        }
+        let matches: Vec<_> = stats.silent_returns().collect();
+        assert_eq!(matches, [(0, 1), (2, 2), (3, 3)]);
     }
 
     #[test]
