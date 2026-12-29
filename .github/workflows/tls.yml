@@ -1,30 +1,27 @@
-name: Debian 13 system TLS inventory
+name: Debian TLS certificate and SNI checks
 on:
   push:
-    branches: [probe/debian-tls-inventory-20261229]
+    branches: [probe/debian-tls-handshake-20261229]
 permissions:
   contents: read
 jobs:
-  inventory:
+  verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - shell: bash
+      - name: Exercise GnuTLS with a temporary local issuer and the unmodified system store
+        shell: bash
         run: |
-          docker run --rm -v "$PWD/tls_inventory.py:/probe.py:ro" debian:trixie-slim sh -ec '
+          set -eo pipefail
+          docker run --rm -v "$PWD:/project:ro" -w /project debian:trixie-slim sh -ec '
             apt-get update -qq
-            apt-get install -y --no-install-recommends binutils python3 libgnutls30t64 ca-certificates
-            echo "::notice::SCRIPT $(sha256sum /probe.py | cut -d" " -f1)"
-            grep -A3 "License: The main library" /usr/share/doc/libgnutls30t64/copyright | tr "\n" " " | sed "s/^/::notice::MAIN /;s/$/\n/"
-            grep -iE "Mozilla Public License|^License:|MPL [12]" /usr/share/doc/ca-certificates/copyright | head -5 | tr "\n" " " | sed "s/^/::notice::CA /;s/$/\n/"
-            report=$(python3 -B /probe.py)
-            echo "::notice::TLS $report"
-            mv /etc/ssl/certs /tmp/without-trust
-            if python3 -B /probe.py >/tmp/out 2>/tmp/error; then exit 1; fi
-            test ! -s /tmp/out
-            grep "no system trust anchors loaded" /tmp/error
-            echo "::notice::Rejected missing trust store"
-          '
+            apt-get install -y --no-install-recommends binutils python3 gcc libc6-dev libgnutls28-dev ca-certificates openssl
+            report=$(python3 -B tls_handshake.py)
+            echo "::notice::HANDSHAKES $report"
+          ' 2>&1 | tee "$RUNNER_TEMP/result" || {
+            tail -15 "$RUNNER_TEMP/result" | sed -E 's@/tmp/[^ ]+@<temporary>@g;s/^/::error::/' | cut -c1-180
+            exit 1
+          }
