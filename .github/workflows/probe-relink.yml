@@ -1,7 +1,7 @@
-name: Verify live PipeWire period transitions without reconnecting
+name: Verify pinned microphone startup and retry routes
 on:
   push:
-    branches: [ci/pipewire-marked-offsets-20261229]
+    branches: [probe/pin-initial-routes-20261229]
 permissions:
   contents: read
 env:
@@ -20,28 +20,28 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
-      - name: Verify clock and intersection counters
-        run: python3 -B -m unittest discover -s benches -p test_probe_continuity.py
-      - name: Validate profiler cycle matching
-        run: python3 -B -m unittest discover -s benches -p test_probe_drivers.py
-      - name: Check shared gap matching
-        run: python3 -B -m unittest discover -s benches -p test_probe_relink.py
+      - name: Verify microphone selection and retry
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --release -p studio-platform --features linux-pipewire --lib audio::pin::tests -- --nocapture 2>&1 | tee "$RUNNER_TEMP/pin" || {
+            grep -E 'FAILED|error\[|panicked at|called .*unwrap_err' "$RUNNER_TEMP/pin" | head -8 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          grep -E 'test result: ok. [1-9][0-9]* passed' "$RUNNER_TEMP/pin" | while read -r line; do echo "::notice::$line"; done
       - name: Build Linux probe
         run: python3 .github/cargo-check.py build --release --locked -p studio-cli --bin studio-cli --features linux-pipewire
-      - name: Compare stream assignments and scheduling
+      - name: Verify disconnected, changed and hidden sources
         shell: bash
         run: |
           docker run --rm \
             -v "$PWD/target/release/studio-cli:/probe:ro" \
             -v "$PWD/benches/pipewire-audio.conf:/bench/pipewire-audio.conf:ro" \
             -v "$PWD/benches/worker_trace_pair.py:/bench/worker_trace_pair.py:ro" \
-            -v "$PWD/benches/probe_drivers.py:/bench/probe_drivers.py:ro" \
-            -v "$PWD/benches/stall_profile.py:/bench/stall_profile.py:ro" \
-            -v "$PWD/benches/probe_continuity.py:/bench/probe_continuity.py:ro" \
             -v "$PWD/benches/probe_relink.py:/bench/probe_relink.py:ro" \
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --clock-phase
+              python3 -B /bench/probe_relink.py /probe --identity --trace-fixed
             ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 10
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 7

@@ -382,4 +382,75 @@ mod tests {
         ));
         assert!(!routed.to_string().contains("125"));
     }
+
+    #[test]
+    fn first_batch_must_not_bind_after_a_transient_competing_link() {
+        let pin = MicrophonePin::require_continuous_presence();
+        let mut graph = Graph::default();
+        graph.sources.extend([(20, 123), (21, 124)]);
+        graph.add_link(1, 10, Some(20));
+        graph.add_link(2, 10, Some(21));
+        graph.remove(2, &pin);
+        let error = graph.verify(&pin, 1, 10).unwrap_err();
+        assert!(matches!(
+            AudioFailure::from_error(&error),
+            Some(AudioFailure::MicrophoneRouteChanged)
+        ));
+        assert!(!pin.is_bound());
+    }
+
+    #[test]
+    fn first_batch_requires_a_verifiable_removed_source() {
+        let pin = MicrophonePin::default();
+        let mut graph = Graph::default();
+        graph.sources.insert(20, 123);
+        graph.add_link(1, 10, None);
+        graph.remove(1, &pin);
+        graph.add_link(1, 10, Some(20));
+        let error = graph.verify(&pin, 1, 10).unwrap_err();
+        assert!(matches!(
+            AudioFailure::from_error(&error),
+            Some(AudioFailure::FixedMicrophone)
+        ));
+        assert!(!pin.is_bound());
+    }
+
+    #[test]
+    fn retry_checks_route_history_before_first_audio() {
+        let pin = MicrophonePin::default();
+        let mut first = Graph::default();
+        first.sources.insert(20, 123);
+        first.add_link(1, 10, Some(20));
+        assert!(first.verify(&pin, 1, 10).unwrap());
+        for removed in [true, false] {
+            let mut retry = Graph::default();
+            retry.sources.extend([(25, 123), (26, 124)]);
+            retry.add_link(2, 12, Some(26));
+            retry.check_poll(&pin, pw::constants::ID_ANY).unwrap();
+            if removed {
+                retry.remove(2, &pin);
+            }
+            let error = retry.check_poll(&pin, 12).unwrap_err();
+            assert!(matches!(
+                AudioFailure::from_error(&error),
+                Some(AudioFailure::MicrophoneRouteChanged)
+            ));
+            assert_eq!(retry.target(&pin, 1).unwrap(), Some(123));
+        }
+    }
+
+    #[test]
+    fn startup_allows_same_source_relink_and_ignores_other_destinations() {
+        let pin = MicrophonePin::default();
+        let mut graph = Graph::default();
+        graph.sources.extend([(20, 123), (21, 124)]);
+        graph.add_link(1, 11, Some(21));
+        graph.remove(1, &pin);
+        graph.add_link(2, 10, Some(20));
+        graph.remove(2, &pin);
+        graph.add_link(2, 10, Some(20));
+        assert!(graph.verify(&pin, 1, 10).unwrap());
+        graph.check_poll(&pin, 10).unwrap();
+        assert_eq!(graph.target(&pin, 1).unwrap(), Some(123));
+    }
 }
