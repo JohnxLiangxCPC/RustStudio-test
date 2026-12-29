@@ -1625,6 +1625,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     if initial["pictures"] != row["saved"]:
                         raise ValueError("incorrect saved picture count after cancellation")
                     row["initial"] = initial
+                    from interrupted_returns import interrupted_returns
+                    row["initial_returns"] = interrupted_returns(original)
                     if edited:
                         from retry_edits import verify_report
                         row["presented"] = verify_report(original, initial["edits"])
@@ -1765,6 +1767,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 initial_text, _, text = text.partition("Retry after ")
                 row["stage"] = "decode-first"
                 row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited)
+                from interrupted_returns import interrupted_returns
+                row["initial_returns"] = interrupted_returns(initial_text)
             if relink:
                 row["stage"] = "gap"
                 if cut == "both":
