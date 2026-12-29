@@ -257,7 +257,10 @@ impl Counts {
                 writeln!(
                     out,
                     "{name} time from event wait return to first audio callback reached one packet period for {} of {} {kind} missing frames with short runnable wait. Thread CPU reached one period for {} of {} measured in that subset.",
-                    self.after_period, self.event_frames, self.after_cpu_period, self.after_measured
+                    self.after_period,
+                    self.event_frames,
+                    self.after_cpu_period,
+                    self.after_measured
                 )?;
                 write!(
                     out,
