@@ -1,0 +1,88 @@
+"""Compare 10 ms per-channel tone amplitudes on the private PipeWire fixture."""
+import json
+import math
+import re
+import statistics
+import struct
+import subprocess as sp
+
+ROUTES = ("system-FL", "system-FR", "microphone-FL", "microphone-FR")
+BLOCK = 480
+
+
+def reference(text, frames):
+    rows = re.findall(r"^channel-mix (\d+) (\d+) (\d+) (\d+) (\d+)$", text, re.M)
+    if len(rows) * BLOCK != frames or any(int(row[0]) != i for i, row in enumerate(rows)):
+        raise ValueError("incomplete reference timeline")
+    return [tuple(map(int, row[1:])) for row in rows]
+
+
+def amplitudes(pcm, frames):
+    if len(pcm) % 8 or not frames <= len(pcm) // 8 < frames + 1024:
+        raise ValueError("invalid MP4 length")
+    samples = list(struct.iter_unpack("<ff", pcm[:8 * frames]))
+    if not all(math.isfinite(x) for pair in samples for x in pair):
+        raise ValueError("nonfinite MP4 audio")
+    windows = []
+    for cycles in (6, 16):
+        windows.append([(1 - math.cos(t)) * complex(math.cos(t * cycles), math.sin(t * cycles))
+                        for t in (math.tau * i / BLOCK for i in range(BLOCK))])
+    return [tuple(round(abs(sum(pair[c] * w for pair, w in zip(samples[start:start+BLOCK], weights,
+                                                                strict=True))) * 2e6 / BLOCK)
+                  for weights in windows for c in (0, 1))
+            for start in range(0, frames, BLOCK)]
+
+
+def compare(raw, decoded, row):
+    if len(raw) != len(decoded) or len(raw) < 250:
+        raise ValueError("short or misaligned signals")
+    cut = row["channel"]
+    if cut is not None and cut not in ROUTES:
+        raise ValueError("unknown channel")
+    row["base"] = base = [statistics.median_low(track[5:35]) for track in zip(*raw, strict=True)]
+    if len(base) != 4 or min(base) < 10000:
+        raise ValueError("missing reference signal")
+    for key, blocks in (("before", raw), ("decoded", decoded)):
+        row[key] = result = {}
+        for name, scale, track in zip(ROUTES, base, zip(*blocks, strict=True), strict=True):
+            # Ignore only the first and last transform edges, never an interior gap.
+            weak = [i for i in range(2, len(track)-2) if track[i] < scale * .5]
+            if name != cut:
+                if weak:
+                    result["unexpected"] = [name, weak[0], len(weak)]
+                    raise ValueError("unexpected weak tone on an intact route")
+                continue
+            if not weak:
+                raise ValueError("missing channel interruption")
+            start, end = weak[0], weak[-1] + 1
+            result.update(start=start, end=end, tail=len(track)-2-end)
+            if (weak != list(range(start, end)) or not 8 <= len(weak) <= 18
+                    or start < 35 or result["tail"] < 100):
+                raise ValueError("unexpected interruption boundaries")
+            result["center_permille"] = round(1000 * max(track[start+2:end-2]) / scale)
+            if result["center_permille"] > 100:
+                raise ValueError("tone still audible inside cut")
+    if cut and any(abs(row["before"][k] - row["decoded"][k]) > 1 for k in ("start", "end")):
+        raise ValueError("AAC boundary shifted by more than 10 ms")
+
+
+def verify_mp4(root, text, row):
+    frames = row["mix"]["frames"]
+    raw = reference(text, frames)
+
+    def run(*args):
+        return sp.check_output(args, cwd=root, timeout=12, stderr=sp.DEVNULL)
+
+    # Reuse the generated AAC packets without another lossy conversion.
+    run("ffmpeg", "-nostdin", "-v", "error", "-n", "-i", "generated-mix.m4a",
+        "-f", "lavfi", "-i", "color=size=160x90:rate=30:duration=4", "-map", "1:v", "-map", "0:a",
+        "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-c:a", "copy", "-shortest",
+        "-movie_timescale", "48000", "check.mp4")
+    streams = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json", "check.mp4"))["streams"]
+    video, audio = streams
+    if (video["codec_name"] != "h264" or audio["codec_name"] != "aac" or audio["channels"] != 2
+            or audio["sample_rate"] != "48000" or audio["time_base"] != "1/48000"
+            or audio["start_pts"] != 0 or audio["duration_ts"] != frames):
+        raise ValueError("unexpected MP4 tracks")
+    data = run("ffmpeg", "-nostdin", "-v", "error", "-i", "check.mp4", "-map", "0:a:0", "-f", "f32le", "-")
+    compare(raw, amplitudes(data, frames), row)

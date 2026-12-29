@@ -124,6 +124,13 @@ impl Mix {
     pub(super) fn report(&self, control: bool) {
         if let Some(samples) = &self.generated {
             assert_eq!(samples.len() as u64, self.frames);
+            if std::env::var("RUSTSTUDIO_PRIVATE_CHANNELS").as_deref() == Ok("1") {
+                for (index, block) in samples.chunks_exact(FRAMES).enumerate() {
+                    let [sl, sr] = tone(block, 600.0);
+                    let [ml, mr] = tone(block, 1600.0);
+                    println!("channel-mix {index} {sl} {sr} {ml} {mr}");
+                }
+            }
             aac::report(
                 samples,
                 self.next.unwrap() - self.frames,
@@ -172,4 +179,36 @@ fn mix_excludes_leading_skew_and_counts_only_the_intersection() {
     assert_eq!(mix.losses[1].len(), 1);
     assert_eq!(mix.losses[1][0], 1440..2400);
     assert_eq!(mix.shared.recovery().unwrap().both, Some(FRAMES as u64));
+}
+
+/// Post-capture only. Return per-speaker Hann amplitudes in millionths
+/// for the two generated test frequencies, never the input samples.
+fn tone(block: &[Stereo], hz: f64) -> [u32; 2] {
+    use std::f64::consts::TAU;
+    assert_eq!(block.len(), FRAMES);
+    let mut bins = [[0.0_f64; 2]; 2];
+    for (i, frame) in block.iter().enumerate() {
+        let phase = TAU * i as f64 / FRAMES as f64;
+        let weight = 1.0 - phase.cos();
+        let (sin, cos) = (TAU * hz * i as f64 / f64::from(SAMPLE_RATE)).sin_cos();
+        for (pair, sample) in bins.iter_mut().zip(frame) {
+            let value = f64::from(*sample) * weight;
+            pair[0] += value * sin;
+            pair[1] += value * cos;
+        }
+    }
+    bins.map(|[a, b]| (a.hypot(b) * 2e6 / FRAMES as f64).round() as u32)
+}
+
+#[test]
+fn independent_speakers_and_frequencies() {
+    let block: [Stereo; FRAMES] = std::array::from_fn(|i| {
+        let t = std::f64::consts::TAU * i as f64 / f64::from(SAMPLE_RATE);
+        [
+            (0.125 * (600.0 * t).cos()) as f32,
+            (0.25 * (1600.0 * t).sin()) as f32,
+        ]
+    });
+    assert_eq!(tone(&block, 600.0), [125000, 0]);
+    assert_eq!(tone(&block, 1600.0), [0, 250000]);
 }

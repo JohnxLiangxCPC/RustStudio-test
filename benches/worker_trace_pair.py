@@ -159,7 +159,7 @@ def capture_nice(probe, path, encoder, target, *, apply=False):
         raise ValueError("capture priority changed")
 
 
-def observe(probe, row, progress, encoder, cpus):
+def observe(probe, row, progress, encoder, cpus, interrupt=None):
     proc = Path("/proc") / str(probe.pid)
     path = wait_for(probe, lambda: worker(proc))
     if cpus:
@@ -176,7 +176,11 @@ def observe(probe, row, progress, encoder, cpus):
             first_frame = frame_count(progress)
         if cpus:
             initial = group_sample(tasks, handles)
-        if row["mode"] == "pause":
+        if interrupt is not None:
+            time.sleep(.9)
+            interrupt()
+            time.sleep(.85)
+        elif row["mode"] == "pause":
             time.sleep(.9)
             # Positive control on the private test child only. The driver,
             # profiler and observer keep running.
@@ -577,6 +581,8 @@ def measure(binary, row, *, mix_check=False):
                    XDG_RUNTIME_DIR=str(root), RUSTSTUDIO_PRIVATE_OBSERVE_WORKER="1",
                    RUSTSTUDIO_PRIVATE_TRACE_GAPS=str(int(row["trace"])))
 
+        if "channel" in row:
+            env.update(RUSTSTUDIO_PRIVATE_MIX_AAC="1", RUSTSTUDIO_PRIVATE_CHANNELS="1")
         if mix_check:
             env["RUSTSTUDIO_PRIVATE_MIX"] = row["mode"]
         else:
@@ -617,6 +623,11 @@ def measure(binary, row, *, mix_check=False):
             wait_for(encoder, lambda: frame_count(progress) >= 6)
         row["stage"] = "daemon"
         config = Path(__file__).with_name("pipewire-audio.conf").read_text()
+        if "channel" in row:
+            if config.count("frequency = 440.0") != 2:
+                raise ValueError("expected two synthetic tones")
+            config = config.replace("frequency = 440.0", "frequency = 600.0", 1)
+            config = config.replace("frequency = 440.0", "frequency = 1600.0", 1)
         marker = "{ name = libpipewire-module-metadata }"
         conf = root / "profile.conf"
         conf.write_text(config.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
@@ -636,8 +647,21 @@ def measure(binary, row, *, mix_check=False):
             run("pw-cli", "set-param", str(graph[key]), "PortConfig", PORTS)
         link("test-output:monitor", "ruststudio-system:input")
         link("tone-mic:capture", "ruststudio-mic:input")
+        def interrupt():
+            if row["channel"] is None:
+                time.sleep(.12)
+                return
+            route, side = row["channel"].split("-")
+            source, sink = {"system": ("test-output:monitor", "ruststudio-system:input"),
+                            "microphone": ("tone-mic:capture", "ruststudio-mic:input")}[route]
+            ports = (source + "_" + side, sink + "_" + side)
+            run("pw-link", "-d", *ports)
+            time.sleep(.12)
+            run("pw-link", *ports)
+
         row["stage"] = "sampling"
-        lower, upper, row["worker"] = observe(probe, row, progress, encoder, cpus)
+        lower, upper, row["worker"] = observe(probe, row, progress, encoder, cpus,
+                                              interrupt if "channel" in row else None)
         row["stage"] = "delivery"
         code = probe.wait(timeout=12 if env.get("RUSTSTUDIO_PRIVATE_MIX_AAC") == "1" else 6)
         output.seek(0)
@@ -692,6 +716,10 @@ def measure(binary, row, *, mix_check=False):
                 row["aac"] = parse_loopback(text, row["mix"])
                 if row["aac"]["gap"] != row["links"]["longest"]["frames"]:
                     raise ValueError("different decoded and observed gaps")
+            if "channel" in row:
+                from channel_mix import verify_mp4
+                row["stage"] = "channels"
+                verify_mp4(root, text, row)
             row["deadlines"] = parse_deadlines(text, row["mode"])
             row["lookahead"] = parse_lookahead(text, row["deadlines"])
             row["origin"] = parse_origin(text, row["deadlines"], row["lookahead"])
@@ -704,6 +732,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     parser.add_argument("--mix-check", action="store_true",
                         help="check corrected mixing and playout deadlines alone or with --placement")
+    modes.add_argument("--channel-mix", action="store_true",
+                       help="compare mixed and MP4-decoded signal during a single link cut")
     modes.add_argument("--latency-sweep", action="store_true",
                        help="compare all three audio latency requests at both capture priorities")
     modes.add_argument("--isolate-worker", action="store_true",
@@ -723,7 +753,11 @@ def main():
         parser.error("--mix-check cannot be combined with --load-comparison")
     failed = False
     trials = [("idle", trace) for trace in (False, True, True, False)]
-    if args.load_comparison:
+    if args.channel_mix:
+        args.mix_check = True
+        channels = [None, "system-FL", "system-FR", "microphone-FL", "microphone-FR"]
+        trials = [("idle", True)] * len(channels)
+    elif args.load_comparison:
         first = [("idle", False), ("encode", False), ("encode", True), ("idle", True)]
         trials = first + first[::-1] + [("pause", True)]
     elif args.latency_sweep:
@@ -740,6 +774,8 @@ def main():
             trials.append(("pause", True))
     for index, (mode, trace) in enumerate(trials, 1):
         row = dict(attempt=index, mode=mode, trace=trace)
+        if args.channel_mix:
+            row["channel"] = channels[index - 1]
         if args.latency_sweep:
             row["capture_frames"], row["worker_nice"] = settings[index - 1]
         elif args.isolate_worker:
@@ -752,6 +788,12 @@ def main():
                 KeyError, AttributeError) as error:
             failed = True
             row["error"] = type(error).__name__
+        if args.channel_mix:
+            for key in ("deadlines", "origin", "links", "lookahead", "capture_window"):
+                row.pop(key, None)
+            if row.get("xruns"):
+                for key in ("gaps", "cadence"):
+                    row["xruns"].pop(key, None)
         level = "error" if "error" in row else "notice"
         print(f"::{level}::PAIR {json.dumps(row, separators=(',', ':'))}", flush=True)
     return int(failed)

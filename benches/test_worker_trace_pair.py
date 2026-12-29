@@ -266,3 +266,33 @@ class WorkerTracePair(unittest.TestCase):
                     "origin 0 0 0\n" + media.replace("30 0 0 0 0 0 0\nmedia-deadline", "30 1 1 0 0 1 0\nmedia-deadline")):
             with self.assertRaises(ValueError):
                 parse_origin(bad, deadlines, limits)
+
+
+class ChannelMix(unittest.TestCase):
+    def test_reject_wrong_speaker_missing_tail_and_late_recovery(self):
+        from channel_mix import compare
+
+        def trial(weak, side=1):
+            return [tuple(0 if i in weak and c == side else 100000 for c in range(4)) for i in range(300)]
+
+        raw = trial(range(55, 67))
+        row = {"channel": "system-FR"}
+        compare(raw, trial(range(56, 68)), row)
+        self.assertEqual(row["decoded"]["tail"], 230)
+        for bad in (trial(range(55, 67), 0), trial(range(55, 69)), trial([]), raw[:-1],
+                    trial([*range(55, 67), 99]), trial(range(55, 300))):
+            with self.assertRaises(ValueError):
+                compare(raw, bad, {"channel": "system-FR"})
+
+    def test_tone_order_padding_and_reference_indices(self):
+        from channel_mix import amplitudes, reference
+        import math
+        import struct
+        block = b"".join(struct.pack("<ff", .25 * math.sin(6*t), .125 * math.cos(16*t))
+                         for t in (math.tau*i/480 for i in range(480)))
+        text = "channel-mix 0 250000 0 0 125000\n"
+        self.assertEqual(amplitudes(block + bytes(8), 480), reference(text, 480))
+        with self.assertRaises(ValueError):
+            reference(text * 2, 960)
+        with self.assertRaises(ValueError):
+            amplitudes(block + bytes(8192), 480)

@@ -1,7 +1,7 @@
-name: Compare three PipeWire audio latency requests under load
+name: Compare PipeWire channel cuts before and after AAC in MP4
 on:
   push:
-    branches: [probe/pipewire-latency-20261229]
+    branches: [probe/pipewire-decoded-channels-20261229]
 
 permissions:
   contents: read
@@ -26,7 +26,7 @@ jobs:
           echo "::notice::Build headers for PipeWire $(pkg-config --modversion libpipewire-0.3) on $(rustc --version)"
       - name: Test audio dispatch and timestamp edges
         run: |
-          rustfmt --edition 2024 --check backends/studio-platform/src/linux/audio/dispatch/trace_pair.rs
+          rustfmt --edition 2024 --check backends/studio-platform/src/linux/audio/dispatch/trace_pair/mix.rs
           python3 .github/cargo-check.py test --release --locked -p studio-platform --features linux-pipewire --lib linux::audio
       - name: Check profiler and libtest parsers
         shell: bash
@@ -45,19 +45,13 @@ jobs:
           docker run --rm -e RUSTSTUDIO_PRIVATE_MIX_AAC=1 \
             -v "$(cat "$RUNNER_TEMP/binary"):/probe:ro" \
             -v "$PWD/benches/pipewire-audio.conf:/bench/pipewire-audio.conf:ro" \
+            -v "$PWD/benches/channel_mix.py:/bench/channel_mix.py:ro" \
             -v "$PWD/benches/worker_trace_pair.py:/bench/worker_trace_pair.py:ro" \
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 ffmpeg util-linux pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
               echo "::notice::Runtime $(dpkg-query -W pipewire-bin)"
               pw-profiler --help 2>&1 | grep -q -- "-J" || { echo "::error::Missing JSON profiler"; exit 1; }
-              python3 -B /bench/worker_trace_pair.py /probe --latency-sweep --mix-check
-            ' | sed -u 's/^::notice::PAIR /PAIR /' | tee "$RUNNER_TEMP/pairs"
-          grep '^PAIR ' "$RUNNER_TEMP/pairs" | cut -c6- > "$RUNNER_TEMP/rows"
-          jq -es 'length == 12 and all(.[]; .stage == "complete" and .capture_window and .xruns and .aac and .wait_edges and .encoder.cpu_ns > 0 and .encoder.outer_ns <= .worker.inner_ns)' "$RUNNER_TEMP/rows"
-      - name: First CPU
-        shell: bash
-        run: head -6 "$RUNNER_TEMP/rows" | jq -c 'del(.xruns.gaps,.wait_edges,.capture_window.system.waits,.capture_window.microphone.waits,.lookahead,.links)' | sed 's/^/::notice::PAIR /'
-      - name: Second CPU
-        shell: bash
-        run: tail -6 "$RUNNER_TEMP/rows" | jq -c 'del(.xruns.gaps,.wait_edges,.capture_window.system.waits,.capture_window.microphone.waits,.lookahead,.links)' | sed 's/^/::notice::PAIR /'
+              python3 -B /bench/worker_trace_pair.py /probe --channel-mix
+            ' | tee "$RUNNER_TEMP/pairs"
+          test "$(grep -c '^::notice::PAIR .*"stage":"complete"' "$RUNNER_TEMP/pairs")" -eq 5
