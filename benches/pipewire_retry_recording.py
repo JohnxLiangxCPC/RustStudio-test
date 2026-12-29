@@ -14,7 +14,7 @@ import tempfile
 import time
 import wave
 
-from recording_content import check_boundaries, check_timeline, decode_stereo_frames, probe
+from recording_content import check_boundaries, check_timeline, decode_stereo_frames, joined_aac, probe
 from probe_drivers import verify
 from probe_relink import ROUTES, trace_intervals
 from worker_trace_pair import NODES, PORTS, REMOTE, sample, stop, wait_for
@@ -461,7 +461,6 @@ def tail_history(folder, segments, audio, tail):
     import sys
     from aac_adts import packet_offsets
     from recording_content import SHORT, weak_stereo_windows
-    from segment_tools import joined_aac
 
     total = sum(s["audio_packets"] for s in segments)
     boundary = total - tail["last_packets"]
