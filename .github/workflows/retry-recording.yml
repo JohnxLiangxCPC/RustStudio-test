@@ -1,7 +1,7 @@
 name: Identify audio callback routes and SPA wait times in earlier polls
 on:
   push:
-    branches: [probe/hd-callback-routes-20261229]
+    branches: [probe/hd-route-128-retry-20261229]
 permissions:
   contents: read
 env:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [loaded, pause]
+        mode: [loaded]
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -29,7 +29,7 @@ jobs:
           }
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
-        timeout-minutes: 4
+        timeout-minutes: 7
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
@@ -55,16 +55,10 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-              result=0
-              opts="--trace-cycles --extra-encoder"
-              if test "$MODE" = pause; then opts="--reference-pause"; fi
-              for q in 128 256; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum "$q" $opts || result=1
-              done
-              exit "$result"
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 128 --trace-cycles --extra-encoder
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           python3 - "$RUNNER_TEMP/results" <<'PYTHON'
-          import json, sys
+          import base64, gzip, json, sys
           with open(sys.argv[1]) as rows:
               for line in rows:
                   if not line.startswith("{"):
@@ -72,11 +66,12 @@ jobs:
                   row = json.loads(line)
                   report = {k:row[k] for k in ("quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files") if k in row}
                   body = json.dumps(report, separators=(",",":"))
-                  parts = [body[i:i+3000] for i in range(0,len(body),3000)]
+                  body = base64.b64encode(gzip.compress(body.encode())).decode()
+                  parts = [body[i:i+6000] for i in range(0,len(body),6000)]
                   for i, part in enumerate(parts):
-                      print(f"::notice::CLOCK {row['quantum']} {i}/{len(parts)} {part}")
+                      print(f"::notice::GZIP {row['quantum']} {i}/{len(parts)} {part}")
           PYTHON
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 1 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
