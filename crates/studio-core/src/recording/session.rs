@@ -178,8 +178,17 @@ impl RecordingSession {
 
     /// Use the requested recording dimensions for both offline containers.
     pub fn diagnostic_for(directory: &Path, profile: impl Into<RecordingMode>) -> io::Result<Self> {
-        let mut session =
-            Self::with_profile(directory, RecordingConfig::DEFAULT_SEGMENT_SECONDS, profile)?;
+        Self::diagnostic_segmented(directory, RecordingConfig::DEFAULT_SEGMENT_SECONDS, profile)
+    }
+
+    /// Rotate offline MP4 output at eligible keyframes while the comparison
+    /// FLV keeps the same continuous encoder timeline.
+    pub fn diagnostic_segmented(
+        directory: &Path,
+        segment_seconds: NonZeroU32,
+        profile: impl Into<RecordingMode>,
+    ) -> io::Result<Self> {
+        let mut session = Self::with_profile(directory, segment_seconds, profile)?;
         session.diagnostic = true;
         Ok(session)
     }

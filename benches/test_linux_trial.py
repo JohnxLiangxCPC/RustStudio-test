@@ -1,6 +1,8 @@
+from pathlib import Path
+import tempfile
 import unittest
 
-from linux_trial import markers
+from linux_trial import MODES, append_tracks, markers, segments
 
 
 class LinuxTrial(unittest.TestCase):
@@ -18,3 +20,23 @@ class LinuxTrial(unittest.TestCase):
                                   ([1601], [[1601], [1601]]), ([1600], [[1600]])]:
             with self.assertRaises(ValueError):
                 markers(1, flashes, channels)
+
+    def test_rotation_rebases_each_track_on_its_own_duration(self):
+        packet = dict(pts_time="0", dts_time="0", data_hash="sample")
+        joined = [[packet] * 30, [packet] * 47]
+        append_tracks(joined, [[packet], [packet]], MODES["720p30"])
+        self.assertEqual(joined[0][-1]["pts_time"], 1.0)
+        self.assertEqual(joined[1][-1]["dts_time"], 47 * 1024 / 48000)
+        self.assertEqual(packet["pts_time"], "0")
+
+    def test_partial_or_missing_segment_does_not_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "00002.mp4").touch()
+            with self.assertRaises(ValueError):
+                segments(root)
+            (root / "00001.mp4").touch()
+            self.assertEqual(len(segments(root)), 2)
+            (root / "shared.partial.flv").touch()
+            with self.assertRaises(ValueError):
+                segments(root)

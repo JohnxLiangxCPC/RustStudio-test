@@ -1,5 +1,11 @@
 //! Linux H.264 hardware inventory. Only an explicit sample request writes a file.
-use std::{ffi::OsString, io, path::Path, process::ExitCode};
+use std::{
+    ffi::{OsStr, OsString},
+    io,
+    num::NonZeroU32,
+    path::Path,
+    process::ExitCode,
+};
 use studio_core::recording::RecordingMode;
 use studio_platform::linux_codecs::hardware::{Backend, MAX_SECONDS, Profile, Registration, Trial};
 
@@ -76,12 +82,18 @@ fn inventory() -> io::Result<()> {
     Ok(())
 }
 
-fn duration(value: &OsString) -> Option<u32> {
+fn positive(value: &OsStr) -> Option<NonZeroU32> {
     let text = value.to_str()?;
     if !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    text.parse().ok().filter(|n| (1..=MAX_SECONDS).contains(n))
+    text.parse().ok()
+}
+
+fn duration(value: &OsStr) -> Option<u32> {
+    positive(value)
+        .map(NonZeroU32::get)
+        .filter(|n| *n <= MAX_SECONDS)
 }
 
 fn options(args: &[OsString]) -> Option<(u32, Option<&Path>)> {
@@ -174,7 +186,8 @@ fn accept_sample_and_duration_in_either_order() {
 
 pub fn trial_options(args: &[OsString]) -> Option<(RecordingMode, Option<Backend>)> {
     let options = diagnostic_options(args)?;
-    (!options.scheduler && options.seconds.is_none()).then_some((options.profile, options.hardware))
+    (!options.scheduler && options.seconds.is_none() && options.segment_seconds.is_none())
+        .then_some((options.profile, options.hardware))
 }
 
 #[derive(Debug, PartialEq)]
@@ -183,10 +196,12 @@ pub struct DiagnosticOptions {
     pub hardware: Option<Backend>,
     pub scheduler: bool,
     pub seconds: Option<u32>,
+    pub segment_seconds: Option<NonZeroU32>,
 }
 
 pub fn diagnostic_options(args: &[OsString]) -> Option<DiagnosticOptions> {
     let mut seconds = None;
+    let mut segment_seconds = None;
     let mut profile = None;
     let mut hardware = None;
     let mut scheduler = false;
@@ -199,6 +214,8 @@ pub fn diagnostic_options(args: &[OsString]) -> Option<DiagnosticOptions> {
         let value = args.next()?;
         if flag == "--seconds" && seconds.is_none() {
             seconds = Some(duration(value)?);
+        } else if flag == "--segment-seconds" && segment_seconds.is_none() {
+            segment_seconds = Some(positive(value)?);
         } else if flag == "--profile" && profile.is_none() {
             profile = Some(
                 RecordingMode::ALL
@@ -216,6 +233,7 @@ pub fn diagnostic_options(args: &[OsString]) -> Option<DiagnosticOptions> {
         hardware,
         scheduler,
         seconds,
+        segment_seconds,
     })
 }
 
@@ -246,7 +264,8 @@ fn scheduler_tracing_is_exclusive_to_offline_software_trials() {
                 profile: RecordingMode::Hd60,
                 hardware: None,
                 scheduler: true,
-                seconds: None
+                seconds: None,
+                segment_seconds: None,
             })
         );
         assert_eq!(trial_options(&args), None);
@@ -284,4 +303,18 @@ fn recording_duration_is_bounded_and_does_not_change_preflight() {
     }
     assert!(diagnostic_options(&args(&["--seconds"])).is_none());
     assert!(diagnostic_options(&args(&["--seconds", "2", "--seconds", "2"])).is_none());
+}
+
+#[test]
+fn rotation_is_independent_of_clip_length_and_preflight() {
+    let args = ["--segment-seconds", "10", "--seconds", "60"].map(OsString::from);
+    let trial = diagnostic_options(&args).unwrap();
+    assert_eq!(trial.seconds, Some(60));
+    assert_eq!(trial.segment_seconds, NonZeroU32::new(10));
+    assert_eq!(trial_options(&args[..2]), None);
+    for value in ["0", "+2", "2.5", "4294967296"] {
+        assert!(diagnostic_options(&["--segment-seconds", value].map(OsString::from)).is_none());
+    }
+    let repeated = ["--segment-seconds", "2", "--segment-seconds", "3"].map(OsString::from);
+    assert!(diagnostic_options(&repeated).is_none());
 }
