@@ -94,10 +94,8 @@ pub(super) fn report(samples: &[Stereo], origin: u64, longest: Option<Range<u64>
         output.stdout.len().is_multiple_of(8)
             && (samples.len()..samples.len() + 1024).contains(&frames)
     );
-    let decoded: Vec<_> = output.stdout[..samples.len() * 8]
-        .chunks_exact(4)
-        .map(|x| f32::from_le_bytes(x.try_into().unwrap()))
-        .collect();
+    let (words, _) = output.stdout[..samples.len() * 8].as_chunks::<4>();
+    let decoded: Vec<_> = words.iter().copied().map(f32::from_le_bytes).collect();
     assert!(decoded.iter().all(|x| x.is_finite()));
     let error: Vec<_> = decoded
         .iter()

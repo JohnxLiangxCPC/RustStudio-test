@@ -1,7 +1,7 @@
 name: Compare profiler coverage at both ends of captured audio
 on:
   push:
-    branches: [probe/pipewire-all-edges-20261229]
+    branches: [ci/pipewire-mix-verify-20261229]
 
 permissions:
   contents: read
