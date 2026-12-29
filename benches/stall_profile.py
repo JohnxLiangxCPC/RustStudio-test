@@ -23,7 +23,7 @@ def shared_frames(text):
     return mixed
 
 
-def local_edges(text, name, jumps, ticks, mixed):
+def local_edges(text, name, jumps, ticks, mixed, skipped=()):
     positions = re.findall(rf"^{name} gap position: (\d+) starts (-?\d+) for (\d+) frames$", text, re.M)
     cycles = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing (\d+) input frames$", text, re.M)
     dispatch = re.findall(rf"^{name} gap dispatch: (\d+) (.+)$", text, re.M)
@@ -43,7 +43,8 @@ def local_edges(text, name, jumps, ticks, mixed):
                 raise ValueError("invalid scheduler sample")
             wait = int(match[1])
         a, b = ticks.get(before), ticks.get(after)
-        delta = None if before >= after or a is None or b is None else b - a
+        incomplete = any(before < right and after > left for left, right, _ in skipped)
+        delta = None if before >= after or a is None or b is None or incomplete else b - a
         if delta is not None and delta < 0:
             raise ValueError("xrun counter reset")
         for pos in range(max(start, 0), min(start + frames, 144000)):
@@ -61,14 +62,17 @@ def local_edges(text, name, jumps, ticks, mixed):
 
 def compare(output, row, records, lower, upper):
     matched = {}
-    row["profile"] = counters(records, lower, upper, matched=matched)
+    skipped = []
+    row["profile"] = counters(records, lower, upper, matched=matched,
+                              skipped=skipped if row["stall"] == "daemon" else None)
+    row["profile"]["skipped"] = sum(count for _, _, count in skipped)
     mixed = shared_frames(output)
     row["shared_frames"] = len(mixed)
     for name in ("system", "microphone"):
         track = row[name]
         if len(mixed) > track["expired"] + track["holes"] + track["underrun"]:
             raise ValueError("shared loss exceeds individual loss")
-        edges, totals = local_edges(output, name, track["jumps"], matched[name], mixed)
+        edges, totals = local_edges(output, name, track["jumps"], matched[name], mixed, skipped)
         track.update(edges=edges, shared=totals)
     if row["stall"] == "probe" and not any(
             edge["xrun_delta"] for name in matched for edge in row[name]["edges"]):

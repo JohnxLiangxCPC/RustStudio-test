@@ -320,8 +320,10 @@ def match_edges(indices, events):
     return result
 
 
-def counters(records, lower, upper, steps=None, *, matched=None):
-    """Require uninterrupted observations of both followers inside the sample."""
+def counters(records, lower, upper, steps=None, *, matched=None, skipped=None):
+    """Require uninterrupted observations, except explicitly tracked profiler skips."""
+    if skipped is not None and steps is not None:
+        raise ValueError("packet cadence requires an uninterrupted profile")
     def number(item, key):
         value = item[key]
         if type(value) is not int or value < 0:
@@ -352,8 +354,13 @@ def counters(records, lower, upper, steps=None, *, matched=None):
     if len(rows) < 2:
         raise ValueError("no complete interval")
     for (t, n, clk, a), (u, m, other, b) in zip(rows, rows[1:]):
-        if u <= t or m != n + 1 or clk != other:
+        if u <= t or m <= n or clk != other:
             raise ValueError("profiler discontinuity")
+        if m != n + 1:
+            if skipped is None:
+                raise ValueError("profiler discontinuity")
+            skipped.append(((t * 48000 + 500000000) // 1000000000,
+                            (u * 48000 + 500000000) // 1000000000, m - n - 1))
         for name in NODES:
             if a[name][0] != b[name][0] or a[name][1] > b[name][1]:
                 raise ValueError("follower discontinuity")

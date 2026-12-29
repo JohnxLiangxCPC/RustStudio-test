@@ -62,10 +62,22 @@ class StallTests(unittest.TestCase):
         text = ("Shared mix trace: 2 intervals, 0 omitted\nBoth inputs missing: 4 stereo frames\n"
                 "Shared mix gap: 0 starts 2 for 2 frames\nShared mix gap: 1 starts 5 for 2 frames\n")
         self.assertEqual(shared_frames(text), {2, 3, 5, 6})
-        for bad in ("1 omitted", "starts 3", "5 stereo", "gap: 0"):
+        for old, new in [("0 omitted", "1 omitted"), ("starts 5", "starts 3"),
+                         ("4 stereo", "5 stereo"), ("gap: 1", "gap: 0")]:
             with self.assertRaises(ValueError):
-                shared_frames(text.replace({"1 omitted": "0 omitted", "starts 3": "starts 5",
-                                            "5 stereo": "4 stereo", "gap: 0": "gap: 1"}[bad], bad))
+                shared_frames(text.replace(old, new))
+
+    def test_gap_spanning_unreported_cycles_stays_unknown(self):
+        from stall_profile import local_edges
+        text = ("system gap position: 0 starts 120 for 480 frames\n"
+                "system gap cycles: 480 to 1440, missing 480 input frames\n"
+                "system gap dispatch: 0 elapsed 123 ns, CPU 12 ns, runnable wait 0 ns, timeslices 1\n")
+        ticks = {480: 0, 1440: 2}
+        mixed = set(range(120, 600))
+        for skipped, key in [([(480, 1440, 1)], "unknown"), ([(1440, 2400, 1)], "rise")]:
+            edges, counts = local_edges(text, "system", 1, ticks, mixed, skipped)
+            self.assertEqual(counts[key], 480)
+            self.assertEqual(edges[0]["wait_ns"], 0)
 
     def test_profiler_ticks_without_full_packet_series(self):
         from worker_trace_pair import NODES, counters
@@ -80,3 +92,12 @@ class StallTests(unittest.TestCase):
         self.assertEqual(summary["microphone"], 1)
         self.assertEqual(ticks["microphone"], {480: 1, 960: 2})
         self.assertEqual(ticks["system"], {480: 0, 960: 0})
+        rows[4]["count"] = 5
+        with self.assertRaisesRegex(ValueError, "discontinuity"):
+            counters(rows, 0, 20000000)
+        skipped = []
+        counters(rows, 0, 20000000, skipped=skipped)
+        self.assertEqual(skipped, [(480, 960, 3)])
+        rows[4]["count"] = 1
+        with self.assertRaisesRegex(ValueError, "discontinuity"):
+            counters(rows, 0, 20000000, skipped=[])

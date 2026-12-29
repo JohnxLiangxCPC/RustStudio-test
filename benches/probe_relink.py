@@ -412,7 +412,9 @@ def trial(binary, row):
                 try:
                     state = Path(f"/proc/{child.pid}/status")
                     wait_for(child, lambda: re.search(r"^State:\s+T ", state.read_text(), re.M))
+                    stopped = time.monotonic_ns()
                     time.sleep(row["hold_ms"] / 1000)
+                    row["stopped_ns"] = time.monotonic_ns() - stopped
                 finally:
                     child.send_signal(signal.SIGCONT)
             time.sleep(.8)
@@ -650,6 +652,8 @@ if __name__ == "__main__":
             trial(args.binary.resolve(strict=True), row)
         except (ValueError, RuntimeError, sp.SubprocessError, KeyError) as error:
             row["error"] = type(error).__name__
+            if row["stage"] == "profile" and isinstance(error, ValueError):
+                row["reason"] = str(error)[:80]
             failures += 1
         finally:
             print("::notice::RELINK " + json.dumps(row, separators=(",", ":")), flush=True)
