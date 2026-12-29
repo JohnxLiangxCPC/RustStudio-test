@@ -17,6 +17,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends python3-numpy ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-plugins-good
           gst-inspect-1.0 voaacenc | grep Version
+      - name: Check invalid clock, loss and PCM fixtures
+        run: /usr/bin/python3 -B -m unittest discover -s benches -p test_period_recovery.py
       - name: Build locked release replay
         run: |
           cargo test --locked --release -p studio-core --example period_recovery

@@ -1,11 +1,10 @@
 """Verify corrected loss ranges and both marker channels before and after AAC."""
 import argparse
 import json
+import math
 from pathlib import Path
 import subprocess as sp
 import tempfile
-
-import numpy as np
 
 RATE = 48_000
 LIMIT = 12
@@ -33,7 +32,10 @@ def verify_coverage(row):
         sent = sum(track[key] for key in ("measured", "interrupted", "pending"))
         hz = (48006, 47991)[i]
         expected = (hz-RATE)*1e6/RATE
-        if (track["hz"] != hz or abs(track["ppm"]-expected) > 2 or track["holes"] != holes
+        if (track["hz"] != hz or track["ppm"] is None or not math.isfinite(track["ppm"])
+                or abs(track["ppm"]-expected) > 2 or track["holes"] != holes
+                or track["windows"] <= 0 or track["measured"] < track["windows"] * RATE
+                or min(track["interrupted"], track["pending"]) < 0
                 or sent + sum(e[1] for e in events) != track["device_frames"]):
             raise ValueError(f"invalid {name} clock or missing frames")
         result[name] = dict(holes=holes, events=len(events), ppm=round(track["ppm"], 3),
@@ -48,8 +50,12 @@ def verify_coverage(row):
 
 
 def markers(path, seconds, leading):
+    import numpy as np
     total = path.stat().st_size
-    if total % 8 or not 0 <= total//8 - leading - seconds*RATE < 2048:
+    expected = seconds * RATE + leading
+    if leading:
+        expected += (-expected) % 1024
+    if total != 8 * expected:
         raise ValueError(f"unexpected PCM length {total//8}")
     onsets = []
     with path.open("rb") as handle:
@@ -71,9 +77,12 @@ def markers(path, seconds, leading):
 
 
 def transcode(pcm, encoded, decoded):
-    # Flush a complete AAC frame plus the encoder history at the end.
+    # voaacenc drops a partial final frame. Cover the fixed codec delay
+    # first and then round the full stream up to a whole AAC packet.
+    frames = pcm.stat().st_size // 8
+    padding = LEAD_IN + (-(frames + LEAD_IN)) % 1024
     with pcm.open("ab") as out:
-        out.write(bytes(2048*8))
+        out.write(bytes(padding*8))
     sp.run(["gst-launch-1.0", "-q", "filesrc", f"location={pcm}", "!", "rawaudioparse",
             "format=pcm", "pcm-format=f32le", "sample-rate=48000", "num-channels=2", "!",
             "audioconvert", "dithering=none", "!", "audio/x-raw,format=S16LE", "!", "voaacenc",
@@ -84,6 +93,7 @@ def transcode(pcm, encoded, decoded):
 
 
 def trial(binary, seconds, mode):
+    import numpy as np
     with tempfile.TemporaryDirectory() as tmp:
         pcm, encoded, decoded = (Path(tmp)/n for n in ("mix.f32", "audio.aac", "decoded.f32"))
         row = json.loads(sp.check_output([binary, str(seconds), mode, pcm]))

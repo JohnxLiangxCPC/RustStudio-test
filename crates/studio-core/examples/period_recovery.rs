@@ -124,7 +124,12 @@ fn replay(seconds: u64, inject: bool, mut out: impl Write) -> std::io::Result<Va
         let b = mic.mix(first, inject, &mut mix);
         shared += gaps.observe(&a, &b).unwrap();
         limit(&mut mix);
-        for (raw, sample) in bytes.chunks_exact_mut(4).zip(mix.as_flattened()) {
+        for (raw, sample) in bytes
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(mix.as_flattened())
+        {
             raw.copy_from_slice(&sample.to_le_bytes());
         }
         out.write_all(&bytes)?;
