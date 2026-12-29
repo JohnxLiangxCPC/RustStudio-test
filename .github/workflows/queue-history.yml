@@ -1,7 +1,7 @@
 name: Unread audio during encoder recovery
 on:
   push:
-    branches: [ci/retry-coverage-20261229]
+    branches: [ci/retry-next-mix-20261229]
 permissions:
   contents: read
 env:

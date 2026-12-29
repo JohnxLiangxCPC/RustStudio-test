@@ -17,6 +17,18 @@ class Unread(unittest.TestCase):
         self.assertEqual(phase["unread"]["microphone"]["gained"], 480)
         self.assertNotIn("unread", retry_phases(PHASE, 60)["recovered"])
 
+    def test_next_mix_is_contiguous_with_release(self):
+        next_mix = ("Encoder retry next mix: recovered slot 12, system ready 240 to 0, gained 0, "
+                    "expired 240, invalidated 0, microphone ready 480 to 480, gained 0, expired 0, invalidated 0")
+        text = "\n".join([ROW, next_mix, PHASE])
+        result = retry_phases(text, 60)["recovered"]
+        self.assertEqual(result["next_mix"]["system"]["expired"], 240)
+        for bad in (next_mix, next_mix + "\n" + PHASE, text + "\n" + next_mix,
+                    text.replace("240 to 0", "241 to 1"), text.replace("480 to 480", "479 to 479"),
+                    text.replace("mix: recovered slot 12", "mix: recovered slot 13")):
+            with self.subTest(text=bad), self.assertRaises(ValueError):
+                retry_phases(bad, 60)
+
     def test_timeout(self):
         phase = PHASE.replace("recovered", "timeout").replace("elapsed 10000000", "elapsed 101000000")
         text = "\n".join([ROW.replace("recovered", "timeout"), phase.replace("crossed none", "crossed retry"),

@@ -112,6 +112,7 @@ struct Sample {
 #[derive(Default)]
 pub(super) struct Activity {
     unread: Option<[Unread; 2]>,
+    next_mix: Option<[Unread; 2]>,
     waits: u32,
     polls: u32,
     signals: u32,
@@ -159,6 +160,11 @@ impl Trace {
         vacancies: &queue::Vacancies,
         devices: &mut Inputs,
     ) -> io::Result<()> {
+        if let Some(read) = devices.retry_read.take()
+            && let Some(control) = pressure.control
+        {
+            self.observe_mix(control.frames(), read);
+        }
         let mut first = None;
         let mut last = deadline;
         let mut activity = Activity::default();
@@ -186,8 +192,9 @@ impl Trace {
             (first, counts, pressure.control)
             && (result.is_ok() || last > deadline)
         {
-            if let (Some(before), Some(after)) = (before, devices.unread_coverage()) {
-                activity.unread = Unread::pair(&before, &after);
+            let released = devices.unread_coverage();
+            if let (Some(before), Some(after)) = (before, &released) {
+                activity.unread = Unread::pair(&before, after);
             }
             let end = devices.delivery_counts();
             let delivered =
@@ -199,8 +206,30 @@ impl Trace {
                 activity,
                 delivered,
             });
+            if result.is_ok()
+                && let Some(sample) = &self.recovered
+                && sample.slot == control.frames()
+                && sample.activity.unread.is_some()
+                && let Some(released) = released
+            {
+                devices.retry_read = Some(crate::audio_probe::RetryRead {
+                    slot: sample.slot,
+                    released,
+                    mixed: None,
+                });
+            }
         }
         result
+    }
+
+    fn observe_mix(&mut self, slot: u32, read: crate::audio_probe::RetryRead) {
+        if let Some(sample) = &mut self.recovered
+            && sample.slot == read.slot
+            && read.slot.checked_add(1) == Some(slot)
+            && let Some(mixed) = read.mixed
+        {
+            sample.activity.next_mix = Unread::pair(&read.released, &mixed);
+        }
     }
 
     fn record(&mut self, item: Sample) {
@@ -223,6 +252,13 @@ impl Trace {
                 writeln!(
                     out,
                     "Encoder retry unread: {kind} slot {}, system {system}, microphone {mic}",
+                    sample.slot
+                )?;
+            }
+            if let Some([system, mic]) = &a.next_mix {
+                writeln!(
+                    out,
+                    "Encoder retry next mix: {kind} slot {}, system {system}, microphone {mic}",
                     sample.slot
                 )?;
             }
@@ -477,6 +513,59 @@ mod unread_tests {
         assert_eq!(pcm, [[0.5; 2]; FRAMES]);
         let shifted = tracks.each_ref().map(|t| t.unread_coverage().unwrap());
         assert!(Unread::pair(&before, &shifted).is_none());
+    }
+
+    #[test]
+    fn follow_only_the_first_mix_block_after_a_matching_recovery() {
+        let mut tracks = [ClockedInput::default(), ClockedInput::default()];
+        for track in &mut tracks {
+            track.push(0, &[[0.25; 2]; 960], false).unwrap();
+            track.read(0, &mut [[0.; 2]; FRAMES]);
+        }
+        let snapshots = || tracks.each_ref().map(|t| t.unread_coverage().unwrap());
+        let mut trace = Trace::default();
+        trace.record(Sample {
+            slot: 12,
+            elapsed: Duration::from_millis(10),
+            budget: Duration::from_millis(100),
+            activity: Activity {
+                unread: Unread::pair(&snapshots(), &snapshots()),
+                ..Default::default()
+            },
+            delivered: [(0, 0); 2],
+        });
+        let watch = |slot| crate::audio_probe::RetryRead {
+            slot,
+            released: snapshots(),
+            mixed: None,
+        };
+        let mut observations = [watch(11), watch(12), watch(12), watch(12)];
+        tracks[0].push(960, &vec![[0.5; 2]; 9600], false).unwrap();
+        for (i, read) in observations.iter_mut().enumerate() {
+            if i != 2 {
+                read.observe(&tracks, 480);
+            }
+            read.observe(&tracks, 960);
+        }
+        let [stale, skipped, shifted, current] = observations;
+        trace.observe_mix(12, stale);
+        trace.observe_mix(14, skipped);
+        trace.observe_mix(13, shifted);
+        assert!(
+            trace
+                .recovered
+                .as_ref()
+                .unwrap()
+                .activity
+                .next_mix
+                .is_none()
+        );
+        trace.observe_mix(13, current);
+        let mut out = Vec::new();
+        trace.write(&mut out).unwrap();
+        assert!(String::from_utf8(out).unwrap().lines().any(|line| line ==
+            "Encoder retry next mix: recovered slot 12, system ready 480 to 0, gained 0, expired 480, invalidated 0, microphone ready 480 to 480, gained 0, expired 0, invalidated 0"));
+        assert_eq!(tracks[0].gaps().expired, 0);
     }
 
     #[test]

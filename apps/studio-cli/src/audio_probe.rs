@@ -726,8 +726,39 @@ pub(crate) type InterruptedDispatch = (
     Option<studio_platform::linux::audio::DispatchHistory>,
 );
 
+#[cfg(all(
+    target_os = "linux",
+    feature = "linux-pipewire",
+    feature = "linux-codecs"
+))]
+pub(crate) struct RetryRead {
+    pub(crate) slot: u32,
+    pub(crate) released: [studio_core::audio::BlockCoverage; 2],
+    pub(crate) mixed: Option<[studio_core::audio::BlockCoverage; 2]>,
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "linux-pipewire",
+    feature = "linux-codecs"
+))]
+impl RetryRead {
+    pub(crate) fn observe(&mut self, buffers: &[studio_core::audio::ClockedInput; 2], first: u64) {
+        // A video interval may read several blocks. Only the first one
+        // can match the positions observed at the previous handoff.
+        self.mixed
+            .get_or_insert_with(|| buffers.each_ref().map(|buffer| buffer.peek_coverage(first)));
+    }
+}
+
 #[cfg(any(windows, all(target_os = "linux", feature = "linux-pipewire")))]
 pub struct Inputs {
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-pipewire",
+        feature = "linux-codecs"
+    ))]
+    pub(crate) retry_read: Option<RetryRead>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     devices: studio_platform::linux::audio::DualInput,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
@@ -804,6 +835,8 @@ impl Inputs {
             }?,
             progress: Default::default(),
             buffers: Default::default(),
+            #[cfg(feature = "linux-codecs")]
+            retry_read: None,
             stats: Default::default(),
             levels: Levels {
                 control: control.clone(),
@@ -1034,6 +1067,14 @@ impl Inputs {
 
     /// Leave lookahead untouched until playout selects the exact output interval.
     pub fn sum_for_playout(&mut self, first: u64) -> std::io::Result<studio_core::audio::MixBlock> {
+        #[cfg(all(
+            target_os = "linux",
+            feature = "linux-pipewire",
+            feature = "linux-codecs"
+        ))]
+        if let Some(read) = &mut self.retry_read {
+            read.observe(&self.buffers, first);
+        }
         self.levels.sum(&mut self.buffers, first)
     }
 
