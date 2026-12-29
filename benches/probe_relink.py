@@ -370,7 +370,8 @@ def trial(binary, row):
                                stdout=raw, stderr=sp.DEVNULL)
             stack.callback(stop, profile)
         row["stage"] = "open"
-        command = [binary, "probe-audio", "--system-and-mic", "--seconds", "3"]
+        seconds = row.get("seconds", 3)
+        command = [binary, "probe-audio", "--system-and-mic", "--seconds", str(seconds)]
         if row.get("fixed"):
             command.append("--same-microphone")
         if pulses:
@@ -397,6 +398,7 @@ def trial(binary, row):
             wait_for(cli, active)
             return cli, nodes
 
+        started = time.monotonic_ns()
         cli, initial = open_probe("markers" if pulses else "tone-mic")
         event = row.get("event")
         source_lost = event in ("hide", "hide-unlinked", "remove")
@@ -509,10 +511,18 @@ def trial(binary, row):
             if event != "replace" and graph() != initial:
                 raise ValueError("source identity changed")
         row["stage"] = "report"
-        output, diagnostics = cli.communicate(timeout=6)
+        output, diagnostics = cli.communicate(timeout=seconds + 5 if "seconds" in row else 6)
         row["exit"] = cli.returncode
         if ("Keeping the first microphone" in diagnostics) != row.get("fixed", False):
             raise ValueError("unexpected pin policy")
+        if "seconds" in row:
+            from probe_continuity import summarize
+            row["elapsed_ns"] = time.monotonic_ns() - started
+            if cli.returncode or row["elapsed_ns"] < seconds * 1_000_000_000:
+                raise ValueError("incomplete timed probe")
+            row.update(summarize(output, seconds))
+            row["stage"] = "complete"
+            return
         if row.get("fault"):
             row["stage"] = "rejection"
             check_rejected(output, diagnostics, row)
@@ -607,6 +617,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--channels", action="store_true")
+    mode.add_argument("--continuity", type=int, choices=(5, 3600))
     mode.add_argument("--profile-stalls", action="store_true")
     mode.add_argument("--tails", action="store_true")
     mode.add_argument("--repeat", action="store_true")
@@ -618,7 +629,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.trace_fixed and not (args.identity or args.repeat):
         parser.error("--trace-fixed requires --identity or --repeat")
-    if args.profile_stalls:
+    if args.continuity:
+        rows = [dict(seconds=args.continuity, fixed=True, cut=None)]
+    elif args.profile_stalls:
         rows = [dict(stall=kind, fixed=True, trace_fixed=True, cut=None, hold_ms=hold)
                 for hold in (55, 95) for kind in ("control", "probe", "daemon")]
     elif args.recover_pulses:
@@ -660,7 +673,7 @@ if __name__ == "__main__":
             trial(args.binary.resolve(strict=True), row)
         except (ValueError, RuntimeError, sp.SubprocessError, KeyError) as error:
             row["error"] = type(error).__name__
-            if row["stage"] == "profile" and isinstance(error, ValueError):
+            if (row["stage"] == "profile" or args.continuity) and isinstance(error, ValueError):
                 row["reason"] = str(error)[:80]
             failures += 1
         finally:
