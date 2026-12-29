@@ -25,13 +25,17 @@ pub(super) fn decode(path: &Path, stream: &mut Vec<u8>) -> io::Result<Vec<Stereo
         path,
         &["-f", "f32le", "-", "-map", "0:v:0", "-f", "null", "-"],
     )?;
+    Ok(stereo(&bytes))
+}
+
+pub(super) fn stereo(bytes: &[u8]) -> Vec<Stereo> {
     let (samples, tail) = bytes.as_chunks::<8>();
     assert!(tail.is_empty());
-    Ok(samples
+    samples
         .iter()
         .map(|pair| {
             let [a, b]: [[u8; 4]; 2] = pair.as_chunks::<4>().0.try_into().unwrap();
             [f32::from_le_bytes(a), f32::from_le_bytes(b)]
         })
-        .collect())
+        .collect()
 }

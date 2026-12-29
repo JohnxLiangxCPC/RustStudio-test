@@ -1,8 +1,12 @@
 //! Exercise both published audio timelines at the first one-second video cut.
+mod playback;
 use super::segment_decode::decode;
 use super::*;
 use std::{f64::consts::TAU, fs, num::NonZeroU32, ops::Range};
 
+// Measured long gaps straddle both cuts or only the picture cut.
+// The short gap straddles only the raw AAC ownership boundary.
+const GAPS: [Range<usize>; 3] = [44_244..46_804, 44_426..46_474, 46_464..46_592];
 const CUT: usize = 48_000;
 const WIDTH: usize = 128;
 
@@ -161,9 +165,7 @@ fn decoded_loss_across_published_segments() -> io::Result<()> {
         RecordingMode::FullHd30,
         RecordingMode::FullHd60,
     ] {
-        // Measured long gaps straddle both cuts or only the picture cut.
-        // The short gap straddles only the raw AAC ownership boundary.
-        for gap in [44_244..46_804, 44_426..46_474, 46_464..46_592] {
+        for gap in GAPS {
             compare(mode, gap)?;
         }
     }
