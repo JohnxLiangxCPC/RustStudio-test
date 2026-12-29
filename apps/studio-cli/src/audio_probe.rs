@@ -24,12 +24,25 @@ pub fn run(_: u32) -> std::io::Result<()> {
 
 #[cfg(any(windows, all(target_os = "linux", feature = "linux-pipewire")))]
 pub fn run(seconds: u32) -> std::io::Result<()> {
-    run_with(seconds, |_| {}, None)
+    run_with(seconds, &crate::Control::default(), |_| {}, None)
+}
+
+/// Pin the first directly connected microphone for this probe alone.
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+pub fn run_fixed_microphone(seconds: u32) -> std::io::Result<()> {
+    let control = crate::Control::with_fixed_microphone(crate::RecordingProfile::FullHd30);
+    eprintln!("Keeping the first microphone for this probe only. A new probe selects again.");
+    run_with(seconds, &control, |_| {}, None)
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub fn run_traced(seconds: u32) -> std::io::Result<()> {
-    run_with(seconds, Inputs::enable_gap_trace, None)
+    run_with(
+        seconds,
+        &crate::Control::default(),
+        Inputs::enable_gap_trace,
+        None,
+    )
 }
 
 #[cfg(any(windows, all(target_os = "linux", feature = "linux-pipewire")))]
@@ -40,17 +53,28 @@ pub fn compare_pulses(seconds: u32) -> std::io::Result<()> {
             "pulse comparison requires 3 through 28800 seconds",
         ));
     }
-    run_with(seconds, |_| {}, Some(pulses::Comparison::default()))
+    run_with(
+        seconds,
+        &crate::Control::default(),
+        |_| {},
+        Some(pulses::Comparison::default()),
+    )
 }
 
 #[cfg(any(windows, all(target_os = "linux", feature = "linux-pipewire")))]
 pub fn trace_pulses(seconds: u32) -> std::io::Result<()> {
-    run_with(seconds, |_| {}, Some(pulses::Comparison::traced(seconds)?))
+    run_with(
+        seconds,
+        &crate::Control::default(),
+        |_| {},
+        Some(pulses::Comparison::traced(seconds)?),
+    )
 }
 
 #[cfg(any(windows, all(target_os = "linux", feature = "linux-pipewire")))]
 fn run_with(
     seconds: u32,
+    control: &crate::Control,
     configure: impl FnOnce(&mut Inputs),
     mut pulses: Option<pulses::Comparison>,
 ) -> std::io::Result<()> {
@@ -60,7 +84,7 @@ fn run_with(
     eprintln!(
         "Checking default system audio and microphone for {seconds} s. No file will be saved."
     );
-    let mut inputs = Inputs::open(&crate::Control::default())?;
+    let mut inputs = Inputs::open(control)?;
     configure(&mut inputs);
     let launched = Instant::now();
     let total = u64::from(seconds) * 100;

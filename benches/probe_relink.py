@@ -1,11 +1,11 @@
 """Run the Linux CLI against two disposable PipeWire tones, with brief link cuts."""
+import argparse
 from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import re
 import subprocess as sp
-import sys
 import tempfile
 import time
 
@@ -81,6 +81,17 @@ def trial(binary, row):
             for side in ("FL", "FR"):
                 run("pw-link", *options, source + "_" + side, destination + "_" + side)
 
+        def hide_source():
+            objects = json.loads(run("pw-dump"))
+            clients = [v["id"] for v in objects if v["type"] == "PipeWire:Interface:Client"
+                       and v["info"]["props"].get("pipewire.sec.pid") == cli.pid]
+            if len(clients) != 1 or graph() != initial or cli.poll() is not None:
+                raise ValueError("expected the private probe client")
+            client, source = str(clients[0]), str(initial["tone-mic"][0])
+            run("pw-cli", "--", "permissions", client, source, "-----")
+            # The probe can exit before a second pw-cli could read back the permissions.
+            # Verify the expected denial through the probe's typed error instead.
+
         row["stage"] = "daemon"
         daemon = sp.Popen(["pipewire", "-c", Path(__file__).with_name("pipewire-audio.conf").resolve()],
                           env=env, cwd=root, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
@@ -88,7 +99,10 @@ def trial(binary, row):
         wait_for(daemon, (root / REMOTE).is_socket)
         link("tone-player:capture", "test-output:playback")
         row["stage"] = "open"
-        cli = sp.Popen([binary, "probe-audio", "--system-and-mic", "--seconds", "3"],
+        command = [binary, "probe-audio", "--system-and-mic", "--seconds", "3"]
+        if row.get("fixed"):
+            command.append("--same-microphone")
+        cli = sp.Popen(command,
                        env=env, cwd=root, text=True, stdout=sp.PIPE, stderr=sp.PIPE)
         stack.callback(stop, cli)
         initial = wait_for(cli, graph)
@@ -96,17 +110,47 @@ def trial(binary, row):
             run("pw-cli", "set-param", str(initial[name][0]), "PortConfig", PORTS)
         for route in ROUTES.values():
             link(*route)
-        if row["cut"]:
+        event = row.get("event")
+        if event == "hide":
+            row["stage"] = event
+            time.sleep(.95)
+            hide_source()
+        elif event == "conflict":
+            row["stage"] = event
+            time.sleep(.95)
+            run("pw-link", "tone-player:capture_FL", "ruststudio-mic:input_FL")
+        elif row["cut"]:
             row["stage"] = "relink"
             time.sleep(.95)
             route = ROUTES[row["cut"]]
             link(*route, "-d")
             time.sleep(row["hold_ms"] / 1000)
-            link(*route)
-            if graph() != initial:
+            if event == "replace":
+                # The first changed channel must stop the probe. Its other port may already be gone.
+                run("pw-link", "tone-player:capture_FL", "ruststudio-mic:input_FL")
+            elif event == "switch":
+                link("tone-player:capture", route[1])
+            else:
+                link(*route)
+            if event != "replace" and graph() != initial:
                 raise ValueError("source identity changed")
         row["stage"] = "report"
         output, diagnostics = cli.communicate(timeout=6)
+        row["exit"] = cli.returncode
+        if ("Keeping the first microphone" in diagnostics) != row.get("fixed", False):
+            raise ValueError("unexpected pin policy")
+        if row.get("fixed") and event in ("conflict", "replace", "hide"):
+            row["reason"] = next((kind for kind, phrase in (
+                ("route", "The microphone route changed."),
+                ("unverified", "Check the original microphone source,"),
+                ("removed", "The original microphone is no longer available."),
+                ("denied", "PipeWire audio access denied."),
+            ) if phrase in diagnostics), "unknown")
+            if (cli.returncode != 1 or output or row["reason"] !=
+                    ("unverified" if event == "hide" else "route")):
+                raise ValueError("probe did not reject the changed input as expected")
+            row["stage"] = "complete"
+            return
         if cli.returncode:
             raise RuntimeError("probe failed")
         check(output, diagnostics, row)
@@ -114,9 +158,19 @@ def trial(binary, row):
 
 
 if __name__ == "__main__":
-    for cut, hold in [(None, 0), *[(key, ms) for ms in (8, 25, 120) for key in ROUTES]]:
-        row = dict(cut=cut, hold_ms=hold)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--identity", action="store_true")
+    args = parser.parse_args()
+    if args.identity:
+        rows = [dict(fixed=fixed, event=event, cut="microphone", hold_ms=25)
+                for fixed, event in [(True, "reconnect"), (False, "switch"), (True, "replace")]]
+        rows.extend(dict(fixed=True, event=event, cut=None) for event in ("conflict", "hide"))
+    else:
+        rows = [dict(cut=cut, hold_ms=hold)
+                for cut, hold in [(None, 0), *[(key, ms) for ms in (8, 25, 120) for key in ROUTES]]]
+    for row in rows:
         try:
-            trial(Path(sys.argv[1]).resolve(strict=True), row)
+            trial(args.binary.resolve(strict=True), row)
         finally:
             print("::notice::RELINK " + json.dumps(row, separators=(",", ":")), flush=True)
