@@ -14,6 +14,20 @@ def edge(index, dequeue, delivery, frames=480):
 
 
 class PressurePulseTests(unittest.TestCase):
+    def test_advice_omits_ambiguous_gaps_and_preserves_measured_zero(self):
+        from probe_relink import verify_boundary_advice
+
+        row = dict(boundaries=dict(system=dict(reset=dict(gap=dict(status="ambiguous"))),
+                                   microphone=dict(guard=dict(missing=1023, gap=dict(
+                                       status="unique", frames=512, index=2, wait_ns=0)))))
+        hint = ("Microphone pulse short guard at missing frame 1023 overlaps timestamp gap 2 "
+                "(512 frames). Capture worker runnable wait 0 ns.")
+        verify_boundary_advice("", hint, row)
+        for out, err in ((hint, hint), ("", ""), ("", hint.replace("0 ns", "unavailable")),
+                         ("", hint+"\n"+hint)):
+            with self.assertRaises(ValueError):
+                verify_boundary_advice(out, err, row)
+
     def test_shared_span_crosses_second_boundary_for_both_outputs(self):
         from probe_relink import pressure_rejection, pressure_seconds
 

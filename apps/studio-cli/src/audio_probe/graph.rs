@@ -423,6 +423,23 @@ impl Stats {
         ))
     }
 
+    // An omitted interval could overlap the same sample after a reset.
+    pub(super) fn pulse_gaps(
+        &self,
+        origin: u64,
+        expected: u64,
+    ) -> Option<impl Iterator<Item = super::pulse_loss::Gap> + '_> {
+        let trace = self.trace.as_ref()?;
+        if trace.len() as u64 != expected {
+            return None;
+        }
+        Some(trace.iter().map(move |gap| super::pulse_loss::Gap {
+            start: gap.position(origin),
+            frames: gap.missing,
+            wait_ns: gap.scheduler.map(|s| s.runnable_wait_ns),
+        }))
+    }
+
     /// Keep every trace index, including intervals without two scheduler samples.
     pub(super) fn gap_waits(&self) -> Option<impl Iterator<Item = (u64, Option<u64>)> + '_> {
         let trace = self.trace.as_ref()?;

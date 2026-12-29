@@ -1,7 +1,7 @@
-name: Match calibration interruptions with capture waits and PipeWire cycles
+name: Verify calibration failure advice against timestamp gaps and scheduler waits
 on:
   push:
-    branches: [probe/linux-pulse-boundary-cycles-20261229]
+    branches: [ci/linux-pulse-scheduler-hints-20261229]
 permissions:
   contents: read
 env:
@@ -58,7 +58,7 @@ jobs:
                   data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps")]
               return data
           for i in range(0,len(rows),2):
-              print("::notice::EDGE " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
+              print("::notice::HINT " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
           assert len(rows)==12 and all(r["stage"]=="complete" for r in rows)
           for group in (rows[:6], rows[6:]):
               assert {(r["capture_frames"],r["worker_nice"]) for r in group} == {

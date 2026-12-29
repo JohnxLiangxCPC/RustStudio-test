@@ -6,6 +6,8 @@ mod advice;
 pub(crate) mod delays;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod graph;
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+mod pulse_loss;
 #[cfg(any(
     test,
     windows,
@@ -218,13 +220,15 @@ fn run_with(
         &report.late,
     );
     if let Some(pulses) = pulses {
-        let report = pulses.report(frames);
-        if report.is_err()
+        let calibration = pulses.report(frames);
+        if calibration.is_err()
             && let Some(counts) = pulses.rejection_counts()
         {
             println!("{counts}");
+            #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+            let _ = pulse_loss::write(&mut std::io::stderr().lock(), &report, &pulses);
         }
-        println!("{}", report?);
+        println!("{}", calibration?);
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
         pulses.write_mix_age(std::io::stdout().lock())?;
     }

@@ -138,6 +138,15 @@ mod mix_age;
 
 impl Comparison {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(super) fn interruptions(&self, index: usize) -> [Option<u64>; 2] {
+        let detector = &self.detectors[index];
+        [
+            detector.first_reset.map(|r| r.2),
+            detector.short_guard.map(|(missing, _)| missing),
+        ]
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub(super) fn begin_mix(&mut self, first: u64, offset: u64) {
         if let Some(trace) = &mut self.trace {
             let now = studio_platform::linux::audio::GraphTime::monotonic_ns();

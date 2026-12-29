@@ -582,6 +582,23 @@ def pressure_rejection(output, diagnostics, row):
     row["boundaries"] = pressure_boundaries(output, row)
 
 
+def verify_boundary_advice(output, diagnostics, row):
+    expected = []
+    for name, label in (("system", "System audio"), ("microphone", "Microphone")):
+        for kind, point in row.get("boundaries", {}).get(name, {}).items():
+            gap = point["gap"]
+            if gap["status"] != "unique":
+                continue
+            event = "reset" if kind == "reset" else "short guard"
+            wait = "unavailable" if gap["wait_ns"] is None else f'{gap["wait_ns"]} ns'
+            expected.append(f'{label} pulse {event} at missing frame {point["missing"]} overlaps timestamp '
+                            f'gap {gap["index"]} ({gap["frames"]} frames). Capture worker runnable wait {wait}.')
+    prefix = ("System audio pulse ", "Microphone pulse ")
+    if (any(line.startswith(prefix) for line in output.splitlines())
+            or [line for line in diagnostics.splitlines() if line.startswith(prefix)] != expected):
+        raise ValueError("pulse gap advice disagrees with capture trace")
+
+
 def check_pulses(output, row):
     pairs = [tuple(map(int, values)) for values in re.findall(
         r"^Pulse pair (\d+): system (\d+), microphone (\d+)$", output, re.M)]
@@ -1107,6 +1124,7 @@ def trial(binary, row):
             if row["stall"] == "pressure":
                 from probe_pressure import profile_pressure
                 profile_pressure(output, row, json.load(raw), lower, upper, before)
+                verify_boundary_advice(output, diagnostics, row)
             else:
                 compare(output, row, json.load(raw), lower, upper, pause)
         if "stall" in row or event == "repeat":
