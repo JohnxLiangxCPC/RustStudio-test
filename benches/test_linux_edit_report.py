@@ -34,6 +34,31 @@ class EditReport(unittest.TestCase):
         yield (lambda text, result: match_failure(text, result, platform="Linux")), failed, media, \
             line(96000, 2, 48000), 48000
 
+    def test_interrupted_tail_uses_combined_duration_and_local_packet_end(self):
+        for fps in (30, 60):
+            done, failed = self.reports(fps)
+            verify, log, media, edits, _ = failed
+            media = dict(media, audio_packets=94, audio_packets_by_file=[47, 47])
+            del media["aac_leading_frames"]
+            tail = ("Published AAC extends 256 stereo frames beyond the combined video duration. "
+                    "Before sharing, review audio frames 47872..48128 of 00002.mp4 (48000 Hz, end excluded).")
+            self.assertNotIn("reported_aac_tail", verify(log, media))
+            self.assertEqual(verify(log+tail, media)["reported_aac_tail"],
+                             dict(frames=256, last_file="00002.mp4", start=47872, end=48128))
+            for bad in (tail.replace("47872", "48000"), tail.replace("48128", "96256"),
+                        tail.replace("256 stereo", "128 stereo"), tail.replace("00002", "00003"),
+                        tail+"\n"+tail, edits+"\n"+tail, tail[:20]):
+                with self.assertRaises(ValueError):
+                    verify(log+bad, media)
+            for change in (dict(audio_packets_by_file=[48, 46]), dict(audio_packets_by_file=[]),
+                           dict(audio_packets=93), dict(aac_leading_frames=0),
+                           dict(audio_packets=95, audio_packets_by_file=[47, 48])):
+                with self.assertRaises(ValueError):
+                    verify(log+tail, dict(media, **change))
+            check, text, complete, _, _ = done
+            with self.assertRaises(ValueError):
+                check(text+tail, complete)
+
     def test_edited_or_legacy_report(self):
         for fps in (30, 60):
             for verify, log, media, summary, last in self.reports(fps):

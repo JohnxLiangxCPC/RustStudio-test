@@ -252,8 +252,34 @@ def verify_edit_line(text, lengths):
     return total
 
 
+def linux_tail_report(rows, result):
+    """Rebuild a Linux interruption hint from whole published AAC packets."""
+    counts = result.get("audio_packets_by_file")
+    segments = result["segments"]
+    if (not result["interrupted"] or "aac_leading_frames" in result or not counts
+            or not 1 <= segments <= MAX_AUDIO_SEGMENTS or len(counts) != segments
+            or min(counts) < 1 or sum(counts) != result.get("audio_packets")):
+        raise ValueError("Expected an interrupted, unedited Linux recording with indexed AAC")
+    video = result["frames"] * MODES[result["profile"]].step
+    tail = sum(counts) * 1024 - video
+    end = counts[-1] * 1024
+    if not 0 < tail < 1024:
+        raise ValueError("Expected a partial final AAC packet beyond published video")
+    name = f"{segments:05d}.mp4"
+    expected = (f"Published AAC extends {tail} stereo frames beyond the combined video duration. "
+                f"Before sharing, review audio frames {end-tail}..{end} of {name} (48000 Hz, end excluded).")
+    if rows != [expected]:
+        raise ValueError("Published AAC tail disagrees with the last confirmed file")
+    return dict(reported_aac_tail=dict(frames=tail, last_file=name, start=end-tail, end=end))
+
+
 def linux_edit_report(text, result):
-    """Older logs can omit the summary. If present it must describe this edited take."""
+    """Check optional Linux AAC presentation advice against this take."""
+    tails = [line for line in text.splitlines() if line.startswith("Published AAC")]
+    if tails:
+        if any(line.startswith("Linux AAC edits") for line in text.splitlines()):
+            raise ValueError("Conflicting edited and unedited AAC reports")
+        return linux_tail_report(tails, result)
     if not any(line.startswith("Linux AAC edits") for line in text.splitlines()):
         return {}
     counts = result.get("video_frames_by_file")
