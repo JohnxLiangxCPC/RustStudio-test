@@ -61,7 +61,7 @@ def capture_task(objects, graph):
     return task / "schedstat"
 
 
-def schedule(records, graph, points, relink):
+def schedule(records, graph, points, relink, *, traced=None):
     """Use observed counter edges bracketing the commands, including absent cycles."""
     if len(points) != 4:
         raise ValueError("need four worker samples")
@@ -96,12 +96,69 @@ def schedule(records, graph, points, relink):
                            bracket_ns=ticks[after]["stamp"]-ticks[before]["stamp"],
                            quanta=options["drivers"][key]["quanta"],
                            irregular=options["drivers"][key]["other_steps"])
+    if traced is not None:
+        result["pair"] = packet_pair(*traced, cycles["microphone"])
+    return result
+
+
+def input_gap(text, gap):
+    """Compare the widest raw gap and longest mix gap on this take only."""
+    offset, = re.findall(r"^microphone gap offsets: widest input (-?\d+),", text, re.M)
+    values, = re.findall(r"^microphone widest graph gap: length (\d+) driver (unknown|\d+) "
+                         r"cycle (-?\d+) timestamp (\d+)$", text, re.M)
+    prior, driver, cycle, stamp = values
+    count, = re.findall(r"^microphone input: \d+ packets, forward gaps (\d+), widest (\d+) frames,", text, re.M)
+    start = int(offset)
+    frames = int(stamp) - int(prior)
+    if not int(prior) or frames <= 0 or not int(count[0]) or frames != int(count[1]):
+        raise ValueError("inconsistent raw microphone gap")
+    overlap = max(0, min(start + frames, gap["start"] + gap["length"]) - max(start, gap["start"]))
+    return dict(start=start, frames=frames, overlap=overlap, prior=int(prior), count=int(count[0]),
+                driver=None if driver == "unknown" else int(driver), cycle=int(cycle), timestamp=int(stamp))
+
+
+def match_cycles(ticks, before, after):
+    """Keep only relative positions, including visible cycles without a delivered packet."""
+    stamps = [(t["stamp"] * 48000 + 500_000_000) // 1_000_000_000 for t in ticks]
+    if len(set(stamps)) != len(stamps) or before >= after or before not in stamps or after not in stamps:
+        raise ValueError("missing or ambiguous packet clock")
+    left, right = stamps.index(before), stamps.index(after)
+    if (left >= right or any(stamps[i+1]-stamps[i] != ticks[i]["duration"] or ticks[i]["duration"] <= 0
+                             for i in range(left, right))):
+        raise ValueError("incomplete packet clock interval")
+    node = NODES[1]
+    visible = [node in t["inputs"] for t in ticks]
+    outside = sum(not on and not left < i < right for i, on in enumerate(visible))
+    a, b = (ticks[i]["inputs"].get(node) for i in (left, right))
+    return dict(interior=right-left-1, visible=[i-left for i in range(left+1, right) if visible[i]],
+                absent_frames=sum(ticks[i]["duration"] for i in range(left+1, right) if not visible[i]),
+                outside=outside, endpoints=[visible[left], visible[right]],
+                xruns=None if a is None or b is None else b-a)
+
+
+def packet_pair(text, raw, ticks):
+    from probe_relink import trace_intervals
+
+    total, = re.findall(r"^microphone gap trace: (\d+) intervals, 0 omitted$", text, re.M)
+    positions = re.findall(r"^microphone gap position: (\d+) starts (-?\d+) for (\d+) frames$", text, re.M)
+    clocks = re.findall(r"^microphone gap cycles: (\d+) to (\d+), missing (\d+) input frames$", text, re.M)
+    if not int(total) == raw["count"] == len(positions) == len(clocks):
+        raise ValueError("incomplete microphone packet trace")
+    _, spans = trace_intervals(text, "microphone", len(positions))
+    index = max(range(len(positions)), key=lambda i: int(positions[i][2]))
+    before, after, lost = map(int, clocks[index])
+    prior, dequeue, delivery = spans[index]
+    if (tuple(map(int, positions[index])) != (index, raw["start"], raw["frames"])
+            or prior != raw["prior"] or lost != raw["frames"] or after-before != raw["cycle"]):
+        raise ValueError("widest gap disagrees with packet pair")
+    result = match_cycles(ticks, before, after)
+    result.update(dequeue_ns=dequeue, delivery_ns=delivery)
     return result
 
 
 def dropout(text, report):
     """Find the longest buffered or deadline loss on the replacement take."""
-    after = text.partition("Retry after ")[2]
+    after = text.rpartition("Retry after ")[2]
     length, = re.findall(r"^microphone: .* longest (\d+) frames$", after, re.M)
     start, = re.findall(r"^microphone gap offsets: .* longest missing (\d+) frames from mix start$", after, re.M)
     expired, holes, underrun = map(int, re.findall(
@@ -201,6 +258,10 @@ def retry_report(text, fps):
             or remaining != SECONDS-(submitted+fps-1)//fps):
         raise ValueError("incorrect retry duration")
 
+    return take_report(after, fps, remaining, submitted)
+
+
+def take_report(after, fps, remaining, submitted=None):
     def one(pattern):
         matches = re.findall("^" + pattern, after, re.M)
         if len(matches) != 1:
@@ -236,7 +297,7 @@ def retry_report(text, fps):
     return result
 
 
-def trial(cli, portal, fps, row, *, relink=False, profile=False):
+def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (root / "video").mkdir(mode=0o700)
@@ -292,8 +353,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False):
         link("pw-play:output", "test-output:playback")
         folder = root / "first"
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
-        proc = start(["dbus-run-session", "--", portal, cli, str(pattern), str(SECONDS),
-                      "retry-fixed-mic", folder, "1", f"720p{fps}"], audio, log)
+        scenario = "trace-segments" if standalone else "retry-fixed-mic"
+        seconds = 2 if standalone else SECONDS
+        proc = start(["dbus-run-session", "--", portal, cli, str(pattern), str(seconds),
+                      scenario, folder, "1", f"720p{fps}"], audio, log)
 
         def wait(read, seconds=10):
             end = time.monotonic() + seconds
@@ -332,13 +395,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False):
 
         try:
             row["stage"] = "first"
-            serial = connect()[NODES[1]][1]
-            row["stage"] = "publish"
-            first = folder / "00001.mp4"
-            wait(first.is_file)
-            saved = hashlib.sha256(first.read_bytes()).digest()
-            link("tone-mic:capture", "ruststudio-mic:input", "-d")
-            row["stage"] = "retry"
+            serial = None
+            if not standalone:
+                serial = connect()[NODES[1]][1]
+                row["stage"] = "publish"
+                first = folder / "00001.mp4"
+                wait(first.is_file)
+                saved = hashlib.sha256(first.read_bytes()).digest()
+                link("tone-mic:capture", "ruststudio-mic:input", "-d")
+                row["stage"] = "retry"
             if profile:
                 raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
                 profiler = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], cwd=root, env=audio,
@@ -379,30 +444,44 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False):
                 raise RuntimeError("recorder failed")
             if player.poll() is not None:
                 raise ValueError("playback stopped during recording")
-            if snapshot(folder) != preserved or hashlib.sha256(first.read_bytes()).digest() != saved:
-                raise ValueError("published segment changed")
             log.seek(0)
             text = log.read()
             row["stage"] = "report"
-            row.update(retry_report(text, fps))
+            if standalone:
+                if "Retry after " in text or text.count("Software preflight:") != 1:
+                    raise ValueError("unexpected retry in traced control")
+                row.update(take_report(text, fps, seconds))
+            else:
+                if snapshot(folder) != preserved or hashlib.sha256(first.read_bytes()).digest() != saved:
+                    raise ValueError("published segment changed")
+                row.update(retry_report(text, fps))
+                text = text.partition("Retry after ")[2]
+                if "microphone gap trace:" in text:
+                    raise ValueError("unexpected tracing on retry")
+                row["stage"] = "decode-first"
+                row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True)
             if relink:
+                row["stage"] = "gap"
                 row["gap"] = dropout(text, row)
-            row["stage"] = "decode-first"
-            row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True)
-            row["stage"] = "decode-retry"
-            row["retry"] = inspect(root / "recovered", fps, row["remaining"] * fps, gap=row.get("gap"))
+                row["input"] = input_gap(text, row["gap"])
+            output = folder if standalone else root / "recovered"
+            row["stage"] = "decode"
+            row["standalone" if standalone else "retry"] = inspect(
+                output, fps, row["remaining"] * fps, gap=row.get("gap"))
             if profile:
                 row["stage"] = "profile"
                 profiler.send_signal(signal.SIGINT)
                 if profiler.wait(timeout=3):
                     raise RuntimeError("profiler exit")
                 raw.seek(0)
-                row["schedule"] = schedule(json.load(raw), graph, points, relink)
+                trace = (text, row["input"]) if standalone else None
+                row["schedule"] = schedule(json.load(raw), graph, points, relink, traced=trace)
             row["stage"] = "complete"
         except Exception:
             log.seek(0)
             lines = [s[:200] for s in log.read().splitlines() if s and "cmInitParaError" not in s]
-            row["diagnostic"] = lines[:3] + lines[-5:]
+            if not standalone:
+                row["diagnostic"] = lines[:3] + lines[-5:]
             raise
 
 
@@ -412,12 +491,17 @@ if __name__ == "__main__":
     parser.add_argument("portal", type=Path)
     parser.add_argument("--relink", action="store_true", help="disconnect the retry microphone for 120 ms")
     parser.add_argument("--profile", action="store_true", help="observe retry xrun and worker counters")
+    parser.add_argument("--trace-take", action="store_true",
+                        help="trace a separate two-second recording with profiler and brief relink")
     args = parser.parse_args()
+    if args.trace_take and (args.profile or args.relink):
+        parser.error("--trace-take already includes profiling and relinking")
     failures = 0
     for fps in (30, 60):
-        row = dict(fps=fps, relink=args.relink, stage="start")
+        row = dict(fps=fps, relink=args.relink or args.trace_take, traced=args.trace_take, stage="start")
         try:
-            trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row, relink=args.relink, profile=args.profile)
+            trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row,
+                  relink=row["relink"], profile=args.profile or args.trace_take, standalone=args.trace_take)
         except Exception as error:
             row.update(error=type(error).__name__, reason=str(error)[:200])
             failures += 1

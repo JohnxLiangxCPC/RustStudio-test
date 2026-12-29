@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from pipewire_retry_recording import align, dropout, inventory, retry_report, schedule
+from pipewire_retry_recording import align, dropout, input_gap, inventory, packet_pair, retry_report, schedule
 
 
 def output(fps):
@@ -48,6 +48,45 @@ class Retry(unittest.TestCase):
             (root / "00004.mp4").touch()
             with self.assertRaises(ValueError):
                 inventory(root, True)
+
+
+class PacketEdges(unittest.TestCase):
+    def setUp(self):
+        self.text = """microphone gap offsets: widest input 44800, longest missing 44803 frames from mix start
+microphone widest graph gap: length 480 driver 1920 cycle 1920 timestamp 1920
+microphone input: 10 packets, forward gaps 1, widest 1440 frames, overlaps 0
+microphone gap trace: 1 intervals, 0 omitted
+microphone gap position: 0 starts 44800 for 1440 frames
+microphone gap cycles: 480 to 2400, missing 1440 input frames
+microphone gap buffer: 0 prior 480 frames held 40 ns, next dequeue 40000000 ns after return
+microphone gap handoff: 0 prior producer 5 ns consumer 10 ns, next held 40 ns producer 6 ns consumer 20 ns"""
+        self.gap = dict(start=44803, length=1440)
+        self.ticks = [dict(stamp=i*10000000+1, duration=480, inputs={} if i in (2, 3)
+                           else {"ruststudio-mic": i}) for i in range(7)]
+
+    def test_match_relative_cycle_and_delivery(self):
+        raw = input_gap(self.text, self.gap)
+        self.assertEqual(raw["overlap"], 1437)
+        pair = packet_pair(self.text, raw, self.ticks)
+        self.assertEqual(pair, dict(interior=3, visible=[3], absent_frames=960, outside=0,
+                                    endpoints=[True, True], xruns=4,
+                                    dequeue_ns=40000040, delivery_ns=40000051))
+        self.ticks[1]["inputs"] = {}
+        pair = packet_pair(self.text, raw, self.ticks)
+        self.assertIsNone(pair["xruns"])
+        self.assertEqual(pair["outside"], 1)
+
+    def test_incomplete_cycles_and_stale_reports(self):
+        raw = input_gap(self.text, self.gap)
+        for i in (1, 2, 5):
+            with self.subTest(i=i), self.assertRaises(ValueError):
+                packet_pair(self.text, raw, self.ticks[:i]+self.ticks[i+1:])
+        with self.assertRaises(ValueError):
+            packet_pair(self.text, raw, self.ticks[:2]+self.ticks[1:])
+        with self.assertRaises(ValueError):
+            packet_pair(self.text.replace("starts 44800", "starts 44802"), raw, self.ticks)
+        with self.assertRaises(ValueError):
+            input_gap(self.text.replace("widest 1440", "widest 1441"), self.gap)
 
 
 class Scheduling(unittest.TestCase):
