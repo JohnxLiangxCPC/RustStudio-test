@@ -125,7 +125,9 @@ impl Mix {
         if let Some(samples) = &self.generated {
             assert_eq!(samples.len() as u64, self.frames);
             if std::env::var("RUSTSTUDIO_PRIVATE_CHANNELS").as_deref() == Ok("1") {
-                for (index, block) in samples.chunks_exact(FRAMES).enumerate() {
+                let (blocks, remainder) = samples.as_chunks::<FRAMES>();
+                assert!(remainder.is_empty(), "incomplete reference block");
+                for (index, block) in blocks.iter().enumerate() {
                     let [sl, sr] = tone(block, 600.0);
                     let [ml, mr] = tone(block, 1600.0);
                     println!("channel-mix {index} {sl} {sr} {ml} {mr}");
@@ -183,9 +185,8 @@ fn mix_excludes_leading_skew_and_counts_only_the_intersection() {
 
 /// Post-capture only. Return per-speaker Hann amplitudes in millionths
 /// for the two generated test frequencies, never the input samples.
-fn tone(block: &[Stereo], hz: f64) -> [u32; 2] {
+fn tone(block: &[Stereo; FRAMES], hz: f64) -> [u32; 2] {
     use std::f64::consts::TAU;
-    assert_eq!(block.len(), FRAMES);
     let mut bins = [[0.0_f64; 2]; 2];
     for (i, frame) in block.iter().enumerate() {
         let phase = TAU * i as f64 / FRAMES as f64;
