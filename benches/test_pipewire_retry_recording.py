@@ -1091,6 +1091,31 @@ class RecoveryEdges(unittest.TestCase):
         self.assertTrue(720 <= edges["system"]["center_delta"] <= 960)
         self.assertTrue(-240 <= edges["microphone"]["center_delta"] <= 0)
 
+    def test_first_window_starts_at_the_exact_mix_return(self):
+        from recording_content import SHORT, HANN, tone_level
+
+        pcm = self.samples(4111, 5071, 4623)
+        result = recovery_edges(pcm, 12000, dict(system=4111, microphone=4623))
+        for name, start, hz in (("system", 4111, 660), ("microphone", 4623, 440)):
+            for index, side in enumerate(("left", "right")):
+                edge = result[name][side]
+                samples = [pcm[(LEAD_IN + start + i)*2 + index]*HANN[i] for i in range(SHORT)]
+                self.assertAlmostEqual(edge["first_level"], tone_level(samples, hz))
+                self.assertEqual(edge["first_level"] >= .02, edge["first_five"][0] == "1")
+        self.assertEqual(result["system"]["left"]["first_five"], "11111")
+        self.assertEqual(result["system"]["right"]["first_five"], "00111")
+        self.assertEqual(result["system"]["first_five"], "00111")
+
+    def test_first_strong_window_can_precede_sustained_confirmation(self):
+        pcm = self.samples(4111, 4111, 10000)
+        for i in range(4111+480, 4111+960):
+            pcm[2*(LEAD_IN+i)] = 0.
+        edge = recovery_edges(pcm, 12000, dict(system=4111))["system"]
+        self.assertEqual(edge["left"]["first_five"], "10111")
+        self.assertEqual(edge["right"]["first_five"], "11111")
+        self.assertGreater(edge["left"]["first_level"], .02)
+        self.assertEqual(edge["aligned_delay"], 960)
+
     def test_left_channel_recovers_after_right(self):
         pcm = self.samples(5647, 4111, 4111)
         edge = recovery_edges(pcm, 12000, dict(system=4111))["system"]

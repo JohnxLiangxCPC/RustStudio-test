@@ -1764,7 +1764,7 @@ if __name__ == "__main__":
     parser.add_argument("--tail-history", action="store_true",
                         help="compare AAC decoder history in the final file of a dual-input retry")
     parser.add_argument("--aac-edits", action="store_true",
-                        help="verify edited continuous or retry MP4s against their video cuts and continuous AAC")
+                        help="verify edited traced or retry MP4s against their video cuts and continuous AAC")
     parser.add_argument("--stop-on-retry", action="store_true",
                         help="send Enter after the first recovered segment and check finalization time")
     parser.add_argument("--cancel-retry", action="store_true",
@@ -1789,8 +1789,8 @@ if __name__ == "__main__":
         parser.error("--cancel-retry cannot record or profile a replacement")
     if args.stop_on_retry and args.trace_take:
         parser.error("--stop-on-retry requires a second take")
-    if args.aac_edits and (args.trace_take or args.tail_history):
-        parser.error("--aac-edits requires a continuous take or retry without --tail-history")
+    if args.aac_edits and args.tail_history:
+        parser.error("--aac-edits cannot be combined with --tail-history")
     if args.tail_history and not (args.relink and args.cut == "both"):
         parser.error("--tail-history requires --relink --cut both")
     if args.parallel_channels and args.channel_delay_ms:

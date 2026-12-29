@@ -1,7 +1,7 @@
-name: Check recording waits on separate system and microphone cuts
+name: Compare stereo tone recovery on edited and unedited single-route recordings
 on:
   push:
-    branches: [probe/linux-single-input-wait-20261229]
+    branches: [probe/linux-stereo-return-windows-20261229]
 permissions:
   contents: read
 env:
@@ -46,8 +46,12 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for source in system microphone microphone system; do
-                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut "$source" || result=1
+              for layout in plain edited edited plain; do
+                set --
+                if [ "$layout" = edited ]; then set -- --aac-edits; fi
+                for source in system microphone; do
+                  python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut "$source" "$@" || result=1
+                done
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -56,23 +60,39 @@ jobs:
           prefix = "::notice::RECORD "
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
+          modes = ("independent","continuous")
+          sides = ("left","right")
+          labels = [n+"_"+side for n in ("system","microphone") for side in sides]
+          def mask(items):
+              return sum(1 << labels.index(s) for s in items)
+          reports = []
           for r in rows:
-              info = {k:r.get(k) for k in ("cut","fps","stage","reason","error","gap","system","microphone","both")}
-              sched = r.get("schedule",{})
+              info = {k:r.get(k) for k in ("cut","fps","stage","reason","error","aac_edits","presented")}
               take = r.get("standalone",{})
               side = r["cut"]
-              if single := sched.get("unilateral"):
-                  info["reports"] = single["wait_reports"]
-                  info["runs"] = single[side][:4]
-                  info["weak"] = take["weak"]
-                  info["windows"] = len(single["windows"])
-                  info["overlap"] = sum(w[side] for w in single["windows"])
-                  info["outside"] = [w["start"] for w in single["windows"] if not w[side]]
-                  info["absent"] = sched[side]["absent_frames"]
-              print("::notice::ONECUT " + json.dumps(info,separators=(",",":")))
-          assert len(rows)==8 and all(r["stage"]=="complete" for r in rows)
-          assert [(r["cut"],r["fps"]) for r in rows] == [(n,f) for n in ("system","microphone","microphone","system") for f in (30,60)]
+              if single := r.get("schedule",{}).get("unilateral"):
+                  info["gap"] = [r["gap"][k] for k in ("start","length")]
+                  info["edges"] = [[(take["edges"][m][side][s]["first_level"],take["edges"][m][side][s]["first_five"],take["edges"][m][side][s]["aligned_delay"]) for s in sides] for m in modes]
+                  info["windows"] = [[w["start"],u[side],w["restart_frames"],mask(w["independent"]),mask(w["continuous"])] for w,u in zip(take["weak_positions"],single["windows"],strict=True)]
+                  info["peaks"] = [e["peak"] for e in take.get("edits",[])]
+              reports.append(info)
+          for i in range(0,len(reports),2):
+              print("::notice::RETURNLEVEL " + json.dumps(reports[i:i+2],separators=(",",":")))
+          assert len(rows)==16 and all(r["stage"]=="complete" for r in rows)
+          assert [(bool(r.get("aac_edits")),r["cut"],r["fps"]) for r in rows] == [(edit,n,f) for edit in (False,True,True,False) for n in ("system","microphone") for f in (30,60)]
           for r in rows:
+              take = r["standalone"]
+              if r.get("aac_edits"):
+                  assert r["presented"] == 97600 and all(e["peak"]<=0.001 and e["seeks"] for e in take["edits"])
+              else:
+                  assert "edits" not in take
+              for m in modes:
+                  edge = take["edges"][m][r["cut"]]
+                  assert edge["end"]==r["gap"]["start"]+r["gap"]["length"]
+                  for s in sides:
+                      e = edge[s]
+                      assert (e["first_level"]>=0.02)==(e["first_five"][0]=="1")
+                      assert (e["aligned_delay"]==0)==(e["first_five"]=="11111")
               side = r["cut"]
               peer = "system" if side=="microphone" else "microphone"
               single = r["schedule"]["unilateral"]

@@ -85,14 +85,18 @@ def joint_tone_windows(pcm, start, frames, captured_frames):
     return result
 
 
+def tone_window(pcm, offset, index):
+    pos = (LEAD_IN + offset) * 2 + index
+    return [x * w for x, w in zip(pcm[pos:pos + 2 * SHORT:2], HANN, strict=True)]
+
+
 def stereo_windows(pcm, offsets):
     """Test both private tones in both speakers, using mix-relative offsets."""
     channels = {}
     for index, channel in enumerate(("left", "right")):
         flags = {"system": [], "microphone": []}
         for offset in offsets:
-            pos = (LEAD_IN + offset) * 2 + index
-            samples = [x * w for x, w in zip(pcm[pos:pos + 2 * SHORT:2], HANN, strict=True)]
+            samples = tone_window(pcm, offset, index)
             for name, hz in (("system", 660), ("microphone", 440)):
                 flags[name].append("1" if tone_level(samples, hz) >= 0.02 else "0")
         channels[channel] = {key: "".join(bits) for key, bits in flags.items()}
@@ -263,17 +267,25 @@ def recovery_edges(pcm, frames, ends):
         channels = stereo_windows(pcm, offsets)
         left, right = (channels[side][name] for side in ("left", "right"))
         strong = "".join("1" if a == b == "1" else "0" for a, b in zip(left, right, strict=True))
+
         def confirmation(bits):
             first = bits.find("1" * required)
             if first < 0:
                 raise ValueError(f"no sustained stereo {name} recovery")
             # Non-overlapping windows beginning at the exact mix boundary.
-            aligned = bits[(end-offsets.start)//hop::SHORT//hop].find("11111")
-            if aligned < 0:
+            aligned = bits[(end-offsets.start)//hop::SHORT//hop]
+            delay = aligned.find("11111")
+            if delay < 0:
                 raise ValueError(f"no aligned stereo {name} recovery")
-            return dict(center_delta=offsets[first] + SHORT//2 - end, aligned_delay=aligned * SHORT)
+            return dict(center_delta=offsets[first] + SHORT//2 - end,
+                        aligned_delay=delay * SHORT, first_five=aligned[:5])
 
-        result[name] = dict(end=end, left=confirmation(left), right=confirmation(right), **confirmation(strong))
+        edge = dict(end=end, left=confirmation(left), right=confirmation(right), **confirmation(strong))
+        # A later dip can delay the 50 ms confirmation even if the first 10 ms is strong.
+        for index, side in enumerate(("left", "right")):
+            level = tone_level(tone_window(pcm, end, index), 660 if name == "system" else 440)
+            edge[side]["first_level"] = level
+        result[name] = edge
     return result
 
 
