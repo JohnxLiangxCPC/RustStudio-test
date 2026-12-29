@@ -278,6 +278,17 @@ impl Control {
         self.0.commands.microphone.as_ref()
     }
 
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn fixed_microphone_probe() -> Self {
+        Self(Arc::new(Shared {
+            commands: Arc::new(Commands {
+                microphone: Some(Arc::new(MicrophonePin::require_continuous_presence())),
+                ..Default::default()
+            }),
+            ..Shared::default()
+        }))
+    }
+
     /// A fresh preview may reuse the microphone selection without inheriting
     /// a prior stop request, gains, frames or telemetry.
     #[cfg(any(

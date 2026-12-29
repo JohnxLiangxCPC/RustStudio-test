@@ -1,7 +1,7 @@
-name: Measure late microphone loss before the delivery timeout
+name: Check late microphone removal and fresh source selection
 on:
   push:
-    branches: [probe/pipewire-late-removal-20261229]
+    branches: [ci/pipewire-late-removal-20261229]
 permissions:
   contents: read
 env:
@@ -20,8 +20,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
-      - name: Test probe advice
-        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire audio_probe::advice
+      - name: Check PipeWire pin behavior
+        run: python3 .github/cargo-check.py test --locked -p studio-platform --lib --features linux-pipewire audio::pin::tests
       - name: Build Linux probe
         run: python3 .github/cargo-check.py build --locked -p studio-cli --bin studio-cli --features linux-pipewire
       - name: Verify changes to synthetic microphone routes
@@ -35,6 +35,6 @@ jobs:
             debian:trixie-slim sh -ec '
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              python3 -B /bench/probe_relink.py /probe --late
+              python3 -B /bench/probe_relink.py /probe --identity
             ' | tee "$RUNNER_TEMP/relink"
-          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 2
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 7

@@ -21,12 +21,25 @@ struct Identity {
 /// Share only between attempts that must use the original source. No native
 /// handles or persistent device identifiers leave the audio worker.
 #[derive(Default)]
-pub struct MicrophonePin(OnceLock<Identity>);
+pub struct MicrophonePin {
+    identity: OnceLock<Identity>,
+    require_presence: bool,
+}
 
 impl MicrophonePin {
+    /// Fail as soon as the selected source disappears from the registry.
+    /// A short link outage alone still allows reconnection. Ordinary recording
+    /// pins keep their delivery timeout and revalidate on a requested retry.
+    pub fn require_continuous_presence() -> Self {
+        Self {
+            require_presence: true,
+            ..Self::default()
+        }
+    }
+
     /// A selected source may subsequently have gone away.
     pub fn is_bound(&self) -> bool {
-        self.0.get().is_some()
+        self.identity.get().is_some()
     }
 }
 
@@ -45,6 +58,21 @@ struct Graph {
 }
 
 impl Graph {
+    fn remove(&mut self, id: u32, pin: &MicrophonePin) {
+        self.links.remove(&id);
+        if let Some(serial) = self.sources.remove(&id)
+            && pin.require_presence
+            && pin
+                .identity
+                .get()
+                .is_some_and(|bound| bound.serial == serial)
+        {
+            // A hidden source and a removed device both disappear here.
+            // Latch the event even without a link or another audio packet.
+            self.conflict.get_or_insert(AudioFailure::FixedMicrophone);
+        }
+    }
+
     fn add_link(&mut self, id: u32, input: u32, output: Option<u32>) {
         self.links.insert(id, (input, output));
         // A link can appear and disappear in a single loop iteration. Retain
@@ -68,13 +96,13 @@ impl Graph {
         }
         // On a retry the pin can already be bound before the first packet.
         if self.selected.is_none() && input != pw::constants::ID_ANY {
-            self.selected = pin.0.get().map(|id| (input, id.serial));
+            self.selected = pin.identity.get().map(|id| (input, id.serial));
         }
         Ok(())
     }
 
     fn target(&self, pin: &MicrophonePin, cookie: u32) -> io::Result<Option<u64>> {
-        let Some(id) = pin.0.get() else {
+        let Some(id) = pin.identity.get() else {
             return Ok(None);
         };
         if id.cookie != cookie {
@@ -105,7 +133,7 @@ impl Graph {
             return Ok(false);
         };
         let actual = Identity { cookie, serial };
-        let expected = pin.0.get_or_init(|| actual);
+        let expected = pin.identity.get_or_init(|| actual);
         if expected.cookie != cookie {
             return Err(io::Error::other(AudioFailure::MicrophoneServerChanged));
         }
@@ -136,6 +164,7 @@ impl Watch {
         let graph = Rc::new(RefCell::new(Graph::default()));
         let added = graph.clone();
         let removed = graph.clone();
+        let removal_pin = pin.clone();
         let listener = registry
             .add_listener_local()
             .global(move |object| {
@@ -164,9 +193,7 @@ impl Watch {
                 }
             })
             .global_remove(move |id| {
-                let mut graph = removed.borrow_mut();
-                graph.sources.remove(&id);
-                graph.links.remove(&id);
+                removed.borrow_mut().remove(id, &removal_pin);
             })
             .register();
 
@@ -279,6 +306,47 @@ mod tests {
         assert!(matches!(
             AudioFailure::from_error(&error),
             Some(AudioFailure::FixedMicrophone)
+        ));
+    }
+
+    #[test]
+    fn presence_loss_survives_unlink_and_id_reuse_without_another_packet() {
+        let mut graph = Graph::default();
+        let pin = MicrophonePin::require_continuous_presence();
+        graph.sources.extend([(20, 123), (21, 124)]);
+        graph.add_link(1, 10, Some(20));
+        assert!(graph.verify(&pin, 1, 10).unwrap());
+        graph.check_poll(&pin, 10).unwrap();
+        graph.remove(1, &pin);
+        graph.remove(21, &pin);
+        graph.check_poll(&pin, 10).unwrap();
+        assert!(!graph.verify(&pin, 1, 10).unwrap());
+
+        graph.remove(20, &pin);
+        graph.sources.insert(20, 125);
+        let error = graph.check_poll(&pin, 10).unwrap_err();
+        assert!(matches!(
+            AudioFailure::from_error(&error),
+            Some(AudioFailure::FixedMicrophone)
+        ));
+        assert!(graph.target(&pin, 1).is_err());
+    }
+
+    #[test]
+    fn ordinary_pin_keeps_the_delivery_deadline_and_rejects_a_stale_retry() {
+        let mut graph = Graph::default();
+        let pin = MicrophonePin::default();
+        graph.sources.insert(20, 123);
+        graph.add_link(1, 10, Some(20));
+        assert!(graph.verify(&pin, 1, 10).unwrap());
+        graph.check_poll(&pin, 10).unwrap();
+        graph.remove(1, &pin);
+        graph.remove(20, &pin);
+        graph.check_poll(&pin, 10).unwrap();
+        let error = graph.target(&pin, 1).unwrap_err();
+        assert!(matches!(
+            AudioFailure::from_error(&error),
+            Some(AudioFailure::MicrophoneRemoved)
         ));
     }
 

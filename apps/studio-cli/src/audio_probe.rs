@@ -30,7 +30,7 @@ pub fn run(seconds: u32) -> std::io::Result<()> {
 /// Pin the first directly connected microphone for this probe alone.
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub fn run_fixed_microphone(seconds: u32) -> std::io::Result<()> {
-    let control = crate::Control::with_fixed_microphone(crate::RecordingProfile::FullHd30);
+    let control = crate::Control::fixed_microphone_probe();
     eprintln!("Keeping the first microphone for this probe only. A new probe selects again.");
     run_with(seconds, &control, |_| {}, None)
 }

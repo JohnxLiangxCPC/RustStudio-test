@@ -71,15 +71,31 @@ def trial(binary, row):
         def run(*args):
             return sp.check_output(args, env=env, cwd=root, stderr=sp.DEVNULL, timeout=3)
 
+        def snapshot():
+            return {v["info"]["props"]["node.name"]: (v["id"], v["info"]["props"]["object.serial"])
+                    for v in json.loads(run("pw-dump")) if v["type"] == "PipeWire:Interface:Node"}
+
         def graph():
-            nodes = {v["info"]["props"]["node.name"]: (v["id"], v["info"]["props"]["object.serial"])
-                     for v in json.loads(run("pw-dump")) if v["type"] == "PipeWire:Interface:Node"}
+            nodes = snapshot()
             names = (*NODES, "test-output", "tone-mic", "tone-player")
             return {n: nodes[n] for n in names} if all(n in nodes for n in names) else None
 
         def link(source, destination, *options):
             for side in ("FL", "FR"):
                 run("pw-link", *options, source + "_" + side, destination + "_" + side)
+
+        def recreate_microphone():
+            # Give the replacement the same public name and tone, but a fresh serial.
+            properties = ('{ factory.name = audiotestsrc node.name = tone-mic media.class = Audio/Source '
+                          'node.group = pipewire.dummy node.driver = false object.linger = true '
+                          'audio.channels = 2 audio.rate = 48000 audio.position = "FL,FR" '
+                          'node.param.Props = { live = false frequency = 440.0 volume = 0.5 } '
+                          'node.param.PortConfig = ' + PORTS.replace("direction: Input", "direction: Output") + ' }')
+            run("pw-cli", "create-node", "adapter", properties)
+            new = wait_for(daemon, lambda: snapshot().get("tone-mic"))
+            if new[1] == initial["tone-mic"][1]:
+                raise ValueError("expected a fresh synthetic source")
+            return new
 
         def challenge_route():
             # The capture port may close while pw-link is still negotiating.
@@ -133,17 +149,21 @@ def trial(binary, row):
 
         cli, initial = open_probe("tone-mic")
         event = row.get("event")
-        if event in ("remove", "hide-unlinked"):
+        source_lost = event in ("hide", "hide-unlinked", "remove")
+        late = event in ("remove", "hide-unlinked")
+        if late:
             row["stage"] = event
             # Stop delivery with less than one stall timeout left in the probe.
             time.sleep(2.55)
             link(*ROUTES["microphone"], "-d")
-            time.sleep(.025)
+            time.sleep(row["hold_ms"] / 1000)
             start = time.monotonic()
             if event == "remove":
                 if graph() != initial or cli.poll() is not None:
                     raise ValueError("private microphone changed before removal")
                 run("pw-cli", "destroy", str(initial["tone-mic"][0]))
+                if "tone-mic" in snapshot():
+                    raise ValueError("source still visible after removal")
             else:
                 hide_source()
         elif event == "hide":
@@ -174,15 +194,9 @@ def trial(binary, row):
         row["exit"] = cli.returncode
         if ("Keeping the first microphone" in diagnostics) != row.get("fixed", False):
             raise ValueError("unexpected pin policy")
-        if event in ("remove", "hide-unlinked"):
+        if late:
             row["elapsed_ms"] = round((time.monotonic() - start) * 1000)
-            row["unverified"] = "Check the original microphone source," in diagnostics
-            row["reported"] = "microphone:" in output
-            if cli.returncode or not row["reported"]:
-                raise ValueError("expected baseline result")
-            row["stage"] = "complete"
-            return
-        if row.get("fixed") and event in ("conflict", "replace", "hide"):
+        if row.get("fixed") and (source_lost or event in ("conflict", "replace")):
             row["reason"] = next((kind for kind, phrase in (
                 ("route", "The microphone route changed."),
                 ("unverified", "Check the original microphone source,"),
@@ -190,23 +204,28 @@ def trial(binary, row):
                 ("denied", "PipeWire audio access denied."),
             ) if phrase in diagnostics), "unknown")
             if (cli.returncode != 1 or output or row["reason"] !=
-                    ("unverified" if event == "hide" else "route")):
+                    ("unverified" if source_lost else "route")):
                 raise ValueError("probe did not reject the changed input as expected")
             row["stage"] = "reopen"
             # Keep the same daemon. A new command can select a different source,
             # or use the original one after the restricted client disconnects.
-            source = "tone-mic" if event == "hide" else "tone-player"
-            wait_for(daemon, lambda: graph() is None)
+            source = "tone-mic" if source_lost else "tone-player"
+            wait_for(daemon, lambda: not set(NODES).intersection(snapshot()))
+            expected = {k: v for k, v in initial.items() if k not in NODES}
+            if event == "remove":
+                expected["tone-mic"] = recreate_microphone()
             fresh, latest = open_probe(source)
             if any(initial[n][1] == latest[n][1] for n in NODES) or any(
-                    initial[n] != latest[n] for n in ("test-output", "tone-mic", "tone-player")):
-                raise ValueError("expected fresh capture streams on the same sources")
+                    latest[n] != value for n, value in expected.items()):
+                raise ValueError("unexpected capture or source identity after reopening")
             output, diagnostics = fresh.communicate(timeout=6)
             if fresh.returncode or "Keeping the first microphone" not in diagnostics:
                 raise RuntimeError("new pinned probe failed")
             recovery = dict(cut=None)
             check(output, diagnostics, recovery)
-            row["reopened"] = "original" if source == "tone-mic" else "alternate"
+            row["reopened"] = "original" if source_lost else "alternate"
+            if event == "remove":
+                row["reopened"] = "same-name replacement"
             row["stage"] = "complete"
             return
         if cli.returncode:
@@ -218,15 +237,14 @@ def trial(binary, row):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--late", action="store_true")
     parser.add_argument("--identity", action="store_true")
     args = parser.parse_args()
-    if args.late:
-        rows = [dict(fixed=True, event=event, cut="microphone") for event in ("remove", "hide-unlinked")]
-    elif args.identity:
+    if args.identity:
         rows = [dict(fixed=fixed, event=event, cut="microphone", hold_ms=25)
                 for fixed, event in [(True, "reconnect"), (False, "switch"), (True, "replace")]]
         rows.extend(dict(fixed=True, event=event, cut=None) for event in ("conflict", "hide"))
+        rows.extend(dict(fixed=True, event=event, cut="microphone", hold_ms=25)
+                    for event in ("remove", "hide-unlinked"))
     else:
         rows = [dict(cut=cut, hold_ms=hold)
                 for cut, hold in [(None, 0), *[(key, ms) for ms in (8, 25, 120) for key in ROUTES]]]
