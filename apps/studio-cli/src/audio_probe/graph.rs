@@ -249,6 +249,14 @@ struct ZeroRun {
     mixed: [u64; 5],
 }
 
+impl ZeroRun {
+    fn readings(&self) -> Option<[u64; 6]> {
+        let [neither, left, right, both, missing] = self.mixed;
+        let unchecked = self.frames.checked_sub(self.mixed.iter().sum())?;
+        Some([neither, left, right, both, missing, unchecked])
+    }
+}
+
 #[derive(Default)]
 struct ZeroTrace {
     runs: Vec<ZeroRun>,
@@ -379,8 +387,14 @@ struct Gap {
     timestamp: u64,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum GapEdge {
+    Before,
+    After,
+}
+
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct SilentReturn {
+pub(super) struct SilentSpan {
     pub gap: usize,
     pub side: &'static str,
     pub packets: u64,
@@ -454,27 +468,66 @@ impl Stats {
 
     /// Join the two bounded traces after capture. A packet can share its
     /// timestamp with an earlier delivery after a clock reset.
-    pub(super) fn silent_returns(&self) -> impl Iterator<Item = (usize, u8, Option<bool>)> + '_ {
+    pub(super) fn silent_edges(
+        &self,
+        edge: GapEdge,
+    ) -> impl Iterator<Item = (usize, u8, Option<bool>)> + '_ {
         let mut zeros = self.zero_packets.iter().peekable();
         self.trace
             .iter()
             .flatten()
             .enumerate()
             .filter_map(move |(i, gap)| {
-                while zeros.next_if(|p| p.sequence < gap.packet).is_some() {}
-                let packet = zeros.next_if(|p| p.sequence == gap.packet)?;
-                let accepted = gap.late.map(|[_, next]| next.accepted);
+                let (sequence, index) = match edge {
+                    GapEdge::Before => (gap.packet.checked_sub(1)?, 0),
+                    GapEdge::After => (gap.packet, 1),
+                };
+                while zeros.next_if(|p| p.sequence < sequence).is_some() {}
+                let packet = zeros.next_if(|p| p.sequence == sequence)?;
+                let accepted = gap.late.map(|pair| pair[index].accepted);
                 Some((i, packet.channels, accepted))
             })
     }
 
+    /// Accepted runs are retained separately from sampled raw packets.
+    /// Only count the contiguous accepted suffix ending at the exact predecessor.
+    pub(super) fn longest_silent_before(&self) -> Option<(SilentSpan, [u64; 6])> {
+        let mut runs = self.zero_packets.runs.iter().peekable();
+        let mut best: Option<(SilentSpan, [u64; 6])> = None;
+        for (gap, interval) in self.trace.as_ref()?.iter().enumerate() {
+            while let Some(run) = runs.next_if(|run| run.sequence < interval.packet) {
+                if run.sequence.checked_add(run.packets) != Some(interval.packet) {
+                    continue;
+                }
+                let side = match run.channels {
+                    1 => "left",
+                    2 => "right",
+                    _ => continue,
+                };
+                if best
+                    .as_ref()
+                    .is_none_or(|(span, _)| run.frames > span.frames)
+                {
+                    let span = SilentSpan {
+                        gap,
+                        side,
+                        packets: run.packets,
+                        frames: run.frames,
+                    };
+                    best = Some((span, run.readings()?));
+                }
+            }
+        }
+        best
+    }
+
     /// A missing zero entry only establishes a two-sided successor when
     /// the zero trace is complete. Match by delivery order across resets.
-    pub(super) fn longest_silent_return(&self) -> Option<SilentReturn> {
+    pub(super) fn longest_silent_return(&self) -> Option<SilentSpan> {
         if self.zero_packets.omitted != 0 {
             return None;
         }
-        let mut best: Option<SilentReturn> = None;
+        let mut best: Option<SilentSpan> = None;
         let mut zeros = self.zero_packets.iter().peekable();
         for (gap, interval) in self.trace.as_ref()?.iter().enumerate() {
             while zeros.next_if(|p| p.sequence < interval.packet).is_some() {}
@@ -492,7 +545,7 @@ impl Stats {
                 let next = last.sequence.checked_add(1)?;
                 let Some(packet) = zeros.next_if(|p| p.sequence == next) else {
                     if best.as_ref().is_none_or(|b| frames > b.frames) {
-                        best = Some(SilentReturn {
+                        best = Some(SilentSpan {
                             gap,
                             side,
                             packets: next - first.sequence,
@@ -513,7 +566,7 @@ impl Stats {
 
     /// Compare only an exact, fully accepted run. A timestamp reset can
     /// replace samples at these positions without changing raw delivery order.
-    pub(super) fn silent_return_read(&self, span: &SilentReturn) -> Option<[u64; 6]> {
+    pub(super) fn silent_return_read(&self, span: &SilentSpan) -> Option<[u64; 6]> {
         let sequence = self.trace.as_ref()?.get(span.gap)?.packet;
         let run = self
             .zero_packets
@@ -523,9 +576,7 @@ impl Stats {
         if run.packets != span.packets || run.frames != span.frames {
             return None;
         }
-        let [neither, left, right, both, missing] = run.mixed;
-        let unchecked = run.frames.checked_sub(run.mixed.iter().sum())?;
-        Some([neither, left, right, both, missing, unchecked])
+        run.readings()
     }
 
     pub(super) fn late_snapshot(&self, buffer: &ClockedInput) -> Option<LateFrames> {
@@ -1605,7 +1656,7 @@ mod tests {
         assert_eq!(stats.trace.as_ref().unwrap().len(), 4);
         assert_eq!(
             stats.longest_silent_return(),
-            Some(SilentReturn {
+            Some(SilentSpan {
                 gap: 1,
                 side: "right",
                 packets: 1,
@@ -1614,6 +1665,61 @@ mod tests {
         );
         stats.zero_packets.omitted = 1;
         assert_eq!(stats.longest_silent_return(), None);
+    }
+
+    #[test]
+    fn accepted_before_gap_requires_the_exact_last_packet_and_side() {
+        let mut stats = Stats::default();
+        assert_eq!(stats.longest_silent_before(), None);
+        stats.enable_trace();
+        let left = [0.0, 1.0];
+        let right = [1.0, 0.0];
+        for (n, (start, sample, len)) in [
+            (0, left, 8),
+            (8, [1.0, 1.0], 1),
+            (480, left, 6),
+            (486, left, 1), // rejected last packet
+            (960, [0.0, 0.0], 8),
+            (1440, left, 1),
+            (1441, right, 2),
+            (1443, right, 3),
+            (1920, left, 5),
+            (2400, left, 7), // no following gap
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let n = n as u64;
+            trace(&mut stats, n, start, &vec![sample; len]);
+            stats.observe(time(n, n), start, len as u64);
+            if n != 3 {
+                stats.accept_clock(n);
+            }
+            let late = LateFrames::default();
+            stats.observe_late(n, n != 3, late, late);
+        }
+        let prior: Vec<_> = stats.silent_edges(GapEdge::Before).collect();
+        assert_eq!(
+            prior,
+            [
+                (1, 1, Some(false)),
+                (2, 3, Some(true)),
+                (3, 2, Some(true)),
+                (4, 1, Some(true))
+            ]
+        );
+        stats.zero_packets.omitted = 1;
+        let (before, read) = stats.longest_silent_before().unwrap();
+        assert_eq!(
+            before,
+            SilentSpan {
+                gap: 3,
+                side: "right",
+                packets: 2,
+                frames: 5
+            }
+        );
+        assert_eq!(read, [0, 0, 0, 0, 0, 5]);
     }
 
     #[test]
@@ -1691,7 +1797,7 @@ mod tests {
     #[test]
     fn silent_returns_match_delivery_indices_even_after_clock_resets() {
         let mut stats = Stats::default();
-        assert_eq!(stats.silent_returns().next(), None);
+        assert_eq!(stats.silent_edges(GapEdge::After).next(), None);
         stats.enable_trace();
         for (cycle, first, frame) in [
             (0, 0, [1.0, 1.0]),
@@ -1709,9 +1815,11 @@ mod tests {
                 stats.observe_late(cycle, cycle != 5, late, late);
             }
         }
-        let matches: Vec<_> = stats.silent_returns().collect();
+        let matches: Vec<_> = stats.silent_edges(GapEdge::After).collect();
         let expected = [(0, 1, Some(true)), (2, 2, Some(false)), (3, 3, None)];
         assert_eq!(matches, expected);
+        let prior: Vec<_> = stats.silent_edges(GapEdge::Before).collect();
+        assert_eq!(prior, [(2, 3, Some(true)), (3, 2, None)]);
     }
 
     #[test]

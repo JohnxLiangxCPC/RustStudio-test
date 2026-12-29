@@ -425,7 +425,7 @@ impl AudioReport {
             let mut out = std::io::stderr().lock();
             let _ = graph::recording_waits(&mut out, self);
             for (name, input) in ["System audio", "Microphone"].into_iter().zip(stats) {
-                let _ = advice::channel_return(&mut out, name, input);
+                let _ = advice::channel_edges(&mut out, name, input);
             }
         }
         println!("limited mix peak {:.4}", levels.master);

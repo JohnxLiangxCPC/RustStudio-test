@@ -720,6 +720,31 @@ Shared mix gap: 0 starts 42600 for 5600 frames"""
 
 
 class ChannelAdvice(unittest.TestCase):
+    def test_before_and_after_one_gap_have_independent_evidence(self):
+        from pipewire_retry_recording import check_channel_advice
+
+        def check(log, prior):
+            return check_channel_advice(log, "system", prior, before=True)
+
+        report = ("System audio had all-zero channels in the last packet before a timestamp gap. "
+                  "Retained traces show left only 0, right only 1, both channels 0. First match at gap 0. "
+                  "Input clock decisions for these packets were 1 accepted, 0 rejected and 0 unknown. "
+                  "If unexpected, check the input links for each channel.\n")
+        detail = ("System audio longest retained one-sided run immediately before a timestamp gap measured "
+                  "1024 accepted all-zero frames on the right channel (gap 0, packet count 2). "
+                  "Pre-gain readings at those positions had 0 left-only zeros, 1022 right-only zeros, 0 both zero, "
+                  "1 neither zero, 1 missing and 0 unchecked frames.\n")
+        prior = dict(zero_channels=2, clock="accepted", run=dict(frames=1024, packets=2),
+                     pre_gain=dict(left=0, right=1022, both=0, neither=1, missing=1, unchecked=0))
+        self.assertEqual(check(report + detail, prior), 2)
+        self.assertEqual(check(report.replace("last packet before", "first packet after"), dict(zero_channels=0)), 0)
+        rejected = report.replace("1 accepted, 0 rejected", "0 accepted, 1 rejected")
+        self.assertEqual(check(rejected, dict(zero_channels=2, clock="rejected")), 1)
+        for bad in (rejected+detail, report, report+detail.replace("1022", "1023"),
+                    report+detail.replace("right channel", "left channel")):
+            with self.assertRaisesRegex(ValueError, "before gap"):
+                check(bad, prior)
+
     def test_single_gap_requires_matching_source_mask_clock_and_pre_gain_reading(self):
         from pipewire_retry_recording import check_channel_advice
         report = ("Microphone had all-zero channels in the first packet after a timestamp gap. "

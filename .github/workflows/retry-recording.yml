@@ -1,7 +1,7 @@
-name: Compare pre-cut channel loss with the final accepted delivery
+name: Check Linux channel diagnostics on both sides of a recording gap
 on:
   push:
-    branches: [probe/linux-before-cut-20261229]
+    branches: [ci/linux-recording-channel-edges-20261229]
 permissions:
   contents: read
 env:
@@ -49,7 +49,7 @@ jobs:
               for delay in 0 32; do
                 for port in FL FR; do
                   for source in system microphone; do
-                    python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --aac-edits --cut "$source" --cut-first "$port" --cut-delay-ms "$delay" || result=1
+                    python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --trace-take --cut "$source" --cut-first "$port" --cut-delay-ms "$delay" || result=1
                   done
                 done
               done
@@ -69,6 +69,8 @@ jobs:
               side = r["cut"]
               if pair := schedule.get("pair"):
                   info["prior"] = pair["prior"]
+                  info["advice"] = [schedule.get("prior_advice"),schedule.get("channel_advice")]
+                  info["post"] = pair["payload"]["zero_channels"]
                   info["xruns"] = schedule[side]["xruns"]
                   info["raw"] = r["input"]["start"]
                   info["gap"] = [r["gap"][k] for k in ("start","length")]
@@ -77,7 +79,7 @@ jobs:
                   info["weak"] = [[w["start"],w["restart_frames"],w["independent"],w["continuous"]] for w in take["weak_positions"] if w["start"]+480<=r["gap"]["start"]]
               reports.append(info)
           for i in range(0,len(reports),2):
-              print("::notice::BEFORE " + json.dumps(reports[i:i+2],separators=(",",":")))
+              print("::notice::EDGE " + json.dumps(reports[i:i+2],separators=(",",":")))
           assert len(rows)==16 and all(r["stage"]=="complete" for r in rows)
           assert [(r["cut_delay_ms"],r["cut_first"],r["cut"],r["fps"]) for r in rows]==[(d,p,n,f) for d in (0,32) for p in ("FL","FR") for n in ("system","microphone") for f in (30,60)]
           for r, info in zip(rows,reports,strict=True):
@@ -89,11 +91,14 @@ jobs:
               assert not single[peer] and single["wait_reports"]==1
               assert sum(g["frames"] for g in single[side])==r[side]
               assert take["pictures"]==2*r["fps"]
-              assert r["presented"]==97600 and all(e["peak"]<=0.001 and e["seeks"] for e in take["edits"])
+              assert "edits" not in take and None not in info["advice"]
+              assert bool(info["prior"]["zero_channels"])==bool(info["advice"][0])
+              assert bool(info["post"])==bool(info["advice"][1])
               assert r["cut_delay_ns"]>=r["cut_delay_ms"]*1000000
               prior = info["prior"]
               weak = int(info["cut_first"]=="FR")
               if info["cut_delay_ms"]:
+                  assert info["advice"][0]==2
                   assert prior["zero_channels"]==1<<weak and prior["clock"]=="accepted"
                   assert prior["run"]["frames"]>=480
                   assert prior["pre_gain"][sides[weak]]==prior["run"]["frames"]

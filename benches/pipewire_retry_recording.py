@@ -408,6 +408,7 @@ def schedule(records, graph, points, relink, *, traced=None, cut="microphone", c
         # Only a single jump makes the widest gap the sole possible match.
         if len(edges[cut]) == 1 and sum(map(len, edges.values())) == 1:
             result["channel_advice"] = check_channel_advice(text, cut, result["pair"]["payload"])
+            result["prior_advice"] = check_channel_advice(text, cut, result["pair"]["prior"], before=True)
     if link_events is not None:
         log, initial, final, before_cut = link_events
         pairs = result["pairs"]
@@ -1318,38 +1319,50 @@ def take_report(after, fps, remaining, submitted=None, *, early=False):
     return result
 
 
-def check_channel_advice(text, source, packet):
+def check_channel_advice(text, source, packet, *, before=False):
     """Check exactly one traced jump, including the case of no all-zero channel."""
     label = {"system": "System audio", "microphone": "Microphone"}[source]
-    markers = ("had all-zero channels in the first packet", "longest confirmed one-sided return",
-               "pre-gain readings at the raw return positions")
+    position = "last packet before" if before else "first packet after"
+    markers = (f"had all-zero channels in the {position}",)
+    if before:
+        markers += ("longest retained one-sided run immediately before",)
+    else:
+        markers += ("longest confirmed one-sided return", "pre-gain readings at the raw return positions")
     lines = [line for line in text.splitlines() if any(marker in line for marker in markers)]
     expected = []
     mask = packet["zero_channels"]
     if mask:
         state = packet.get("clock")
         if mask not in (1, 2, 3) or state not in ("accepted", "rejected", None):
-            raise ValueError("invalid return channel or input clock")
+            raise ValueError("invalid channel or input clock")
         expected.append(
-            f"{label} had all-zero channels in the first packet after a timestamp gap. "
+            f"{label} had all-zero channels in the {position} a timestamp gap. "
             f"Retained traces show left only {int(mask==1)}, right only {int(mask==2)}, "
             f"both channels {int(mask==3)}. First match at gap 0. Input clock decisions for these packets "
             f"were {int(state=='accepted')} accepted, {int(state=='rejected')} rejected and "
             f"{int(state is None)} unknown. If unexpected, check the input links for each channel.")
-    if mask in (1, 2):
+    if mask in (1, 2) and (not before or packet.get("clock") == "accepted"):
         run = packet["run"]
         side = "left" if mask == 1 else "right"
-        expected.append(
-            f"{label} longest confirmed one-sided return after a traced gap measured {run['frames']} "
-            f"all-zero frames on the {side} channel (gap 0, packet count {run['packets']}). "
-            "The next raw packet had nonzero samples on both channels.")
-        if read := packet.get("pre_gain"):
+        details = f"all-zero frames on the {side} channel (gap 0, packet count {run['packets']}). "
+        read = packet.get("pre_gain")
+        if read:
+            counts = (f"{read['left']} left-only zeros, {read['right']} right-only zeros, {read['both']} both zero, "
+                      f"{read['neither']} neither zero, {read['missing']} missing and {read['unchecked']} unchecked frames.")
+        if before:
+            if not read:
+                raise ValueError("missing pre-gain coverage before gap")
             expected.append(
-                f"{label} pre-gain readings at the raw return positions after gap 0 had "
-                f"{read['left']} left-only zeros, {read['right']} right-only zeros, {read['both']} both zero, "
-                f"{read['neither']} neither zero, {read['missing']} missing and {read['unchecked']} unchecked frames.")
+                f"{label} longest retained one-sided run immediately before a timestamp gap measured "
+                f"{run['frames']} accepted {details}Pre-gain readings at those positions had {counts}")
+        else:
+            expected.append(
+                f"{label} longest confirmed one-sided return after a traced gap measured {run['frames']} "
+                f"{details}The next raw packet had nonzero samples on both channels.")
+            if read:
+                expected.append(f"{label} pre-gain readings at the raw return positions after gap 0 had {counts}")
     if lines != expected:
-        raise ValueError("incorrect channel return advice")
+        raise ValueError("incorrect channel advice before gap" if before else "incorrect channel return advice")
     return len(lines)
 
 

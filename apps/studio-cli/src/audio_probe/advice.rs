@@ -1,5 +1,5 @@
-//! Follow-up checks for completed PipeWire probes and traced recording returns.
-use super::EndpointStats;
+//! Follow-up checks for completed PipeWire probes and traced recordings.
+use super::{EndpointStats, graph::GapEdge};
 use std::io::{self, Write};
 use studio_core::audio::{GapStats, LateFrames};
 use studio_platform::linux::audio::AudioLatency;
@@ -241,9 +241,10 @@ pub(super) fn combined_loss(
 
 // Only report positive matches. A long trace can omit both zero-channel
 // packets and timestamp gaps. This describes raw deliveries before mixing.
-fn silent_returns(
+fn silent_edges(
     out: &mut impl Write,
     name: &str,
+    edge: GapEdge,
     matches: impl Iterator<Item = (usize, u8, Option<bool>)>,
 ) -> io::Result<()> {
     let mut counts = [0; 3];
@@ -260,9 +261,13 @@ fn silent_returns(
     }
     if let Some(index) = first {
         let [left, right, both] = counts;
+        let position = match edge {
+            GapEdge::Before => "last packet before",
+            GapEdge::After => "first packet after",
+        };
         writeln!(
             out,
-            "{name} had all-zero channels in the first packet after a timestamp gap. Retained traces show left only {left}, right only {right}, both channels {both}. First match at gap {index}. Input clock decisions for these packets were {accepted} accepted, {rejected} rejected and {unknown} unknown. If unexpected, check the input links for each channel."
+            "{name} had all-zero channels in the {position} a timestamp gap. Retained traces show left only {left}, right only {right}, both channels {both}. First match at gap {index}. Input clock decisions for these packets were {accepted} accepted, {rejected} rejected and {unknown} unknown. If unexpected, check the input links for each channel."
         )?;
     }
     Ok(())
@@ -270,20 +275,32 @@ fn silent_returns(
 
 /// Report raw packets and verified pre-gain readings separately. An accepted
 /// clock alone does not establish what reached the recording.
-pub(super) fn channel_return(
+pub(super) fn channel_edges(
     out: &mut impl Write,
     name: &str,
     input: &EndpointStats,
 ) -> io::Result<()> {
-    silent_returns(out, name, input.dispatch.graph.silent_returns())?;
-    if let Some(run) = input.dispatch.graph.longest_silent_return() {
+    let graph = &input.dispatch.graph;
+    for edge in [GapEdge::Before, GapEdge::After] {
+        silent_edges(out, name, edge, graph.silent_edges(edge))?;
+    }
+    if let Some((run, [neither, left, right, both, missing, unchecked])) =
+        graph.longest_silent_before()
+    {
+        writeln!(
+            out,
+            "{name} longest retained one-sided run immediately before a timestamp gap measured {} accepted all-zero frames on the {} channel (gap {}, packet count {}). Pre-gain readings at those positions had {left} left-only zeros, {right} right-only zeros, {both} both zero, {neither} neither zero, {missing} missing and {unchecked} unchecked frames.",
+            run.frames, run.side, run.gap, run.packets
+        )?;
+    }
+    if let Some(run) = graph.longest_silent_return() {
         writeln!(
             out,
             "{name} longest confirmed one-sided return after a traced gap measured {} all-zero frames on the {} channel (gap {}, packet count {}). The next raw packet had nonzero samples on both channels.",
             run.frames, run.side, run.gap, run.packets
         )?;
         if let Some([neither, left, right, both, missing, unchecked]) =
-            input.dispatch.graph.silent_return_read(&run)
+            graph.silent_return_read(&run)
         {
             writeln!(
                 out,
@@ -314,7 +331,7 @@ pub(super) fn write(
     for (index, name) in ["System audio", "Microphone"].into_iter().enumerate() {
         let gap = &gaps[index];
         let input = &stats[index];
-        channel_return(out, name, input)?;
+        channel_edges(out, name, input)?;
         if gap.expired > 0 {
             writeln!(
                 out,
@@ -391,7 +408,7 @@ mod tests {
     #[test]
     fn silent_return_advice_counts_only_matched_first_packets() {
         let mut out = Vec::new();
-        silent_returns(&mut out, "Microphone", std::iter::empty()).unwrap();
+        silent_edges(&mut out, "Microphone", GapEdge::After, std::iter::empty()).unwrap();
         assert!(out.is_empty());
         let matches = [
             (2, 2, Some(true)),
@@ -399,7 +416,7 @@ mod tests {
             (5, 2, None),
             (6, 3, Some(true)),
         ];
-        silent_returns(&mut out, "Microphone", matches.into_iter()).unwrap();
+        silent_edges(&mut out, "Microphone", GapEdge::After, matches.into_iter()).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("left only 1, right only 2, both channels 1"));
         assert!(text.contains("First match at gap 2."));
@@ -407,10 +424,17 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_clock_does_not_confirm_a_silent_return() {
+    fn unavailable_clock_does_not_confirm_the_last_packet_before_a_gap() {
         let mut out = Vec::new();
-        silent_returns(&mut out, "System audio", std::iter::once((0, 3, None))).unwrap();
+        silent_edges(
+            &mut out,
+            "System audio",
+            GapEdge::Before,
+            std::iter::once((0, 3, None)),
+        )
+        .unwrap();
         let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("last packet before a timestamp gap"));
         assert!(text.contains("0 accepted, 0 rejected and 1 unknown"));
     }
 
