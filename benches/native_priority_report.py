@@ -4,7 +4,7 @@ import json
 import math
 from pathlib import Path
 
-from native_priority import cases
+from native_priority import cases, references
 
 
 def counters(*values):
@@ -104,9 +104,45 @@ def validate(row):
             or (residence["over_100_ms"] and peak < 100)):
         raise ValueError("inconsistent encoder residence")
     validate_details(row, frames, full, subset)
+    if "cycles" in row:
+        from native_cycle_report import check_cycles
+        check_cycles(row)
     if "capture" in row:
         from native_capture import reconcile
         reconcile(row)
+
+
+def compare_references(rows, fps):
+    for row, expected in zip(rows, references(fps), strict=True):
+        if any(type(row[k]) is not int or row[k] != value for k, value in expected.items()):
+            raise ValueError("unexpected pause reference order")
+        if "error" in row:
+            if set(row) != expected.keys() | {"stage", "error", "reason"}:
+                raise ValueError("contradictory failed reference")
+            continue
+        validate(row)
+        if "cycles" not in row:
+            raise ValueError("missing reference observations")
+        pause = row["pause"]
+        if row["reference_ms"]:
+            counters(pause["request_ms"], pause["confirmation_ns"], pause["observed_ns"])
+            if (pause["request_ms"] != row["reference_ms"] or pause["observed_ns"] < 55_000_000
+                    or pause["confirmation_ns"] + pause["observed_ns"] >= 200_000_000):
+                raise ValueError("invalid observed recorder pause")
+        elif pause is not None:
+            raise ValueError("unexpected pause in control")
+
+    result = []
+    for a, b in zip(rows[::2], rows[1::2], strict=True):
+        control, paused = sorted((a, b), key=lambda row: row["reference_ms"])
+        pair = dict(period=a["period"], control=control["number"], paused=paused["number"])
+        if failed := [r["number"] for r in (a, b) if "error" in r]:
+            pair["failed"] = failed
+        else:
+            pair["missing_delta"] = paused["any_missing"] - control["any_missing"]
+            pair["xrun_deltas"] = [x-y for x, y in zip(paused["xruns"], control["xruns"], strict=True)]
+        result.append(pair)
+    return result
 
 
 def compare(rows, fps):
@@ -114,7 +150,8 @@ def compare(rows, fps):
     result = []
     planned = cases(fps)
     for row, expected in zip(rows, planned, strict=True):
-        if any(type(row[k]) is not int or row[k] != value for k, value in expected.items()):
+        if "reference_ms" in row or "pause" in row or any(
+                type(row[k]) is not int or row[k] != value for k, value in expected.items()):
             raise ValueError("unexpected native priority trial order")
         if "error" in row:
             if (not isinstance(row["error"], str) or not row["error"].isidentifier()
@@ -142,10 +179,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path)
     parser.add_argument("--fps", type=int, choices=(30, 60), required=True)
+    parser.add_argument("--pause-reference", action="store_true")
     args = parser.parse_args()
     try:
         with args.path.open() as stream:
-            result = compare([json.loads(line) for line in stream], args.fps)
+            report = compare_references if args.pause_reference else compare
+            result = report([json.loads(line) for line in stream], args.fps)
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps(result, separators=(",", ":")))

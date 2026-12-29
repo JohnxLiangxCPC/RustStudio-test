@@ -1,7 +1,7 @@
-name: Compare native follower wakes before and after packet loss
+name: Check follower wake attribution with isolated 55 ms recorder pauses
 on:
   push:
-    branches: [probe/native-cycle-wakes-20261229]
+    branches: [probe/native-pause-wakes-20261229]
 permissions:
   contents: read
 env:
@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_native_cycles test_native_capture test_residence_stages test_native_priority test_native_priority_report test_probe_drivers.DriverTests 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_native_references test_native_cycles test_native_capture test_residence_stages test_native_priority test_native_priority_report test_probe_drivers.DriverTests 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -33,7 +33,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check 24 fresh 30 and 60 fps takes at three driver periods
+      - name: Check eight controls and paused recordings at two periods
         shell: bash
         run: |
           failed=0
@@ -48,7 +48,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
               for rate in 30 60; do
-                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" || result=1
+                python3 -B /project/benches/native_priority.py /cli /portal --fps "$rate" --pause-reference || result=1
               done
               exit "$result"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -59,15 +59,15 @@ jobs:
           import json, sys
           with open(sys.argv[1]) as f:
               rows=[json.loads(x) for x in f if x.startswith("{")]
-          for i in range(0,len(rows),3):
-              print("::notice::NATIVE " + json.dumps(rows[i:i+3], separators=(",", ":")))
+          for i in range(0,len(rows)):
+              print("::notice::NATIVE " + json.dumps(rows[i:i+1], separators=(",", ":")))
           sys.path.insert(0, "benches")
-          from native_priority_report import compare
-          assert len(rows)==24
+          from native_priority_report import compare_references
+          assert len(rows)==8
           for fps in (30,60):
               group=[r for r in rows if r["fps"]==fps]
-              print("::notice::PAIRS " + json.dumps(compare(group,fps),separators=(",",":")))
-              assert [r["number"] for r in group]==list(range(1,13))
+              print("::notice::PAIRS " + json.dumps(compare_references(group,fps),separators=(",",":")))
+              assert [r["number"] for r in group]==list(range(1,5))
               assert all(r["stage"]=="complete" and "error" not in r for r in group)
               for row in group:
                   assert "capture" in row

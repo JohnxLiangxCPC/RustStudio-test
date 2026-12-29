@@ -1453,6 +1453,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
           cut="microphone", observer=None, native_priority=None):
     if native_priority is not None:
         level, period = native_priority
+        if "reference_ms" in row and (level != 0 or period not in (128, 512)
+                                      or type(row["reference_ms"]) is not int or row["reference_ms"] not in (0, 55)):
+            raise ValueError("invalid native pause reference")
         if (type(level) is not int or level not in (0, 5) or type(period) is not int
                 or period not in (128, 256, 512) or not profile or not standalone or relink
                 or observer is not None or type(row.get("worker_nice")) is not int or row["worker_nice"] != 0
@@ -1673,6 +1676,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if split is not None:
                     split.append(sample(handle))
                 clients = restore_links(routes, row, reconnect)
+            elif native_priority is not None and row.get("reference_ms"):
+                row["stage"] = "reference-pause"
+                row["pause"] = pause_recorder(task, proc, portal, cli, row["reference_ms"])
+                row["stage"] = "schedule"
             elif "pause_ms" in row:
                 row["stage"] = "pause"
                 row["pause"] = pause_recorder(task, proc, portal, cli, row["pause_ms"])
