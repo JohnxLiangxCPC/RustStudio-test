@@ -47,9 +47,18 @@ def verify(result):
     if (pulse["seconds"] != 3600 or not all(pulse["positions_checked"].values())
             or pulse["trace"] != "regular"):
         raise ValueError("incomplete pulse comparison")
+    if (pulse["calibration"]["change_frames"] != 1799 or pulse["excursion"]["pair"] != 1200
+            or pulse["excursion"]["change_frames"] != 2320):
+        raise ValueError("wrong pulse excursion")
     for i, (row, check) in enumerate(zip(windows, pulse["windows"], strict=True)):
         expected = row["shared"]
         peak = dict(second=299+i, frames=256) if i < 2 else None
+        peak_pair = 1200 if i == 4 else (i+1)*300-2
+        peak_change = 2320 if i == 4 else peak_pair//2
+        offsets = check["offset_frames"]
+        if (check["first_pair"], check["pairs"], offsets["peak_pair"], offsets["peak_change"]) != (
+                i*300, 300, peak_pair, peak_change):
+            raise ValueError("wrong five-minute pulse offset")
         if (check["start"] != row["start"] or check["end"] != row["end"]
                 or check["missing"] != dict(system=expected, microphone=expected, both=expected)
                 or check["any_missing"] != expected or check["peak_shared_second"] != peak):
@@ -102,6 +111,12 @@ def main():
             print("Longest shared gap: 512 stereo frames from 14399744 at 48000 Hz", file=out)
             print("Shared mix trace: 1 intervals, 0 omitted", file=out)
             print("Shared mix gap: 0 starts 14399744 for 512 frames", file=out)
+            print("Input pulses: 3600 pairs at 48000 Hz, system 24000..172776000, "
+                  "mic minus system first -120, last 1679, min -120, max 2200, change 1799 frames", file=out)
+            for i in range(3600):
+                system = i*48000 + 24000
+                offset = 2200 if i == 1200 else i//2 - 120
+                print(f"Pulse pair {i}: system {system}, microphone {system+offset}", file=out)
             for second in range(3600):
                 n = 256 if second in (299, 300) else 0
                 print(f"Pulse second {second}: system missing {n}, microphone missing {n}, both missing {n}", file=out)
@@ -113,6 +128,7 @@ def main():
         verify(result)
         print(json.dumps(dict(profile_bytes=raw.stat().st_size, seconds=round(elapsed, 3),
                               pulse_seconds=result["mix_loss"]["pulse_loss"]["seconds"],
+                              peak=result["mix_loss"]["pulse_loss"]["excursion"],
                               peak_kib=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
                               windows=WINDOWS, cycles=CYCLES, shared=[w["shared"] for w in result["mix_windows"]],
                               xruns=[result[n]["xruns"] for n in ("system", "microphone")])))
