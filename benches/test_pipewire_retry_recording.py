@@ -178,9 +178,12 @@ class UnilateralLoss(unittest.TestCase):
         exclusive = dict(system={447, 448, 959, 992, 993}, microphone=set())
         text = ("System audio capture wait overlap for 5 single-input missing frames. "
                 "At least one packet period 1, shorter 1, unmeasured 1, ambiguous timestamp gap 1, "
-                "no timestamp gap 1.\n")
+                "no timestamp gap 1.\n"
+                "System audio zero runnable wait covered 1 of 1 single-input missing frames in the shorter group. "
+                "Check PipeWire xrun counters across the matching timestamp gaps.\n")
         self.assertEqual(check_recording_waits(text, set(), exclusive, self.edges), 1)
-        for invalid in ("", text*2, text.replace("shorter 1", "shorter 2")):
+        for invalid in ("", text*2, text.replace("shorter 1", "shorter 2"),
+                        text.splitlines()[0], text.replace("1 of 1", "0 of 1")):
             with self.assertRaisesRegex(ValueError, "incorrect recording wait"):
                 check_recording_waits(invalid, set(), exclusive, self.edges)
 

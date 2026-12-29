@@ -33,6 +33,17 @@ jobs:
           else
             echo "RUNNER_PYTHON=python3" >> "$GITHUB_ENV"
           fi
+      - name: Verify independent per-frame recording wait counts
+        shell: bash
+        run: |
+          set -eo pipefail
+          cd benches
+          python3 -B -m unittest test_pipewire_retry_recording.UnilateralLoss 2>&1 | tee "$RUNNER_TEMP/result" || {
+            tail -20 "$RUNNER_TEMP/result" | sed 's/^/::error::/'
+            exit 1
+          }
+          grep -qx 'OK' "$RUNNER_TEMP/result"
+          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
       - name: Show pinned toolchain
         run: rustup show active-toolchain
       - run: cargo fmt --all -- --check

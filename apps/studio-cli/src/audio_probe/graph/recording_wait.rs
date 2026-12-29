@@ -13,6 +13,8 @@ struct Jump {
 struct Counts {
     long: u64,
     shorter: u64,
+    // Subset of shorter. Missing schedstat samples stay in unknown.
+    zero: u64,
     unknown: u64,
     ambiguous: u64,
     unmatched: u64,
@@ -38,10 +40,36 @@ impl Counts {
                 self.long += frames;
             } else {
                 self.shorter += frames;
+                if ns == 0 {
+                    self.zero += frames;
+                }
             }
         } else {
             self.unknown += frames;
         }
+    }
+
+    fn write(&self, out: &mut impl Write, name: &str, kind: &str) -> io::Result<()> {
+        if self.total() > 0 {
+            writeln!(
+                out,
+                "{name} capture wait overlap for {} {kind} missing frames. At least one packet period {}, shorter {}, unmeasured {}, ambiguous timestamp gap {}, no timestamp gap {}.",
+                self.total(),
+                self.long,
+                self.shorter,
+                self.unknown,
+                self.ambiguous,
+                self.unmatched
+            )?;
+            if self.zero > 0 {
+                writeln!(
+                    out,
+                    "{name} zero runnable wait covered {} of {} {kind} missing frames in the shorter group. Check PipeWire xrun counters across the matching timestamp gaps.",
+                    self.zero, self.shorter
+                )?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -136,18 +164,7 @@ pub(in crate::audio_probe) fn recording_waits(
             continue;
         };
         for (kind, c) in ["single-input", "shared"].into_iter().zip(counts) {
-            if c.total() > 0 {
-                writeln!(
-                    out,
-                    "{name} capture wait overlap for {} {kind} missing frames. At least one packet period {}, shorter {}, unmeasured {}, ambiguous timestamp gap {}, no timestamp gap {}.",
-                    c.total(),
-                    c.long,
-                    c.shorter,
-                    c.unknown,
-                    c.ambiguous,
-                    c.unmatched
-                )?;
-            }
+            c.write(out, name, kind)?;
         }
     }
     Ok(())
@@ -210,6 +227,7 @@ mod tests {
             only,
             Counts {
                 shorter: 2,
+                zero: 2,
                 ambiguous: 3,
                 unknown: 7,
                 unmatched: 1,
@@ -217,6 +235,48 @@ mod tests {
             }
         );
         assert_eq!(both.total(), 0);
+    }
+
+    #[test]
+    fn zero_wait_is_a_subset_of_shorter_for_each_kind_of_loss() {
+        let mut invalid = jump(14..16, Some(0));
+        invalid.prior = 0;
+        let jumps = [
+            jump(0..10, Some(0)),
+            jump(1..3, Some(0)),
+            jump(10..14, Some(1)),
+            invalid,
+            jump(16..18, None),
+        ];
+        let [only, both] =
+            classify(&[0..18, 19..21], &[5..11, 16..17], &jumps, 0..21, [13, 7]).unwrap();
+        assert_eq!(
+            (only.zero, only.shorter, only.unknown, only.ambiguous),
+            (3, 6, 3, 2)
+        );
+        assert_eq!((both.zero, both.shorter, both.unknown), (5, 6, 1));
+        let mut out = Vec::new();
+        only.write(&mut out, "System audio", "single-input")
+            .unwrap();
+        both.write(&mut out, "System audio", "shared").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.matches("capture wait overlap").count(), 2);
+        assert!(text.contains("zero runnable wait covered 3 of 6 single-input missing frames"));
+        assert!(text.contains("zero runnable wait covered 5 of 6 shared missing frames"));
+        assert_eq!(text.matches("Check PipeWire xrun counters").count(), 2);
+    }
+
+    #[test]
+    fn positive_and_unavailable_waits_do_not_trigger_zero_advice() {
+        let mut out = Vec::new();
+        for wait in [None, Some(1), Some(u64::MAX)] {
+            let mut counts = Counts::default();
+            counts.add(&[jump(0..3, wait)], 0, 3);
+            counts.write(&mut out, "Microphone", "shared").unwrap();
+        }
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 3);
+        assert!(!text.contains("zero runnable wait"));
     }
 
     #[test]
