@@ -63,6 +63,33 @@ class NativeIdlePairs(unittest.TestCase):
         with self.assertRaises(ValueError):
             summarize([lite]+self.rows[1:])
 
+    def test_saved_apple_silicon_idle_pair_calibration_and_measurements(self):
+        path = Path(__file__).resolve().parents[1]/"docs"/"measurements"/"idle-macos-arm64-20261229.json"
+        report = json.loads(path.read_bytes())
+        host = report["metadata"]["Host"]
+        calibration = report["metadata"]["Calibration"]
+        self.assertEqual((host["system"], host["machine"]), ("Darwin", "arm64"))
+        self.assertRegex(host["binary"], r"^[0-9a-f]{64}$")
+        self.assertEqual(report["revision"], "9867ac51697f2ab78578db90534074b98a5296ea")
+        self.assertTrue(report["job"].endswith("/runs/52536739525/job/162543828328"))
+        self.assertEqual(calibration, dict(lite=[900, 632], obs=[903, 628], inner=[903, 596],
+                                           LITE_IDLE_INNER="903x596"))
+        trials = report["trials"]
+        self.assertEqual([row["index"] for row in trials], list(range(2, 8)))
+        self.assertEqual(summarize(trials), report["medians"])
+        self.assertTrue(report["medians"]["same_window_size"])
+        for row in trials:
+            self.assertEqual(row["window"], calibration["obs"])
+            self.assertEqual((row["logical_cpus"], row["processes"], row["metric"]),
+                             (3, 1, "physical_footprint"))
+            self.assertEqual(row["memory_p95_bytes"], sorted(row["samples_bytes"])[284])
+            self.assertAlmostEqual(row["cpu_host_percent"], 100 * row["cpu_ns"] / (3 * row["elapsed_ns"]),
+                                   delta=0.0000005)
+        self.assertEqual(report["medians"]["lite"], dict(cpu_host_percent=0.000581,
+                         memory_p95_bytes=36686016, memory_peak_bytes=36686016))
+        self.assertEqual(report["medians"]["obs"], dict(cpu_host_percent=8.477762,
+                         memory_p95_bytes=79694912, memory_peak_bytes=79956992))
+
     def test_distinct_app_sizes_remain_explicit(self):
         for row in self.rows:
             if row["app"] == "obs":

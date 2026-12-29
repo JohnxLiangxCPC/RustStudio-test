@@ -1,36 +1,46 @@
-name: Apple Silicon paired visible blank windows
+name: Recompute calibrated macOS idle trials from existing public measurements
 on:
   push:
-    branches: [probe/apple-silicon-idle-pairs-20261229]
+    branches: [probe/recompute-idle-arm-20261229]
 permissions:
   contents: read
-env:
-  CARGO_INCREMENTAL: "0"
-  MACOSX_DEPLOYMENT_TARGET: "14.0"
-  PYTHONIOENCODING: utf-8
+  checks: read
 jobs:
-  measure:
-    runs-on: macos-26
-    timeout-minutes: 60
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check native architecture and build the instrumented Lite binary
+      - name: Recover measurements from the completed native check
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(uname -m)" = arm64
-          python3 .github/cargo-check.py build --locked --release --all-features -p desktop
-      - name: Verify window sizing, counters and executable architecture
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/162543828328/annotations?per_page=100" > "$RUNNER_TEMP/idle.json"
+          python3 - "$RUNNER_TEMP/idle.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          data = dict(revision="9867ac51697f2ab78578db90534074b98a5296ea",
+                      job="https://github.com/JohnxLiangxCPC/RustStudio-test/actions/runs/52536739525/job/162543828328",
+                      metadata={}, trials=[])
+          for note in json.loads(Path(sys.argv[1]).read_bytes()):
+              name, _, raw = note["message"].partition(" ")
+              if name in ("Host","Calibration"):
+                  data["metadata"][name] = json.loads(raw)
+              elif name == "Idle":
+                  data["trials"].append(json.loads(raw))
+              elif name == "Medians":
+                  data["medians"] = json.loads(raw)
+          data["trials"].sort(key=lambda row: row["index"])
+          path = Path("docs/measurements/idle-macos-arm64-20261229.json")
+          path.parent.mkdir(parents=True,exist_ok=True)
+          path.write_text(json.dumps(data))
+          PY
+      - name: Validate every sample, counter and median
         run: |
-          set -eo pipefail
-          arch=$(lipo -archs target/release/desktop)
-          echo "::notice::Built $arch"
-          test "$arch" = arm64
-          python3 -B -m unittest discover -s benches -p test_native_idle_pair.py 2>&1 | tee "$RUNNER_TEMP/check" || {
-            tail -18 "$RUNNER_TEMP/check" | sed 's/^/::error::/'
+          python3 -B -m unittest discover -s benches -p test_native_idle_pair.py 2>&1 | tee "$RUNNER_TEMP/result" || {
+            tail -18 "$RUNNER_TEMP/result" | sed 's/^/::error::/'
             exit 1
           }
-          grep '^Ran ' "$RUNNER_TEMP/check" | sed 's/^/::notice::/'
-          python3 .github/cargo-check.py test --release --locked --all-features -p desktop --bin desktop idle_window_calibration
-      - name: Calibrate window dimensions and alternate six idle trials
-        run: python3 -B benches/hosted_idle.py paired
+          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
