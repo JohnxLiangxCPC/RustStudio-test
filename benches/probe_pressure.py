@@ -243,7 +243,7 @@ def compare_windows(inner, outer):
     return extra
 
 
-def extended_pressure(output, row, records, start, end, nodes, mixed):
+def extended_pressure(output, row, records, start, end, nodes, mixed, *, edge_output=None):
     """Re-read the same profile from process launch through exit, without extrapolation."""
     options = dict(separate="shared", switch=True)
     cycles = verify(records, start, end, nodes, options)
@@ -256,6 +256,8 @@ def extended_pressure(output, row, records, start, end, nodes, mixed):
         points = {k: dict(missing=v["missing"]) for k, v in row.get("boundaries", {}).get(name, {}).items()}
         edges, _ = pressure_edges(output, name, track, observations, mixed, boundaries=points, links=links)
         extended[name] = compare_windows(track["edges"], edges)
+        if edge_output is not None:
+            edge_output[name] = edges
         if points:
             extended[name]["boundaries"] = points
     extended["shared_scheduling"] = joint_loss(mixed, links)

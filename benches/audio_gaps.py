@@ -412,3 +412,29 @@ def interrupted_coverage(report, *, require_classes=False):
             if locations:
                 raise ValueError("unexpected ending publication")
     return result
+
+
+def mix_losses(output, inputs, both, total, *, check_longest=False):
+    """Test-only position adapter. The recording fixture does not classify packet arrival."""
+    if check_longest:
+        raise ValueError("no longest-range check on the recording fixture")
+    result = {}
+    for name in inputs:
+        lines = [line for line in output.splitlines() if line.startswith(name + " mix loss")]
+        if not lines or lines == [f"{name} mix losses: unavailable"]:
+            return None
+        if lines[0] != f"{name} mix losses: {len(lines)-1} spans":
+            raise ValueError("incomplete recording fixture")
+        spans = []
+        end = 0
+        for line in lines[1:]:
+            match = re.fullmatch(rf"{name} mix loss: (\d+) for (\d+) frames, (?:observed|unseen|unchecked)", line)
+            if not match:
+                raise ValueError("invalid recording fixture")
+            start, frames = map(int, match.groups())
+            if start < end or not frames or start + frames > total:
+                raise ValueError("recording fixture bounds")
+            spans.append(dict(start=start, frames=frames))
+            end = start + frames
+        result[name] = dict(complete=True, spans=spans)
+    return result

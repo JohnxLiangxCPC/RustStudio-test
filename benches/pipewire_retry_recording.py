@@ -201,14 +201,67 @@ def continuous_audio(text, take, cycles):
     return result
 
 
-def recording_window(text, result, records, graph, points, start, end, shared):
+def unilateral_losses(text, take, shared, edges):
+    """Separate either input's actual mixer misses from coincident raw timestamp jumps."""
+    from audio_gaps import mix_losses
+    from probe_pressure import locate_gap
+    from recording_content import SHORT
+
+    length = take["mix_frames"]
+    totals = {name: dict(missing=take[name]) for name in ROUTES}
+    traces = mix_losses(text, totals, take["both"], length, check_longest=False)
+    if not traces or not all(traces[name]["complete"] for name in ROUTES):
+        raise ValueError("need complete per-input mix loss traces")
+    missing = {name: {pos for span in traces[name]["spans"]
+                      for pos in range(span["start"], span["start"] + span["frames"])}
+               for name in ROUTES}
+    if (missing["system"] & missing["microphone"] != shared or len(shared) != take["both"]
+            or any(len(missing[name]) != take[name] for name in ROUTES)):
+        raise ValueError("shared and per-input mix loss positions disagree")
+
+    exclusive = {name: positions - shared for name, positions in missing.items()}
+    windows = []
+    for w in take["standalone"]["weak_positions"]:
+        start = w["start"]
+        block = range(start, start + SHORT)
+        if w["shared_frames"] != len(shared.intersection(block)):
+            raise ValueError("weak window disagrees with shared mix loss")
+        overlap = {name: len(positions.intersection(block)) for name, positions in exclusive.items()}
+        if any(overlap.values()) or not w["shared_frames"]:
+            windows.append(dict(start=start, shared=w["shared_frames"], **overlap,
+                                independent=w["independent"], continuous=w["continuous"]))
+
+    result = dict(windows=windows)
+    for name, positions in exclusive.items():
+        # Clocks can restart. Split even a continuous loss at every raw edge
+        # so a partial or overlapping jump never claims the entire interval.
+        raw = edges[name]
+        cuts = {p for edge in raw for p in (edge["start"], edge["start"] + edge["frames"])}
+        runs = []
+        for pos in sorted(positions):
+            if runs and pos not in cuts and pos == runs[-1]["start"] + runs[-1]["frames"]:
+                runs[-1]["frames"] += 1
+                continue
+            match = locate_gap(raw, pos)
+            if match["status"] == "unique":
+                edge = raw[match["index"]]
+                match.update(window=edge["window"], aligned=edge.get("aligned"))
+            runs.append(dict(start=pos, frames=1, gap=match))
+        result[name] = runs
+    return result
+
+
+def recording_window(text, result, records, graph, points, start, end, shared, *, take=None):
     """Expand the driver window while keeping schedstat limited to its actual samples."""
     from probe_pressure import extended_pressure
 
     if not start <= points[0][0] < points[-1][1] <= end:
         raise ValueError("driver window does not contain recording samples")
     inner = result["continuous"]
-    outer = extended_pressure(text, inner, records, start, end, graph, shared)
+    edges = {}
+    outer = extended_pressure(text, inner, records, start, end, graph, shared, edge_output=edges)
+    if take is not None:
+        outer["unilateral"] = unilateral_losses(text, take, shared, edges)
     for name in ROUTES:
         profile = outer["profiles"][name]
         if profile["xruns"] < sum(result[name]["xruns"]) or profile["cycles"] < result[name]["cycles"]:
@@ -1626,7 +1679,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if pressure:
                     row["stage"] = "driver-window"
                     row["schedule"]["extended"] = recording_window(
-                        text, row["schedule"], records, graph, points, driver_start, driver_end, shared)
+                        text, row["schedule"], records, graph, points, driver_start, driver_end, shared, take=row)
                 if observer:
                     row["active"] = row["schedule"].pop("active")
                     if row.get("fixed_quantum") and any(row["schedule"][k]["quanta"] != [512] for k in ROUTES):

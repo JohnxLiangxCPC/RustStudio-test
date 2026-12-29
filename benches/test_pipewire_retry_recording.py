@@ -137,6 +137,62 @@ class WeakPositions(unittest.TestCase):
                 weak_positions(self.audio, self.segments, set())
 
 
+class UnilateralLoss(unittest.TestCase):
+    def setUp(self):
+        self.text = ("system mix losses: 2 spans\n"
+                     "system mix loss: 448 for 32 frames, observed\n"
+                     "system mix loss: 480 for 512 frames, unseen\n"
+                     "microphone mix losses: 1 spans\n"
+                     "microphone mix loss: 960 for 64 frames, unseen\n")
+        self.shared = set(range(960, 992))
+        self.windows = [dict(start=i, shared_frames=32 if i == 960 else 0,
+                             independent=["system_left"], continuous=["system_right"])
+                        for i in (0, 480, 960, 1440)]
+        self.take = dict(mix_frames=1920, system=544, microphone=64, both=32,
+                         standalone=dict(weak_positions=self.windows))
+        self.edge = dict(start=448, frames=544, xrun_delta=2, wait_ns=11000000, prior_frames=512,
+                         window="matched", aligned=True)
+        self.edges = dict(system=[self.edge], microphone=[])
+
+    def parse(self):
+        from pipewire_retry_recording import unilateral_losses
+        return unilateral_losses(self.text, self.take, self.shared, self.edges)
+
+    def test_two_windows_one_exclusive_gap_and_one_unrelated_window(self):
+        result = self.parse()
+        run, = result["system"]
+        self.assertEqual((run["start"], run["frames"]), (448, 512))
+        self.assertTrue(run["gap"]["waited_period"] and run["gap"]["aligned"])
+        self.assertEqual(run["gap"]["xrun_delta"], 2)
+        self.assertEqual(result["microphone"], [dict(start=992, frames=32, gap=dict(status="unmatched"))])
+        self.assertEqual([(w["system"], w["microphone"], w["shared"]) for w in result["windows"]],
+                         [(32, 0, 0), (480, 0, 0), (0, 32, 32), (0, 0, 0)])
+        self.assertEqual(result["windows"][1]["continuous"], ["system_right"])
+
+    def test_unique_ambiguous_and_unmatched_ranges_are_separate(self):
+        self.edge.update(frames=300, window="unmatched", xrun_delta=None, wait_ns=None)
+        self.edge.pop("aligned")
+        self.edges["system"].append(dict(self.edge, start=648, frames=200))
+        runs = self.parse()["system"]
+        self.assertEqual([(r["frames"], r["gap"]["status"]) for r in runs],
+                         [(200, "unique"), (100, "ambiguous"), (100, "unique"), (112, "unmatched")])
+        self.assertIsNone(runs[0]["gap"]["waited_period"])
+        self.assertIsNone(runs[0]["gap"]["aligned"])
+        self.assertIsNone(runs[2]["gap"]["xrun_delta"])
+
+    def test_shifted_shared_positions_stale_windows_and_incomplete_reports(self):
+        self.shared = set(range(961, 993))
+        with self.assertRaisesRegex(ValueError, "positions disagree"):
+            self.parse()
+        self.shared = set(range(960, 992))
+        self.windows[2]["shared_frames"] = 31
+        with self.assertRaisesRegex(ValueError, "weak window"):
+            self.parse()
+        for self.text in ("", "system mix losses: unavailable\nmicrophone mix losses: unavailable\n"):
+            with self.assertRaisesRegex(ValueError, "complete per-input"):
+                self.parse()
+
+
 class PressureControl(unittest.TestCase):
     def test_plan_reverses_both_placement_and_priority(self):
         from pipewire_retry_recording import recording_pressure

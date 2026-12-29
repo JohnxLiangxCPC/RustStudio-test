@@ -364,6 +364,21 @@ impl AudioReport {
                         levels.origin.expect("a finished report has mixed audio"),
                     )
                     .expect("failed to print audio graph");
+                if let Some(masks) = &levels.input_masks {
+                    let (ranges, omitted) = masks[index].trace().unwrap();
+                    if omitted == 0 {
+                        println!("{name} mix losses: {} spans", ranges.len());
+                        for gap in ranges {
+                            println!(
+                                "{name} mix loss: {} for {} frames, unchecked",
+                                gap.start - levels.origin.unwrap(),
+                                gap.end - gap.start
+                            );
+                        }
+                    } else {
+                        println!("{name} mix losses: unavailable");
+                    }
+                }
                 stat.write_dequeue(&mut std::io::stdout().lock(), name)
                     .expect("failed to print audio dequeue timing");
             }
@@ -1091,6 +1106,11 @@ impl Inputs {
             self.devices.trace_scheduler();
         }
         self.levels.shared = studio_core::audio::SharedGaps::traced();
+        if self.levels.control.trace_recording_gaps() {
+            self.levels.input_masks = Some(std::array::from_fn(|_| {
+                studio_core::audio::SharedGaps::traced()
+            }));
+        }
         for stats in &mut self.stats {
             stats.dispatch.graph.enable_trace();
         }
@@ -1462,6 +1482,8 @@ struct Levels {
     single_side: [[u64; 2]; 2],
     activity: [crate::InputActivity; 2],
     silent_blocks: [u16; 2],
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    input_masks: Option<[studio_core::audio::SharedGaps; 2]>,
     shared: studio_core::audio::SharedGaps,
     windows: [studio_core::audio::LossWindow; 2],
     received: [u64; 2],
@@ -1524,6 +1546,11 @@ impl Levels {
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             let read = self.test_clock.as_ref().map(|_| std::time::Instant::now());
             let coverage = buffer.read_coverage(first, &mut pcm);
+            #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+            if let Some(masks) = &mut self.input_masks {
+                // Intersect this source with itself to keep its missing ranges.
+                masks[i].observe(&coverage, &coverage).unwrap();
+            }
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             if let Some(trace) = &mut self.test_clock {
                 trace.reads[i].push((read.unwrap(), coverage.retention_bounds()));
