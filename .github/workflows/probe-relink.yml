@@ -23,7 +23,7 @@ jobs:
       - name: Check interval validation
         run: cd benches && python3 -B -m unittest test_probe_relink
       - name: Check audio probe diagnostics
-        run: python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib audio_probe::
+        run: python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib audio_probe
       - name: Build CLI
         run: python3 .github/cargo-check.py build --locked -p studio-cli --features linux-pipewire --bin studio-cli
       - name: Check both orders of stereo port recovery
