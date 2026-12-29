@@ -4,10 +4,20 @@ import math
 import re
 import statistics
 import struct
+import wave
 import subprocess as sp
 
 ROUTES = ("system-FL", "system-FR", "microphone-FL", "microphone-FR")
 BLOCK = 480
+
+
+def fixture(path, hz):
+    # Repeat one integral period group to avoid per-trial generation jitter.
+    block = b"".join(struct.pack("<hh", *([round(14000 * math.sin(math.tau * hz * i / 48000))] * 2))
+                     for i in range(BLOCK))
+    with wave.open(str(path), "wb") as out:
+        out.setparams((2, 2, 48000, 0, "NONE", ""))
+        out.writeframes(block * 1500)
 
 
 def reference(text, frames):
@@ -27,16 +37,24 @@ def amplitudes(pcm, frames):
     for cycles in (6, 16):
         windows.append([(1 - math.cos(t)) * complex(math.cos(t * cycles), math.sin(t * cycles))
                         for t in (math.tau * i / BLOCK for i in range(BLOCK))])
-    return [tuple(round(abs(sum(pair[c] * w for pair, w in zip(samples[start:start+BLOCK], weights,
-                                                                strict=True))) * 2e6 / BLOCK)
-                  for weights in windows for c in (0, 1))
-            for start in range(0, frames, BLOCK)]
+    def project(block, weights, side):
+        value = sum(pair[side] * w for pair, w in zip(block, weights, strict=True))
+        return round(abs(value) * 2e6 / BLOCK)
+
+    result = []
+    for start in range(0, frames, BLOCK):
+        block = samples[start:start+BLOCK]
+        result.append(tuple(project(block, window, c) for window in windows for c in (0, 1)))
+    return result
 
 
 def compare(raw, decoded, row):
     if len(raw) != len(decoded) or len(raw) < 250:
         raise ValueError("short or misaligned signals")
     cut = row["channel"]
+    sustained = row.get("sustained", False)
+    if sustained and not cut:
+        raise ValueError("missing sustained cut target")
     if cut is not None and cut not in ROUTES:
         raise ValueError("unknown channel")
     row["base"] = base = [statistics.median_low(track[5:35]) for track in zip(*raw, strict=True)]
@@ -56,9 +74,13 @@ def compare(raw, decoded, row):
                 raise ValueError("missing channel interruption")
             start, end = weak[0], weak[-1] + 1
             result.update(start=start, end=end, tail=len(track)-2-end)
-            if (weak != list(range(start, end)) or not 8 <= len(weak) <= 18
-                    or start < 35 or result["tail"] < 100):
+            if weak != list(range(start, end)) or start < 35:
                 raise ValueError("unexpected interruption boundaries")
+            if sustained:
+                if len(weak) < 150 or result["tail"]:
+                    raise ValueError("sustained interruption did not reach observation end")
+            elif not 8 <= len(weak) <= 18 or result["tail"] < 100:
+                raise ValueError("unexpected recovery")
             result["center_permille"] = round(1000 * max(track[start+2:end-2]) / scale)
             if result["center_permille"] > 100:
                 raise ValueError("tone still audible inside cut")

@@ -284,6 +284,17 @@ class ChannelMix(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(raw, bad, {"channel": "system-FR"})
 
+    def test_sustained_requires_a_contiguous_weak_tail_on_the_requested_channel(self):
+        from channel_mix import compare
+        clean = [(100000,) * 4] * 300
+        raw = clean[:60] + [(100000, 100000, 0, 100000)] * 240
+        row = dict(channel="microphone-FL", sustained=True)
+        compare(raw, raw, row)
+        self.assertEqual(row["decoded"]["tail"], 0)
+        for bad in (clean, raw[:-3] + clean[-3:], raw[:120] + clean[120:121] + raw[121:]):
+            with self.assertRaises(ValueError):
+                compare(raw, bad, row)
+
     def test_tone_order_padding_and_reference_indices(self):
         from channel_mix import amplitudes, reference
         import math

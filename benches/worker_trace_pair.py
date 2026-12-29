@@ -623,18 +623,38 @@ def measure(binary, row, *, mix_check=False):
             wait_for(encoder, lambda: frame_count(progress) >= 6)
         row["stage"] = "daemon"
         config = Path(__file__).with_name("pipewire-audio.conf").read_text()
-        if "channel" in row:
-            if config.count("frequency = 440.0") != 2:
-                raise ValueError("expected two synthetic tones")
-            config = config.replace("frequency = 440.0", "frequency = 600.0", 1)
-            config = config.replace("frequency = 440.0", "frequency = 1600.0", 1)
         marker = "{ name = libpipewire-module-metadata }"
         conf = root / "profile.conf"
         conf.write_text(config.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
         daemon = spawn("pipewire", "-c", conf)
         wait_for(daemon, (root / REMOTE).is_socket)
         row["stage"] = "playback"
-        link("tone-player:capture", "test-output:playback")
+        player, mic = "tone-player:capture", "tone-mic:capture"
+        if "channel" in row:
+            from channel_mix import fixture
+
+            def start_tone(name, hz):
+                row["stage"] = name
+                path = root / (name + ".wav")
+                fixture(path, hz)
+                child = spawn("pw-play", "--target", "0", "-P",
+                              "{ media.class=Audio/Source node.name=" + name + " }", path)
+
+                def find_node():
+                    return next((v["id"] for v in json.loads(run("pw-dump"))
+                                 if v["type"] == "PipeWire:Interface:Node"
+                                 and v["info"]["props"].get("node.name") == name), None)
+
+                node = wait_for(child, find_node)
+                run("pw-cli", "set-param", str(node), "PortConfig", PORTS.replace("Input", "Output"))
+                ports = run("pw-link", "-o").decode().splitlines()
+                prefix, = [name + ":" + role for role in ("output", "capture")
+                           if all(name + ":" + role + "_" + side in ports for side in ("FL", "FR"))]
+                return prefix
+
+            player = start_tone("check-system", 600)
+            mic = start_tone("check-mic", 1600)
+        link(player, "test-output:playback")
         raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         profile = spawn("pw-profiler", "-J", "-r", REMOTE, out=raw)
         output = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
@@ -646,18 +666,20 @@ def measure(binary, row, *, mix_check=False):
         for key in NODES:
             run("pw-cli", "set-param", str(graph[key]), "PortConfig", PORTS)
         link("test-output:monitor", "ruststudio-system:input")
-        link("tone-mic:capture", "ruststudio-mic:input")
+        link(mic, "ruststudio-mic:input")
+
         def interrupt():
             if row["channel"] is None:
                 time.sleep(.12)
                 return
             route, side = row["channel"].split("-")
             source, sink = {"system": ("test-output:monitor", "ruststudio-system:input"),
-                            "microphone": ("tone-mic:capture", "ruststudio-mic:input")}[route]
+                            "microphone": (mic, "ruststudio-mic:input")}[route]
             ports = (source + "_" + side, sink + "_" + side)
             run("pw-link", "-d", *ports)
             time.sleep(.12)
-            run("pw-link", *ports)
+            if not row["sustained"]:
+                run("pw-link", *ports)
 
         row["stage"] = "sampling"
         lower, upper, row["worker"] = observe(probe, row, progress, encoder, cpus,
@@ -755,7 +777,8 @@ def main():
     trials = [("idle", trace) for trace in (False, True, True, False)]
     if args.channel_mix:
         args.mix_check = True
-        channels = [None, "system-FL", "system-FR", "microphone-FL", "microphone-FR"]
+        from channel_mix import ROUTES
+        channels = [(None, False)] + [(name, sustained) for name in ROUTES for sustained in (False, True)]
         trials = [("idle", True)] * len(channels)
     elif args.load_comparison:
         first = [("idle", False), ("encode", False), ("encode", True), ("idle", True)]
@@ -775,7 +798,7 @@ def main():
     for index, (mode, trace) in enumerate(trials, 1):
         row = dict(attempt=index, mode=mode, trace=trace)
         if args.channel_mix:
-            row["channel"] = channels[index - 1]
+            row["channel"], row["sustained"] = channels[index - 1]
         if args.latency_sweep:
             row["capture_frames"], row["worker_nice"] = settings[index - 1]
         elif args.isolate_worker:
