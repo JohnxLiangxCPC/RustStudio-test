@@ -1783,6 +1783,32 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     row["stage"] = "driver-window"
                     row["schedule"]["extended"] = recording_window(
                         text, row["schedule"], records, graph, points, driver_start, driver_end, shared, take=row)
+                    import sys
+                    trace = root / "saved.log"
+                    trace.write_text(text)
+                    profile_file = root / "saved.json"
+                    raw.seek(0)
+                    profile_file.write_text(raw.read())
+                    check = sp.run([sys.executable, "-B", str(HERE/"recording_xruns.py"), str(trace), str(profile_file)],
+                                   capture_output=True, text=True)
+                    if check.returncode:
+                        raise ValueError("offline check failed " + check.stderr.splitlines()[-1][-128:])
+                    saved = json.loads(check.stdout)
+                    row["saved_xruns"] = []
+                    for name in ("system","microphone"):
+                        entry = saved[name]
+                        outer = row["schedule"]["extended"]
+                        assert entry["xruns"] == outer["profiles"][name]["xruns"]
+                        changes = entry["counter_timeline"]["changes"]
+                        assert [(c["frames"], c["delta"], c["gaps"]) for c in changes] == [
+                            (c["frames"], c["delta"], c["gaps"]) for c in outer[name]["counter_timeline"]["changes"]]
+                        assert len(entry["gaps"]) == row["schedule"]["continuous"][name]["jumps"]
+                        for i,e in enumerate(row["schedule"]["continuous"][name]["edges"]):
+                            for key in ("start", "frames", "wait_ns", "xrun_delta"):
+                                if key=="xrun_delta" and e[key] is None:
+                                    continue
+                                assert entry["gaps"][i][key] == e[key]
+                        row["saved_xruns"].append([entry["cycles"],entry["xruns"],len(entry["gaps"])])
                 if observer:
                     row["active"] = row["schedule"].pop("active")
                     if row.get("fixed_quantum") and any(row["schedule"][k]["quanta"] != [512] for k in ROUTES):

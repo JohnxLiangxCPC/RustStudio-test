@@ -1,7 +1,7 @@
-name: Trace PipeWire xrun increments during controlled recording pauses
+name: Compare offline PipeWire reports to the live two-input recording check
 on:
   push:
-    branches: [probe/recording-xrun-follower-20261229]
+    branches: [probe/offline-xrun-report-20261229]
 permissions:
   contents: read
 env:
@@ -18,7 +18,7 @@ jobs:
       - name: Verify interrupted file and retry deadline accounting
         shell: bash
         run: |
-          python3 -B -m unittest discover -s benches -p 'test_probe_pressure.py' 2>&1 | tee "$RUNNER_TEMP/pressure" || {
+          python3 -B -m unittest discover -s benches -p 'test_recording_xruns.py' 2>&1 | tee "$RUNNER_TEMP/pressure" || {
             tail -10 "$RUNNER_TEMP/pressure" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -51,7 +51,7 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               result=0
-              for item in 1:0 1:55 1:95 8:95 8:55 8:0; do
+              for item in 1:0 8:95; do
                 set --
                 if [ "${item#*:}" != 0 ]; then set -- --recorder-pause-ms "${item#*:}"; fi
                 python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --pressure-trial "${item%:*}" --aac-edits "$@" || result=1
@@ -67,6 +67,7 @@ jobs:
           for r in rows:
               brief = {k:r.get(k) for k in ("attempt","mode","fps","worker_nice","stage","reason","error","capture_cpu","encoder_cpu","external_frames","system","microphone","both","repeats","peak_ms")}
               brief["pause"] = r.get("pause")
+              brief["saved_xruns"] = r.get("saved_xruns")
               take = r.get("standalone",{})
               sched = r.get("schedule",{})
               brief["weak"] = take.get("weak")
@@ -118,8 +119,9 @@ jobs:
               summaries.append(brief)
           for i in range(len(summaries)):
               print("::notice::WAITREPORT " + json.dumps(summaries[i:i+1],separators=(",",":")))
-          assert [(r["attempt"],r.get("pause_ms",0),r["fps"]) for r in rows] == [(i,p,f) for i,p in ((1,0),(1,55),(1,95),(8,95),(8,55),(8,0)) for f in (30,60)]
+          assert [(r["attempt"],r.get("pause_ms",0),r["fps"]) for r in rows] == [(i,p,f) for i,p in ((1,0),(8,95)) for f in (30,60)]
           assert all(r["stage"]=="complete" for r in rows)
+          assert all(len(r["saved_xruns"])==2 for r in rows)
           assert rows[0]["capture_cpu"] != rows[-1]["capture_cpu"]
           for r in rows:
               if r["mode"]=="idle":

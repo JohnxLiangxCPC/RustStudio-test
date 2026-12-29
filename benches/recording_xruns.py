@@ -1,0 +1,107 @@
+"""Join a short saved Linux dual-input trace and a pw-profiler -J capture offline."""
+import argparse
+import json
+from pathlib import Path
+import re
+
+from pipewire_cycles import ticks
+from probe_drivers import unsigned
+from probe_pressure import counter_timeline
+from stall_profile import local_edges
+from worker_trace_pair import NODES
+
+
+def profiles(records):
+    """Keep the two named capture streams, allowing independent audio clocks."""
+    clocks = {}
+    identity = {}
+    current = None
+    if not isinstance(records, list):
+        raise ValueError("expected a profiler array")
+    for i, item in enumerate(records):
+        if item == {} and i == len(records)-1:
+            continue
+        if not isinstance(item, dict) or "type" not in item:
+            raise ValueError("invalid profiler record")
+        kind = item["type"]
+        if kind == "info":
+            current = None
+        elif kind == "clock":
+            clock = unsigned(item, "id")
+            current = dict(stamp=unsigned(item, "nsec"), duration=unsigned(item, "duration"),
+                           rate=item.get("rate"), inputs={}, driver=None)
+            clocks.setdefault(clock, []).append(current)
+        elif kind == "driver":
+            if current is None or current["driver"] is not None:
+                raise ValueError("missing clock or duplicate driver")
+            current["driver"] = unsigned(item, "id")
+        elif kind == "follower" and item.get("name") in NODES:
+            node = item["name"]
+            if current is None or node in current["inputs"]:
+                raise ValueError("missing clock or duplicate capture stream")
+            key = (clock, unsigned(item, "id"))
+            if identity.setdefault(node, key) != key:
+                raise ValueError("capture stream or driver changed")
+            current["inputs"][node] = unsigned(item, "xrun_count")
+    if len({entry[1] for entry in identity.values()}) != 2:
+        raise ValueError("expected two distinct RustStudio inputs")
+    result = {}
+    for node, (clock, _) in identity.items():
+        rows = clocks[clock]
+        visible = [i for i, c in enumerate(rows) if node in c["inputs"]]
+        if len(visible) < 2:
+            raise ValueError("insufficient capture samples")
+        selected = rows[visible[0]:visible[-1]+1]
+        if any(c["driver"] != clock or not c["duration"] or c["rate"] != "1/48000" for c in selected):
+            raise ValueError("missing driver or unsupported audio clock")
+        if any(ticks(b["stamp"]) <= ticks(a["stamp"]) for a, b in zip(selected, selected[1:])):
+            raise ValueError("repeated or reversed driver clock")
+        result[node] = selected
+    return result
+
+
+def report(text, records):
+    result = {}
+    observed = profiles(records)
+    for name, node in zip(("system", "microphone"), NODES, strict=True):
+        cycles = observed[node]
+        counts = {ticks(c["stamp"]): c["inputs"].get(node) for c in cycles}
+        total = cycles[-1]["inputs"][node] - cycles[0]["inputs"][node]
+        headers = re.findall(rf"^{name} gap trace: (.*)$", text, re.M)
+        if len(headers) != 1 or not (m := re.fullmatch(r"(\d+) intervals, 0 omitted", headers[0])):
+            raise ValueError("expected one complete gap trace for each input")
+        size = int(m[1])
+        if size > 64:
+            raise ValueError("invalid trace length")
+        # The timestamp gaps are independent of mixer coverage. Do not
+        # materialize a frame set or infer missing mix frames from a jump.
+        edges, _ = local_edges(text, name, size, counts, set(), limit=0)
+        pairs = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing \d+ input frames$", text, re.M)
+        for edge, (before, after) in zip(edges, pairs, strict=True):
+            del edge["shared"]
+            a, b = int(before), int(after)
+            edge["window"] = "matched" if a < b and a in counts and b in counts else "unmatched"
+        timeline = counter_timeline(cycles, node, pairs, edges, total)
+        result[name] = dict(cycles=len(cycles), xruns=total, gaps=edges, counter_timeline=timeline)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("trace", type=Path)
+    parser.add_argument("profiler", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.trace.stat().st_size > 8 << 20 or args.profiler.stat().st_size > 64 << 20:
+            parser.error("use a shorter capture (8 MiB trace and 64 MiB profiler limits)")
+        result = report(args.trace.read_text(encoding="utf-8"),
+                        json.loads(args.profiler.read_text(encoding="utf-8")))
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError):
+        parser.error("cannot read the trace or profiler JSON")
+    except ValueError as error:
+        parser.error(str(error))
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()
