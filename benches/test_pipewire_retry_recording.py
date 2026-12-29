@@ -239,8 +239,8 @@ class RecoveryEdges(unittest.TestCase):
     def test_exclude_padding_and_require_fifty_ms(self):
         pcm = self.samples(6001, 6001, 4612)
         with self.assertRaises(ValueError):
-            recovery_edges(pcm, 8400, dict(system=6001))
-        self.assertEqual(recovery_edges(pcm, 8401, dict(system=6001))["system"]["aligned_delay"], 0)
+            recovery_edges(pcm, 8400, dict(system=6001, microphone=4612))
+        self.assertEqual(recovery_edges(pcm, 8401, dict(system=6001, microphone=4612))["system"]["aligned_delay"], 0)
 
 
 class Relink(unittest.TestCase):
