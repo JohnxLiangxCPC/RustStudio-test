@@ -103,11 +103,32 @@ def check_placement(probe, path, encoder, cpus, *, apply=False):
         raise ValueError("encoder placement changed")
 
 
+def capture_nice(probe, path, encoder, target, *, apply=False):
+    """Only lower the identified private capture thread for its own lifetime."""
+    task = Path(path).parent
+    tid = int(task.name)
+    proc = Path("/proc") / str(probe.pid)
+    if (target not in (0, 19) or task.parent != proc / "task" or tid == probe.pid
+            or probe.poll() is not None or encoder.poll() is not None or worker(proc) != path
+            or any(os.getpriority(os.PRIO_PROCESS, pid) != 0 for pid in (probe.pid, encoder.pid))
+            or os.sched_getscheduler(tid) != os.SCHED_OTHER):
+        raise ValueError("unexpected private worker or scheduling policy")
+    if apply:
+        if os.getpriority(os.PRIO_PROCESS, tid) != 0:
+            raise ValueError("unexpected initial capture priority")
+        if target:
+            os.setpriority(os.PRIO_PROCESS, tid, target)
+    if os.getpriority(os.PRIO_PROCESS, tid) != target or worker(proc) != path:
+        raise ValueError("capture priority changed")
+
+
 def observe(probe, row, progress, encoder, cpus):
     proc = Path("/proc") / str(probe.pid)
     path = wait_for(probe, lambda: worker(proc))
     if cpus:
         check_placement(probe, path, encoder, cpus, apply=True)
+        if "worker_nice" in row:
+            capture_nice(probe, path, encoder, row["worker_nice"], apply=True)
     with open(path, "rb") as handle:
         time.sleep(.1)
         start, lower, first = sample(handle)
@@ -134,6 +155,8 @@ def observe(probe, row, progress, encoder, cpus):
         upper, end, last = sample(handle)
         if cpus:
             check_placement(probe, path, encoder, cpus)
+            if "worker_nice" in row:
+                capture_nice(probe, path, encoder, row["worker_nice"])
         if worker(proc) != path or any(a > b for a, b in zip(first, last)):
             raise ValueError("worker changed or counters reset")
     cpu, wait, slices = (b - a for a, b in zip(first, last))
@@ -199,6 +222,27 @@ def cadence(indices, steps):
             result["half_wait"] += int(step.wait * 48000 * 2 >= period)
             result["full_wait"] += int(step.wait * 48000 >= period)
     return result
+
+
+def wait_edges(indices, steps):
+    """Compare the same follower edges, including delayed packets with no loss."""
+    bins = {key: dict(edges=0, rises=0, gaps=0, gap_rises=0)
+            for key in ("short", "half", "full", "unmeasured")}
+    for step in steps:
+        a, b = indices.get(step.before), indices.get(step.after)
+        if a is None or b is None or b < a or step.before >= step.after:
+            continue
+        key = "unmeasured"
+        if step.wait is not None:
+            duration = step.frames * 1_000_000_000
+            waited = step.wait * 48000
+            key = "full" if waited >= duration else "half" if 2 * waited >= duration else "short"
+        bucket = bins[key]
+        bucket["edges"] += 1
+        bucket["rises"] += int(b > a)
+        bucket["gaps"] += int(step.missing > 0)
+        bucket["gap_rises"] += int(b > a and step.missing > 0)
+    return bins
 
 
 def match_edges(indices, events):
@@ -529,6 +573,8 @@ def measure(binary, row, *, mix_check=False):
         if cpus and (not row["xruns"] or not all(
                 data["wait_samples"] for data in row["xruns"]["cadence"].values())):
             raise RuntimeError("no matched dispatch timing")
+        if "worker_nice" in row:
+            row["wait_edges"] = {k: wait_edges(matched[k], v) for k, v in steps.items()}
         if row["mode"] == "pause":
             if not row["xruns"] or not any(g["rise"] for g in row["xruns"]["gaps"].values()):
                 raise RuntimeError("control found no gap with a follower xrun")
@@ -549,6 +595,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     parser.add_argument("--mix-check", action="store_true",
                         help="check corrected mixing and playout deadlines alone or with --placement")
+    modes.add_argument("--worker-nice", action="store_true",
+                       help="compare nice 0 and 19 on the private capture thread sharing the encoder CPU")
     modes.add_argument("--placement", action="store_true",
                        help="compare shared and separate logical CPUs under paced encoding")
     modes.add_argument("--load-comparison", action="store_true",
@@ -565,6 +613,8 @@ def main():
     if args.load_comparison:
         first = [("idle", False), ("encode", False), ("encode", True), ("idle", True)]
         trials = first + first[::-1] + [("pause", True)]
+    elif args.worker_nice:
+        trials = [("shared", True)] * 8
     elif args.mix_check and not args.placement:
         trials = [(name, True) for name in ("idle", "skip-system", "skip-microphone", "pause")]
     elif args.placement:
@@ -574,6 +624,8 @@ def main():
             trials.append(("pause", True))
     for index, (mode, trace) in enumerate(trials, 1):
         row = dict(attempt=index, mode=mode, trace=trace)
+        if args.worker_nice:
+            row["worker_nice"] = (0, 19, 19, 0, 19, 0, 0, 19)[index - 1]
         try:
             measure(args.binary.resolve(strict=True), row, mix_check=args.mix_check)
         except (OSError, ValueError, RuntimeError, sp.SubprocessError, TypeError,

@@ -4,7 +4,7 @@ import unittest
 
 from worker_trace_pair import (NODES, Step, cadence, counters, frame_count, link_losses, match_edges,
                                parse_audio, parse_deadlines, parse_lookahead, parse_mix, parse_origin,
-                               placement, read_steps, tick_index, verify_mix)
+                               placement, read_steps, tick_index, verify_mix, wait_edges)
 
 
 def cycle(index, runs):
@@ -107,6 +107,17 @@ class WorkerTracePair(unittest.TestCase):
                                      half_wait=2, full_wait=1, long_dispatch=2,
                                      long_gaps=1, long_rises=1))
         self.assertIsNone(cadence(index, steps[-2:])["wait_peak_ns"])
+
+    def test_wait_comparison_uses_matched_edges_and_packet_duration(self):
+        steps = [Step(0, 1, 480, 0, 0, 4999999), Step(1, 2, 480, 0, 0, 5000000),
+                 Step(2, 3, 480, 512, 0, 9999999), Step(3, 4, 240, 32, 0, 5000000),
+                 Step(4, 5, 480, 12, 0, None), Step(5, 6, 480, 8, 0, 10000000),
+                 Step(6, 7, 480, 8, 0, None)]
+        bins = wait_edges({0: 0, 1: 0, 2: 2, 3: 2, 4: 3, 5: 5, 6: None}, steps)
+        self.assertEqual(bins["short"], dict(edges=1, rises=0, gaps=0, gap_rises=0))
+        self.assertEqual(bins["half"], dict(edges=2, rises=1, gaps=1, gap_rises=0))
+        for key in ("full", "unmeasured"):
+            self.assertEqual(bins[key], dict(edges=1, rises=1, gaps=1, gap_rises=1))
 
     def test_encoder_progress_excludes_unfinished_lines(self):
         with tempfile.TemporaryFile() as f:

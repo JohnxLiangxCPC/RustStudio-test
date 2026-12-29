@@ -1,7 +1,7 @@
-name: PipeWire mixer positions and capture xrun edges
+name: PipeWire capture scheduling under shared encoder load
 on:
   push:
-    branches: [probe/pipewire-gap-match-20261229]
+    branches: [probe/pipewire-worker-nice-20261229]
 
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
             jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/binary"
           test "$(wc -l < "$RUNNER_TEMP/binary")" -eq 1
           test -x "$(cat "$RUNNER_TEMP/binary")"
-      - name: Compare mixed coverage under shared and separate CPU placement
+      - name: Compare runnable waits at two capture priorities
         shell: bash
         run: |
           docker run --rm \
@@ -51,7 +51,6 @@ jobs:
               apt-get install -y --no-install-recommends python3 ffmpeg util-linux pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
               echo "::notice::Runtime $(dpkg-query -W pipewire-bin)"
               pw-profiler --help 2>&1 | grep -q -- "-J" || { echo "::error::Missing JSON profiler"; exit 1; }
-              python3 -B /bench/worker_trace_pair.py /probe --mix-check
-              python3 -B /bench/worker_trace_pair.py /probe --placement --mix-check --pause-control
+              python3 -B /bench/worker_trace_pair.py /probe --worker-nice --mix-check
             ' | tee "$RUNNER_TEMP/pairs"
-          test "$(grep -c '^::notice::PAIR .*"xruns":{.*"links":{.*"deadlines":{.*"lookahead":{.*"origin":{' "$RUNNER_TEMP/pairs")" -eq 13
+          test "$(grep -c '^::notice::PAIR .*"xruns":{.*"wait_edges":{.*"links":{.*"deadlines":{.*"lookahead":{.*"origin":{' "$RUNNER_TEMP/pairs")" -eq 8
