@@ -130,6 +130,23 @@ def check_gap_timing(output, diagnostics, name, label, stats, missing):
         raise ValueError("unexpected timing advice")
 
 
+def check_underrun(output, diagnostics, name, label, underrun):
+    counts, = re.findall(rf"^{name} late after underrun: (\d+) frames, behind cursor "
+                         r"1\.\.=480 (\d+), 481\.\.=2400 (\d+), 2401\.\.=9600 (\d+)$", output, re.M)
+    total, near, middle, far = map(int, counts)
+    if total != near + middle + far or total > underrun:
+        raise ValueError("invalid late input coverage")
+    rows = [line for line in diagnostics.splitlines()
+            if line.startswith(f"{label}: ") and "beyond the available audio" in line]
+    prefix = f"{label}: {underrun} frames were beyond the available audio at read time. "
+    message = (f"Late input matched {total} positions within 9600 frames of the read cursor, "
+               f"including {near} within 480. Check packet delivery and mixer wakeups." if total else
+               "No late matches observed within 9600 frames of the read cursor. Check source gaps and delivery timing.")
+    if rows != ([prefix + message] if underrun else []) or prefix in output:
+        raise ValueError("late input advice disagrees with timeline")
+    return [near, middle, far]
+
+
 def check(output, diagnostics, row):
     expected = []
     tails = []
@@ -155,6 +172,7 @@ def check(output, diagnostics, row):
         if row.get("trace_fixed"):
             if output.splitlines().count(f"{name} gap trace: {stamps[0]} intervals, 0 omitted") != 1:
                 raise ValueError("missing or incomplete gap trace")
+        row[name]["late"] = check_underrun(output, diagnostics, name, label, underrun)
         check_gap_timing(output, diagnostics, name, label, row[name], missing)
         if missing != int(total[1]) or int(total[0]) + missing != 144000:
             raise ValueError("mix counters do not reconcile")

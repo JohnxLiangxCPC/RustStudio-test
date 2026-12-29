@@ -1,7 +1,7 @@
-name: Compare one expired-deadline drain after a consumer stall
+name: Check late matches after producer and consumer stalls
 on:
   push:
-    branches: [probe/pipewire-consumer-reads-20261229]
+    branches: [probe/pipewire-late-matches-20261229]
 permissions:
   contents: read
 env:

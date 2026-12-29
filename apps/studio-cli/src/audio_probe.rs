@@ -203,6 +203,7 @@ fn run_with(
         studio_platform::linux::audio::AudioLatency::default(),
         &report.stats,
         &report.gaps,
+        &report.late,
     );
     if let Some(pulses) = pulses {
         let report = pulses.report(frames);
