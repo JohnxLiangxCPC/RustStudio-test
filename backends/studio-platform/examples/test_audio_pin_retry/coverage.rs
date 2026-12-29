@@ -1,4 +1,6 @@
 //! A fresh delivery-driven mix for each synthetic retry. Export only coverage.
+#[path = "deadline.rs"]
+mod deadline;
 use serde_json::{Value, json};
 use std::num::NonZeroU32;
 use studio_core::audio::{ClockedInput, FRAMES, SharedGaps, Source, limit};
@@ -9,6 +11,7 @@ use studio_media::{
 
 #[derive(Default)]
 pub struct Coverage {
+    schedule: deadline::Schedule,
     clocks: [ClockedInput; 2],
     sources: [Source; 2],
     starts: [Option<u64>; 2],
@@ -21,6 +24,7 @@ pub struct Coverage {
 
 impl Coverage {
     pub fn push(&mut self, i: usize, first: u64, samples: &[Stereo], marked: bool) {
+        self.schedule.record(i, first, samples.len(), marked);
         self.clocks[i]
             .push(first, samples, marked)
             .expect("invalid capture timestamp");
@@ -79,6 +83,11 @@ impl Coverage {
             assert!((*sample - (a + b) * 0.5).abs() <= f32::EPSILON);
             self.peak = self.peak.max(sample.abs());
         }
+    }
+
+    pub fn deadlines(&self) -> [Value; 2] {
+        let first = self.starts.iter().copied().flatten().max().unwrap();
+        self.schedule.report(first, self.next.unwrap(), &self.gaps)
     }
 
     pub fn summary(&self) -> Value {

@@ -104,7 +104,9 @@ fn main() -> std::io::Result<()> {
                 _ => return Err(error),
             },
         };
-        let coverage = mix.filter(|_| result == "active").map(|m| m.summary());
+        let coverage = mix
+            .filter(|_| result == "active")
+            .map(|m| (m.summary(), m.deadlines()));
         let reply = serde_json::to_string(&(result, pin.is_bound(), frames, trace, coverage))?;
         println!("{reply}");
         io::stdout().flush()?;

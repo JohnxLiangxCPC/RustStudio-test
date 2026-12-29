@@ -185,7 +185,9 @@ def trial(binary, policy, profile, mixing):
                 detail = compare(json.load(raw), trace, (system, mic), graph)
                 raw.close()
                 if mixing:
-                    detail["mix"] = compare_mix(trace, coverage)
+                    baseline, deadlines = coverage
+                    detail["mix"] = compare_mix(trace, baseline)
+                    detail["deadlines"] = deadlines
                 print("::notice::START " + json.dumps(dict(policy=policy, index=len(rows),
                       pause_ms=pause_ms, **detail), separators=(",", ":")), flush=True)
             rows.append(dict(command=command, state=expected, side=side, system=system, mic=mic))
