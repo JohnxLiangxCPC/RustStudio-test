@@ -1,10 +1,10 @@
 name: Replay synthetic native wake observations and reference pairs
 on:
   push:
-    branches: [probe/replay-native-cycle-wakes-20261229]
+    branches: [probe/replay-native-cycle-logs-20261229]
 permissions:
   contents: read
-  checks: read
+  actions: read
 jobs:
   retry:
     runs-on: ubuntu-24.04
@@ -27,20 +27,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for job in 162718696866 162719686033; do
-            gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/$job.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" > "$RUNNER_TEMP/$job.json"
           done
       - name: Reconcile events against each original input and its paired takes
         shell: bash
         run: |
           python3 -B - "$RUNNER_TEMP" <<'PY'
-          import json, sys, subprocess
+          import json, sys, subprocess, gzip, base64
           from pathlib import Path
 
           root = Path(sys.argv[1])
           for job, n, flags in [(162718696866, 12, []), (162719686033, 4, ["--pause-reference"])]:
-              notes = json.loads((root / f"{job}.json").read_text())
-              rows = [row for note in notes if note["message"].startswith("NATIVE ")
-                      for row in json.loads(note["message"][7:])]
+              rows = []
+              for line in (root / f"{job}.json").read_text().splitlines():
+                  if "NATIVE [{" not in line:
+                      continue
+                  try:
+                      group = json.loads(line.split("NATIVE ",1)[1])
+                  except ValueError:
+                      print(f"::warning::truncated notice in job {job} length {len(line)}")
+                      continue
+                  rows.extend(group)
+              print(f"::notice::job {job} complete rows {len(rows)}")
+              assert len(rows) == 2*n
+              payload = base64.b64encode(gzip.compress(json.dumps(rows,separators=(",",":")).encode())).decode()
+              for i in range(0,len(payload),3700):
+                  print(f"::notice::DATA {job} {i} " + payload[i:i+3700])
               for fps in (30, 60):
                   group = sorted((r for r in rows if r["fps"] == fps), key=lambda r: r["number"])
                   assert len(group) == n
