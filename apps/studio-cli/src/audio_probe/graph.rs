@@ -1382,15 +1382,15 @@ mod tests {
         let right = [1.0, 0.0];
         for (cycle, (first, frame, length)) in [
             (0, stereo, 1),
-            (10, left, 1),
-            (11, left, 1),
-            (12, stereo, 1),
+            (480, left, 1),
+            (481, left, 1),
+            (482, stereo, 1),
             (0, stereo, 1),
-            (10, right, 3),
-            (13, stereo, 1),
-            (20, left, 3),
-            (23, stereo, 1),
-            (30, right, 9),
+            (480, right, 3),
+            (483, stereo, 1),
+            (960, left, 3),
+            (963, stereo, 1),
+            (1440, right, 9),
         ]
         .into_iter()
         .enumerate()
@@ -1398,6 +1398,7 @@ mod tests {
             trace(&mut stats, cycle as u64, first, &vec![frame; length]);
             stats.observe(time(cycle as u64, cycle as u64), first, length as u64);
         }
+        assert_eq!(stats.trace.as_ref().unwrap().len(), 4);
         assert_eq!(
             stats.longest_silent_return(),
             Some(SilentReturn {
@@ -1417,19 +1418,20 @@ mod tests {
         stats.enable_trace();
         for (cycle, first, frame) in [
             (0, 0, [1.0, 1.0]),
-            (1, 5, [0.0, 1.0]),
-            (2, 6, [1.0, 0.0]),
-            (3, 7, [1.0, 1.0]),
-            (4, 10, [0.0, 0.0]),
-            (5, 11, [1.0, 1.0]),
-            (6, 14, [1.0, 0.0]),
+            (1, 480, [0.0, 1.0]),
+            (2, 481, [1.0, 0.0]),
+            (3, 482, [1.0, 1.0]),
+            (4, 960, [0.0, 0.0]),
+            (5, 961, [1.0, 1.0]),
+            (6, 1440, [1.0, 0.0]),
             (7, 0, [1.0, 1.0]),
-            (8, 20, [0.0, 1.0]),
-            (9, 25, [1.0, 1.0]),
+            (8, 1920, [0.0, 1.0]),
+            (9, 2400, [1.0, 1.0]),
         ] {
             trace(&mut stats, cycle, first, &[frame]);
             stats.observe(time(cycle, cycle), first, 1);
         }
+        assert_eq!(stats.trace.as_ref().unwrap().len(), 5);
         assert_eq!(stats.longest_silent_return(), None);
     }
 
