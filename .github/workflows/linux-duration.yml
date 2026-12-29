@@ -1,0 +1,46 @@
+name: Linux synthetic duration
+on:
+  push:
+    branches: [probe/linux-duration-20261229]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+jobs:
+  duration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Test the CLI and marker checks
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+          python3 -B -m unittest discover -s benches -p test_linux_trial.py
+          python3 .github/cargo-check.py test --release --locked -p studio-cli --features linux-codecs --bin studio-cli encoders::
+          python3 .github/cargo-check.py build --release --locked -p studio-cli --features linux-codecs
+      - name: Decode the short, default and one-minute trials
+        shell: bash
+        run: |
+          docker run --rm -v "$PWD/target/release/studio-cli:/cli:ro" -v "$PWD/benches:/bench:ro" debian:trixie-slim sh -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends python3 ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-bad
+            if /cli test-encode-linux /tmp/bad --seconds 61; then exit 1; else test "$?" = 2; fi
+            test ! -e /tmp/bad
+            trial() {
+              report=/tmp/report
+              dest="/tmp/$1"
+              if /cli test-encode-linux "$dest" $2 > "$report" 2>&1 && python3 -B /bench/linux_trial.py "$dest" $3 >> "$report" 2>&1; then
+                tail -1 "$report" | sed "s/^/::notice::/"
+              else
+                tail -4 "$report" | cut -c1-340 | sed "s/^/::error::/"
+                exit 1
+              fi
+            }
+            trial default "" ""
+            trial short "--seconds 1 --profile 720p60 --trace-scheduler" "--seconds 1 --profile 720p60"
+            trial minute "--profile 1080p30 --seconds 60" "--profile 1080p30 --seconds 60"
+          '

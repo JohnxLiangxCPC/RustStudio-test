@@ -76,21 +76,21 @@ fn inventory() -> io::Result<()> {
     Ok(())
 }
 
+fn duration(value: &OsString) -> Option<u32> {
+    let text = value.to_str()?;
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok().filter(|n| (1..=MAX_SECONDS).contains(n))
+}
+
 fn options(args: &[OsString]) -> Option<(u32, Option<&Path>)> {
     let mut seconds = None;
     let mut sample = None;
     for pair in args.chunks(2) {
         let [key, value] = pair else { return None };
         if key == "--seconds" && seconds.is_none() {
-            let text = value.to_str()?;
-            if !text.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            seconds = Some(
-                text.parse()
-                    .ok()
-                    .filter(|n| (1..=MAX_SECONDS).contains(n))?,
-            );
+            seconds = Some(duration(value)?);
         } else if key == "--sample"
             && sample.is_none()
             && !value.is_empty()
@@ -173,11 +173,20 @@ fn accept_sample_and_duration_in_either_order() {
 }
 
 pub fn trial_options(args: &[OsString]) -> Option<(RecordingMode, Option<Backend>)> {
-    let (mode, hardware, scheduler) = diagnostic_options(args)?;
-    (!scheduler).then_some((mode, hardware))
+    let options = diagnostic_options(args)?;
+    (!options.scheduler && options.seconds.is_none()).then_some((options.profile, options.hardware))
 }
 
-pub fn diagnostic_options(args: &[OsString]) -> Option<(RecordingMode, Option<Backend>, bool)> {
+#[derive(Debug, PartialEq)]
+pub struct DiagnosticOptions {
+    pub profile: RecordingMode,
+    pub hardware: Option<Backend>,
+    pub scheduler: bool,
+    pub seconds: Option<u32>,
+}
+
+pub fn diagnostic_options(args: &[OsString]) -> Option<DiagnosticOptions> {
+    let mut seconds = None;
     let mut profile = None;
     let mut hardware = None;
     let mut scheduler = false;
@@ -188,7 +197,9 @@ pub fn diagnostic_options(args: &[OsString]) -> Option<(RecordingMode, Option<Ba
             continue;
         }
         let value = args.next()?;
-        if flag == "--profile" && profile.is_none() {
+        if flag == "--seconds" && seconds.is_none() {
+            seconds = Some(duration(value)?);
+        } else if flag == "--profile" && profile.is_none() {
             profile = Some(
                 RecordingMode::ALL
                     .into_iter()
@@ -200,11 +211,12 @@ pub fn diagnostic_options(args: &[OsString]) -> Option<(RecordingMode, Option<Ba
             return None;
         }
     }
-    (!(scheduler && hardware.is_some())).then_some((
-        profile.unwrap_or_default(),
+    (!(scheduler && hardware.is_some())).then_some(DiagnosticOptions {
+        profile: profile.unwrap_or_default(),
         hardware,
         scheduler,
-    ))
+        seconds,
+    })
 }
 
 #[test]
@@ -230,7 +242,12 @@ fn scheduler_tracing_is_exclusive_to_offline_software_trials() {
     ] {
         assert_eq!(
             diagnostic_options(&args),
-            Some((RecordingMode::Hd60, None, true))
+            Some(DiagnosticOptions {
+                profile: RecordingMode::Hd60,
+                hardware: None,
+                scheduler: true,
+                seconds: None
+            })
         );
         assert_eq!(trial_options(&args), None);
     }
@@ -242,4 +259,29 @@ fn scheduler_tracing_is_exclusive_to_offline_software_trials() {
     ] {
         assert_eq!(diagnostic_options(&options(args)), None);
     }
+}
+
+#[test]
+fn recording_duration_is_bounded_and_does_not_change_preflight() {
+    let args = |values: &[&str]| values.iter().map(OsString::from).collect::<Vec<_>>();
+    assert_eq!(diagnostic_options(&[]).unwrap().seconds, None);
+    let full = args(&[
+        "--seconds",
+        "60",
+        "--trace-scheduler",
+        "--profile",
+        "720p60",
+    ]);
+    let options = diagnostic_options(&full).unwrap();
+    assert_eq!(options.seconds, Some(60));
+    assert_eq!(options.profile, RecordingMode::Hd60);
+    assert!(options.scheduler);
+    let brief = args(&["--require", "vah264enc", "--seconds", "1"]);
+    assert_eq!(diagnostic_options(&brief).unwrap().seconds, Some(1));
+    assert_eq!(trial_options(&brief), None);
+    for value in ["", "0", "61", "-1", "+1", "2.0", " 2", "4294967296"] {
+        assert!(diagnostic_options(&args(&["--seconds", value])).is_none());
+    }
+    assert!(diagnostic_options(&args(&["--seconds"])).is_none());
+    assert!(diagnostic_options(&args(&["--seconds", "2", "--seconds", "2"])).is_none());
 }
