@@ -1,7 +1,7 @@
-name: Compare confirmed stereo in both Lite reports with decoded AAC
+name: Check sustained microphone loss against a recovered take at both priorities
 on:
   push:
-    branches: [probe/lite-confirm-restored-stereo-20261229]
+    branches: [probe/lite-unconfirmed-stereo-20261229]
 permissions:
   contents: read
 env:
@@ -64,12 +64,13 @@ jobs:
                 python3 -B /project/benches/lite_retry_schedule.py /cli /portal "$@" || failed=1
               }
               failed=0
-              check_pair
-              check_pair --reverse --first-channel FR
-              for side in FL FR; do
-                check_pair --temporary-cut "$side"
-                check_pair --temporary-cut "$side" --low-priority 1 --reverse --first-channel FR
-                check_pair --temporary-cut "$side" --low-priority 2
+              for hold in 1 2; do
+                for low in 1 2; do
+                  for side in FL FR; do
+                    check_pair --temporary-cut "$side" --sustain-on "$hold" --low-priority "$low"
+                    check_pair --temporary-cut "$side" --sustain-on "$hold" --low-priority "$low" --reverse
+                  done
+                done
               done
               exit "$failed"
             ' 2>&1 | sed 's/^::notice::LITE /LITE /' | tee "$RUNNER_TEMP/lite.log" || {
@@ -80,26 +81,24 @@ jobs:
           import json, sys
           with open(sys.argv[1]) as f:
               rows = [json.loads(line[5:]) for line in f if line.startswith("LITE ")]
+          from itertools import product
           def metrics(row):
               trace = row["schedule"]
-              worker = trace["worker"]
+              worker = trace["worker"]["single"]
+              mic = trace["microphone"]["phases"]
               return dict(attempt=row["attempt"], nice=row["nice"], delay=row["delay_ms"],
-                          recovery=row.get("recovery"), terminal=row["gap_start"],
-                          loss=[row["system_loss"],row["other_mic_loss"]],
-                          wait={p:v["wait_ns"] for p,v in worker.items()},
-                          elapsed={p:v["elapsed_ns"] for p,v in worker.items()},
+                          recovery=row["recovery"], status=row["return_status"], terminal=row["gap_start"],
+                          loss=[row["system_loss"],row["other_mic_loss"]], zeros=row["zero_frames"],
+                          wait=worker["wait_ns"],elapsed=worker["elapsed_ns"],cpu=worker["cpu_ns"],
                           xruns=[trace[k]["xruns"] for k in ("system","microphone")],
-                          skips=trace["microphone"]["skipped_cycles"],
-                          phases=trace["microphone"]["phases"])
-          for i in range(0,len(rows),2):
-              print("::notice::PAIR "+json.dumps([metrics(r) for r in rows[i:i+2]],separators=(",",":")))
-          assert len(rows)==16 and [r["attempt"] for r in rows]==[1,2]*8
-          assert [r["nice"] for r in rows]==[0]*4+[0,0,19,0,0,19]*2
-          assert [r["delay_ms"] for r in rows]==[550,680,680,550]+[550,680,680,550,550,680]*2
-          assert [r["recovery"]["side"] for r in rows[4:]]==["left"]*6+["right"]*6
-          assert all(abs(r["recovery"]["decoded_minus_mix"])<=480 for r in rows[4:])
-          for row in rows[:4]:
-              assert row["stereo_return"] is None
-              assert "recovery" not in row and not row["system_loss"] and not row["other_mic_loss"]
-              assert all(d<2400 for ends in row["preceding_frames"].values() for d in ends)
+                          skips=trace["microphone"]["skipped_cycles"], edges=mic["single"]["edges"],
+                          absent=mic["disconnected"]["absent"])
+          for i in range(0,len(rows),4):
+              print("::notice::TAKES "+json.dumps([metrics(r) for r in rows[i:i+4]],separators=(",",":")))
+          assert len(rows)==32 and [r["attempt"] for r in rows]==[1,2]*16
+          cells = {(r["attempt"], r["nice"], r["delay_ms"], r["return_status"], r["recovery"]["side"]) for r in rows}
+          assert cells==set(product((1,2),(0,19),(550,680),("confirmed","unconfirmed"),("left","right")))
+          for a,b in zip(rows[::2],rows[1::2]):
+              assert a["return_status"] != b["return_status"] and a["recovery"]["side"]==b["recovery"]["side"]
+              assert a["nice"] != b["nice"] and a["delay_ms"] != b["delay_ms"]
           PY

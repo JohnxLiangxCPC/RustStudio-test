@@ -1966,6 +1966,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     with task.open("rb", buffering=0) as handle:
                         points = [sample(handle)]
                         source, target = ROUTES["microphone"]
+                        sustained = row.get("sustain_on") == attempt
                         if temporary := row.get("temporary_cut"):
                             from lite_retry_schedule import check_relink
 
@@ -1982,23 +1983,31 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                             ports = (source+"_"+temporary, target+"_"+temporary)
                             time.sleep(.09)
                             before = links()
-                            until(points[0][1], 180)
+                            # Give both arms the same intact baseline, including
+                            # at least 25 strong windows in the opening 500 ms.
+                            until(points[0][1], 250 if row.get("sustain_on") else 180)
                             points.append(sample(handle))
                             run(audio, "pw-link", "-d", *ports)
                             points.append(sample(handle))
                             time.sleep(.06)
                             during = links(temporary)
-                            until(points[-1][1], 120)
-                            points.append(sample(handle))
-                            run(audio, "pw-link", *ports)
-                            points.append(sample(handle))
-                            time.sleep(.07)
-                            check_relink(temporary, before, during, links())
+                            if sustained:
+                                until(points[0][1], delay-70)
+                                check_relink(temporary, before, during, links(temporary), sustained=True)
+                            else:
+                                until(points[-1][1], 120)
+                                points.append(sample(handle))
+                                run(audio, "pw-link", *ports)
+                                points.append(sample(handle))
+                                time.sleep(.07)
+                                check_relink(temporary, before, during, links())
                             until(points[0][1], delay)
                         else:
                             time.sleep(delay/1000)
                         points.append(sample(handle))
                         sides = ("FR", "FL") if row["first_channel"] == "FR" else ("FL", "FR")
+                        if sustained:
+                            sides = tuple(side for side in sides if side != temporary)
                         for index, side in enumerate(sides):
                             if index and row["channel_gap_ms"]:
                                 time.sleep(row["channel_gap_ms"]/1000)

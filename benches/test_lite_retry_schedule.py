@@ -47,9 +47,9 @@ class RetrySchedule(unittest.TestCase):
     def test_copied_return_matches_millis_bounds_and_decoded_boundary(self):
         prefix = "Lite copied Both channels after longest one-sided input  ·  Microphone  ·  "
         row = prefix+"50 ms from 00:00:00.100 (mix frame range 4800..7200)"
-        self.assertEqual(copied_return(row, 7200), 4800)
-        self.assertIsNone(copied_return(prefix+"50 ms not confirmed", 7200))
-        self.assertIsNone(copied_return(row.replace("Microphone", "System audio"), 7200))
+        self.assertEqual(copied_return(row, 7200), ("confirmed", 4800))
+        self.assertEqual(copied_return(prefix+"50 ms not confirmed", 7200), ("unconfirmed", None))
+        self.assertEqual(copied_return(row.replace("Microphone", "System audio"), 7200), ("absent", None))
         for bad in (row+"\n"+row, row.replace(".100", ".101"), row.replace("7200", "7199"),
                     row.replace("4800..7200", "4848..7248").replace(".100", ".101")):
             with self.assertRaises(ValueError):
@@ -69,6 +69,9 @@ class RetrySchedule(unittest.TestCase):
         during = dict(system=system, microphone=dict(FL=3))
         after = dict(system=system, microphone=dict(FL=3, FR=5))
         check_relink("FR", before, during, after)
+        check_relink("FR", before, during, during, sustained=True)
+        with self.assertRaises(ValueError):
+            check_relink("FR", before, during, after, sustained=True)
         for missing, final in ((before, after), (during, before), (during, dict(after, system=dict(FL=6, FR=2))),
                                (during, dict(after, microphone=dict(FL=7, FR=5)))):
             with self.assertRaises(ValueError):
@@ -104,6 +107,40 @@ class RetrySchedule(unittest.TestCase):
                     dict(take, preceding_frames=dict(take["preceding_frames"], system_right=[79+480*7]))):
             with self.assertRaises(ValueError):
                 channel_recovery(bad, "FL")
+
+    def test_sustained_cut_requires_explicit_negative_on_the_matching_take(self):
+        line = "Lite copied Both channels after longest one-sided input  ·  Microphone  ·  50 ms not confirmed\n"
+        first = "Lite first failure: interrupted\n"+line+report(76800, 33600)
+        retry = "Lite second failure: interrupted\n"+report(81600, 38400)
+        marker = "Lite finished first attempt.\n"
+        a, b = read_attempts(first+marker+retry)
+        self.assertEqual([a["return_status"], b["return_status"]], ["unconfirmed", "absent"])
+        with self.assertRaises(ValueError):
+            read_attempts(line+first+marker+retry)
+
+    def test_sustained_cut_checks_the_last_complete_window_even_at_an_unaligned_end(self):
+        start = 15*480+23
+        ends = [start-(i+1)*480 for i in range(5, 15)]
+        row = dict(gap_start=start, system_loss=0, other_mic_loss=0, stereo_return=None,
+                   return_status="unconfirmed", zero_frames=dict(left=0, right=2400),
+                   preceding_frames=dict(microphone_right=ends))
+        self.assertEqual(channel_recovery(row, "FR", sustained=True),
+                         dict(side="right", weak_start=2400, recovered_at=None, weak_windows=10, restored_windows=0))
+        for bad in (dict(row, return_status="absent"), dict(row, stereo_return=2400),
+                    dict(row, zero_frames=dict(left=480, right=2400)), dict(row, system_loss=1),
+                    dict(row, zero_frames=dict(left=0, right=2399)),
+                    dict(row, preceding_frames=dict(microphone_right=ends[:-1])),
+                    dict(row, preceding_frames=dict(microphone_right=ends, microphone_left=[23]))):
+            with self.assertRaises(ValueError):
+                channel_recovery(bad, "FR", sustained=True)
+
+    def test_worker_sampling_without_a_relink_has_no_restored_phase(self):
+        graph = self.observations[0][0]
+        points = [(t, t+1, (i*10, i, i)) for i, t in enumerate((0, 20, 24, 60, 70, 120))]
+        trace = capture_phases(list(profile(0, 0)), graph, points)
+        self.assertEqual(list(trace["worker"]), ["connected", "unlink", "single", "disconnect", "disconnected"])
+        self.assertEqual(trace["microphone"]["phases"]["single"]["visible"], 4)
+        self.assertEqual(trace["microphone"]["phases"]["single"]["xruns"], 1)
 
     def test_fresh_counters_and_unobserved_edges(self):
         first, second = pair_schedules(self.data, self.observations)
