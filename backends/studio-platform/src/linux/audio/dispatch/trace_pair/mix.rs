@@ -16,6 +16,7 @@ pub(super) struct Mix {
     next: Option<u64>,
     frames: u64,
     missing: [u64; 2],
+    losses: [Vec<std::ops::Range<u64>>; 2],
     shared: SharedGaps,
     both: u64,
     audible: [bool; 2],
@@ -72,7 +73,17 @@ impl Mix {
             let coverage: [_; 2] = std::array::from_fn(|i| {
                 let mask = self.inputs[i].read_coverage(first, &mut pcm[i]);
                 self.missing[i] += (FRAMES - mask.received()) as u64;
-                assert!(mask.missing_offsets().all(|j| pcm[i][j] == [0.0; 2]));
+                for j in mask.missing_offsets() {
+                    assert_eq!(pcm[i][j], [0.0; 2]);
+                    let pos = first + j as u64;
+                    if let Some(run) = self.losses[i].last_mut()
+                        && run.end == pos
+                    {
+                        run.end += 1;
+                    } else {
+                        self.losses[i].push(pos..pos + 1);
+                    }
+                }
                 let block = if mask.received() > 0 {
                     AudioBlock::new(first, pts, rate, Layout::Stereo, pcm[i].as_flattened())
                 } else {
@@ -100,6 +111,13 @@ impl Mix {
     pub(super) fn report(&self, control: bool) {
         deadline::report(&self.tracks, control);
         assert!(self.frames > 96000 && self.audible == [true; 2] && self.nonzero);
+        // Local observer only. Never publish absolute sample positions.
+        println!("mix-start {}", self.next.unwrap() - self.frames);
+        for (name, runs) in ["system", "microphone"].into_iter().zip(&self.losses) {
+            for run in runs {
+                println!("mix-gap {name} {} {}", run.start, run.end);
+            }
+        }
         let recovery = self.shared.recovery().and_then(|r| r.both);
         println!(
             "mix {} {} {} {} {} {}",
@@ -128,5 +146,9 @@ fn mix_excludes_leading_skew_and_counts_only_the_intersection() {
     assert_eq!(mix.frames, 9 * FRAMES as u64);
     assert_eq!(mix.missing, [2 * FRAMES as u64; 2]);
     assert_eq!(mix.both, FRAMES as u64);
+    assert_eq!(mix.losses[0].len(), 1);
+    assert_eq!(mix.losses[0][0], 960..1920);
+    assert_eq!(mix.losses[1].len(), 1);
+    assert_eq!(mix.losses[1][0], 1440..2400);
     assert_eq!(mix.shared.recovery().unwrap().both, Some(FRAMES as u64));
 }

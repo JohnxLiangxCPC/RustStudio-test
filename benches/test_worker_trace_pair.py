@@ -2,7 +2,7 @@
 import tempfile
 import unittest
 
-from worker_trace_pair import (NODES, Step, cadence, counters, frame_count, match_edges,
+from worker_trace_pair import (NODES, Step, cadence, counters, frame_count, link_losses, match_edges,
                                parse_audio, parse_deadlines, parse_lookahead, parse_mix, parse_origin,
                                placement, read_steps, tick_index, verify_mix)
 
@@ -15,6 +15,35 @@ def cycle(index, runs):
 
 
 class WorkerTracePair(unittest.TestCase):
+    def test_compare_exact_positions_not_route_totals(self):
+        text = ("mix-start 1000\nmix-gap system 1000 1020\nmix-gap microphone 1010 1030\n"
+                "raw-gap system 0 990\nraw-gap system 1 1012\nraw-gap microphone 0 1010\n")
+        steps = dict(system=[Step(1, 2, 480, 25, 0, 5000000), Step(2, 3, 480, 4, 0, 0)],
+                     microphone=[Step(1, 2, 480, 20, 0, None)])
+        mix = dict(system=20, microphone=20, frames=480, both=10)
+        ticks = dict(system={1: 2, 2: 3, 3: 3}, microphone={1: 0, 2: 1})
+        result = link_losses(text, steps, mix, ticks)
+        self.assertEqual(result["system"], dict(unmatched=4, ambiguous=3, unknown=0, flat=1,
+                                                rise=12, rise_half_wait=12, rise_wait_unknown=0,
+                                                rise_peak_wait_ns=5000000))
+        self.assertEqual(result["microphone"]["rise_wait_unknown"], 20)
+        self.assertEqual(result["both_rise"], 2)
+        missing = link_losses(text, steps, mix, {})
+        self.assertEqual(missing["system"]["unknown"], 13)
+        self.assertIsNone(missing["system"]["rise_peak_wait_ns"])
+        for bad in (text.replace("system 0 990", "system 1 990"), text.replace("1000 1020", "999 1019"),
+                    text.replace("1010 1030", "1011 1031"), text.replace("1010 1030", "1010 1029"),
+                    text + "mix-gap system 1010 1011\n"):
+            with self.subTest(text=bad), self.assertRaises(ValueError):
+                link_losses(bad, steps, mix, ticks)
+
+    def test_mixer_omission_has_no_capture_edge(self):
+        text = "mix-start 0\nmix-gap system 1 17\n"
+        result = link_losses(text, dict(system=[], microphone=[]),
+                             dict(system=16, microphone=0, frames=480, both=0), {})
+        self.assertEqual(result["system"]["unmatched"], 16)
+        self.assertEqual(result["both_rise"], 0)
+
     def test_delta_inside_both_reads(self):
         data = cycle(0, (0, 0)) + cycle(1, (3, 1)) + cycle(2, (3, 3)) + cycle(3, (9, 9))
         self.assertEqual(counters(data, 9, 21),

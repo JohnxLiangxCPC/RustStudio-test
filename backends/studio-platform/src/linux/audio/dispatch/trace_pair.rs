@@ -9,6 +9,7 @@ struct Step {
     after: u64,
     previous_frames: u64,
     missing: u64,
+    previous_end: u64,
     dispatch: Duration,
     wait_ns: Option<u64>,
 }
@@ -49,6 +50,7 @@ impl Track {
                 after: cycle,
                 previous_frames,
                 missing,
+                previous_end: end,
                 dispatch: dispatch
                     .checked_duration_since(prior)
                     .expect("inverted dispatch"),
@@ -80,6 +82,7 @@ fn timestamp_edges_do_not_turn_a_reset_into_a_forward_gap() {
     assert_eq!((row.gaps, row.missing, row.repeats), (1, 600, 1));
     let gap = &row.steps[1];
     assert_eq!((gap.before, gap.after, gap.missing), (1608, 2720, 600));
+    assert_eq!(gap.previous_end, 2120);
     assert_eq!(gap.wait_ns, None);
 }
 
@@ -182,7 +185,10 @@ fn compare_private_audio_worker() -> std::io::Result<()> {
         );
         // Only the private observer reads these clock positions. It publishes
         // counts and durations, never host clock values.
-        for step in t.steps {
+        for (index, step) in t.steps.iter().enumerate() {
+            if step.missing > 0 {
+                println!("raw-gap {name} {index} {}", step.previous_end);
+            }
             println!(
                 "step {name} {} {} {} {} {} {}",
                 step.before,

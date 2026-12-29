@@ -218,7 +218,7 @@ def match_edges(indices, events):
     return result
 
 
-def counters(records, lower, upper, steps=None):
+def counters(records, lower, upper, steps=None, *, matched=None):
     """Require uninterrupted observations of both followers inside the sample."""
     def number(item, key):
         value = item[key]
@@ -262,9 +262,71 @@ def counters(records, lower, upper, steps=None):
         result["gaps"], result["cadence"] = {}, {}
         for key, name in zip(("system", "microphone"), NODES):
             indices = tick_index(rows, name)
+            if matched is not None:
+                matched[key] = indices
             events = ((s.before, s.after, s.missing, s.wait) for s in steps[key] if s.missing)
             result["gaps"][key] = match_edges(indices, events)
             result["cadence"][key] = cadence(indices, steps[key])
+    return result
+
+
+def link_losses(text, steps, mix, indices):
+    """Join only matching sample positions on the same endpoint. Publish counts."""
+    start, = re.findall(r"^mix-start (\d+)$", text, re.M)
+    start = int(start)
+    stop = start + mix["frames"]
+    result = {}
+    routes = []
+    for name in ("system", "microphone"):
+        events = [(int(i), int(first)) for i, first in
+                  re.findall(rf"^raw-gap {name} (\d+) (\d+)$", text, re.M)]
+        if [i for i, _ in events] != [i for i, s in enumerate(steps[name]) if s.missing]:
+            raise ValueError("unmatched raw gap")
+        # Bound the work by the mix interval even across a large clock jump.
+        # Multiple candidate gaps after a reset must not double-count samples.
+        mixed = set()
+        last = start - 1
+        for first, end in re.findall(rf"^mix-gap {name} (\d+) (\d+)$", text, re.M):
+            first, end = int(first), int(end)
+            if not last < first < end <= stop:
+                raise ValueError("noncanonical mix interval")
+            mixed.update(range(first, end))
+            last = end
+        if len(mixed) != mix[name]:
+            raise ValueError("incomplete mix intervals")
+        owner = {}
+        for i, first in events:
+            end = first + steps[name][i].missing
+            for pos in range(max(start, first), min(stop, end)):
+                if pos in mixed:
+                    owner[pos] = i if pos not in owner else None
+        ticks = indices.get(name, {})
+        rises = set()
+        counts = dict(unmatched=len(mixed) - len(owner), ambiguous=0, unknown=0,
+                      flat=0, rise=0, rise_wait_unknown=0, rise_half_wait=0, rise_peak_wait_ns=None)
+        for pos, index in owner.items():
+            if index is None:
+                counts["ambiguous"] += 1
+                continue
+            step = steps[name][index]
+            a, b = ticks.get(step.before), ticks.get(step.after)
+            if a is None or b is None or step.before >= step.after or b < a:
+                counts["unknown"] += 1
+            elif a == b:
+                counts["flat"] += 1
+            else:
+                rises.add(pos)
+                counts["rise"] += 1
+                if step.wait is None:
+                    counts["rise_wait_unknown"] += 1
+                else:
+                    counts["rise_peak_wait_ns"] = max(counts["rise_peak_wait_ns"] or 0, step.wait)
+                    counts["rise_half_wait"] += int(step.wait * 2 * 48000 >= step.frames * 1_000_000_000)
+        result[name] = counts
+        routes.append((mixed, rises))
+    if len(routes[0][0] & routes[1][0]) != mix["both"]:
+        raise ValueError("shared positions disagree")
+    result["both_rise"] = len(routes[0][1] & routes[1][1])
     return result
 
 
@@ -451,6 +513,7 @@ def measure(binary, row, *, mix_check=False):
             raise RuntimeError("encoder exited early")
         if code:
             raise RuntimeError("probe failed")
+        matched = {}
         row["xruns"] = None
         if profile.poll() is None:
             profile.send_signal(signal.SIGINT)
@@ -458,7 +521,7 @@ def measure(binary, row, *, mix_check=False):
                 if profile.wait(timeout=3):
                     raise ValueError("profiler exit")
                 raw.seek(0)
-                row["xruns"] = counters(json.load(raw), lower, upper, steps)
+                row["xruns"] = counters(json.load(raw), lower, upper, steps, matched=matched)
             except (ValueError, KeyError, TypeError, AttributeError, sp.TimeoutExpired) as error:
                 row["profiler"] = type(error).__name__
         else:
@@ -473,6 +536,7 @@ def measure(binary, row, *, mix_check=False):
             row["stage"] = "mix"
             row["mix"] = parse_mix(text)
             verify_mix(row["mix"], row["mode"])
+            row["links"] = link_losses(text, steps, row["mix"], matched if row["xruns"] else {})
             row["deadlines"] = parse_deadlines(text, row["mode"])
             row["lookahead"] = parse_lookahead(text, row["deadlines"])
             row["origin"] = parse_origin(text, row["deadlines"], row["lookahead"])
