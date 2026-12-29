@@ -371,6 +371,10 @@ def trial(binary, row):
             stack.callback(stop, profile)
         row["stage"] = "open"
         command = [binary, "probe-audio", "--system-and-mic", "--seconds", "3"]
+        if "drain" in row:
+            env["RUSTSTUDIO_TEST_CONSUMER_MS"] = str(row["hold_ms"])
+            if row["drain"]:
+                env["RUSTSTUDIO_TEST_DRAIN"] = "1"
         if row.get("fixed"):
             command.append("--same-microphone")
         if pulses:
@@ -599,6 +603,11 @@ def trial(binary, row):
             from stall_reads import annotate
             row["stage"] = "read-timing"
             annotate(output, row)
+            if "drain" in row:
+                (block, held, drain), = re.findall(r"^Consumer stall: block (\d+) for (\d+) ns, drain (true|false)$", output, re.M)
+                row.update(block=int(block), held_ns=int(held))
+                if int(block) < 100 or drain != str(row["drain"]).lower() or int(held) < row["hold_ms"] * 1_000_000:
+                    raise ValueError("invalid consumer pause")
         if pulses:
             row["stage"] = "calibration"
             check_pulses(output, row)
@@ -611,6 +620,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--channels", action="store_true")
+    mode.add_argument("--profile-consumer", action="store_true")
     mode.add_argument("--profile-stalls", action="store_true")
     mode.add_argument("--profile-reads", action="store_true",
                       help="match shared losses outside timestamp gaps to probe reads")
@@ -624,7 +634,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.trace_fixed and not (args.identity or args.repeat):
         parser.error("--trace-fixed requires --identity or --repeat")
-    if args.profile_reads:
+    if args.profile_consumer:
+        rows = [dict(stall="control", fixed=True, trace_fixed=True, cut=None, hold_ms=hold, reads=True, drain=drain)
+                for hold in (55, 75, 95) for drain in ((True, False) if hold == 75 else (False, True))]
+    elif args.profile_reads:
         cases = [("control", 0), *(("probe", ms) for ms in (55, 60, 65, 75, 85, 95)),
                  ("daemon", 55), ("daemon", 95)]
         rows = [dict(stall=kind, fixed=True, trace_fixed=True, cut=None, hold_ms=hold, reads=True)

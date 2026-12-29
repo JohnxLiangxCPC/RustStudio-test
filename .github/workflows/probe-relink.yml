@@ -1,7 +1,7 @@
-name: Match raw arrivals to stalled mixer reads
+name: Compare one expired-deadline drain after a consumer stall
 on:
   push:
-    branches: [probe/pipewire-stall-reads-20261229]
+    branches: [probe/pipewire-consumer-reads-20261229]
 permissions:
   contents: read
 env:
@@ -29,7 +29,7 @@ jobs:
         run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire audio_probe::advice
       - name: Build Linux probe
         run: python3 .github/cargo-check.py build --locked -p studio-cli --bin studio-cli --features linux-pipewire
-      - name: Verify per-input read timing with controlled process stops
+      - name: Repeat process controls
         shell: bash
         run: |
           docker run --rm \
@@ -46,3 +46,21 @@ jobs:
               python3 -B /bench/probe_relink.py /probe --profile-reads
             ' | tee "$RUNNER_TEMP/relink"
           test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 9
+      - name: Compare consumer-only pauses with and without drain
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          docker run --rm \
+            -v "$PWD/target/debug/studio-cli:/probe:ro" \
+            -v "$PWD/benches/pipewire-audio.conf:/bench/pipewire-audio.conf:ro" \
+            -v "$PWD/benches/worker_trace_pair.py:/bench/worker_trace_pair.py:ro" \
+            -e RUSTSTUDIO_TEST_READS=1 \
+            -v "$PWD/benches/stall_reads.py:/bench/stall_reads.py:ro" \
+            -v "$PWD/benches/stall_profile.py:/bench/stall_profile.py:ro" \
+            -v "$PWD/benches/probe_relink.py:/bench/probe_relink.py:ro" \
+            debian:trixie-slim sh -ec '
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
+              python3 -B /bench/probe_relink.py /probe --profile-consumer
+            ' | tee "$RUNNER_TEMP/relink"
+          test "$(grep -c '^::notice::RELINK .*"stage":"complete"' "$RUNNER_TEMP/relink")" -eq 6
