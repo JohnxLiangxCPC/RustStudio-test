@@ -1,7 +1,7 @@
-name: Verify post-gap one-sided PCM duration with private PipeWire sources
+name: Verify pre-gain readings during one-sided returns with private PipeWire sources
 on:
   push:
-    branches: [probe/linux-one-sided-scope-20261229]
+    branches: [ci/linux-silent-return-read-20261229]
 permissions:
   contents: read
 env:

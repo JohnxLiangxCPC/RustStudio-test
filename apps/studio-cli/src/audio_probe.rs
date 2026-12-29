@@ -676,6 +676,7 @@ impl EndpointStats {
             self.latest = Some(first);
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             {
+                self.dispatch.graph.accept_clock(self.stamps.packets - 1);
                 // A marked change can reset the clock even when its positive
                 // offset would be small enough to correct without a reset.
                 if discontinuity
@@ -1194,6 +1195,19 @@ impl Inputs {
     }
 
     pub fn mix(&mut self, first: u64) -> std::io::Result<studio_core::audio::MixBlock> {
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        if self.stats[0].dispatch.graph.tracing() {
+            let mut mix =
+                self.levels
+                    .sum_observed(&mut self.buffers, first, |i, pcm, coverage| {
+                        self.stats[i]
+                            .dispatch
+                            .graph
+                            .observe_zero_read(first, pcm, coverage);
+                    })?;
+            studio_core::audio::limit(&mut mix);
+            return Ok(mix);
+        }
         self.levels.add(&mut self.buffers, first)
     }
 

@@ -1,6 +1,6 @@
 import unittest
 
-from probe_relink import return_span, check_shared_spans, check_gap_timing, trace_intervals
+from probe_relink import return_read, return_span, check_shared_spans, check_gap_timing, trace_intervals
 
 
 def edge(index, dequeue, delivery, frames=480):
@@ -11,6 +11,19 @@ def edge(index, dequeue, delivery, frames=480):
             f"next dequeue {after} ns after return\n"
             f"system gap handoff: {index} prior producer 250 ns consumer 4000000 ns, "
             f"next held 300 ns producer 400 ns consumer {receive} ns\n")
+
+
+class ReturnReadTests(unittest.TestCase):
+    def test_pre_gain_positions_include_unread_and_missing_frames(self):
+        line = ("System audio pre-gain readings at the raw return positions after gap 3 had "
+                "420 left-only zeros, 2 right-only zeros, 4 both zero, 3 neither zero, "
+                "5 missing and 46 unchecked frames.")
+        self.assertEqual(return_read(line, "System audio", 3, 480),
+                         dict(left=420, right=2, both=4, neither=3, missing=5, unchecked=46))
+        for label, index, frames in (("Microphone", 3, 480), ("System audio", 2, 480),
+                                     ("System audio", 3, 434)):
+            with self.assertRaises(ValueError):
+                return_read(line, label, index, frames)
 
 
 class ReturnSpanTests(unittest.TestCase):

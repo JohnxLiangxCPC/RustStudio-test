@@ -237,8 +237,20 @@ const ZERO_EDGE: usize = 16;
 const ZERO_HISTORY: usize = MAX_GAPS - 2 * ZERO_EDGE;
 const ZERO_STRIDE: u64 = 8;
 
+// The probe fixture keeps only fields used by the pre-gain reading.
+struct ZeroRun {
+    sequence: u64,
+    first: u64,
+    packets: u64,
+    frames: u64,
+    channels: u8,
+    mixed: [u64; 5],
+}
+
 #[derive(Default)]
 struct ZeroTrace {
+    runs: Vec<ZeroRun>,
+    read_through: u64,
     first: Vec<ZeroPacket>,
     history: VecDeque<ZeroPacket>,
     last: VecDeque<ZeroPacket>,
@@ -248,6 +260,8 @@ struct ZeroTrace {
 impl ZeroTrace {
     fn enabled() -> Self {
         Self {
+            runs: Vec::with_capacity(MAX_GAPS),
+            read_through: 0,
             first: Vec::with_capacity(ZERO_EDGE),
             history: VecDeque::with_capacity(ZERO_HISTORY),
             last: VecDeque::with_capacity(ZERO_EDGE),
@@ -273,6 +287,32 @@ impl ZeroTrace {
             }
         }
         self.last.push_back(packet);
+    }
+
+    fn accept(&mut self, sequence: u64) {
+        let Some(packet) = self.last.back().or_else(|| self.first.last()) else {
+            return;
+        };
+        if packet.sequence != sequence {
+            return;
+        }
+        if let Some(run) = self.runs.last_mut()
+            && run.sequence + run.packets == sequence
+            && run.channels == packet.channels
+            && run.first.checked_add(run.frames) == Some(packet.first)
+        {
+            run.frames += packet.frames as u64;
+            run.packets += 1;
+        } else if self.runs.len() < MAX_GAPS {
+            self.runs.push(ZeroRun {
+                sequence,
+                first: packet.first,
+                packets: 1,
+                frames: packet.frames as u64,
+                channels: packet.channels,
+                mixed: [0; 5],
+            });
+        }
     }
 
     fn last_mut(&mut self) -> Option<&mut ZeroPacket> {
@@ -423,6 +463,23 @@ impl Stats {
         best
     }
 
+    /// Compare only an exact, fully accepted run. A timestamp reset can
+    /// replace samples at these positions without changing raw delivery order.
+    pub(super) fn silent_return_read(&self, span: &SilentReturn) -> Option<[u64; 6]> {
+        let sequence = self.trace.as_ref()?.get(span.gap)?.packet;
+        let run = self
+            .zero_packets
+            .runs
+            .iter()
+            .find(|run| run.sequence == sequence)?;
+        if run.packets != span.packets || run.frames != span.frames {
+            return None;
+        }
+        let [neither, left, right, both, missing] = run.mixed;
+        let unchecked = run.frames.checked_sub(run.mixed.iter().sum())?;
+        Some([neither, left, right, both, missing, unchecked])
+    }
+
     pub(super) fn late_snapshot(&self, buffer: &ClockedInput) -> Option<LateFrames> {
         self.trace.as_ref().map(|_| buffer.late_frames())
     }
@@ -467,6 +524,53 @@ impl Stats {
         self.size_trace = sizes::Trace::enabled();
         self.zero_packets = ZeroTrace::enabled();
         self.controls = Vec::with_capacity(MAX_GAPS);
+    }
+
+    pub(super) fn accept_clock(&mut self, sequence: u64) {
+        if self.trace.is_some() {
+            self.zero_packets.accept(sequence);
+        }
+    }
+
+    pub(super) fn tracing(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    pub(super) fn observe_zero_read(
+        &mut self,
+        first: u64,
+        pcm: &studio_core::audio::MixBlock,
+        coverage: &studio_core::audio::BlockCoverage,
+    ) {
+        if self.trace.is_none() {
+            return;
+        }
+        let trace = &mut self.zero_packets;
+        let end = first.saturating_add(pcm.len() as u64);
+        let start = first.max(trace.read_through);
+        trace.read_through = end.max(trace.read_through);
+        // Up to MAX_GAPS accepted runs. Clock resets can put a later
+        // delivery at an earlier position, so do not stop at the first gap.
+        for run in &mut trace.runs {
+            let left = run.first.max(start);
+            let right = run.first.saturating_add(run.frames).min(end);
+            if left >= right {
+                continue;
+            }
+            let span = (left - first) as usize..(right - first) as usize;
+            // Missing input is zero-filled. Remove it from the both-zero
+            // bucket so only genuinely received silence contributes there.
+            let missing = coverage
+                .missing_offsets()
+                .filter(|n| span.contains(n))
+                .count() as u64;
+            for &[l, r] in &pcm[span] {
+                let mask = usize::from(l == 0.0) | (usize::from(r == 0.0) << 1);
+                run.mixed[mask] += 1;
+            }
+            run.mixed[3] -= missing;
+            run.mixed[4] += missing;
+        }
     }
 
     fn trace_zeros(&mut self, current: &Boundary, samples: &[studio_media::Stereo]) {
@@ -1410,6 +1514,55 @@ mod tests {
         );
         stats.zero_packets.omitted = 1;
         assert_eq!(stats.longest_silent_return(), None);
+    }
+
+    #[test]
+    fn silent_return_read_distinguishes_missing_replaced_and_unchecked_samples() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for (n, start, sample) in [
+            (0, 0, [1.0, 1.0]),
+            (1, 720, [0.0, 1.0]),
+            (2, 1200, [0.0, 1.0]),
+            (3, 1680, [1.0, 1.0]),
+        ] {
+            trace(&mut stats, n, start, &[sample; 480]);
+            stats.observe(time(n, n), start, 480);
+            stats.accept_clock(n);
+        }
+        let span = stats.longest_silent_return().unwrap();
+        assert_eq!(span.packets, 2);
+        let mut input = ClockedInput::default();
+        let mut pcm = [[0.0; 2]; 480];
+        // A replacement at the same position has the opposite silent side.
+        input.push(960, &[[1.0, 0.0]; 240], false).unwrap();
+        let coverage = input.read_coverage(960, &mut pcm);
+        stats.observe_zero_read(960, &pcm, &coverage);
+        stats.observe_zero_read(960, &pcm, &coverage);
+        assert_eq!(
+            stats.silent_return_read(&span),
+            Some([0, 0, 240, 0, 240, 480])
+        );
+    }
+
+    #[test]
+    fn partial_clock_acceptance_cannot_report_the_whole_raw_return() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for (n, start, sample) in [
+            (0, 0, [1.0, 1.0]),
+            (1, 480, [0.0, 1.0]),
+            (2, 481, [0.0, 1.0]),
+            (3, 482, [1.0, 1.0]),
+        ] {
+            trace(&mut stats, n, start, &[sample]);
+            stats.observe(time(n, n), start, 1);
+            if n != 2 {
+                stats.accept_clock(n);
+            }
+        }
+        let span = stats.longest_silent_return().unwrap();
+        assert_eq!(stats.silent_return_read(&span), None);
     }
 
     #[test]

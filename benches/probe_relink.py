@@ -44,8 +44,26 @@ def return_span(output, source, first, start, mask):
     return frames, count
 
 
+def return_read(line, label, index, frames):
+    match = re.fullmatch(
+        rf"{label} pre-gain readings at the raw return positions after gap {index} had "
+        r"(\d+) left-only zeros, (\d+) right-only zeros, (\d+) both zero, (\d+) neither zero, "
+        r"(\d+) missing and (\d+) unchecked frames\.", line)
+    if not match:
+        raise ValueError("wrong pre-gain return identity")
+    result = dict(zip(("left", "right", "both", "neither", "missing", "unchecked"),
+                      map(int, match.groups()), strict=True))
+    if sum(result.values()) != frames:
+        raise ValueError("wrong pre-gain frame total")
+    return result
+
+
 def check_return_channels(output, diagnostics, row):
     """Match one raw gap to the first packet received during a staggered return."""
+    read = "pre-gain readings at the raw return positions"
+    reads = [s for s in diagnostics.splitlines() if read in s]
+    if read in output or (reads and not (row.get("trace_fixed") and row["cut"])):
+        raise ValueError("unexpected pre-gain return")
     phrase = "longest confirmed one-sided return after a traced gap"
     durations = [s for s in diagnostics.splitlines() if phrase in s]
     if phrase in output or (durations and not (row.get("trace_fixed") and row["cut"])):
@@ -84,6 +102,8 @@ def check_return_channels(output, diagnostics, row):
                 f"(gap {index}, packet count {count}). The next raw packet had nonzero samples on both channels.")
     if durations != [expected]:
         raise ValueError("wrong one-sided duration")
+    line, = reads
+    row["pre_gain"] = return_read(line, label, index, frames)
     row.update(zero_channels=channels, return_clock=clock, return_frames=frames, return_packets=count)
 
 

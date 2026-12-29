@@ -282,6 +282,15 @@ pub(super) fn write(
                 "{name} longest confirmed one-sided return after a traced gap measured {} all-zero frames on the {} channel (gap {}, packet count {}). The next raw packet had nonzero samples on both channels.",
                 run.frames, run.side, run.gap, run.packets
             )?;
+            if let Some([neither, left, right, both, missing, unchecked]) =
+                input.dispatch.graph.silent_return_read(&run)
+            {
+                writeln!(
+                    out,
+                    "{name} pre-gain readings at the raw return positions after gap {} had {left} left-only zeros, {right} right-only zeros, {both} both zero, {neither} neither zero, {missing} missing and {unchecked} unchecked frames.",
+                    run.gap
+                )?;
+            }
         }
         if gap.expired > 0 {
             writeln!(
