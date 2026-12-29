@@ -132,10 +132,11 @@ def check_gap_timing(output, diagnostics, name, label, stats, missing):
 
 def repeated_spans(output, row, name, missing, runs, offsets):
     """Require each reconnected input jump to explain one complete mixer gap."""
-    count = 1 if row["shape"] == "split" and row["first"] == name else 2
+    count = row[name]["jumps"]
     raw = [tuple(map(int, values)) for values in re.findall(
         rf"^{name} gap position: (\d+) starts (-?\d+) for (\d+) frames$", output, re.M)]
-    if (row[name]["jumps"] != count or [i for i, _, _ in raw] != list(range(count))
+    row[name]["positions"] = raw
+    if (not count or [i for i, _, _ in raw] != list(range(count))
             or sum(n for _, _, n in raw) != missing):
         raise ValueError("unexpected number or length of repeated input gaps")
     spans = []
@@ -147,6 +148,7 @@ def repeated_spans(output, row, name, missing, runs, offsets):
     if (row[name]["widest"] != width or runs != (str(count), str(width))
             or offsets != (str(first), str(first))):
         raise ValueError("repeated input and mix gaps disagree")
+    del row[name]["positions"]
     row[name]["spans"] = spans
     return raw[-1][2], 144000 - spans[-1][1]
 
@@ -162,22 +164,28 @@ def check_shared_spans(output, row):
         else:
             merged.append([a, b])
     row["shared"] = shared
-    if len(shared) != 2 or sum(b-a for a, b in shared) != row["affected"][3]:
-        raise ValueError("expected two shared gaps matching the combined loss")
+    if sum(b-a for a, b in shared) != row["affected"][3]:
+        raise ValueError("shared gaps disagree with the combined loss")
     if sum(b-a for a, b in merged) != row["affected"][0]:
         raise ValueError("incorrect distinct loss across repeated cuts")
+
+    # Each forced cut lasts at least 80 ms. Use a 50 ms floor to identify
+    # the intended pattern only. Include shorter jumps in every trace and total.
+    def cuts(name):
+        return [(a, b) for a, b in row[name]["spans"] if b-a >= 2400]
+
+    first = cuts(row["first"])
+    other = cuts("microphone" if row["first"] == "system" else "system")
     if row["shape"] == "split":
-        inner = "microphone" if row["first"] == "system" else "system"
-        if shared != list(map(tuple, row[inner]["spans"])):
+        if (len(first) != 1 or len(other) != 2 or
+                not all(first[0][0] < a < b < first[0][1] for a, b in other)):
             raise ValueError("expected two gaps inside the longer gap")
-    else:
-        first = row[row["first"]]["spans"]
-        other = mic if row["first"] == "system" else system
-        if (len(merged) != 2 or not all(a < c < b < d for (a, b), (c, d) in
-                                        [(first[0], other[0]), (other[1], first[1])])):
-            raise ValueError("expected two crossings with reversed input order")
+    elif (len(first) != 2 or len(other) != 2 or
+          not all(a < c < b < d for (a, b), (c, d) in
+                  [(first[0], other[0]), (other[1], first[1])])):
+        raise ValueError("expected two crossings with reversed input order")
     lines = [line for line in output.splitlines() if line.startswith("Shared mix ")]
-    if lines != ["Shared mix trace: 2 intervals, 0 omitted"] + [
+    if lines != [f"Shared mix trace: {len(shared)} intervals, 0 omitted"] + [
             f"Shared mix gap: {i} starts {a} for {b-a} frames" for i, (a, b) in enumerate(shared)]:
         raise ValueError("shared trace disagrees with input timestamps")
     for title, spans in (("Longest shared gap", shared), ("Longest gap on one or both inputs", merged)):
@@ -905,7 +913,8 @@ if __name__ == "__main__":
             trial(args.binary.resolve(strict=True), row)
         except (ValueError, RuntimeError, sp.SubprocessError, KeyError) as error:
             row["error"] = type(error).__name__
-            if (row["stage"] == "profile" or "seconds" in row) and isinstance(error, ValueError):
+            if (row["stage"] == "profile" or "seconds" in row or
+                    row.get("event") == "dual-repeat") and isinstance(error, ValueError):
                 row["reason"] = str(error)[:80]
             failures += 1
         finally:

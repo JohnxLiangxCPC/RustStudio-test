@@ -15,26 +15,41 @@ def edge(index, dequeue, delivery, frames=480):
 
 class SharedTraceTests(unittest.TestCase):
     def setUp(self):
-        self.row = dict(first="system", shape="split", affected=[90, 60, 0, 30],
-                        system=dict(spans=[[20, 110]]), microphone=dict(spans=[[30, 40], [60, 80]]))
+        self.row = dict(first="system", shape="split", affected=[27000, 18000, 0, 9000],
+                        system=dict(spans=[[6000, 33000]]), microphone=dict(spans=[[9000, 12000], [18000, 24000]]))
         self.output = ("Shared mix trace: 2 intervals, 0 omitted\n"
-                       "Shared mix gap: 0 starts 30 for 10 frames\n"
-                       "Shared mix gap: 1 starts 60 for 20 frames\n"
-                       "Longest shared gap: 20 stereo frames from 60 at 48000 Hz\n"
-                       "Longest gap on one or both inputs: 90 stereo frames from 20 at 48000 Hz")
+                       "Shared mix gap: 0 starts 9000 for 3000 frames\n"
+                       "Shared mix gap: 1 starts 18000 for 6000 frames\n"
+                       "Longest shared gap: 6000 stereo frames from 18000 at 48000 Hz\n"
+                       "Longest gap on one or both inputs: 27000 stereo frames from 6000 at 48000 Hz")
 
     def test_both_overlaps_contribute(self):
         check_shared_spans(self.output, self.row)
-        self.assertEqual(self.row["shared"], [(30, 40), (60, 80)])
+        self.assertEqual(self.row["shared"], [(9000, 12000), (18000, 24000)])
 
     def test_reject_incomplete_or_shifted_trace(self):
-        for old, new in (("0 omitted", "1 omitted"), ("starts 30", "starts 31"), ("from 60", "from 30")):
+        for old, new in (("0 omitted", "1 omitted"), ("starts 9000", "starts 9300"), ("from 18000", "from 9000")):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 check_shared_spans(self.output.replace(old, new), self.row)
 
     def test_reject_only_last_overlap(self):
-        self.row["affected"] = [100, 70, 10, 20]
-        with self.assertRaisesRegex(ValueError, "two shared gaps"):
+        self.row["affected"] = [30000, 21000, 3000, 6000]
+        with self.assertRaisesRegex(ValueError, "shared gaps"):
+            check_shared_spans(self.output, self.row)
+
+    def test_short_additional_gap_still_counts(self):
+        self.row["microphone"]["spans"].append([26000, 26256])
+        self.row["affected"] = [27000, 17744, 0, 9256]
+        extra = "Shared mix gap: 2 starts 26000 for 256 frames"
+        output = self.output.replace("2 intervals", "3 intervals")
+        check_shared_spans(output + "\n" + extra, self.row)
+        with self.assertRaisesRegex(ValueError, "shared trace"):
+            check_shared_spans(output, self.row)
+
+    def test_short_jumps_cannot_replace_planned_cut(self):
+        self.row["microphone"]["spans"][0][1] = 9256
+        self.row["affected"] = [27000, 20744, 0, 6256]
+        with self.assertRaisesRegex(ValueError, "inside"):
             check_shared_spans(self.output, self.row)
 
 
