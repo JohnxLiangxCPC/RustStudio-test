@@ -755,6 +755,10 @@ def trial(binary, row):
         row["stage"] = "open"
         seconds = row.get("seconds", 3)
         command = [binary, "probe-audio", "--system-and-mic", "--seconds", str(seconds)]
+        if "drain" in row:
+            env["RUSTSTUDIO_TEST_CONSUMER_MS"] = str(row["hold_ms"])
+            if row["drain"]:
+                env["RUSTSTUDIO_TEST_DRAIN"] = "1"
         if row.get("fixed"):
             command.append("--same-microphone")
             if "capture_frames" in row:
@@ -1137,6 +1141,11 @@ def trial(binary, row):
             from stall_reads import annotate
             row["stage"] = "read-timing"
             annotate(output, row)
+            if "drain" in row:
+                (block, held, drain), = re.findall(r"^Consumer stall: block (\d+) for (\d+) ns, drain (true|false)$", output, re.M)
+                row.update(block=int(block), held_ns=int(held))
+                if int(block) < 100 or drain != str(row["drain"]).lower() or int(held) < row["hold_ms"] * 1_000_000:
+                    raise ValueError("invalid consumer pause")
         if pulses and not rejected:
             row["stage"] = "calibration"
             check_pulses(output, row)
@@ -1148,6 +1157,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
+    mode.add_argument("--pulse-consumer", action="store_true")
     mode.add_argument("--pulse-reads", action="store_true",
                       help="join shared losses outside timestamp gaps to the actual pulse mix reads")
     mode.add_argument("--pulse-contention", action="store_true",
@@ -1218,6 +1228,12 @@ if __name__ == "__main__":
                 for trace in (False, True)
                 for fault, cut in (("mask", "system"), ("mask", "microphone"),
                                    ("replace", "microphone"), ("hide", "microphone"))]
+    elif args.pulse_consumer:
+        rows = [dict(event="pulses", stall="pressure", fixed=True, trace_fixed=True,
+                     cut=None, capture_frames=960, mode="idle", worker_nice=0,
+                     hold_ms=hold, drain=drain, reads=True, attempt=i)
+                for i, (hold, drain) in enumerate(((55, False), (55, True), (75, True),
+                                                   (75, False), (95, False), (95, True)), 1)]
     elif args.pulse_contention or args.pulse_reads:
         from probe_pressure import periods
         rows = [dict(row, event="pulses", reads=args.pulse_reads) for row in periods()]

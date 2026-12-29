@@ -1,7 +1,7 @@
-name: Match residual shared loss with raw packet arrivals at pulse mix reads
+name: Verify mixer-only pauses and packet order between pulses
 on:
   push:
-    branches: [probe/linux-pulse-residual-reads-20261229]
+    branches: [probe/linux-pulse-consumer-reads-20261229]
 permissions:
   contents: read
 env:
@@ -40,8 +40,8 @@ jobs:
             -v "$PWD/benches:/bench:ro" \
             debian:trixie-slim sh -ec '
               apt-get update -qq
-              apt-get install -y --no-install-recommends ffmpeg util-linux python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
-              RUSTSTUDIO_TEST_READS=1 python3 -B /bench/probe_relink.py /cli --pulse-reads
+              apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules
+              RUSTSTUDIO_TEST_READS=1 python3 -B /bench/probe_relink.py /cli --pulse-consumer
             ' 2>"$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || {
               tail -8 "$RUNNER_TEMP/errors" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
               result=1
@@ -51,47 +51,22 @@ jobs:
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
           def summary(r):
-              data = {k:r.get(k) for k in ("attempt","worker_nice","exit","shared_by_second","capture_frames","stage","reason","shared_frames")}
+              data = {k:r.get(k) for k in ("attempt","hold_ms","held_ns","drain","exit","offsets","shared_by_second","capture_frames","stage","reason","shared_frames")}
               for k in ("system","microphone"):
                   track = r.get(k,{})
                   profile = track.get("profile",{})
                   data[k] = [profile.get("quanta"),profile.get("xruns"),track.get("jumps"),track.get("underrun"),track.get("late"),track.get("residual")]
               return data
           for i in range(0,len(rows),2):
-              print("::notice::READS " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
-          assert len(rows)==12 and all(r["stage"]=="complete" for r in rows)
-          for group in (rows[:6], rows[6:]):
-              assert {(r["capture_frames"],r["worker_nice"]) for r in group} == {
-                  (n, nice) for n in (960,1024,2048) for nice in (0,19)}
+              print("::notice::HOLD " + json.dumps([summary(r) for r in rows[i:i+2]],separators=(",",":")))
+          assert len(rows)==6 and all(r["stage"]=="complete" for r in rows)
+          assert {(r["hold_ms"],r["drain"]) for r in rows} == {(n,d) for n in (55,75,95) for d in (True,False)}
           for r in rows:
-              assert r["encoded_frames"]>0 and r["worker"]["slices"]>0
-              assert r["system"]["profile"]["quanta"] == r["microphone"]["profile"]["quanta"]
-              assert sum(r["shared_by_second"])==r["shared_frames"]
-              summary = r["shared_scheduling"]
-              assert sum(v for k,v in summary.items() if k!="groups")==r["shared_frames"]
-              for name in ("system","microphone"):
-                  track = r[name]
-                  assert sum(track["residual"]["at_read"].values()) == sum(track["residual"]["at_due"].values()) == track["shared"]["unmatched"]
-              wider = r["extended"]["shared_scheduling"]
-              assert wider["paired"] >= summary["paired"]
-              assert wider["paired"] + wider["different_cycles"] + wider["unaligned"] + wider["unmatched"] + wider["ambiguous"] == r["shared_frames"]
-              assert wider["unmatched"] == summary["unmatched"] and wider["ambiguous"] == summary["ambiguous"]
-              for channel,key in enumerate(("system","microphone")):
-                  for category in ("flat","rise","unknown"):
-                      observed=sum(g["frames"] for g in summary["groups"] if g["xruns"][channel]==category)
-                      assert observed <= r[key]["shared"].get(category,0)
-              if r["exit"]==1:
-                  assert r["worker_nice"]==19 and len(r["rejected_markers"])==3
-                  assert "offsets" not in r and "mix_age_ns" not in r
-                  for name,bounds in r["boundaries"].items():
-                      for point in bounds.values():
-                          gap = point["gap"]
-                          if gap["status"] == "unique":
-                              edge = r[name]["edges"][gap["index"]]
-                              assert edge["start"]+gap["offset"]==point["missing"]
-                              assert gap["xrun_delta"]==edge["xrun_delta"] and gap["wait_ns"]==edge["wait_ns"]
-                              assert ("cycle" in gap)==bool(edge.get("aligned"))
-              else:
-                  assert r["exit"]==0 and r["age_summary"]["available"]==3
+              assert r["exit"]==0 and r["age_summary"]["available"]==3
+              for key in ("system","microphone"):
+                  track = r[key]
+                  assert not track["jumps"] and track["profile"]["xruns"]==0
+                  assert sum(track["residual"]["at_read"].values()) == sum(track["residual"]["at_due"].values()) == r["shared_frames"]
+          assert any(not r["drain"] and r["shared_frames"] > 0 for r in rows)
           PY
           exit "$result"

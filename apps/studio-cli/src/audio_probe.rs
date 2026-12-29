@@ -153,6 +153,10 @@ fn run_with(
     if seconds == 3 && pulses.is_some() && std::env::var_os("RUSTSTUDIO_TEST_READS").is_some() {
         inputs.levels.test_clock = Some(test_clock::Clock::new());
     }
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    let mut stall = std::env::var("RUSTSTUDIO_TEST_CONSUMER_MS")
+        .ok()
+        .map(|s| s.parse::<u64>().unwrap());
     let launched = Instant::now();
     let total = u64::from(seconds) * 100;
     let mut blocks = 0;
@@ -160,6 +164,22 @@ fn run_with(
     while blocks < total {
         if let Some(start) = inputs.poll()? {
             let (clock, first) = *epoch.get_or_insert_with(|| (Instant::now(), start));
+            #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+            if blocks >= 100
+                && inputs.levels.test_clock.is_some()
+                && let Some(ms) = stall.take()
+            {
+                assert!(matches!(ms, 55 | 75 | 95));
+                let begin = Instant::now();
+                std::thread::sleep(Duration::from_millis(ms));
+                let resumed = Instant::now();
+                let drain = std::env::var_os("RUSTSTUDIO_TEST_DRAIN").is_some();
+                if drain {
+                    inputs.poll_until(Some(resumed))?;
+                }
+                inputs.levels.test_clock.as_mut().unwrap().stall =
+                    Some((blocks, resumed.duration_since(begin).as_nanos(), drain));
+            }
             // A 50 ms playout delay lets both endpoints fill the same interval.
             while blocks < total && clock.elapsed() >= Duration::from_millis(50 + blocks * 10) {
                 let offset = blocks * FRAMES as u64;
@@ -2238,12 +2258,14 @@ mod test_clock {
     type Arrival = (std::ops::Range<u64>, bool, [Instant; 3]);
     type Read = (Instant, (u64, u64));
     pub(super) struct Clock {
+        pub(super) stall: Option<(u64, u128, bool)>,
         packets: [Vec<Arrival>; 2],
         pub(super) reads: [Vec<Read>; 2],
     }
     impl Clock {
         pub(super) fn new() -> Self {
             Self {
+                stall: None,
                 packets: std::array::from_fn(|_| Vec::with_capacity(1024)),
                 reads: std::array::from_fn(|_| Vec::with_capacity(300)),
             }
@@ -2254,6 +2276,9 @@ mod test_clock {
             self.packets[i].push((p.first_sample..end, ok, [p.dequeued, p.dispatch, delivered]));
         }
         pub(super) fn print(&self, epoch: Instant, levels: &super::Levels) {
+            if let Some((block, held, drain)) = self.stall {
+                println!("Consumer stall: block {block} for {held} ns, drain {drain}");
+            }
             let origin = levels.origin.unwrap();
             let (gaps, omitted) = levels.shared.trace().unwrap();
             assert_eq!(omitted, 0);
