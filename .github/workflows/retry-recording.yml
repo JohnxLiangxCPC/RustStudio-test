@@ -1,7 +1,7 @@
 name: Check saved Lite reports with optional residence stages
 on:
   push:
-    branches: [probe/native-residence-lite-20261229]
+    branches: [probe/native-residence-lite-stub-20261229]
 permissions:
   contents: read
 env:

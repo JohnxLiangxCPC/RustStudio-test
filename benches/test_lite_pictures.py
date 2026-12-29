@@ -12,7 +12,7 @@ Preview updates skipped  ·  1 for encoder backlog (1 early), 1 for deadlines"""
 
     timing = "Slowest MP4 finalization: segment 1 took 3.456 ms (trailer 1.000, sync 2.400, publication 0.056 ms)\n"
 
-    @patch("lite_pictures.linux_segments.verify")
+    @patch("lite_pictures.linux_segments.verify", create=True)
     def test_traced_lite_take_validates_the_optional_scheduler_row(self, inspect):
         inspect.return_value = dict(profile="720p30", captured_frames=12, segments=1, video_frames_by_file=[13])
         text = self.report.replace("Microsoft H.264 (software) + AAC", "OpenH264 (software) + VisualOn AAC")
