@@ -281,6 +281,24 @@ class ContinuousRecording(unittest.TestCase):
 
 
 class Retry(unittest.TestCase):
+    def test_initial_interruption_after_rotation_uses_the_presented_track_length(self):
+        report = """Published mix (48000 Hz, end excluded): 0..94400 of 97920 stereo frames, 3520 after the published range
+Interrupted mix (48 kHz, before volume). May include unsaved audio.
+Microphone missing 44400 frames (925 ms), longest 925 ms at 00:00:01.115
+Microphone loss in frames: expired 0, holes 0, underrun 44400 (0 arrived late)
+Interrupted input coverage: 97920 mixed, 0 preroll, 44400 incomplete, longest 44400 from 53520 at 48000 Hz
+Longest input gap (stereo frames): 40880 in published MP4s, 3520 outside
+Published gap range: 00002.mp4 frame {} to 00002.mp4 frame {} (end excluded)"""
+        for fps in (30, 60):
+            files = [dict(video_packets=fps, audio_packets=47)] * 2
+            for edited, start in ((True, 7120), (False, 6992)):
+                text = report.format(start, start+40880)
+                gap = failed_mix(text, fps, 61*fps//30, files, edited=edited)["gap"]
+                self.assertEqual(gap["files"], [dict(file="00002.mp4", start=start, frames=40880)])
+                self.assertEqual(gap["carry_frames"], 320)
+                with self.assertRaises(ValueError):
+                    failed_mix(text, fps, 61*fps//30, files, edited=not edited)
+
     def test_failed_mix_uses_the_published_video_cut_without_aac_overhang(self):
         report = """Published mix (48000 Hz, end excluded): 0..46400 of 67200 stereo frames, 20800 after the published range
 Interrupted mix (48 kHz, before volume). May include unsaved audio.

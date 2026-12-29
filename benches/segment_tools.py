@@ -170,10 +170,11 @@ def interrupted_audio(output, result, platform):
     played = result["frames"] * mode.step - lead
     if played < 0 or preroll + played > coverage["mixed_frames"]:
         raise ValueError("interrupted mix shorter than published output")
-    if platform == "macOS":
+    if (platform == "macOS"
+            or (platform == "Linux" and not preroll and result.get("aac_leading_frames") == 0)):
         # The edit lists discard codec priming and repeated packets at cuts.
         lengths = [n * mode.step for n in result["video_frames_by_file"]]
-        if sum(lengths) != played:
+        if sum(lengths) != played + lead:
             raise ValueError("inconsistent edited audio duration")
     elif platform in ("Linux", "Windows") and not preroll:
         lengths = [n * 1024 for n in result["audio_packets_by_file"]]

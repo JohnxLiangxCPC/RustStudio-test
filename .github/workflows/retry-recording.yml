@@ -1,9 +1,12 @@
-name: Check published mix ranges in offline recovery reports
+name: Check published audio during a Linux retry filename conflict
 on:
   push:
     branches: [probe/check-offline-mix-20261229]
 permissions:
   contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
   retry:
     runs-on: ubuntu-24.04
@@ -20,3 +23,71 @@ jobs:
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
+      - name: Install Linux development libraries
+        timeout-minutes: 4
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Build recorder and test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Compare reported mix ranges against the saved file and the synced partial
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm \
+            -v "$PWD/target/release/studio-cli:/cli:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+              result=0
+              for layout in edited plain; do
+                set --
+                if [ "$layout" = edited ]; then set -- --aac-edits; fi
+                python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --final-collision "$@" || result=1
+                for delay in 640 920 1180; do
+                  for source in microphone system; do
+                    python3 -B /project/benches/pipewire_retry_recording.py /cli /portal --final-collision --relink --cut "$source" --collision-cut-ms "$delay" "$@" || result=1
+                  done
+                done
+              done
+              exit "$result"
+            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          python3 - "$RUNNER_TEMP/results" <<'PY'
+          import json, sys
+          prefix = "::notice::RECORD "
+          with open(sys.argv[1]) as f:
+              rows = [json.loads(line[len(prefix):]) for line in f if line.startswith(prefix)]
+          reports = []
+          for r in rows:
+              info = {k:r.get(k) for k in ("fps","stage","reason","error","cut","collision_cut_ms","aac_edits","retry_frames","submitted","saved")}
+              info["initial"] = r.get("initial",{}).get("publication")
+              take = r.get("decoded_copies",{})
+              info["retry"] = take.get("publication")
+              info["alignment"] = take.get("relink")
+              if "error" in r:
+                  info["flags"] = [key for key in ("failed while publishing","stopped delivering","timeout","deadline","error","cancelled","permission denied","completed separately") if any(key in v for v in r.get("diagnostic",[]))]
+              reports.append(info)
+          for i in range(0,len(reports),4):
+              print("::notice::SAVED "+json.dumps(reports[i:i+4],separators=(",",":")))
+          assert len(rows)==28 and all(r["stage"]=="complete" for r in rows)
+          expected = [(e,d,c,f) for e in (True,False) for d in (None,640,920,1180)
+                      for c in ((None,) if not d else ("microphone","system")) for f in (30,60)]
+          assert [(bool(r.get("aac_edits")),r.get("collision_cut_ms"),r.get("cut"),r["fps"]) for r in rows]==expected
+          for r in rows:
+              take = r["decoded_copies"]
+              assert take["publication"]["saved"]==46400
+              assert take["publication"]["mixed"]==take["pictures"]*(48000//r["fps"])
+              if r.get("aac_edits"):
+                  assert r["presented"][1]==48000 and all(e["peak"]<=.001 and e["seeks"] for e in take["edits"])
+              if r["relink"]:
+                  gap = take["publication"]["gap"]
+                  assert bool(gap["files"] and gap["outside_published_frames"])==take["relink"]["crosses_cut"]
+                  assert gap["outside_published_frames"]==gap["submitted_unpublished_frames"]
+          PY
+          exit "$failed"
