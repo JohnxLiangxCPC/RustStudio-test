@@ -1,7 +1,7 @@
-name: Cross-check actual pulse and mixer positions in PipeWire profiles
+name: Cross-check marker offsets and mixer losses in PipeWire profiles
 on:
   push:
-    branches: [probe/live-mixer-seconds-20261229]
+    branches: [probe/live-mixer-offsets-20261229]
 permissions:
   contents: read
 env:
@@ -50,7 +50,7 @@ jobs:
           import json, sys
           with open(sys.argv[1]) as f:
               rows = [json.loads(line.split(" ",1)[1]) for line in f if line.startswith("::notice::RELINK ")]
-          brief = [{k:r.get(k) for k in ("attempt","worker_nice","capture_frames","exit","stage","reason","error","checked","shared_by_second")} for r in rows]
+          brief = [{k:r.get(k) for k in ("attempt","worker_nice","capture_frames","exit","stage","reason","error","checked","shared_by_second","offsets","changes")} for r in rows]
           for i in range(0,len(rows),2):
               print("::notice::PULSE " + json.dumps(brief[i:i+2],separators=(",",":")))
           assert len(rows)==12 and all(r["stage"]=="complete" and r["checked"] for r in rows)

@@ -226,3 +226,41 @@ microphone mix loss: 96000 for 4 frames, unseen
         self.assertEqual(pulse["windows"][0]["any_missing"], 16)
         with self.assertRaises(ValueError):
             windows.report(text.replace("microphone missing 4", "microphone missing 3"), self.rows)
+
+    def calibrated(self):
+        return self.pulse_log() + """
+Input pulses: 3 pairs at 48000 Hz, system 24000..120000, mic minus system first -48, last 24, min -48, max 96, change 72 frames
+Pulse pair 0: system 24000, microphone 23952
+Pulse pair 1: system 72000, microphone 72096
+Pulse pair 2: system 120000, microphone 120024"""
+
+    def test_signed_offset_and_largest_excursion_are_distinct(self):
+        result = windows.report(self.calibrated(), self.rows)
+        pulse = result["mix_loss"]["pulse_loss"]
+        self.assertEqual(pulse["calibration"]["change_frames"], 72)
+        self.assertEqual(pulse["excursion"], dict(frames=144, ms=3.0, pair=1, change_frames=144, system_frame=72000))
+        self.assertEqual(pulse["windows"][0]["offset_frames"],
+                         dict(first=-48, last=24, minimum=-48, maximum=96, peak_pair=1, peak_change=144))
+        self.assertEqual(pulse["windows"][0]["any_missing"], 16)
+        self.assertNotIn("Pulse pair", json.dumps(result))
+
+    def test_malformed_pairing_or_marker_guard_cannot_claim_clock_change(self):
+        text = self.calibrated()
+        overlap = text.replace("range: 96004", "range: 71999").replace(
+            "second 1: system missing 4", "second 1: system missing 8").replace(
+            "second 2: system missing 4", "second 2: system missing 0")
+        with self.assertRaisesRegex(ValueError, "pulse overlaps a system mixer gap"):
+            windows.report(overlap, self.rows)
+        for bad in (text.replace("max 96", "max 95"), text.replace("72096", "72095"),
+                    text.replace("pair 1:", "pair 2:"), text.split("\nPulse pair 2")[0],
+                    text.replace("Input pulses:", "Other:"), text.replace("Pulse second", "Other"),
+                    self.pulse_log(rejected=True) + "\nPulse pair 0: system 24000, microphone 23952"):
+            with self.assertRaises(ValueError):
+                windows.report(bad, self.rows)
+
+    def test_no_offsets_without_verified_pairs(self):
+        for rejected in (True, False):
+            pulse = windows.report(self.pulse_log(rejected=rejected), self.rows)["mix_loss"]["pulse_loss"]
+            self.assertNotIn("calibration", pulse)
+            self.assertNotIn("excursion", pulse)
+            self.assertNotIn("offset_frames", pulse["windows"][0])

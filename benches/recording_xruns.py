@@ -10,6 +10,7 @@ from pipewire_cycles import follower_state, ticks
 from probe_drivers import unsigned
 from probe_pressure import counter_timeline
 from stall_profile import local_edges
+from pulse_pairs import MAX_TRACE_SECONDS, pulse_excursion, pulse_report, pulse_trace, pulse_windows
 from worker_trace_pair import NODES
 
 
@@ -163,27 +164,39 @@ def follower_report(cycles, node, changes):
 
 
 def pulse_loss_report(text, total, inputs, losses, both, peak):
-    """Compare coverage only. Marker pairing and drift need the full pulse report."""
+    """Use the original pulse verifier before summarizing any marker offsets."""
     prefixes = [key for key in ("Pulse second", "Rejected pulse second")
                 if re.search(rf"^{key}", text, re.M)]
-    if not prefixes:
+    paired = re.search(r"^(Input pulses|Pulse pair|Pulse mix age)", text, re.M)
+    if not prefixes and not paired:
         return None
     seconds = (total + RATE - 1) // RATE
-    if len(prefixes) != 1 or seconds > 28800:
-        raise ValueError("mixed or oversized pulse traces")
+    if len(prefixes) != 1 or seconds > MAX_TRACE_SECONDS:
+        raise ValueError("missing, mixed or oversized pulse traces")
     rejected = prefixes[0] == "Rejected pulse second"
-    rows, shared = per_second_rows(text, prefixes[0], seconds, markers=rejected)
-    if rejected:
-        rows = [(left, right) for left, _, right, _ in rows]
-    result = dict(mixed_frames=total, both_missing=both, longest_shared_gap=peak)
+    result = dict(requested_seconds=seconds, mixed_frames=total, both_missing=both, longest_shared_gap=peak)
     checked = {}
     for name, track in inputs.items():
         result[name] = dict(track, mix_losses=losses[name])
         checked[name] = losses[name]["complete"]
-    buckets = loss_buckets(result, rows, shared)
-    checked["both"] = shared is not None and all(checked.values())
-    return dict(trace="rejected" if rejected else "regular", seconds=seconds,
-                positions_checked=checked, windows=list(loss_windows(buckets, total)))
+    summary = dict(trace="rejected" if rejected else "regular", seconds=seconds, positions_checked=checked)
+    if paired:
+        if rejected:
+            raise ValueError("rejected calibration cannot contain paired markers")
+        result["pulses"] = pulse_report(text, seconds, total)
+        verified = pulse_trace(text, result)
+        buckets = verified["missing_by_second"]
+        summary["calibration"] = result["pulses"]
+        summary["excursion"] = pulse_excursion(result["pulses"], verified)
+        summary["windows"] = pulse_windows(verified, total)
+    else:
+        rows, shared = per_second_rows(text, prefixes[0], seconds, markers=rejected)
+        if rejected:
+            rows = [(left, right) for left, _, right, _ in rows]
+        buckets = loss_buckets(result, rows, shared)
+        summary["windows"] = list(loss_windows(buckets, total))
+    checked["both"] = "both" in buckets[0] and all(checked.values())
+    return summary
 
 
 def mixer_report(text, tracks):
