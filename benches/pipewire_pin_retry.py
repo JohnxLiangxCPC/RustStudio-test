@@ -10,7 +10,7 @@ import subprocess as sp
 import tempfile
 import time
 
-from worker_trace_pair import NODES, PORTS, REMOTE, counters, stop, wait_for
+from worker_trace_pair import NODES, PORTS, REMOTE, counters, sample, stop, wait_for
 
 
 def compare(records, trace, totals, graph):
@@ -108,7 +108,31 @@ def check_published_tracks(root, policy, rate, edited):
     return audio-video
 
 
-def trial(binary, policy, mode, *, rate=None, edited=False):
+def cut_profile(records, graph, first, last, output):
+    """Keep mixed frames, packet discontinuities and xrun deltas separate."""
+    row, = [line for line in output.splitlines() if line.startswith("BEFORE ")]
+    start, end, system, mic, sg, mg, sm, mm, both = map(int, row.split()[1:])
+    if start >= end or (end-start) % 480 or min(system, mic) < 2:
+        raise ValueError("empty mix or capture")
+    for item in records:
+        if (item.get("type") == "follower" and item["name"] in NODES
+                and item["id"] != graph[item["name"]][0]):
+            raise ValueError("capture follower changed")
+    # Only count graph cycles wholly inside the observed mix timeline.
+    lower = (start * 10**9 + 47999) // 48000
+    upper = (end * 10**9 - 1) // 48000
+    if not first[1] <= lower < upper <= last[0]:
+        raise ValueError("mix lies outside the thread observation")
+    ticks = counters(records, lower, upper)
+    cpu, wait, slices = (b-a for a, b in zip(first[2], last[2], strict=True))
+    if min(cpu, wait, slices) < 0 or not slices:
+        raise ValueError("invalid audio thread sample")
+    return (f"mix={end-start} packets={system}/{mic} jumps={sg}/{mg} missing={sm}/{mm}/{both} "
+            f"cycles={ticks['cycles']} xruns={ticks['system']}/{ticks['microphone']} "
+            f"wall_us={(last[0]-first[1])//1000} cpu_us={cpu//1000} wait_us={wait//1000} slices={slices}")
+
+
+def trial(binary, policy, mode, *, rate=None, edited=False, profile_cuts=False):
     mixing = mode == "mix"
     profile = mode in ("mix", "profile", "interrupt-channel")
     hold = mode == "hold-consumer"
@@ -118,7 +142,7 @@ def trial(binary, policy, mode, *, rate=None, edited=False):
                    PIPEWIRE_REMOTE=REMOTE, LC_ALL="C")
         config = Path(__file__).with_name("pipewire-audio.conf").resolve()
 
-        if profile:
+        if profile or profile_cuts:
             marker = "{ name = libpipewire-module-metadata }"
             text = config.read_text()
             config = root / "profile.conf"
@@ -171,13 +195,23 @@ def trial(binary, policy, mode, *, rate=None, edited=False):
             recording = mode != "covered-read"
             if recording:
                 name = "linux_record::short_rotation::withdrawal::last_published_audio"
+                env["TEST_PROFILE_CUTS"] = str(int(profile_cuts))
                 env.update(TEST_EVENT=policy, TEST_RATE=str(rate), TEST_EDITS=str(int(edited)),
                            TEST_BACKLOG="1" if mode == "queued-mp4" else "0")
             else:
                 name = "audio_probe::covered_read_reports_worker_exit"
+            if profile_cuts:
+                raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+                profiler = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], env=env, cwd=root,
+                                    stdout=raw, stderr=sp.DEVNULL)
+                stack.callback(stop, profiler)
             cli = sp.Popen([binary, "--ignored", "--exact", name, "--nocapture"], env=env,
                            cwd=root, stdout=sp.PIPE, text=True)
             stack.callback(stop, cli)
+            if profile_cuts:
+                wait_for(cli, lambda: set(NODES).issubset(nodes()))
+                handle = stack.enter_context((worker_task() / "schedstat").open("rb"))
+                first = sample(handle)
             graph = connect()
             link("tone-mic:capture", "ruststudio-mic:input")
             marker = root / ("interrupt" if recording else "covered")
@@ -186,6 +220,8 @@ def trial(binary, policy, mode, *, rate=None, edited=False):
                 if cli.poll() is not None or time.monotonic() > deadline:
                     raise RuntimeError(f"{mode} did not reach the interruption")
                 time.sleep(.01)
+            if profile_cuts:
+                last = sample(handle)
             worker = worker_task()
             if policy == "hide":
                 hide_mic(graph, client_id())
@@ -199,6 +235,14 @@ def trial(binary, policy, mode, *, rate=None, edited=False):
             if recording:
                 row, = [line for line in output.splitlines() if line.startswith("WITHDRAW ")]
                 tail = check_published_tracks(root, policy, rate, edited)
+                if profile_cuts:
+                    time.sleep(.35)
+                    profiler.send_signal(signal.SIGINT)
+                    if profiler.wait(timeout=3):
+                        raise RuntimeError("profiler exit")
+                    raw.seek(0)
+                    metrics = cut_profile(json.load(raw), graph, first, last, output)
+                    print(f"::notice::CUT {rate} {policy} {int(edited)} {metrics}", flush=True)
                 print(f"::notice::{row} event={policy} tail={tail}", flush=True)
             else:
                 print(f"::notice::covered read passed before and after {policy}", flush=True)
@@ -436,13 +480,17 @@ if __name__ == "__main__":
                       help="verify a published H.264 and AAC prefix after fixed microphone loss")
     mode.add_argument("--queued-mp4", dest="mode", action="store_const", const="queued-mp4",
                       help="hold the encoder across a cut until fixed microphone failure")
+    parser.add_argument("--profile-cuts", action="store_true",
+                        help="measure audio scheduling and xruns before an MP4 interruption")
     args = parser.parse_args()
+    if args.profile_cuts and args.mode not in ("interrupted-mp4", "queued-mp4"):
+        parser.error("--profile-cuts requires --queued-mp4 or --interrupted-mp4")
     binary = args.binary.resolve(strict=True)
     if args.mode in ("interrupted-mp4", "queued-mp4"):
         for rate in (30, 60):
             for policy in ("hide", "destroy"):
                 for edited in (False, True):
-                    trial(binary, policy, args.mode, rate=rate, edited=edited)
+                    trial(binary, policy, args.mode, rate=rate, edited=edited, profile_cuts=args.profile_cuts)
         policies = ()
     elif args.mode == "covered-read":
         policies = ("hide", "destroy")

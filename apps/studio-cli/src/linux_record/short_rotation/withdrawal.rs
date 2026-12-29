@@ -114,6 +114,20 @@ fn last_published_audio() -> io::Result<()> {
             path.join(format!("{:05}.partial.mp4", before + 1))
                 .is_file()
         );
+        if env::var("TEST_PROFILE_CUTS").as_deref() == Ok("1") {
+            // Quantify the whole mixed interval, including the unused part
+            // of the last 480-frame read. Freeze counts before withdrawal.
+            let mixed = slots as usize * step + pcm.len();
+            assert!(mixed.is_multiple_of(480) && pcm.len() < 480);
+            let end = next.unwrap();
+            let start = end - mixed as u64;
+            let [(system, sg), (mic, mg)] = input.delivery_counts();
+            let [sm, mm] = control.missing_audio_frames();
+            let both = control.both_missing_frames();
+            assert!(system > 0 && mic > 0 && both <= sm.min(mm));
+            assert!(sm + mm - both <= mixed as u64);
+            println!("BEFORE {start} {end} {system} {mic} {sg} {mg} {sm} {mm} {both}");
+        }
         fs::write(root.join("interrupt"), [])?;
         while !root.join("worker-exited").try_exists()? {
             assert!(Instant::now() < deadline, "missing worker exit");

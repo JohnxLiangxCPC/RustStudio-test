@@ -1,7 +1,7 @@
-name: Verify Linux MP4 cuts while draining queued intervals
+name: Profile the Linux audio worker before interrupted MP4 rotation
 on:
   push:
-    branches: [probe/microphone-queued-cut-20261229]
+    branches: [probe/queue-cut-profile-20261229]
 permissions:
   contents: read
 env:
@@ -24,9 +24,8 @@ jobs:
       - name: Build the locked Linux test executable
         shell: bash
         run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features
-          cargo test --locked -p studio-cli --all-features --lib --no-run --message-format=json |
+          python3 .github/cargo-check.py test --locked --release -p studio-cli --all-features --lib --no-run
+          cargo test --locked --release -p studio-cli --all-features --lib --no-run --message-format=json |
             jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/binary"
           test "$(wc -l < "$RUNNER_TEMP/binary")" -eq 1
       - name: Check worker failure, MP4 preservation and exact AAC durations
@@ -37,12 +36,13 @@ jobs:
             apt-get update -qq
             apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-tools gstreamer1.0-libav
             for mode in --queued-mp4 --interrupted-mp4; do
-              python3 -B /bench/pipewire_pin_retry.py /probe "$mode" >/tmp/withdraw 2>&1 || {
+              python3 -B /bench/pipewire_pin_retry.py /probe "$mode" --profile-cuts >/tmp/withdraw 2>&1 || {
                 grep "^::notice::" /tmp/withdraw || true
                 tail -21 /tmp/withdraw | cut -c1-158 | paste -sd "|" | sed "s/^/::error::/"
                 exit 1
               }
-              grep "^::notice::" /tmp/withdraw | paste -sd "|" | sed "s/|::notice::/|/g"
+              grep "^::notice::CUT " /tmp/withdraw | paste -sd "|" | sed "s/|::notice::/|/g;s/^::notice::/::notice::$mode /"
+              test "$(grep -c "^::notice::CUT " /tmp/withdraw)" -eq 8
               test "$(grep -c "^::notice::WITHDRAW " /tmp/withdraw)" -eq 8
             done
           '
