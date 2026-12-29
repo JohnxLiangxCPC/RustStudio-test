@@ -171,6 +171,32 @@ fn write_gap_waits(
     Ok(())
 }
 
+// Packet timestamps precede clock correction. Compare sample positions,
+// without assuming that the widest raw gap caused the longest mix loss.
+fn gap_overlap(
+    out: &mut impl Write,
+    name: &str,
+    input: &EndpointStats,
+    gap: &GapStats,
+) -> io::Result<()> {
+    let stamps = &input.stamps;
+    let (Some(raw), Some(mix)) = (stamps.widest_start, gap.longest_start) else {
+        return Ok(());
+    };
+    let (width, length) = (stamps.widest, gap.longest_frames);
+    if width == 0 || length == 0 {
+        return Ok(());
+    }
+    let (Some(raw_end), Some(mix_end)) = (raw.checked_add(width), mix.checked_add(length)) else {
+        return Ok(());
+    };
+    let overlap = raw_end.min(mix_end).saturating_sub(raw.max(mix));
+    writeln!(
+        out,
+        "{name} lost {length} frames in its longest mix gap. The widest input timestamp gap spans {width} frames and overlaps {overlap} of them."
+    )
+}
+
 pub(super) fn write(
     out: &mut impl Write,
     request: AudioLatency,
@@ -228,6 +254,7 @@ pub(super) fn write(
             )?;
         }
         if gap.holes > 0 || gap.expired > 0 || gap.underrun > 0 {
+            gap_overlap(out, name, input, gap)?;
             gap_timing(out, name, input)?;
             if input.dispatch.short_marked_changes > 0 {
                 writeln!(
@@ -276,6 +303,51 @@ mod tests {
         let mut out = Vec::new();
         write(&mut out, request, stats, &gaps, &[LateFrames::default(); 2]).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn longest_mix_loss_compares_positions_on_the_same_input() {
+        let inputs = [input(512, 0), input(512, 512)];
+        for (start, length, overlap) in [
+            (512, 512, 512),
+            (480, 256, 224),
+            (960, 480, 64),
+            (512, 1024, 512),
+            (560, 256, 256),
+            (1024, 512, 0),
+            (0, 512, 0),
+            (1200, 512, 0),
+        ] {
+            let gap = GapStats {
+                longest_start: Some(start),
+                longest_frames: length,
+                underrun: length,
+                ..Default::default()
+            };
+            let text = report(Frames960, &inputs, [gap; 2]);
+            let message = format!(
+                "Microphone lost {length} frames in its longest mix gap. The widest input timestamp gap spans 512 frames and overlaps {overlap} of them."
+            );
+            assert_eq!(text.matches("longest mix gap").count(), 1);
+            assert!(text.lines().any(|line| line == message));
+        }
+    }
+
+    #[test]
+    fn gap_overlap_requires_both_complete_ranges() {
+        let mut track = input(512, 512);
+        let mut gap = GapStats {
+            longest_frames: 512,
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        gap_overlap(&mut out, "Microphone", &track, &gap).unwrap();
+        gap.longest_start = Some(u64::MAX);
+        gap_overlap(&mut out, "Microphone", &track, &gap).unwrap();
+        gap.longest_start = Some(512);
+        track.stamps.widest_start = Some(u64::MAX);
+        gap_overlap(&mut out, "Microphone", &track, &gap).unwrap();
+        assert!(out.is_empty());
     }
 
     #[test]

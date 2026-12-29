@@ -155,6 +155,18 @@ def check(output, diagnostics, row):
         if row.get("trace_fixed"):
             if output.splitlines().count(f"{name} gap trace: {stamps[0]} intervals, 0 omitted") != 1:
                 raise ValueError("missing or incomplete gap trace")
+        prefix = f"{label} lost "
+        messages = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
+        comparison = []
+        if "none" not in offsets and missing:
+            a, b = map(int, offsets)
+            width, length = int(stamps[1]), int(runs[1])
+            overlap = max(0, min(a+width, b+length) - max(a, b))
+            row[name]["overlap"] = overlap
+            comparison.append(f"{prefix}{length} frames in its longest mix gap. The widest input timestamp "
+                              f"gap spans {width} frames and overlaps {overlap} of them.")
+        if prefix in output or messages != comparison:
+            raise ValueError("input and mix gap overlap advice disagrees with offsets")
         check_gap_timing(output, diagnostics, name, label, row[name], missing)
         if missing != int(total[1]) or int(total[0]) + missing != 144000:
             raise ValueError("mix counters do not reconcile")
