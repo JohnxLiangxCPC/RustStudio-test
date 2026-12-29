@@ -2,6 +2,7 @@
 import re
 
 from native_capture import TRACKS, count
+from native_polls import collect_polls, partition
 
 
 NUMBER = r"([0-9]{1,20})"
@@ -45,13 +46,21 @@ def collect(text, edges):
         scheduler = readings(text, name, "dispatch", SCHED,
                              ("elapsed_ns", "runtime_ns", "wait_ns", "timeslices"), len(raw))
         clock = readings(text, name, "worker", CPU, ("cpu_ns", "lower_ns", "upper_ns"), len(raw))
+        buffers = readings(text, name, "buffer",
+                           rf"prior {NUMBER} frames held {NUMBER} ns, next dequeue {NUMBER} ns after return",
+                           ("frames", "held", "after"), len(raw))
+        handoffs = readings(text, name, "handoff",
+                            rf"prior producer {NUMBER} ns consumer {NUMBER} ns, next held {NUMBER} ns "
+                            rf"producer {NUMBER} ns consumer {NUMBER} ns",
+                            ("producer", "consumer", "held", "sent", "received"), len(raw))
+        polls = collect_polls(text, name, raw, buffers, handoffs)
         traces[name] = []
-        for edge, sched, cpu in zip(raw, scheduler, clock, strict=True):
+        for edge, sched, cpu, poll in zip(raw, scheduler, clock, polls, strict=True):
             check_samples(sched, cpu)
             if (sched and sched["wait_ns"]) != edge["wait_ns"]:
                 raise ValueError("worker wait changed between observations")
             traces[name].append(dict(start=edge["start"], frames=edge["frames"], prior_frames=edge["prior_frames"],
-                                     scheduler=sched, clock=cpu))
+                                     scheduler=sched, clock=cpu, poll=poll))
     return traces
 
 
@@ -60,6 +69,7 @@ def summarize(row):
     if set(row["dispatch"]) != set(TRACKS):
         raise ValueError("missing dispatch track")
     result = {}
+    has_polls = any("poll" in gap for gaps in row["dispatch"].values() for gap in gaps)
     for name in TRACKS:
         gaps = row["dispatch"][name]
         if len(gaps) > 64:
@@ -78,6 +88,13 @@ def summarize(row):
                 bounds = [max(0, clock[k] - clock["cpu_ns"]) for k in ("lower_ns", "upper_ns")]
             items.append(dict(gap=i, missing=0, cpu_ns=clock and clock["cpu_ns"],
                               off_cpu_ns=bounds, wait_ns=sched and sched["wait_ns"]))
+            if has_polls:
+                if "poll" not in gap:
+                    raise ValueError("missing poll observation")
+                items[-1]["poll_ns"] = partition(gap["poll"])
+                if gap["poll"] is not None:
+                    items[-1]["intervening"] = gap["poll"]["intervening_polls"]
+                    items[-1]["counts"] = gap["poll"]["counts"]
         for run in row["capture"][name]:
             if run["status"] != "unique":
                 continue

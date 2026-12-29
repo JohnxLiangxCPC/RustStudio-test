@@ -186,6 +186,123 @@ impl DeliveryTiming {
     }
 }
 
+// Linux Instant and PipeWire use CLOCK_MONOTONIC. Bracket each clock read at
+// report time, outside the worker. Keep both limits in case we were preempted.
+struct ClockAnchor {
+    before: Instant,
+    ns: u64,
+    after: Instant,
+}
+
+impl ClockAnchor {
+    // The first call may include lazy initialization. Use the narrowest
+    // measured bracket, preserving its own limits even on a busy machine.
+    fn narrowest(reads: [Self; 3]) -> Self {
+        reads
+            .into_iter()
+            .min_by_key(|read| read.after - read.before)
+            .unwrap()
+    }
+
+    fn read() -> Self {
+        Self {
+            before: Instant::now(),
+            ns: GraphTime::monotonic_ns(),
+            after: Instant::now(),
+        }
+    }
+
+    // The profiler can reconstruct this same rounded reference from the
+    // printed cycle, then compare the bounds with its unrounded signal.
+    fn offset(&self, entry: Instant, cycle: u64) -> (i128, i128) {
+        let rate = i128::from(studio_media::SAMPLE_RATE);
+        let reference = (i128::from(cycle) * 1_000_000_000 + rate / 2) / rate;
+        let base = i128::from(self.ns) - reference;
+        (
+            base + relative_ns(entry, self.after),
+            base + relative_ns(entry, self.before),
+        )
+    }
+}
+
+fn write_native_poll(
+    out: &mut impl std::io::Write,
+    timing: Option<&NativePollTiming>,
+    dispatch: Instant,
+    cycle: u64,
+    anchor: &ClockAnchor,
+) -> std::io::Result<()> {
+    match timing {
+        Some(poll) => {
+            write!(
+                out,
+                "{} intervening, before final poll {} ns, until dequeue {} ns, intervening time ",
+                poll.intervening_polls,
+                poll.before_final_poll.as_nanos(),
+                poll.until_dequeue.as_nanos(),
+            )?;
+            match poll.intervening_time {
+                Some(time) => write!(out, "{} ns", time.as_nanos())?,
+                None => write!(out, "unavailable")?,
+            }
+            if let Some(work) = poll.intervening_work {
+                write!(
+                    out,
+                    ", intervening work {} callbacks {} timeouts {} ns CPU (callback polls {} ns, timeout polls {} ns), elapsed callback polls {} ns (before first {} ns), timeout polls {} ns, interrupted {}",
+                    work.with_callback,
+                    work.timeouts,
+                    work.cpu_ns,
+                    work.callback_poll_cpu_ns,
+                    work.timeout_cpu_ns,
+                    work.callback_poll_ns,
+                    work.before_callback_ns,
+                    work.timeout_ns,
+                    work.interrupted
+                )?;
+            }
+            write!(out, ", first callback ")?;
+            match poll.until_first_process {
+                Some(elapsed) => {
+                    // Both durations are differences of ordered Instants.
+                    let entry = dispatch + poll.before_final_poll + elapsed;
+                    let (low, high) = anchor.offset(entry, cycle);
+                    write!(
+                        out,
+                        "{} ns, callback relative to cycle {low} to {high} ns, input after first ",
+                        elapsed.as_nanos()
+                    )?;
+                    match poll.input_after_first {
+                        Some(delay) => write!(out, "{} ns", delay.as_nanos())?,
+                        None => write!(out, "unavailable")?,
+                    }
+                    write!(out, ", CPU before callback ")?;
+                    match poll.first_process_cpu {
+                        Some(cpu) => write!(out, "{} ns", cpu.as_nanos())?,
+                        None => write!(out, "unavailable")?,
+                    }
+                    if let Some(phases) = poll.phases {
+                        let [before, wait, after] = phases.wall_ns;
+                        write!(
+                            out,
+                            ", SPA before/wait/after {before}/{wait}/{after} ns, CPU "
+                        )?;
+                        match (phases.cpu_ns, phases.wait_cpu_ns) {
+                            (Some([a, b, c]), _) => write!(out, "{a}/{b}/{c} ns")?,
+                            (None, Some(cpu)) => write!(out, "wait only {cpu} ns")?,
+                            (None, None) => write!(out, "unavailable")?,
+                        }
+                        write!(out, ", poll request {} ms", poll.poll_request_ms)?;
+                    }
+                    writeln!(out)?;
+                }
+                None => writeln!(out, "unavailable")?,
+            }
+        }
+        None => writeln!(out, "unavailable")?,
+    }
+    Ok(())
+}
+
 fn write_scheduler(
     out: &mut impl std::io::Write,
     timing: Option<DispatchTiming>,
@@ -980,6 +1097,7 @@ impl Stats {
             self.write_deliveries(out, name, origin)?;
             writeln!(out, "{name} gap handoffs: {} pairs", trace.len())?;
             writeln!(out, "{name} gap scheduler: {} pairs", trace.len())?;
+            let anchor = ClockAnchor::narrowest(std::array::from_fn(|_| ClockAnchor::read()));
             writeln!(out, "{name} gap polls: {} pairs", trace.len())?;
             writeln!(
                 out,
@@ -1069,22 +1187,13 @@ impl Stats {
                     writeln!(out, "unavailable")?;
                 }
                 write!(out, "{name} gap poll: {index} ")?;
-                match interval.native_poll {
-                    Some(poll) => {
-                        write!(
-                            out,
-                            "{} intervening, before final poll {} ns, until dequeue {} ns, first callback ",
-                            poll.intervening_polls,
-                            poll.before_final_poll.as_nanos(),
-                            poll.until_dequeue.as_nanos(),
-                        )?;
-                        match poll.until_first_process {
-                            Some(elapsed) => writeln!(out, "{} ns", elapsed.as_nanos())?,
-                            None => writeln!(out, "unavailable")?,
-                        }
-                    }
-                    None => writeln!(out, "unavailable")?,
-                }
+                write_native_poll(
+                    out,
+                    interval.native_poll.as_ref(),
+                    interval.dispatch[0],
+                    interval.after,
+                    &anchor,
+                )?;
             }
         }
         writeln!(
@@ -2088,11 +2197,12 @@ mod tests {
         assert_eq!(
             text.lines()
                 .filter(|s| s.starts_with("system gap poll"))
+                .map(|s| s.split(", callback relative").next().unwrap())
                 .collect::<Vec<_>>(),
             [
                 "system gap polls: 2 pairs",
                 "system gap poll: 0 unavailable",
-                "system gap poll: 1 2 intervening, before final poll 17 ns, until dequeue 0 ns, first callback 0 ns",
+                "system gap poll: 1 2 intervening, before final poll 17 ns, until dequeue 0 ns, intervening time unavailable, first callback 0 ns",
             ]
         );
     }

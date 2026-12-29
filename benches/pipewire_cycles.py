@@ -75,3 +75,145 @@ def follower_state(item):
     if finish < awake:
         return "finish_before_wake"
     return "ordered"
+
+
+def native_poll_timing(line, name, index, elapsed, *, previous_frames=None, label="gap"):
+    """Partition only the time from the prior dispatch to the next dequeue."""
+    prefix = f"{name} {label} poll: {index} "
+    if line == prefix + "unavailable":
+        return None
+    line, observed, phases = line.partition(", SPA before/wait/after ")
+    line, measured, cpu = line.partition(", CPU before callback ")
+    line, separator, delay = line.partition(", input after first ")
+    match = re.fullmatch(re.escape(prefix) + r"([0-9]{1,20}) intervening, before final poll ([0-9]{1,20}) ns, "
+                         r"until dequeue ([0-9]{1,20}) ns(?:, intervening time (unavailable|[0-9]{1,20} ns))?"
+                         r"(?:, intervening work (?P<callbacks>[0-9]{1,20}) callbacks "
+                         r"(?P<timeouts>[0-9]{1,20}) timeouts (?P<cpu>[0-9]{1,20}) ns CPU"
+                         r"(?: \(callback polls (?P<callback_cpu>[0-9]{1,20}) ns, timeout polls (?P<timeout_cpu>[0-9]{1,20}) ns\)"
+                         r"(?:, elapsed callback polls (?P<callback_wall>[0-9]{1,20}) ns "
+                         r"\(before first (?P<callback_prefix>[0-9]{1,20}) ns\), timeout polls (?P<timeout_wall>[0-9]{1,20}) ns"
+                         r"(?:, interrupted (?P<interrupted>[0-9]{1,20}))?"
+                         r")?)?)?"
+                         r"(?:, first callback (?P<entry>unavailable|[0-9]{1,20} ns)"
+                         r"(?:, callback relative to cycle (?P<low>-?[0-9]{1,19}) to (?P<high>-?[0-9]{1,19}) ns)?)?", line)
+    if not match:
+        raise ValueError(f"invalid {name} native poll timing")
+    count, before, until = map(int, match.group(1, 2, 3))
+    if count >= 2**64 or before + until != elapsed or elapsed >= 2**64:
+        raise ValueError(f"inconsistent {name} native poll timing")
+    result = dict(intervening_polls=count, before_final_poll_ns=before, until_dequeue_ns=until)
+    if (duration := match[4]) is not None:
+        result.update(intervening_ns=None, between_polls_ns=None)
+        if duration != "unavailable":
+            elapsed_polls = int(duration.removesuffix(" ns"))
+            if elapsed_polls > before or (not count and elapsed_polls):
+                raise ValueError(f"inconsistent {name} intervening poll timing")
+            result.update(intervening_ns=elapsed_polls, between_polls_ns=before - elapsed_polls)
+        elif not count:
+            raise ValueError(f"missing {name} zero poll timing")
+    if match["callbacks"] is not None:
+        result["intervening_work"] = dict(with_callback=int(match["callbacks"]), timeouts=int(match["timeouts"]),
+                                          cpu_ns=int(match["cpu"]))
+        if match["callback_cpu"] is not None:
+            result["intervening_work"].update(callback_poll_cpu_ns=int(match["callback_cpu"]),
+                                              timeout_cpu_ns=int(match["timeout_cpu"]))
+        if match["callback_wall"] is not None:
+            result["intervening_work"].update(callback_poll_ns=int(match["callback_wall"]),
+                                              before_callback_ns=int(match["callback_prefix"]),
+                                              timeout_ns=int(match["timeout_wall"]))
+        if match["interrupted"] is not None:
+            result["intervening_work"]["interrupted"] = int(match["interrupted"])
+    if (entry := match["entry"]) is not None:
+        result.update(until_first_process_ns=None, process_to_dequeue_ns=None)
+        if entry != "unavailable":
+            first = int(entry.removesuffix(" ns"))
+            if first > until:
+                raise ValueError(f"inconsistent {name} native callback timing")
+            result.update(until_first_process_ns=first, process_to_dequeue_ns=until - first)
+    if match["low"] is not None:
+        low, high = map(int, match.group("low", "high"))
+        if entry == "unavailable" or not -(2**63) <= low <= high < 2**63:
+            raise ValueError(f"inconsistent {name} callback clock bounds")
+        result["callback_cycle_ns"] = [low, high]
+    if separator:
+        if "callback_cycle_ns" not in result or not re.fullmatch(r"unavailable|[0-9]{1,20} ns", delay):
+            raise ValueError(f"invalid {name} input callback timing")
+        result.update(input_after_first_ns=None, input_to_dequeue_ns=None)
+        if delay != "unavailable":
+            offset = int(delay.removesuffix(" ns"))
+            if offset > result["process_to_dequeue_ns"]:
+                raise ValueError(f"inconsistent {name} input callback timing")
+            result.update(input_after_first_ns=offset, input_to_dequeue_ns=result["process_to_dequeue_ns"] - offset)
+    if measured:
+        if not separator or not re.fullmatch(r"unavailable|[0-9]{1,20} ns", cpu):
+            raise ValueError(f"invalid {name} pre-callback CPU time")
+        value = None if cpu == "unavailable" else int(cpu.removesuffix(" ns"))
+        if value is not None and value > result["until_first_process_ns"]:
+            raise ValueError(f"inconsistent {name} pre-callback CPU time")
+        result["first_process_cpu_ns"] = value
+    if observed:
+        triple = r"([0-9]{1,10}/[0-9]{1,10}/[0-9]{1,10}) ns"
+        phases, requested, timeout = phases.partition(", poll request ")
+        if requested:
+            if not re.fullmatch(r"[0-9]{1,10} ms", timeout) or int(timeout[:-3]) >= 2**32:
+                raise ValueError(f"invalid {name} poll request")
+            result["poll_request_ms"] = int(timeout[:-3])
+        parts = re.fullmatch(triple + r", CPU (?:" + triple + r"|wait only (\d{1,10}) ns|unavailable)", phases)
+        if not measured or not parts:
+            raise ValueError(f"invalid {name} SPA wait phases")
+        wall = list(map(int, parts[1].split("/")))
+        if max(wall) >= 2**32 or sum(wall) != result["until_first_process_ns"]:
+            raise ValueError(f"inconsistent {name} SPA elapsed time")
+        costs = [None] * 3
+        if parts[2]:
+            costs = list(map(int, parts[2].split("/")))
+            if sum(costs) != result["first_process_cpu_ns"] or any(c > w for c, w in zip(costs, wall)):
+                raise ValueError(f"inconsistent {name} SPA CPU time")
+        elif parts[3]:
+            wait = int(parts[3])
+            total = result["first_process_cpu_ns"]
+            if wait > wall[1] or total is not None and wait > total:
+                raise ValueError(f"inconsistent {name} wait CPU time")
+            costs[1] = wait
+        result["spa_phases"] = {key: dict(wall_ns=wall[i], cpu_ns=costs[i])
+                                for i, key in enumerate(("before", "wait", "after"))}
+    return result
+
+
+def poll_wall_parts(poll):
+    """Split time after dispatch up to the next dequeue, without counting CPU time twice."""
+    before, until = poll["before_final_poll_ns"], poll["until_dequeue_ns"]
+    parts = {}
+    intervening = poll.get("intervening_ns")
+    if intervening is None:
+        parts["before_final_poll"] = before
+    else:
+        if not poll["intervening_polls"] and intervening:
+            raise ValueError("duration without intervening polls")
+        parts.update(intervening=intervening, between_polls=before - intervening)
+
+    first = poll.get("until_first_process_ns")
+    delay = poll.get("input_after_first_ns")
+    if first is None:
+        if delay is not None or "spa_phases" in poll:
+            raise ValueError("poll details without first callback")
+        parts["final_poll"] = until
+    else:
+        if "spa_phases" in poll:
+            phases = poll["spa_phases"]
+            for stage in ("before", "wait", "after"):
+                parts[stage] = phases[stage]["wall_ns"]
+                cpu = phases[stage]["cpu_ns"]
+                if cpu is not None and not 0 <= cpu <= parts[stage]:
+                    raise ValueError("invalid phase CPU")
+            if parts["before"] + parts["wait"] + parts["after"] != first:
+                raise ValueError("poll phases disagree with callback")
+        else:
+            parts["before_callback"] = first
+        if delay is None:
+            parts["callback_to_dequeue"] = until - first
+        else:
+            parts.update(first_to_input=delay, input_to_dequeue=until - first - delay)
+    if any(type(x) is not int or x < 0 for x in parts.values()):
+        raise ValueError("invalid poll interval")
+    return parts
