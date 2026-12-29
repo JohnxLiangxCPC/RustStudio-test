@@ -31,18 +31,23 @@ fn describe(stats: InterruptionStats, lost: u64, mixed: u64) -> Option<String> {
         confirmed,
         total_wait_frames: total,
         max_wait_frames: peak,
+        brief_return_frames: brief,
     } = stats;
     let pending = episodes.checked_sub(confirmed)?;
     // Every confirmation requires its own complete window. Waiting includes
     // any shorter returns, so it can be longer than the missing-frame count.
+    let confirmed_loss = total.checked_sub(brief)?;
+    let unresolved_loss = lost.checked_sub(confirmed_loss)?;
     let windows = confirmed.checked_mul(FRAMES as u64)?;
     if episodes == 0
         || episodes > lost
         || (confirmed == 0) != (peak == 0)
         || peak.checked_add(confirmed.saturating_sub(1))? > total
         || total > peak.saturating_mul(confirmed)
-        || total.checked_add(pending)?.max(lost).checked_add(windows)? > mixed
-        || (pending == 0 && total < lost)
+        || confirmed_loss < confirmed
+        || unresolved_loss < pending
+        || (pending == 0 && unresolved_loss != 0)
+        || lost.checked_add(brief)?.checked_add(windows)? > mixed
     {
         return None;
     }
@@ -55,15 +60,8 @@ fn describe(stats: InterruptionStats, lost: u64, mixed: u64) -> Option<String> {
             "  ·  Wait to first stable input at 48 kHz: {total} frames total, {peak} longest"
         )
         .ok()?;
-        // With a pending episode we cannot partition the total missing
-        // positions between confirmed and unconfirmed waits.
-        if pending == 0 && total > lost {
-            write!(
-                line,
-                "  ·  {} frames of shorter returns included",
-                total - lost
-            )
-            .ok()?;
+        if brief > 0 {
+            write!(line, "  ·  {brief} frames of shorter returns included").ok()?;
         }
     }
     Some(line)
@@ -74,12 +72,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn brief_returns_need_a_complete_partition() {
+    fn brief_returns_survive_an_unconfirmed_tail() {
         let mut stats = InterruptionStats {
             episodes: 2,
             confirmed: 2,
             total_wait_frames: 482,
             max_wait_frames: 481,
+            brief_return_frames: 479,
         };
         let line = describe(stats, 3, 1442).unwrap();
         assert!(line.contains("2 recovered for at least 10 ms, 0 unconfirmed"));
@@ -88,7 +87,11 @@ mod tests {
         stats.episodes += 1;
         let line = describe(stats, 4, 1443).unwrap();
         assert!(line.contains("1 unconfirmed"));
-        assert!(!line.contains("shorter returns"));
+        assert!(line.ends_with("479 frames of shorter returns included"));
+        assert!(describe(stats, 3, 1443).is_none());
+        assert!(describe(stats, 5, 1443).is_none());
+        stats.brief_return_frames = 481;
+        assert!(describe(stats, 4, 1600).is_none());
     }
 
     #[test]

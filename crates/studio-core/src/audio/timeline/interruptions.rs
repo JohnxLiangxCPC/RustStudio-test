@@ -13,6 +13,9 @@ pub struct InterruptionStats {
     pub confirmed: u64,
     /// Sum from each confirmed start to the first complete window's start.
     pub total_wait_frames: u64,
+    /// Complete frames between misses within confirmed waits only. Excludes
+    /// the confirming window and any unconfirmed or abandoned interruption.
+    pub brief_return_frames: u64,
     /// Zero when no return was confirmed.
     pub max_wait_frames: u64,
 }
@@ -23,6 +26,7 @@ pub(super) struct Tracker {
     // First miss through the end of the most recent missing run. The
     // healthy suffix after this range is a candidate until it reaches 10 ms.
     pending: Range<u64>,
+    brief: u64,
 }
 
 impl Tracker {
@@ -30,6 +34,7 @@ impl Tracker {
         // Keep the episode in the totals, but never infer availability
         // through skipped reads or when replaying an earlier interval.
         self.pending = 0..0;
+        self.brief = 0;
     }
 
     pub(super) fn advance(&mut self, until: u64) {
@@ -39,8 +44,10 @@ impl Tracker {
         let wait = self.pending.end - self.pending.start;
         self.stats.confirmed += 1;
         self.stats.total_wait_frames += wait;
+        self.stats.brief_return_frames += self.brief;
         self.stats.max_wait_frames = self.stats.max_wait_frames.max(wait);
         self.pending = 0..0;
+        self.brief = 0;
     }
 
     pub(super) fn miss(&mut self, run: &Range<u64>) {
@@ -48,6 +55,9 @@ impl Tracker {
         if self.pending.is_empty() {
             self.stats.episodes += 1;
             self.pending.start = run.start;
+        } else {
+            // advance() has already closed any window of at least 10 ms.
+            self.brief += run.start - self.pending.end;
         }
         self.pending.end = run.end;
     }
@@ -96,9 +106,28 @@ mod tests {
                 confirmed: 2,
                 total_wait_frames: 482,
                 max_wait_frames: 481,
+                brief_return_frames: 479,
             }
         );
         assert!(gaps.recovery().is_none());
+    }
+
+    #[test]
+    fn count_only_short_returns_within_confirmed_waits() {
+        let mut gaps = SharedGaps::default();
+        // The first wait includes two brief returns, then a full window.
+        gaps.observe(&block(0, &[0, 5]), &block(0, &[10]));
+        gaps.observe(&block(480, &[]), &block(480, &[]));
+        assert_eq!(gaps.interruptions().brief_return_frames, 8);
+        // A later unresolved interruption cannot change the confirmed count.
+        gaps.observe(&block(960, &[0, 479]), &block(960, &[]));
+        assert_eq!(gaps.interruptions().brief_return_frames, 8);
+        // A skipped read must discard the candidate and its 478 good frames.
+        gaps.observe(&block(2000, &[0, 2]), &block(2000, &[]));
+        gaps.observe(&block(2480, &[]), &block(2480, &[]));
+        let stats = gaps.interruptions();
+        assert_eq!((stats.episodes, stats.confirmed), (3, 2));
+        assert_eq!((stats.total_wait_frames, stats.brief_return_frames), (14, 9));
     }
 
     #[test]
@@ -123,6 +152,7 @@ mod tests {
                 confirmed: 1,
                 total_wait_frames: 1,
                 max_wait_frames: 1,
+                brief_return_frames: 0,
             }
         );
     }
@@ -146,6 +176,7 @@ mod tests {
                 confirmed: 100,
                 total_wait_frames: 41700,
                 max_wait_frames: 417,
+                brief_return_frames: 41400,
             }
         );
     }

@@ -1,7 +1,7 @@
-name: Check exact mixer summary at 256 frames against pre-gain input masks
+name: Check default and full Linux workspace with unresolved audio tails
 on:
   push:
-    branches: [probe/mixer-interrupted-exact-256-20261229]
+    branches: [probe/brief-returns-20261229]
 permissions:
   contents: read
 env:
@@ -16,42 +16,17 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Validate paired summaries and measured graph periods
-        run: |
-          PYTHONPATH=benches python3 -B -m unittest test_cut_pressure test_cut_pressure_report test_pipewire_pin_retry > "$RUNNER_TEMP/unit" 2>&1 || { tail -18 "$RUNNER_TEMP/unit" | cut -c1-180 | paste -sd '|' | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/unit" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Build the locked Linux test executable
-        shell: bash
+      - name: Check default Linux workspace
         run: |
-          python3 .github/cargo-check.py test --locked --release -p studio-cli --all-features --lib --no-run
-          python3 .github/cargo-check.py test --locked --release -p studio-cli --all-features --lib withdrawal::coverage::
-          cargo test --locked --release -p studio-cli --all-features --lib --no-run --message-format=json |
-            jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' > "$RUNNER_TEMP/binary"
-          test "$(wc -l < "$RUNNER_TEMP/binary")" -eq 1
-      - name: Check file and input energy at 256 frames
-        shell: bash
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace
+      - name: Check all Linux features
+        if: success() || failure()
         run: |
-          docker run --rm -v "$(cat "$RUNNER_TEMP/binary"):/probe:ro" -v "$PWD/benches:/bench:ro" debian:trixie-slim sh -ec '
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update -qq
-            apt-get install -y --no-install-recommends python3 util-linux dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-tools gstreamer1.0-libav
-            python3 -B /bench/cut_pressure.py /probe --quantum 256 --profile-retries 2 > /tmp/results 2>&1 || {
-              grep "^REJECT " /tmp/results | paste -sd "|" | sed "s/^/::notice::/" || true
-              tail -18 /tmp/results | cut -c1-215 | paste -sd "|" | sed "s/^/::error::/"
-              exit 1
-            }
-            test "$(grep -c "^MATCH " /tmp/results)" -eq 32
-            if grep -q "^REJECT " /tmp/results; then
-              grep -E "^(REJECT|DISCARD) " /tmp/results | paste -sd "|" | sed "s/^/::notice::/"
-            fi
-            grep "^MATCH " /tmp/results >/tmp/accepted
-            python3 -B /bench/cut_pressure_report.py /tmp/accepted >/tmp/summary || exit 1
-            tr -d "[:space:]" </tmp/summary | sed "s/^/::notice::SUMMARY /"
-            echo
-            grep "^MATCH " /tmp/results | paste -d "|" - - - - | sed "s/^/::notice::/"
-          '
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features

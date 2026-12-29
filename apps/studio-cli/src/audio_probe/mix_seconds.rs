@@ -112,6 +112,7 @@ mod tests {
                 confirmed: 1,
                 total_wait_frames: 7,
                 max_wait_frames: 7,
+                brief_return_frames: 1,
             },
         });
         let mut output = Vec::new();

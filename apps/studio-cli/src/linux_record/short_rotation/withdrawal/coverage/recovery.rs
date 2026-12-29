@@ -9,6 +9,7 @@ struct Recovery {
     episodes: usize,
     complete: usize,
     total_wait: usize,
+    brief: usize,
     longest: usize,
     near_cut: usize,
     // Mix, continuous AAC and independent MP4, each left then right.
@@ -34,8 +35,10 @@ fn measure(missing: &[u8], pcm: [&[Stereo]; 3], seam: Option<usize>) -> Recovery
     }
     let mut start = None;
     let mut good = 0;
+    let mut lost = 0;
     for (i, &mask) in missing.iter().enumerate() {
         if mask != 0 {
+            lost += 1;
             if start.is_none() {
                 start = Some(i);
                 result.episodes += 1;
@@ -48,6 +51,8 @@ fn measure(missing: &[u8], pcm: [&[Stereo]; 3], seam: Option<usize>) -> Recovery
                 let wait = first - begin;
                 result.complete += 1;
                 result.total_wait += wait;
+                result.brief += wait - lost;
+                lost = 0;
                 result.longest = result.longest.max(wait);
                 if seam.is_some_and(|cut| first < cut + AAC_FRAMES && i >= cut) {
                     result.near_cut += 1;
@@ -85,11 +90,10 @@ impl Capture {
                 expected.total_wait, expected.longest
             ));
         }
-        let lost = self.missing.iter().filter(|&&mask| mask != 0).count();
-        if expected.complete == expected.episodes && expected.total_wait > lost {
+        if expected.brief > 0 {
             line.push_str(&format!(
                 "  ·  {} frames of shorter returns included",
-                expected.total_wait - lost
+                expected.brief
             ));
         }
         assert_eq!(observed, Some(line));
@@ -158,6 +162,7 @@ fn merge_short_returns_and_keep_the_unconfirmed_tail_open() {
     let result = measure(&mask[..1441], [&samples; 3], None);
     assert_eq!((result.episodes, result.complete), (2, 1));
     assert_eq!((result.total_wait, result.longest), (481, 481));
+    assert_eq!(result.brief, 479);
     assert_eq!(result.away, [120., 30., 120., 30., 120., 30.]);
     let full = measure(&mask, [&samples; 3], None);
     assert_eq!((full.episodes, full.complete, full.total_wait), (2, 2, 482));
