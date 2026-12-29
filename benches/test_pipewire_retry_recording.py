@@ -601,6 +601,17 @@ class RouteWindow(unittest.TestCase):
         self.assertEqual(result["player"]["xrun_steps"], [1, 1])
         self.assertEqual(result["player"]["wait_ns"], [4, 4, 4])
 
+    def test_report_clock_period_on_each_side_of_a_change(self):
+        self.ticks[1]["duration"] = 960
+        self.ticks[1]["stamp"] -= 10_000_000
+        self.ticks[0]["stamp"] -= 10_000_000
+        for row in self.records:
+            if row["type"] == "clock" and row["nsec"] <= 20_000_000:
+                row["nsec"] -= 10_000_000
+        report = self.read()
+        self.assertEqual(report["period_frames"], [960, 480, 480])
+        self.assertEqual(report["relative_ns"], [-20_000_000, 0, 10_000_000])
+
     def test_late_notification_does_not_imply_a_post_receipt_cycle(self):
         report = self.read(1)
         self.assertEqual(report["relative_ns"], [-1])

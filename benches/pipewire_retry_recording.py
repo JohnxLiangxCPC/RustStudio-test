@@ -146,7 +146,8 @@ def route_window(records, graph, ticks, source, first_ns, active):
             current[name] = (state, wait, unsigned(item, "xrun_count"))
     if observed.keys() != expected.keys():
         raise ValueError("incomplete route clock trace")
-    report = dict(relative_ns=[stamp-receipt for stamp in expected])
+    report = dict(relative_ns=[stamp-receipt for stamp in expected],
+                  period_frames=[t["duration"] for t in window])
     for role, name in nodes.items():
         values = [observed[stamp].get(name, ("absent", None, None)) for stamp in expected]
         states, waits, counts = zip(*values)
@@ -1061,6 +1062,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
         row["stage"] = "servers"
         audio = server(config, root, REMOTE)
+        if row.get("fixed_quantum"):
+            run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", "512")
         video = server(VIDEO, root / "video", "pipewire-0")
         pattern = nodes(video)["studio-mock"][0]
         mic = nodes(audio)["tone-mic"]
@@ -1314,6 +1317,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                                            link_events=events)
                 if observer:
                     row["active"] = row["schedule"].pop("active")
+                    if row.get("fixed_quantum") and any(row["schedule"][k]["quanta"] != [512] for k in ROUTES):
+                        raise ValueError("expected only 512-frame audio driver cycles")
             if standalone and row.get("channel_delay_ms"):
                 row["stage"] = "channel-return"
                 row["staggered"] = check_staggered_return(text, row)
@@ -1342,6 +1347,8 @@ if __name__ == "__main__":
     parser.add_argument("--right-first", action="store_true", help="submit FR before FL on each input (parallel execution order is measured)")
     parser.add_argument("--channel-delay-ms", type=int, choices=(0, 32), default=0,
                         help="pause between the two return links on the last input")
+    parser.add_argument("--fixed-quantum", action="store_true",
+                        help="force and verify 512-frame periods on the isolated audio server during link observation")
     parser.add_argument("--parallel-channels", action="store_true",
                         help="start both channel link commands together for each returning input")
     parser.add_argument("--tail-history", action="store_true",
@@ -1357,6 +1364,8 @@ if __name__ == "__main__":
     parser.add_argument("--link-observer", type=Path,
                         help="time first active callbacks for both inputs on the private traced graph")
     args = parser.parse_args()
+    if args.fixed_quantum and not args.link_observer:
+        parser.error("--fixed-quantum requires --link-observer")
     if args.link_observer and not (args.trace_take and args.cut == "both"):
         parser.error("--link-observer requires --trace-take --cut both")
     if args.final_collision and (args.stop_on_retry or args.trace_take or args.relink or args.profile
@@ -1401,6 +1410,8 @@ if __name__ == "__main__":
                 row["tail_history"] = args.tail_history
             row["hold_ms"] = args.hold_ms or 120
             row["parallel_channels"] = args.parallel_channels
+            if args.link_observer:
+                row["fixed_quantum"] = args.fixed_quantum
         try:
             trial(args.cli.resolve(strict=True), args.portal.resolve(strict=True), fps, row,
                   relink=row["relink"], profile=args.profile or args.trace_take, standalone=args.trace_take,
