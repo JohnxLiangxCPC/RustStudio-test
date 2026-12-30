@@ -45,17 +45,22 @@ def build():
     return binary, desktop["version"]
 
 
-def dependencies(work, binary):
+def dependencies(work, binary, plugins=()):
     (work / "debian").mkdir()
     (work / "debian/control").write_text(f"Source: {NAME}\n")
     result = subprocess.check_output(
-        ["dpkg-shlibdeps", "-O", "-e" + str(binary)], cwd=work, text=True)
+        ["dpkg-shlibdeps", "-O", *("-e" + str(path) for path in (binary, *plugins))], cwd=work, text=True)
     prefix = "shlibs:Depends="
     linked, = [line[len(prefix):] for line in result.splitlines() if line.startswith(prefix)]
     packages = {entry.split()[0] for entry in linked.split(", ")}
     if not {"libgstreamer1.0-0", "libpipewire-0.3-0t64"}.issubset(packages):
         raise ValueError("expected Debian 13 recording-enabled Lite binary")
-    return ", ".join([linked, *RUNTIME])
+    runtime = RUNTIME
+    if plugins:
+        if not {"libopenh264-8", "libvo-aacenc0"}.issubset(packages) or "gstreamer1.0-plugins-bad" in packages:
+            raise ValueError("expected two system codec libraries without the full plugin collection")
+        runtime = [name for name in runtime if name != "gstreamer1.0-plugins-bad" and name not in packages]
+    return ", ".join([linked, *runtime])
 
 
 def verify_tree(archive, option, directories, files):
@@ -99,47 +104,62 @@ def third_party_notices(font, cargo):
             + font + b"\n\n" + cargo)
 
 
-def verify_archive(archive, binary, entry, control, cargo, copyright_file):
+def verify_archive(archive, files, control):
     verify_tree(archive, "--ctrl-tarfile", {"."}, {"./control": (control, 0o644)})
-    verify_tree(archive, "--fsys-tarfile",
-                {".", "./usr", "./usr/bin", "./usr/share", "./usr/share/applications",
-                 "./usr/share/doc", f"./usr/share/doc/{NAME}"},
-                {f"./usr/bin/{NAME}": (binary, 0o755),
-                 f"./usr/share/applications/{NAME}.desktop": (entry, 0o644),
-                 f"./usr/share/doc/{NAME}/{NOTICES.name}": (NOTICES, 0o644),
-                 f"./usr/share/doc/{NAME}/{cargo.name}": (cargo, 0o644),
-                 f"./usr/share/doc/{NAME}/copyright": (copyright_file, 0o644)})
+    directories = {"./" + str(parent) for key in files for parent in key.parents if parent != Path(".")}
+    verify_tree(archive, "--fsys-tarfile", directories | {"."},
+                {"./" + str(key): value for key, value in files.items()})
 
 
-def package(binary, version, output, epoch):
+def package(binary, version, output, epoch, *, plugin_sources=None):
     output = output.absolute()
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         work = Path(tmp)
         tree = work / NAME
-        installed = tree / "usr/bin" / NAME
-        entry = tree / "usr/share/applications" / (NAME + ".desktop")
-        notice = tree / "usr/share/doc" / NAME / NOTICES.name
-        for path in (tree / "DEBIAN", installed.parent, entry.parent, notice.parent):
-            path.mkdir(parents=True)
-        shutil.copyfile(binary, installed)
-        shutil.copyfile(NOTICES, notice)
+        (tree / "DEBIAN").mkdir(parents=True)
+        program = Path("usr/bin", NAME)
+        entry = Path("usr/share/applications", NAME + ".desktop")
+        doc = Path("usr/share/doc", NAME)
         cargo = work / "CARGO-NOTICES.txt"
         cargo.write_bytes(cargo_notices())
-        shutil.copyfile(cargo, notice.parent / cargo.name)
         copyright_file = work / "copyright"
-        copyright_file.write_bytes(third_party_notices(NOTICES.read_bytes(), cargo.read_bytes()))
-        shutil.copyfile(copyright_file, notice.parent / copyright_file.name)
-        shutil.copyfile(HERE / entry.name, entry)
-        subprocess.run(["desktop-file-validate", entry], check=True)
-        depends = dependencies(work, installed)
+        body = third_party_notices(NOTICES.read_bytes(), cargo.read_bytes())
+        files = {entry: (HERE / entry.name, 0o644), doc / NOTICES.name: (NOTICES, 0o644),
+                 doc / cargo.name: (cargo, 0o644), doc / "copyright": (copyright_file, 0o644)}
+        modules = []
+        suffix = "~prototype1"
+        if plugin_sources is not None:
+            import local_plugins
+
+            plugins, notices = local_plugins.rebuild(*plugin_sources, work)
+            if set(plugins) != {"libgstopenh264.so", "libgstvoaacenc.so"} or not notices:
+                raise ValueError("expected both codec plugins and notices")
+            launcher = work / "launcher"
+            launcher.write_bytes(local_plugins.LAUNCHER)
+            files[program] = (launcher, 0o755)
+            program = local_plugins.PROGRAM
+            for filename, path in plugins.items():
+                files[local_plugins.DIRECTORY / filename] = (path, 0o644)
+                modules.append(tree / local_plugins.DIRECTORY / filename)
+            body += b"\n\n" + notices
+            suffix = "~prototype1+localcodecs1"
+        files[program] = (binary, 0o755)
+        copyright_file.write_bytes(body)
+        for key, (source, mode) in files.items():
+            (tree / key).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, tree / key)
+            (tree / key).chmod(mode)
+        installed = tree / program
+        subprocess.run(["desktop-file-validate", tree / entry], check=True)
+        depends = dependencies(work, installed, modules)
         # Debian Installed-Size uses KiB rounded up for each file plus
         # one KiB for each directory in the data archive.
         size = sum(1 if path.is_dir() else (path.stat().st_size + 1023) // 1024
                    for path in tree.rglob("*") if path != tree / "DEBIAN")
         (tree / "DEBIAN/control").write_text(f"""Package: {NAME}
-Version: {version}~prototype1
+Version: {version}{suffix}
 Architecture: amd64
 Section: video
 Priority: optional
@@ -153,13 +173,16 @@ Description: RustStudio Lite local recording prototype
 """)
         # Preserve executable and readable modes even with a private umask.
         for path in [tree, *tree.rglob("*")]:
-            path.chmod(0o755 if path.is_dir() or path == installed else 0o644)
+            if path.is_dir():
+                path.chmod(0o755)
+            elif path == tree / "DEBIAN/control":
+                path.chmod(0o644)
             os.utime(path, (epoch, epoch))
         archive = work / "lite.deb"
         subprocess.run(["dpkg-deb", "--build", "--root-owner-group", "-Zxz", "-z6",
                         "--threads-max=1", tree, archive], check=True, stdout=sys.stderr,
                        env=dict(os.environ, SOURCE_DATE_EPOCH=str(epoch)))
-        verify_archive(archive, binary, HERE / entry.name, tree / "DEBIAN/control", cargo, copyright_file)
+        verify_archive(archive, files, tree / "DEBIAN/control")
         expected = f"RustStudio Lite {version} (linux x86_64) recording=enabled\n"
         if subprocess.check_output([installed, "--version"], timeout=10) != expected.encode():
             raise ValueError(f"Expected packaged executable to report {expected.rstrip()}")
@@ -169,13 +192,15 @@ Description: RustStudio Lite local recording prototype
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new .deb file in an existing directory")
+    parser.add_argument("--local-plugins", type=Path, nargs=2, metavar=("DEB", "SOURCE"),
+                        help="local trial only, rebuild the reviewed pair from trusted APT sources")
     args = parser.parse_args()
     if args.output.suffix != ".deb":
         parser.error("choose a new .deb filename")
     epoch = os.getenv("SOURCE_DATE_EPOCH") or subprocess.check_output(
         ["git", "log", "-1", "--format=%ct"], cwd=ROOT, text=True).strip()
     binary, version = build()
-    package(binary, version, args.output, int(epoch))
+    package(binary, version, args.output, int(epoch), plugin_sources=args.local_plugins)
     print(f"{args.output}: {args.output.stat().st_size} bytes")
 
 
