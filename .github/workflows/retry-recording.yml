@@ -1,7 +1,7 @@
-name: Trace capture and upstream PipeWire followers during each timestamp gap
+name: Collect intact and missing Lite capture intervals under the same load
 on:
   push:
-    branches: [probe/lite-raw-gap-followers-20261230]
+    branches: [probe/lite-intact-wake-controls-20261230]
 permissions:
   contents: read
 env:
@@ -74,6 +74,12 @@ jobs:
                           pressure_report(row,index)
                           mix = attempt["connected_mix"]
                           assert len(mix["callbacks"])==2
+                          cycles=mix["capture_cycles"]
+                          assert len(cycles)==1+mix["breaks"]+sum(g["edges"] for g in mix["groups"].values())
+                          for event in mix["events"]:
+                              a,b=cycles[event["edge"]:event["edge"]+2]
+                              assert (a["start"],b["start"]-a["start"])==(event["start"],event["frames"])
+                              assert event["xruns"]==[b[k]["xruns"]-a[k]["xruns"] for k in ("system","microphone")]
                           for track in mix["callbacks"].values():
                               assert not track["omitted"]
                               for item in track["gaps"]:
@@ -113,35 +119,67 @@ jobs:
             tail -10 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-      - name: Keep pair 2 with lower priority on take 1
+      - name: Retain pair 2 take order 1 group 1
         if: always()
         run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2, "low": 1,' | sed 's/^/::notice::/'
-      - name: Keep pair 2 with lower priority on take 2
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2, "low": 1,' | sed -n '1,10s/^/::notice::/p'
+      - name: Retain pair 2 take order 1 group 2
         if: always()
         run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2, "low": 2,' | sed 's/^/::notice::/'
-      - name: Keep pair 3 with lower priority on take 1
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2, "low": 1,' | sed -n '11,20s/^/::notice::/p'
+      - name: Retain pair 2 take order 2 group 1
         if: always()
         run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3, "low": 1,' | sed 's/^/::notice::/'
-      - name: Keep pair 3 with lower priority on take 2
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2, "low": 2,' | sed -n '1,10s/^/::notice::/p'
+      - name: Retain pair 2 take order 2 group 2
         if: always()
         run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3, "low": 2,' | sed 's/^/::notice::/'
-      - name: Keep pair 4 with lower priority on take 1
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2, "low": 2,' | sed -n '11,20s/^/::notice::/p'
+      - name: Retain pair 3 take order 1 group 1
         if: always()
         run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4, "low": 1,' | sed 's/^/::notice::/'
-      - name: Keep pair 4 with lower priority on take 2
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3, "low": 1,' | sed -n '1,10s/^/::notice::/p'
+      - name: Retain pair 3 take order 1 group 2
         if: always()
         run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4, "low": 2,' | sed 's/^/::notice::/'
-      - name: Keep pair 5 with lower priority on take 1
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3, "low": 1,' | sed -n '11,20s/^/::notice::/p'
+      - name: Retain pair 3 take order 2 group 1
         if: always()
         run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5, "low": 1,' | sed 's/^/::notice::/'
-      - name: Keep pair 5 with lower priority on take 2
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3, "low": 2,' | sed -n '1,10s/^/::notice::/p'
+      - name: Retain pair 3 take order 2 group 2
         if: always()
         run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5, "low": 2,' | sed 's/^/::notice::/'
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3, "low": 2,' | sed -n '11,20s/^/::notice::/p'
+      - name: Retain pair 4 take order 1 group 1
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4, "low": 1,' | sed -n '1,10s/^/::notice::/p'
+      - name: Retain pair 4 take order 1 group 2
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4, "low": 1,' | sed -n '11,20s/^/::notice::/p'
+      - name: Retain pair 4 take order 2 group 1
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4, "low": 2,' | sed -n '1,10s/^/::notice::/p'
+      - name: Retain pair 4 take order 2 group 2
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4, "low": 2,' | sed -n '11,20s/^/::notice::/p'
+      - name: Retain pair 5 take order 1 group 1
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5, "low": 1,' | sed -n '1,10s/^/::notice::/p'
+      - name: Retain pair 5 take order 1 group 2
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5, "low": 1,' | sed -n '11,20s/^/::notice::/p'
+      - name: Retain pair 5 take order 2 group 1
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5, "low": 2,' | sed -n '1,10s/^/::notice::/p'
+      - name: Retain pair 5 take order 2 group 2
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5, "low": 2,' | sed -n '11,20s/^/::notice::/p'

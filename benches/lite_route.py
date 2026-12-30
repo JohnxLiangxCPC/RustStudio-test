@@ -24,6 +24,7 @@ class RouteTrace:
             raise ValueError("duplicate connected clock")
         names = {node for route in ROUTES.values() for node in route.values()}
         self.samples = [{} for _ in cycles]
+        self.timing = [{} for _ in cycles]
         active = None
         for item in records:
             kind = item.get("type")
@@ -39,10 +40,27 @@ class RouteTrace:
                 state = follower_state(item)
                 wait = item["awake"]-item["signal"] if state == "ordered" else None
                 sample[name] = (unsigned(item, "xrun_count"), state, wait)
+                if name in NODES and state == "ordered":
+                    self.timing[active][name] = dict(
+                        signal_ns=item["signal"]-cycles[active]["stamp"],
+                        work_ns=item["finish"]-item["awake"])
         for sample, cycle in zip(self.samples, cycles, strict=True):
             for node in NODES:
                 if node not in sample or sample[node][0] != cycle["inputs"][node]:
                     raise ValueError("capture counters disagree with driver trace")
+
+    def capture_cycles(self, origin):
+        """Keep intact ticks as controls, including either side of a profiler break."""
+        result = []
+        for cycle, sample, timing in zip(self.cycles, self.samples, self.timing, strict=True):
+            row = dict(start=(cycle["stamp"]*48000+999_999_999)//1_000_000_000-origin,
+                       period=cycle["duration"], sequence=cycle["sequence"]-self.cycles[0]["sequence"])
+            for source, node in zip(("system", "microphone"), NODES, strict=True):
+                count, state, wait = sample[node]
+                row[source] = dict(xruns=count-self.samples[0][node][0], state=state,
+                                   wait_ns=wait, **timing.get(node, {}))
+            result.append(row)
+        return result
 
     def gap(self, name, before, after):
         if before >= after:

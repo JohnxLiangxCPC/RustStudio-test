@@ -153,10 +153,12 @@ def attach_windows(attempts, text, records, observations, readings):
         _, ranges = loss_ranges(part, interrupted_coverage(part))
         limit = min(attempt["gap_start"], attempt["saved"])
         samples = [first, *extra, last]
-        data = windows(samples, cycles["system"], mix_origin(part), limit, ranges)
+        origin = mix_origin(part)
+        data = windows(samples, cycles["system"], origin, limit, ranges)
         # Dropped windows would renumber the scheduler samples.
         if not data["skipped"]:
             route = RouteTrace(records, graph, cycles["system"])
+            data["capture_cycles"] = route.capture_cycles(origin)
             data["callbacks"] = {name: gap_callbacks(part, samples, name, spans, route=route)
                                  for name, spans in data["loss_spans"].items()}
             for window, left in zip(data["windows"], samples[:-1], strict=True):
