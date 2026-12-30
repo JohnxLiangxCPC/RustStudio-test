@@ -1,0 +1,102 @@
+"""Match rejected raw packets to delivery indices, without exporting clock origins."""
+from collections import Counter
+import re
+
+from pipewire_cycles import empty_declaration, packet_reasons, ticks
+from recording_xruns import gap_history
+
+
+def rejected(text, name, sizes):
+    """Check the bounded prefix against independent packet and frame totals."""
+    total, = re.findall(rf"^{name}: .*?, rejected (\d{{1,20}}), latest rate ", text, re.M)
+    header, = re.findall(rf"^{name} clock rejections: (.*)$", text, re.M)
+    prefix = f"{name} clock rejection:"
+    lines = [line for line in text.splitlines() if line.startswith(prefix)]
+    match = re.fullmatch(r"(\d{1,2}) retained, (\d{1,20}) omitted, (\d{1,39}) omitted frames", header)
+    if not match:
+        raise ValueError("invalid clock rejection header")
+    kept, omitted, frames = map(int, match.groups())
+    low, high = sizes["min_frames"], sizes["max_frames"]
+    if (not kept+omitted == int(total) <= sizes["packets"] or kept != min(64, int(total))
+            or kept != len(lines) or not low*omitted <= frames <= high*omitted):
+        raise ValueError("inconsistent clock rejection totals")
+    rows = {}
+    last = -1
+    for line in lines:
+        match = re.fullmatch(re.escape(prefix) + r" packet (\d{1,20}) starts (-?\d{1,20}) for (\d{1,20}) frames, "
+                             r"cycle (\d{1,20}), steps (?:unavailable|start (-?\d{1,20}) cycle (-?\d{1,20})), "
+                             r"reasons ([a-z_+]+), empty (.*)", line)
+        if not match:
+            raise ValueError("invalid rejected packet")
+        packet, start, length, cycle = map(int, match.groups()[:4])
+        if (not last < packet < sizes["packets"]-omitted or not low <= length <= high
+                or max(abs(start), cycle) >= 2**64 or (packet == 0) != (match[5] is None)):
+            raise ValueError("inconsistent rejected packet")
+        reasons = packet_reasons(match[7], match[7] != "none")
+        row = dict(packet=packet, start=start, frames=length, reasons=reasons,
+                   empty=empty_declaration(match[8], reasons))
+        if packet:
+            step, advance = int(match[5]), int(match[6])
+            if (max(abs(step), abs(start-step)) >= 2**64 or not 0 <= cycle-advance < 2**64):
+                raise ValueError("impossible clock steps")
+            if packet-1 in rows:
+                prev, stamp = rows[packet-1]
+                if (start-step, cycle-advance) != (prev["start"], stamp):
+                    raise ValueError("inconsistent consecutive rejections")
+            row.update(start_step=step, cycle_step=advance)
+        rows[packet] = row, cycle
+        last = packet
+    if frames + sum(row["frames"] for row, _ in rows.values()) != sizes["rejected_frames"]:
+        raise ValueError("rejected frame totals disagree")
+    return rows, dict(omitted=omitted, omitted_frames=frames)
+
+
+def annotate(text, name, sizes, track, stamps, lower, upper):
+    rows, result = rejected(text, name, sizes)
+    pairs, _ = gap_history(text, name)
+    packets = re.findall(rf"^{name} gap native: (\d+) packet (\d+) driver ", text, re.M)
+    links = {}
+    last = 0
+    for i, (gap, pair, (index, packet)) in enumerate(zip(track["gaps"], pairs, packets, strict=True)):
+        packet = int(packet)
+        if int(index) != i or not last < packet < sizes["packets"]:
+            raise ValueError("inconsistent gap packet order")
+        last = packet
+        for number, role in ((packet-1, "prior"), (packet, "returning"), (packet+1, "following")):
+            if number not in rows:
+                continue
+            row, cycle = rows[number]
+            if role == "prior" and (cycle != int(pair[0]) or row["frames"] != gap["prior_frames"]
+                                    or row["start"] + row["frames"] != gap["start"]):
+                raise ValueError("rejected prior packet disagrees with gap")
+            if role == "returning" and (cycle != int(pair[1]) or row["start"] != gap["start"]+gap["frames"]
+                                        or row["start_step"] != gap["prior_frames"]+gap["frames"]
+                                        or row["cycle_step"] != int(pair[1])-int(pair[0])):
+                raise ValueError("rejected returning packet disagrees with gap")
+            links.setdefault(number, []).append(dict(gap=i, role=role))
+    result["rows"] = []
+    for packet, (row, cycle) in rows.items():
+        # A repeated raw position may already be covered by accepted PCM.
+        # Intersections are per rejection, never additive across rejected packets.
+        def overlap(start, frames):
+            return sum(max(0, min(start+frames, loss["start"]+loss["frames"])-max(start, loss["start"]))
+                       for loss in track["losses"])
+
+        row["mix_overlap"] = overlap(row["start"], row["frames"])
+        empty = row["empty"]
+        if empty["status"] == "positioned":
+            empty["mix_overlap"] = overlap(row["start"]+empty["offset"], empty["frames"])
+        row["neighbors"] = links.get(packet, [])
+        # Count all matching observations without picking an xrun counter.
+        row["observations"] = stamps[cycle] if lower < cycle < upper else None
+        result["rows"].append(row)
+    return result
+
+
+def correlate(text, sizes, tracks, records, lower, upper):
+    # Call only after validating either the uninterrupted profile or the
+    # repeated-clock fallback. Exclude both rounded observation boundaries.
+    stamps = Counter(ticks(r["nsec"]) for r in records if r.get("type") == "clock"
+                     and lower <= r["nsec"] <= upper)
+    return {name: annotate(text, name, sizes[name], tracks[name], stamps, ticks(lower), ticks(upper))
+            for name in ("system", "microphone")}

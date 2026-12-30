@@ -472,6 +472,10 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             report["cycles"] = summarize(text, records, worker, points[0][1], points[1][0],
                                          SECONDS * RATE, graph["Dummy-Driver"][0], pause=pause)
             verify_recorder(text, report["cycles"])
+            if "input_sizes" in report:
+                from clock_rejections import correlate
+                report["rejections"] = correlate(text, report["input_sizes"], report["cycles"],
+                                                 records, points[0][1], points[1][0])
         del records
     except ProfileBreak as error:
         # The input samples delimit the inner interval, independent of
@@ -514,6 +518,13 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             else:
                 if totals["span_ns"] >= (SECONDS-5)*10**9:
                     report["discontinuity"]["unaligned"] = totals
+                    if "input_sizes" in report and "packets" in report:
+                        from clock_rejections import correlate
+                        try:
+                            report["rejections"] = correlate(text, report["input_sizes"], report["packets"],
+                                                             records, points[0][1], points[1][0])
+                        except ValueError:
+                            report["rejection_error"] = "inconsistent rejection evidence"
         raise
     finally:
         # On a second failure Python retains the original profile error as
