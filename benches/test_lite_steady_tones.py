@@ -29,6 +29,30 @@ class SteadyTones(unittest.TestCase):
         result = tone_path(self.text, self.returns, self.audio, 1600)["system"]
         self.assertEqual((result["rise_window"], result["aac_partial_rise"]), (1, 0))
 
+    def test_ambiguous_gap_on_mix_clock_and_separate_weak_stages(self):
+        self.returns["system"]["rows"] = [dict(start=959, frames=1, scope="ambiguous")]
+        result = tone_path(self.text, self.returns, self.audio, 1440)
+        self.assertEqual(result["system"]["aac_by_gap"], {
+            "outside": dict(windows=1, channels=1, partial=0, input=0, mix=1, decode=0),
+            "ambiguous": dict(windows=1, channels=2, partial=2, input=1, mix=0, decode=1)})
+        self.assertEqual(result["microphone"]["aac_by_gap"]["unmatched"]["input"], 1)
+
+    def test_overlapping_windows_count_once_and_omitted_gaps_prevent_negative_claims(self):
+        self.returns["system"]["omitted"] = 1
+        result = tone_path(self.text, self.returns, self.audio, 1440)["system"]
+        self.assertEqual(result["aac_by_gap"]["multiple"]["channels"], 2)
+        self.assertEqual(result["aac_by_gap"]["unresolved"]["channels"], 1)
+        self.assertEqual(result["aac_partial_rise"], 2)
+
+    def test_zero_weak_bins_and_half_open_packet_boundary(self):
+        self.returns["system"]["rows"] = [dict(start=-1, frames=481, scope="matched", xruns=0),
+                                           dict(start=480, frames=480, scope="matched", xruns=1)]
+        self.audio["continuous"]["microphone"]["left"] = []
+        result = tone_path(self.text, self.returns, self.audio, 1441)
+        self.assertEqual(result["microphone"]["aac_by_gap"], {})
+        self.assertEqual(result["system"]["aac_by_gap"]["flat"]["channels"], 1)
+        self.assertEqual(result["system"]["aac_by_gap"]["rise"]["channels"], 2)
+
     def test_reject_repeated_or_truncated_windows(self):
         for n in (0, 960, 1920):
             with self.assertRaises(ValueError):

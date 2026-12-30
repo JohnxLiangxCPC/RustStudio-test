@@ -7,6 +7,29 @@ from pipewire_cycles import ticks as frame
 from worker_trace_pair import NODES
 
 
+def candidate_bounds(ticks, keys, starts, ends):
+    """Bracket counter changes between packets. Never choose a repeated tick.
+
+    With monotone timestamps and counters the latest start and earliest end
+    give the minimum, and the opposite endpoints give the maximum. This
+    includes every pair without materializing their Cartesian product.
+    """
+    if (not starts or not ends or len(starts)*len(ends) < 2
+            or not 0 <= starts[0] <= starts[-1] < ends[0] <= ends[-1] < len(ticks)):
+        raise ValueError("invalid repeated driver endpoints")
+    lower = ticks[starts[-1]], ticks[ends[0]]
+    upper = ticks[starts[0]], ticks[ends[-1]]
+    changes = {}
+    for key in keys:
+        low, high = (b["inputs"][key]-a["inputs"][key] for a, b in (lower, upper))
+        if not 0 <= low <= high:
+            raise ValueError("inconsistent xrun bounds")
+        changes[key] = [low, high]
+    skipped = [ticks[j]["sequence"]-ticks[i]["sequence"]-(j-i)
+               for i, j in ((starts[-1], ends[0]), (starts[0], ends[-1]))]
+    return dict(endpoints=[len(starts), len(ends)], skipped=skipped, xruns=changes)
+
+
 def summarize(ticks, node, source, clocks, by_frame, bounds):
     """Keep signed frame errors for consecutive observations only.
 
@@ -21,6 +44,10 @@ def summarize(ticks, node, source, clocks, by_frame, bounds):
     affected = Counter()
     covers = Counter()
     follows = Counter()
+    keys = {NODES[1]: (node, "tone-mic"),
+            NODES[0]: (node, "pw-play", "test-output")}[node]
+    ambiguous = []
+    possibilities = Counter()
     for row, (before, end, length) in zip(source["rows"], clocks, strict=True):
         label = row["scope"]
         if int(length) != row["frames"]:
@@ -29,6 +56,11 @@ def summarize(ticks, node, source, clocks, by_frame, bounds):
             continue
         labels[label] += 1
         affected[label] += row["frames"]
+        if label == "ambiguous":
+            limits = candidate_bounds(ticks, keys, by_frame[int(before)], by_frame[int(end)])
+            low, high = limits["xruns"][node]
+            possibilities["all" if low else "some" if high else "none"] += 1
+            ambiguous.append(dict(index=row["index"], **limits))
         if label not in ("irregular", "skipped"):
             continue
         a, = by_frame[int(before)]
@@ -38,8 +70,6 @@ def summarize(ticks, node, source, clocks, by_frame, bounds):
         covers.update(range(a, b))
         follows[b] += 1
 
-    keys = {NODES[1]: (node, "tone-mic"),
-            NODES[0]: (node, "pw-play", "test-output")}[node]
     totals = Counter()
     rises = Counter()
     examples = []
@@ -49,6 +79,9 @@ def summarize(ticks, node, source, clocks, by_frame, bounds):
         expected = left["duration"]
         if count <= 0 or elapsed < 0 or expected <= 0:
             raise ValueError("invalid driver step")
+        delta = [right["inputs"][k]-left["inputs"][k] for k in keys]
+        if min(delta) < 0:
+            raise ValueError("driver counter reset")
         error = elapsed - expected if count == 1 else None
         if error == 0:
             continue
@@ -57,9 +90,6 @@ def summarize(ticks, node, source, clocks, by_frame, bounds):
         location = ("shared" if covers[i]+follows[i] > 1 else "during" if covers[i]
                     else "following" if follows[i] else "other")
         phase = classify(phases, left["stamp"], right["stamp"])
-        delta = [right["inputs"][k]-left["inputs"][k] for k in keys]
-        if min(delta) < 0:
-            raise ValueError("driver counter reset")
         totals[kind] += 1
         totals[location] += 1
         rises.update(dict(zip(keys, delta, strict=True)))
@@ -68,4 +98,6 @@ def summarize(ticks, node, source, clocks, by_frame, bounds):
     # Prefer the packet evidence in the bounded view, but retain all counts.
     examples.sort(key=lambda item: (item["at"] == "other", not any(item["xruns"])))
     return dict(gaps=dict(labels), raw_frames=dict(affected), counts=dict(totals),
+                ambiguous=dict(capture=dict(possibilities), examples=ambiguous[:4],
+                               omitted=max(0, len(ambiguous)-4)),
                 xruns=dict(rises), examples=examples[:8], omitted=max(0, len(examples)-8))

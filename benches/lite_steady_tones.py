@@ -17,17 +17,24 @@ def _weak(channels, count):
     return masks
 
 
-def _rises(rows, count):
-    """A hit means the raw gap touches this window, not that the whole window was lost."""
-    matched = set()
+def _gap_windows(rows, count):
+    """Classify each touched bin once, retaining the original rise indicator."""
+    labels = {}
+    rises = set()
     for row in rows:
-        if row["scope"] != "matched" or not row["xruns"]:
-            continue
+        label = row["scope"]
+        if label == "matched":
+            label = "rise" if row["xruns"] else "flat"
+        elif label != "ambiguous":
+            label = "unmatched"
         start = max(0, row["start"])
         end = min(count*SHORT, row["start"]+row["frames"])
         if start < end:
-            matched.update(range(start//SHORT, (end-1)//SHORT+1))
-    return matched
+            for i in range(start//SHORT, (end-1)//SHORT+1):
+                labels[i] = "multiple" if i in labels else label
+                if label == "rise":
+                    rises.add(i)
+    return labels, rises
 
 
 def tone_path(text, returns, audio, frames):
@@ -40,7 +47,9 @@ def tone_path(text, returns, audio, frames):
     for route, name in enumerate(("system", "microphone")):
         separate = _weak(audio["independent"][name], count)
         joined = _weak(audio["continuous"][name], count)
-        rises = _rises(returns[name]["rows"], count)
+        labels, rises = _gap_windows(returns[name]["rows"], count)
+        outside = "unresolved" if returns[name].get("omitted") else "outside"
+        by_gap = {}
         totals = Counter(partial_input=0, rise_window=0, aac_partial_input=0, aac_partial_rise=0)
         for i in range(count):
             source, limited = ((int(x, 16) >> (2*route)) & 3 for x in masks[2*i:2*i+2])
@@ -58,9 +67,22 @@ def tone_path(text, returns, audio, frames):
             totals["aac_mix"] += (joined[i] & limited & ~source).bit_count()
             totals["aac_decode"] += (joined[i] & ~(source | limited)).bit_count()
             totals["mp4_only"] += (separate[i] & ~joined[i]).bit_count()
+            if joined[i]:
+                label = labels.get(i, outside)
+                group = by_gap.setdefault(label, Counter())
+                group["windows"] += 1
+                group["channels"] += joined[i].bit_count()
+                group["partial"] += joined[i].bit_count() if gap else 0
+                group["input"] += (joined[i] & source).bit_count()
+                group["mix"] += (joined[i] & limited & ~source).bit_count()
+                group["decode"] += (joined[i] & ~(source | limited)).bit_count()
             if gap:
                 totals["aac_partial_input"] += joined[i].bit_count()
                 if i in rises:
                     totals["aac_partial_rise"] += joined[i].bit_count()
-        result[name] = dict(totals)
+        for key, total in (("channels", "aac"), ("partial", "aac_partial_input"),
+                           ("input", "aac_input"), ("mix", "aac_mix"), ("decode", "aac_decode")):
+            if sum(group[key] for group in by_gap.values()) != totals[total]:
+                raise ValueError("inconsistent weak window classification")
+        result[name] = dict(totals, aac_by_gap={k: dict(v) for k, v in by_gap.items()})
     return result

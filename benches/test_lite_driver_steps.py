@@ -1,6 +1,6 @@
 import unittest
 
-from lite_driver_steps import summarize
+from lite_driver_steps import candidate_bounds, summarize
 from worker_trace_pair import NODES
 
 
@@ -13,12 +13,38 @@ def trial(scopes, times, skipped=None, route="microphone", counter=None):
         ticks.append(dict(sequence=i+int(skipped is not None and i > skipped), stamp=stamp*10**6,
                           duration=48, inputs=inputs))
         lookup.setdefault(stamp*48, []).append(i)
-    rows = [dict(scope=scope, frames=128) for scope, a, b in scopes]
+    rows = [dict(index=i, scope=scope, frames=128) for i, (scope, a, b) in enumerate(scopes)]
     clocks = [(a*48, b*48, 128) for scope, a, b in scopes]
     return summarize(ticks, node, dict(rows=rows), clocks, lookup, (0, 10**6, 80*10**6, 81*10**6, 82*10**6, 90*10**6))
 
 
 class DriverSteps(unittest.TestCase):
+    def test_both_repeated_endpoints_include_the_last_tick_and_skip_bounds(self):
+        report = trial([("ambiguous", 1, 2)], [0, 1, 1, 2, 2], skipped=1, counter=[0, 0, 1, 1, 4])
+        self.assertEqual(report["ambiguous"], dict(capture={"all": 1}, omitted=0, examples=[
+            dict(index=0, endpoints=[2, 2], skipped=[0, 1],
+                 xruns={NODES[1]: [1, 3], "tone-mic": [0, 4]})]))
+        self.assertEqual(report["counts"], dict(skipped=1, repeated=1, other=2))
+
+    def test_extrema_match_every_combination_of_repeated_endpoints(self):
+        for mask in range(32):
+            counts = [sum((mask >> i) & 1 for i in range(end)) for end in range(6)]
+            ticks = [dict(sequence=i, inputs={"a": n}) for i, n in enumerate(counts)]
+            for a, b in [([0], [2, 3, 4]), ([0, 1, 2], [5]), ([0, 1], [3, 4, 5])]:
+                changes = [counts[j]-counts[i] for i in a for j in b]
+                self.assertEqual(candidate_bounds(ticks, ["a"], a, b)["xruns"]["a"],
+                                 [min(changes), max(changes)])
+        for a, b in [([], [1, 2]), ([1], [2]), ([2, 3], [3]), ([1, 2], [6])]:
+            with self.assertRaises(ValueError):
+                candidate_bounds(ticks, ["a"], a, b)
+
+    def test_duplicate_examples_are_bounded_and_regular_edge_resets_are_rejected(self):
+        report = trial([("ambiguous", 1, 2)]*6, [0, 1, 1, 2, 3])
+        self.assertEqual(report["ambiguous"]["omitted"], 2)
+        self.assertEqual(report["ambiguous"]["capture"], {"all": 6})
+        with self.assertRaises(ValueError):
+            trial([], [0, 1, 2], counter=[1, 0, 1])
+
     def test_occurrences_do_not_double_count_shared_edges(self):
         report = trial([("irregular", 1, 2), ("irregular", 2, 5)], [0, 1, 2, 4, 5, 6])
         self.assertEqual(report["counts"], dict(shared=1, late=1))
