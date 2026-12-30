@@ -613,6 +613,27 @@ fn append_before_gap(
     }
 }
 
+// Use the same raw packet population for both rates. The complement of
+// a forward jump includes overlaps and repeated timestamps.
+fn late_dequeue_comparison(name: &str, timing: &studio_recorder::InputTiming) -> Option<String> {
+    let t = timing.dequeue?;
+    let gaps = timing.gaps;
+    let others = t.packets.checked_sub(1)?.checked_sub(gaps)?;
+    let late_other = t.late.checked_sub(t.late_with_gap)?;
+    if gaps == 0
+        || others == 0
+        || t.late_with_gap > gaps
+        || late_other > others
+        || timing.packet_sizes.is_some_and(|s| s.packets != t.packets)
+    {
+        return None;
+    }
+    Some(format!(
+        "Late packet retrieval  ·  {name}  ·  {} of {gaps} intervals with a timestamp gap, {late_other} of {others} without (over 2 ms late)",
+        t.late_with_gap
+    ))
+}
+
 fn append_timing(report: &mut String, name: &str, input: &studio_recorder::InputDiagnostics) {
     if let Some(timing) = input.timing {
         write!(
@@ -716,6 +737,9 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                 t.backlog_packets, t.peak_buffers
             )
             .unwrap();
+            if let Some(line) = late_dequeue_comparison(name, &timing) {
+                write!(report, "\n{line}").unwrap();
+            }
         }
     }
     let clock = input.clock;
@@ -1531,6 +1555,58 @@ mod tests {
     }
 
     #[test]
+    fn late_dequeue_comparison_requires_two_valid_groups_on_one_input() {
+        use studio_recorder::{DequeueTiming, InputDiagnostics, InputPacketSizes, InputTiming};
+
+        let input = |packets, gaps, late, late_with_gap| InputDiagnostics {
+            timing: Some(InputTiming {
+                gaps,
+                dequeue: Some(DequeueTiming {
+                    packets,
+                    late,
+                    late_with_gap,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let render = |source| {
+            let mut text = String::new();
+            append_timing(&mut text, "Microphone", &source);
+            text
+        };
+        assert!(render(input(100, 70, 67, 65)).contains(
+            "Late packet retrieval  ·  Microphone  ·  65 of 70 intervals with a timestamp gap, 2 of 29 without (over 2 ms late)"
+        ));
+        assert!(
+            render(input(3, 1, 0, 0))
+                .contains("0 of 1 intervals with a timestamp gap, 0 of 1 without")
+        );
+        let mut changed = input(100, 70, 67, 65);
+        changed.timing.as_mut().unwrap().packet_sizes = Some(InputPacketSizes {
+            packets: 99,
+            raw_frames: 99 * 128,
+            rejected_frames: 0,
+            minimum: 128,
+            maximum: 128,
+            changes: 0,
+        });
+        for bad in [
+            changed,
+            input(0, 1, 0, 0),
+            input(3, 0, 1, 0),
+            input(3, 2, 1, 1),
+            input(3, 1, 2, 2),
+            input(3, 1, 0, 1),
+            input(3, 1, 2, 0),
+            input(u64::MAX, u64::MAX, 0, 0),
+        ] {
+            assert!(!render(bad).contains("Late packet retrieval"));
+        }
+    }
+
+    #[test]
     fn input_timestamp_gaps_are_independent_of_mix_loss_and_device_names() {
         use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
         let mut app = Desktop::new(false);
@@ -1567,6 +1643,10 @@ mod tests {
         assert!(text.lines().any(|line| line
             == "Input timestamp gaps  ·  Microphone  ·  0 before mixing, widest 0 frames"));
         assert_eq!(text.matches("PipeWire dequeue").count(), 1);
+        assert_eq!(text.matches("Late packet retrieval").count(), 1);
+        assert!(text.contains(
+            "Late packet retrieval  ·  System audio  ·  1 of 4 intervals with a timestamp gap, 2 of 4 without (over 2 ms late)"
+        ));
         assert!(text.contains("PipeWire dequeue  ·  System audio  ·  9 packets, 3 intervals over 2 ms late (1 with timestamp gaps), max excess 8123 us, max handoff 456 us, backlog 2 packets, peak 1 buffers"));
         assert!(!text.contains("Missing frames  ·"));
         app.recorder.saved_inputs = Some([Default::default(); 2]);
