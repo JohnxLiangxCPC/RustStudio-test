@@ -60,6 +60,7 @@ fn peer_wait_ns(poll: &NativePollTiming) -> Option<u32> {
 }
 
 struct Jump {
+    stream_paused: bool,
     empty: EmptySpan,
     intervening: Option<Duration>,
     peer_wait_ns: Option<u32>,
@@ -119,6 +120,8 @@ struct Counts {
     // positioned EMPTY declaration for a missing mixer interval.
     empty_known: u64,
     empty_covered: u64,
+    // Marker on the returning packet, independent of scheduler measurements.
+    paused_frames: u64,
     // Independent of schedstat coverage. Only count unique mixer positions.
     measured_frames: u64,
     worker: Option<WorkerPeak>,
@@ -164,6 +167,9 @@ impl Counts {
         if matches.next().is_some() {
             self.ambiguous += frames;
             return;
+        }
+        if jump.stream_paused {
+            self.paused_frames += frames;
         }
         match jump.empty {
             EmptySpan::None => self.empty_known += frames,
@@ -265,6 +271,14 @@ impl Counts {
                 self.ambiguous,
                 self.unmatched
             )?;
+            if self.paused_frames > 0 {
+                writeln!(
+                    out,
+                    "{name} PipeWire stream pauses marked gaps covering {} of {} {kind} missing frames. Check input routing and source availability.",
+                    self.paused_frames,
+                    self.total()
+                )?;
+            }
             if let Some(peak) = &self.worker {
                 writeln!(
                     out,
@@ -385,6 +399,7 @@ fn input(report: &AudioReport, index: usize, missing: u64, both: u64) -> Option<
     let mut jumps = Vec::with_capacity(trace.len());
     for gap in trace {
         jumps.push(Jump {
+            stream_paused: gap.native[1].reasons.stream_paused(),
             empty: gap.native[1].empty_span,
             range: gap.first_missing..gap.first_missing.checked_add(gap.missing)?,
             prior: gap.prior_frames,
@@ -465,6 +480,7 @@ mod tests {
     fn jump(range: Range<u64>, wait: Option<u64>) -> Jump {
         Jump {
             range,
+            stream_paused: false,
             empty: EmptySpan::Untraced,
             prior: 512,
             worker_cpu: None,
@@ -878,6 +894,38 @@ mod tests {
             counts.add(&[jump], 0, 4);
             assert_eq!(counts.delayed, None);
         }
+    }
+
+    #[test]
+    fn stream_pause_counts_unique_positions_even_without_timing() {
+        use std::slice::from_ref;
+
+        let mut paused = jump(2..12, None);
+        paused.stream_paused = true;
+        let jumps = [paused, jump(4..7, Some(0)), jump(12..14, Some(0))];
+        let [only, both] =
+            classify(from_ref(&(0..14)), from_ref(&(6..10)), &jumps, 0..14, [10, 4]).unwrap();
+        // Single input has 2..4 and 10..12. Shared has 7..10.
+        assert_eq!((only.paused_frames, both.paused_frames), (4, 3));
+        assert_eq!((only.ambiguous, both.ambiguous), (2, 1));
+        assert_eq!((only.unknown, both.unknown), (4, 3));
+        let mut out = Vec::new();
+        only.write(&mut out, "System audio", "single-input").unwrap();
+        both.write(&mut out, "System audio", "shared").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("pauses marked gaps covering 4 of 10 single-input missing frames"));
+        assert!(text.contains("pauses marked gaps covering 3 of 4 shared missing frames"));
+    }
+
+    #[test]
+    fn measured_zero_wait_does_not_imply_a_stream_pause() {
+        let mut counts = Counts::default();
+        counts.add(&[timed(0..128, 55_000_000, 0)], 0, 128);
+        let mut out = Vec::new();
+        counts.write(&mut out, "Microphone", "shared").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("longest dispatch interval"));
+        assert!(!text.contains("PipeWire stream pauses"));
     }
 
     #[test]

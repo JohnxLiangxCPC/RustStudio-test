@@ -1,7 +1,7 @@
-name: Check link recovery across the second edited MP4 rotation
+name: Verify stream pause diagnostics against second-cut link and process interruptions
 on:
   push:
-    branches: [probe/second-cut-clock-guard-20261230]
+    branches: [probe/second-cut-stream-pause-20261230]
 permissions:
   contents: read
 jobs:
@@ -55,11 +55,15 @@ jobs:
           getent passwd "$UID_RUNNER" >/dev/null || useradd --no-create-home --no-user-group --uid "$UID_RUNNER" --home-dir /tmp trial
           dbus-uuidgen --ensure
           as_runner dbus-run-session -- dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
-          as_runner rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/graph/raw_wait.rs
+          as_runner rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/graph/recording_wait.rs backends/studio-platform/src/linux/audio/reasons.rs 2>&1 | tee /tmp/fmt.log || { head -18 /tmp/fmt.log | sed 's/^/::error::/'; exit 1; }
           as_runner cargo build --locked --release -p studio-cli --bin studio-cli --features linux-pipewire,linux-codecs
           as_runner cargo build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-          as_runner cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- audio_probe::graph::raw_wait:: 2>&1 | tee /tmp/rust.log || { tail -18 /tmp/rust.log | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 5 passed' /tmp/rust.log | sed 's/^/::notice::Rust /'
+          as_runner cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- audio_probe::graph::raw_wait:: audio_probe::graph::recording_wait:: 2>&1 | tee /tmp/rust.log || { tail -18 /tmp/rust.log | sed 's/^/::error::/'; exit 1; }
+          as_runner cargo test --locked --release -p studio-platform --lib --features linux-pipewire,linux-codecs -- only_a_stream_transition_sets_the_pause_marker 2>&1 | tee /tmp/flag.log || { tail -18 /tmp/flag.log | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 1 passed' /tmp/flag.log | sed 's/^/::notice::Platform /'
+          grep -q 'stream_pause_counts_unique_positions_even_without_timing .* ok' /tmp/rust.log
+          grep -q 'measured_zero_wait_does_not_imply_a_stream_pause .* ok' /tmp/rust.log
+          grep '^test result: ok.' /tmp/rust.log | sed 's/^/::notice::Rust /'
           cd benches
           as_runner cc -std=gnu11 -O2 -Wall -Wextra -Werror pipewire_pattern.c -o /tmp/pattern $(pkg-config --cflags --libs libpipewire-0.3)
           export GST_PLUGIN_PATH_1_0=/tmp/plugins GST_REGISTRY_1_0=/tmp/registry-private.bin
@@ -69,23 +73,24 @@ jobs:
           out=Path("/project/target/release")
           failures=0
           cases=["observe","relink-microphone","relink-system","relink-both","relink-both",
-                 "relink-system","relink-microphone","observe","disconnect-both","disconnect-both"]
+                 "relink-system","relink-microphone","observe","near-cut","long-cut"]
           batch=[]
           for i,mode in enumerate(cases,1):
               try:
                   r=run(out/"studio-cli",out/"examples/test_portal","720p30",2,360,
                       pattern=Path("/tmp/pattern"),audio=mode,edited=True)
-                  if mode=="disconnect-both":
-                      batch.append(dict(trial=i,case=mode,links=r["relink_check"],failure=r["interruption"]))
-                      continue
                   a=r["audio_trace"]
                   assert len(r["video_frames_by_file"])==3 and a["restarts"]==[46400,94400]
                   assert all(p["peak"]<=.001 for p in r["aac_history"]["presentations"])
-                  assert "pause" not in r
+                  assert ("pause" in r)==(mode in ("near-cut","long-cut"))
                   item={k:r[k] for k in ("verified_seeks","reported_missing_frames","video_frames_by_file","weak_windows")}
-                  item.update(trial=i,case=mode,links=r.get("relink_check"))
-                  if mode!="observe":
+                  item.update(trial=i,case=mode,links=r.get("relink_check"),coverage=a["pause_coverage"])
+                  if mode.startswith("relink-"):
+                      for name in item["links"]["routes"]:
+                          assert sum(g["marked"] for g in item["coverage"][name].values())>0
                       assert item["links"]["detached_ns"]>=(100000000 if mode=="relink-both" else 160000000)
+                  else:
+                      assert not any(g["marked"] for x in item["coverage"].values() for g in x.values())
                   for name in ("system","microphone"):
                       s=a[name]
                       summary=s.get("raw_gap_waits")

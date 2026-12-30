@@ -1716,11 +1716,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                                                    allow_prefix=stop_load is not None)
                     if stop_load is not None:
                         row["cut_load"] = summarize(config_load, points, records)
-                    if stop_audio in RELINK_MODES:
-                        from linux_cut_relink import boundaries, verify as verify_relink
+                    if stop_edits and row["stop_cut"] == 2 and stop_load is None:
+                        from linux_cut_relink import boundaries, pause_coverage, verify as verify_relink
 
-                        row["relink_check"].update(verify_relink(row, pcm))
-                        row["relink_check"]["returns"] = boundaries(trace_text, row["audio_trace"])
+                        trace = row["audio_trace"]
+                        returns = boundaries(trace_text, trace)
+                        trace["pause_coverage"] = pause_coverage(trace_text, trace, returns)
+                        if stop_audio in RELINK_MODES:
+                            row["relink_check"].update(verify_relink(row, pcm))
+                            row["relink_check"]["returns"] = returns
                     row["stage"] = "aac-history"
                     row["aac_history"] = replay_history(folder, row, pcm)
                     if stop_players:

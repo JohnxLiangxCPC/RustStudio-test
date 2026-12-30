@@ -108,6 +108,12 @@ impl GapReasons {
         self.0 != 0
     }
 
+    /// The stream changed from Streaming to Paused before this packet.
+    /// This flag alone cannot establish a device removal or process suspension.
+    pub fn stream_paused(self) -> bool {
+        self.0 & Self::PAUSE.0 != 0
+    }
+
     /// One or more planes had SPA_CHUNK_FLAG_EMPTY since the previous packet.
     /// A zero-sized chunk without this flag is a separate observation.
     pub fn has_empty_chunk(self) -> bool {
@@ -199,6 +205,17 @@ mod tests {
         assert!(!peer.peer_pcm_only());
         assert!(peer.with_peer_pcm(true).peer_pcm_only());
         assert!(!CallbackSkips::NO_BUFFER.with_peer_pcm(true).peer_pcm_only());
+    }
+
+    #[test]
+    fn only_a_stream_transition_sets_the_pause_marker() {
+        let mut gap = GapReasons::HEADER;
+        gap.insert(GapReasons::EMPTY_SIZED);
+        gap.insert(GapReasons::ROUTE);
+        assert!(!gap.stream_paused());
+        gap.insert(GapReasons::PAUSE);
+        assert!(gap.stream_paused());
+        assert!(gap.has_empty_chunk());
     }
 
     #[test]

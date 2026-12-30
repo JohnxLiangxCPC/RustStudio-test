@@ -75,6 +75,25 @@ class Relink(unittest.TestCase):
             with self.assertRaises(ValueError):
                 boundaries(bad, audio)
 
+    def test_only_unique_paused_returns_get_credit(self):
+        from linux_cut_relink import pause_coverage
+        audio = dict(system={}, microphone={}, ranges=[
+            dict(frames=10, system=dict(gaps=[0])),
+            dict(frames=4, system=dict(gaps=[0, 1])),
+            dict(frames=3, system=dict(gaps=[]), microphone=dict(gaps=[0]))])
+        packets = dict(system=[dict(reasons=["pause"]), dict(reasons=["pause"])],
+                       microphone=[dict(reasons=["empty_sized"])])
+        line = ("System audio PipeWire stream pauses marked gaps covering 10 of 14 "
+                "single-input missing frames. Check input routing and source availability.")
+        result = pause_coverage(line, audio, packets)
+        self.assertEqual(result["system"]["single-input"], dict(marked=10, total=14))
+        self.assertEqual(result["microphone"]["shared"], dict(marked=0, total=3))
+        for bad in ("", line.replace("10 of", "14 of"), line+"\n"+line):
+            with self.assertRaisesRegex(ValueError, "pause hints"):
+                pause_coverage(bad, audio, packets)
+        audio["system"]["omitted_gaps"] = 1
+        self.assertFalse(pause_coverage("", audio, packets)["system"])
+
     def test_interruption_must_report_the_forward_clock_guard(self):
         from linux_cut_relink import clock_failure
 

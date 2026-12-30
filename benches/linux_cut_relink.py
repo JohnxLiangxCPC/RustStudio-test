@@ -123,6 +123,34 @@ def boundaries(text, audio):
     return result
 
 
+def pause_coverage(text, audio, returns):
+    """Cross-check stderr against unique returning packets on the mix timeline."""
+    expected = []
+    result = {}
+    for name, label in (("system", "System audio"), ("microphone", "Microphone")):
+        result[name] = {}
+        if audio[name].get("omitted_gaps"):
+            continue
+        for kind in ("single-input", "shared"):
+            total = marked = 0
+            for span in audio["ranges"]:
+                if name not in span or (kind == "shared") != all(s in span for s in ROUTES):
+                    continue
+                total += span["frames"]
+                owners = span[name]["gaps"]
+                if len(owners) == 1 and "pause" in returns[name][owners[0]]["reasons"]:
+                    marked += span["frames"]
+            if total:
+                result[name][kind] = dict(marked=marked, total=total)
+            if marked:
+                expected.append(f"{label} PipeWire stream pauses marked gaps covering "
+                                f"{marked} of {total} {kind} missing frames. "
+                                "Check input routing and source availability.")
+    if [line for line in text.splitlines() if "PipeWire stream pauses" in line] != expected:
+        raise ValueError("stream pause hints disagree with mix coverage")
+    return result
+
+
 def clock_failure(text, status):
     """Accept only the explicit positive video lead beyond the 200 ms guard."""
     import re
