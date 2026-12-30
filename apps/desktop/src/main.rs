@@ -1519,7 +1519,10 @@ fn lite_session() {
         }
         _ => None,
     };
-    let fixed = refused_pin.is_some()
+    let retry_visibility = scenario == "lite-retry-loss"
+        && env::var_os("RUSTSTUDIO_PRIVATE_RETRY_VISIBILITY").is_some();
+    let fixed = retry_visibility
+        || refused_pin.is_some()
         || matches!(
             scenario.as_str(),
             "lite-retry-fixed-mic"
@@ -2114,7 +2117,10 @@ fn lite_session() {
         assert_eq!(signal.completed_segments(), if long_retry { 2 } else { 1 });
         let audio = desktop.recorder.interrupted_audio.clone().unwrap();
         audio_report::check_interrupted_tail(&signal, &audio);
-        if env::var_os("RUSTSTUDIO_PRIVATE_RETRY_VISIBILITY").is_some() {
+        if retry_visibility {
+            assert!(desktop.recorder.failed_microphone_pin);
+            assert!(desktop.recorder.fixed_microphone().unwrap().is_bound());
+            assert!(desktop.can_retry());
             // An unverifiable source can stop capture before any mix frame is missing.
             let [system, mic] = signal.missing_audio_frames();
             if let Some(mix) = signal.interrupted_mix() {

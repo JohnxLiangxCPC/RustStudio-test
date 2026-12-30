@@ -1,7 +1,7 @@
 name: Verify pinned microphone visibility loss after two published Lite segments
 on:
   push:
-    branches: [probe/lite-retry-source-visibility-20261230]
+    branches: [probe/lite-pinned-retry-visibility-20261230]
 permissions:
   contents: read
 env:
