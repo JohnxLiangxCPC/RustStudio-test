@@ -1,7 +1,7 @@
 name: Check explicit mpv trims on continuous audio and short silent gaps
 on:
   push:
-    branches: [probe/linux-mpv-decoded-edits-20261230]
+    branches: [probe/linux-mpv-edits-results-20261230]
 permissions:
   contents: read
 jobs:
@@ -64,8 +64,8 @@ jobs:
           as_runner python3 -B -u - <<'PY'
           import json
           from pathlib import Path
-          rows=[json.loads(s[8:]) for s in Path("/tmp/carried.log").read_text().splitlines() if s.startswith("Carried ")]
-          assert len(rows)==32
+          rows=[json.loads(s.split("Carried ",1)[1]) for s in Path("/tmp/carried.log").read_text().splitlines() if "Carried {" in s]
+          assert len(rows)==32,len(rows)
           for mode in ("720p30","720p60","1080p30","1080p60"):
               matrix=[row for row in rows if row["profile"]==mode and "silence" in row]
               assert [row["silence"] for row in matrix]==[0,128,512,1024,2048]
