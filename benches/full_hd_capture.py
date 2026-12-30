@@ -225,7 +225,7 @@ def observe(records, graph, first, last, quantum):
 
 
 def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False,
-          reference_pause=False, player_frames=None, encoder_fps=30):
+          reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False):
     from cut_pressure import Load
     from native_priority import recorder_error
     with ExitStack() as stack:
@@ -336,8 +336,12 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 points = []
                 epoch = time.monotonic()
                 pause = None
+                activity_rows = None
                 checkpoints = (1, 30, SECONDS-2) if reference_pause else (1, SECONDS-2)
                 for second in checkpoints:
+                    if trace_encoder and points:
+                        from encoder_activity import observe as observe_encoder
+                        activity_rows = observe_encoder(load.encoder, epoch+second)
                     try:
                         proc.wait(timeout=max(0, epoch+second-time.monotonic()))
                     except sp.TimeoutExpired:
@@ -388,7 +392,21 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if profiler.wait(timeout=5):
             raise RuntimeError("profiler failed")
         raw.seek(0)
-        finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause)
+        try:
+            finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause)
+        except ProfileBreak:
+            if activity_rows is not None and "packets" in report:
+                from encoder_activity import activity
+                try:
+                    report["encoder_activity"] = activity(activity_rows, encoder_fps, text, report["packets"])
+                except ValueError:
+                    report["activity_error"] = "invalid encoder activity trace"
+            raise
+        if activity_rows is not None:
+            from encoder_activity import activity
+            report["stage"] = "encoder activity"
+            report["encoder_activity"] = activity(activity_rows, encoder_fps, text, report["cycles"])
+            report["stage"] = "complete"
 
 
 def clock_context(records, lower, upper, error):
@@ -522,6 +540,8 @@ if __name__ == "__main__":
                       help="enable the extra x264 workload at this frame rate, keeping capture at 30 fps")
     parser.add_argument("--trace-cycles", action="store_true",
                         help="match individual mixer gaps to packet dispatch and driver cycles")
+    parser.add_argument("--trace-encoder", action="store_true",
+                        help="sample the auxiliary FFmpeg CPU clock around final SPA waits")
     parser.add_argument("--reference-pause", action="store_true",
                         help="pause only the verified recorder child for 55 ms and trace the affected cycles")
     parser.add_argument("--require-complete-audio", action="store_true")
@@ -529,12 +549,14 @@ if __name__ == "__main__":
     if args.player_frames is not None and args.quantum is not None:
         parser.error("--player-frames requires --negotiated-quantum")
     enabled = args.encoder_fps is not None
+    if args.trace_encoder and (not enabled or not args.trace_cycles or args.reference_pause):
+        parser.error("--trace-encoder requires an extra encoder, --trace-cycles and no reference pause")
     result = dict(quantum=args.quantum, extra_encoder=enabled, extra_encoder_fps=args.encoder_fps,
                   player_frames=args.player_frames)
     try:
         trial(*(p.resolve(strict=True) for p in (args.cli, args.portal, args.pattern)),
               args.quantum, result, extra_encoder=enabled, encoder_fps=args.encoder_fps, trace_cycles=args.trace_cycles,
-              reference_pause=args.reference_pause, player_frames=args.player_frames)
+              reference_pause=args.reference_pause, player_frames=args.player_frames, trace_encoder=args.trace_encoder)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:
