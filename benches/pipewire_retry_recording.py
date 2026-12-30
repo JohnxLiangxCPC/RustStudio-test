@@ -1645,12 +1645,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             return graph
 
         if "stop_cut" in row:
-            from linux_cut_stop import check_request, stop_and_verify
+            from linux_cut_stop import AUDIO_MODES, RELINK_MODES, check_request, stop_and_verify
 
             check_request(row, fps)
             scenario = "stop"
             if stop_audio is not None:
-                if not profile or stop_audio not in ("observe", "pause", "near-cut", "long-cut"):
+                if not profile or stop_audio not in AUDIO_MODES:
                     raise ValueError("expected profiled audio stop")
                 scenario = "trace-stop-edits" if stop_edits else "trace-stop"
                 raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
@@ -1671,10 +1671,18 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         from linux_cut_load import observe_cut, summarize
                         points = observe_cut(task, cut_load, folder, wait)
                         verify_recorder(task, proc, portal, cli)
+                    elif stop_audio in RELINK_MODES:
+                        from linux_cut_relink import interrupt
+
+                        wait(lambda: (folder / "00001.partial.mp4").is_file())
+                        time.sleep(1.75)
+                        row["relink_check"] = interrupt(
+                            stop_audio, graph, lambda: json.loads(run(audio, "pw-dump")), link)
+                        verify_recorder(task, proc, portal, cli)
                     else:
                         wait(lambda: (folder / "00001.partial.mp4").is_file())
                         time.sleep(row["stop_cut"] - 1 + (.82 if stop_audio in ("near-cut", "long-cut") else .60))
-                    if stop_audio != "observe":
+                    if stop_audio in ("pause", "near-cut", "long-cut"):
                         duration = 95 if stop_audio == "long-cut" else 55
                         row["pause"] = pause_recorder(task, proc, portal, cli, duration)
                 pcm = stop_and_verify(row, folder, proc, log, wait, inspect, edited=stop_edits)
@@ -1688,10 +1696,16 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     raw.seek(0)
                     log.seek(0)
                     records = json.load(raw)
-                    row["audio_trace"] = correlate(row, log.read(), records, pcm,
+                    trace_text = log.read()
+                    row["audio_trace"] = correlate(row, trace_text, records, pcm,
                                                    allow_prefix=stop_load is not None)
                     if stop_load is not None:
                         row["cut_load"] = summarize(config_load, points, records)
+                    if stop_audio in RELINK_MODES:
+                        from linux_cut_relink import boundaries, verify as verify_relink
+
+                        row["relink_check"].update(verify_relink(row, pcm))
+                        row["relink_check"]["returns"] = boundaries(trace_text, row["audio_trace"])
                     row["stage"] = "aac-history"
                     row["aac_history"] = replay_history(folder, row, pcm)
                     if stop_players:

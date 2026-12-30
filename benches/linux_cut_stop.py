@@ -7,10 +7,14 @@ from pathlib import Path
 import re
 import time
 
+from linux_cut_relink import MODES as RELINK_MODES
 from linux_segments import reconcile
 from segment_tools import check_stop, verify_stop
 from windows_segments import verify as verify_tracks
 from video_modes import MODES
+
+
+AUDIO_MODES = ("observe", "pause", "near-cut", "long-cut", *RELINK_MODES)
 
 
 def check_request(row, fps):
@@ -165,9 +169,11 @@ def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None
     if (omit not in (None, "pair", "boundary") or (omit and not pattern)
             or (pattern and profile != "720p30") or (omit and cut != 1)):
         raise ValueError("controlled omissions require a marked 720p30 source and first cut")
-    if audio is not None and (audio not in ("observe", "pause", "near-cut", "long-cut")
+    if audio is not None and (audio not in AUDIO_MODES
                               or profile != "720p30" or cut not in (1, 2)):
         raise ValueError("audio observation requires the first or second 720p30 cut")
+    if audio in RELINK_MODES and (not edited or cut != 2 or delay < 300):
+        raise ValueError("link trials require --aac-edits, --cut 2 and at least 300 ms stop delay")
     if players and (not edited or cut != 1):
         raise ValueError("player comparison requires --aac-edits and --cut 1")
     if edited and audio is None:
@@ -196,9 +202,9 @@ if __name__ == "__main__":
     parser.add_argument("--pattern", type=Path, help="test-only pipewire_pattern binary for 720p30")
     parser.add_argument("--omit", nargs="?", const="pair", choices=("pair", "boundary"),
                         help="withhold marked source slots 14 and 29 (pair) or 29 through 31 (boundary)")
-    parser.add_argument("--audio", choices=("observe", "pause", "near-cut", "long-cut"),
+    parser.add_argument("--audio", choices=AUDIO_MODES,
                         help="trace audio with no pause, 55 ms after 600 or 820 ms, or 95 ms after 820 ms "
-                             "(add one second for cut 2)")
+                             "(add one second for cut 2), or disconnect test links at cut 2")
     parser.add_argument("--aac-edits", action="store_true", help="verify the real Linux MP4 edit lists with --audio")
     parser.add_argument("--players", action="store_true", help="check edited audio through mpv and GStreamer")
     parser.add_argument("--load-trial", type=int, choices=range(1, 7),

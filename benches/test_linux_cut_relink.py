@@ -1,0 +1,76 @@
+"""Only the chosen test links may change across the edited MP4 rotation."""
+import math
+from pathlib import Path
+import unittest
+
+from linux_cut_relink import check_detached, check_replaced, verify
+from linux_cut_stop import run
+
+
+class Relink(unittest.TestCase):
+    links = dict(system=dict(FL=10, FR=11), microphone=dict(FL=12, FR=13))
+
+    def test_only_removed_link_serials_may_change(self):
+        routes = ("system",)
+        replaced = dict(self.links, system=dict(FL=14, FR=15))
+        check_replaced(self.links, replaced, routes)
+        for bad in (self.links, dict(replaced, system=dict(FL=14, FR=10)),
+                    dict(replaced, microphone=dict(FL=16, FR=17))):
+            with self.assertRaises(ValueError):
+                check_replaced(self.links, bad, routes)
+
+    def test_reject_replaced_node_lingering_link_or_interrupted_peer(self):
+        graph = {name: (i, 100+i) for i, name in enumerate(
+            ("test-output", "ruststudio-system", "tone-mic", "ruststudio-mic"))}
+        nodes = [dict(type="PipeWire:Interface:Node", id=i, info=dict(props={"object.serial": s}))
+                 for i, s in graph.values()]
+
+        def link(node, serial):
+            return dict(type="PipeWire:Interface:Link", info={"input-node-id": node, "state": "active",
+                                                            "props": {"object.serial": serial}})
+
+        objects = nodes + [link(3, 12), link(3, 13)]
+        check_detached(objects, graph, self.links, ("system",))
+        for bad in (objects[1:], objects[:-1], objects+[link(1, 10)]):
+            with self.assertRaises(ValueError):
+                check_detached(bad, graph, self.links, ("system",))
+
+    def test_audio_on_both_sides_and_sustained_recovery(self):
+        row = dict(captured_frames=63, relink_check=dict(routes=("microphone",)),
+                   reported_missing_frames=dict(system=0, microphone=1440),
+                   audio_trace=dict(restart=94400, restarts=[46400, 94400],
+                                    ranges=[dict(microphone={}, files=[dict(file="00002.mp4", frames=480),
+                                                                       dict(file="00003.mp4", frames=960)])]))
+        samples = [0.] * (2 * (96000-480))
+        for i in range(-480, 6400):
+            value = .1 * math.sin(2 * math.pi * 660 * i / 48000)
+            if i >= 960:
+                value += .1 * math.sin(2 * math.pi * 440 * i / 48000)
+            samples.extend([value, value])
+        pcm = dict(continuous=samples, independent=samples.copy())
+        result = verify(row, pcm)
+        self.assertEqual(result["missing_by_file"]["microphone"], [0, 480, 960])
+        self.assertEqual(result["recovery_from_cut"]["continuous"]["both"], 960)
+        with self.assertRaisesRegex(ValueError, "per-file"):
+            verify(dict(row, reported_missing_frames=dict(system=1, microphone=1440)), pcm)
+        for offset in (-480, 0, 960):
+            broken = samples.copy()
+            left = 2*(96000+offset)+1
+            broken[left:left+960:2] = [0.] * 480
+            with self.assertRaises(ValueError):
+                verify(row, dict(pcm, independent=broken))
+
+    def test_requires_second_cut_edits_and_recovery_time(self):
+        for cut, delay, edits in ((1, 360, True), (2, 360, False), (2, 299, True)):
+            with self.assertRaisesRegex(ValueError, "link trials"):
+                run(Path("."), Path("."), "720p30", cut, delay, audio="relink-both", edited=edits)
+
+    def test_flags_follow_the_returning_packet(self):
+        from linux_cut_relink import boundaries
+        audio = dict(system=dict(gaps=[dict(start=93800)]), microphone=dict(gaps=[]))
+        text = ("system gap native: 0 packet 23 driver unknown, available 0 to 1, "
+                "discontinuity true to false, reasons header to none, empty none")
+        self.assertEqual(boundaries(text, audio)["system"], [dict(start=93800, driver=None, reasons=[])])
+        for bad in (text.replace("to false", "to true"), text.replace("0 packet", "1 packet"), ""):
+            with self.assertRaises(ValueError):
+                boundaries(bad, audio)
