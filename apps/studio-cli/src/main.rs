@@ -1086,7 +1086,25 @@ fn manual_restart_advice_requires_a_typed_audio_failure() {
         assert!(hint.contains("does not retain the previous microphone pin"));
         assert!(audio_restart_advice(&io::Error::other(error.to_string())).is_none());
     }
-    assert!(audio_restart_advice(&io::Error::other(AudioFailure::MicrophoneRemoved)).is_some());
+    let fixed = io::Error::other(AudioFailure::FixedMicrophone);
+    let hint = audio_restart_advice(&fixed).unwrap();
+    assert!(hint.contains("check the default input"));
+    assert!(hint.contains("new directory"));
+    assert!(hint.contains("does not retain the previous microphone pin"));
+    assert!(audio_restart_advice(&io::Error::other(fixed.to_string())).is_none());
+    for failure in [
+        AudioFailure::MicrophoneRemoved,
+        AudioFailure::MicrophoneRouteChanged,
+        AudioFailure::MicrophoneServerChanged,
+    ] {
+        let error = io::Error::other(failure);
+        let hint = audio_restart_advice(&error).unwrap();
+        assert!(hint.contains("Check the default input"));
+        assert!(hint.contains("new directory"));
+        assert!(hint.contains("does not retain the previous microphone pin"));
+        assert!(!hint.contains("Restore microphone access"));
+        assert!(audio_restart_advice(&io::Error::other(error.to_string())).is_none());
+    }
     assert!(
         audio_restart_advice(&io::Error::other(
             studio_platform::DeliveryStall::Microphone
