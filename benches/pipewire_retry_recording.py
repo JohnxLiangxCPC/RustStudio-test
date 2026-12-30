@@ -1906,12 +1906,22 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         points = observe_cut(task, cut_load, folder, wait)
                         verify_recorder(task, proc, portal, cli)
                     elif stop_audio in RELINK_MODES:
-                        from linux_cut_relink import MIXED, interrupt, mixed_interrupt
+                        from linux_cut_relink import DISCONNECT, MIXED, interrupt, mixed_interrupt
 
                         wait(lambda: (folder / "00001.partial.mp4").is_file())
-                        if stop_audio not in MIXED:
+                        if stop_audio == "disconnect-gaps":
+                            start = time.monotonic()
+                            row["pauses"] = []
+                            for offset in (.35, 1.22, 1.53):
+                                delay = start+offset-time.monotonic()
+                                if delay <= 0:
+                                    raise ValueError("missed interrupted recording checkpoint")
+                                time.sleep(delay)
+                                if offset < 1.53:
+                                    row["pauses"].append(pause_recorder(task, proc, portal, cli, 95))
+                        elif stop_audio not in MIXED:
                             time.sleep(1.75)
-                        if stop_audio == "disconnect-both":
+                        if stop_audio in DISCONNECT:
                             from linux_cut_relink import protected_stop
                             from linux_cut_stop import prefix
 
@@ -1927,8 +1937,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                                 lambda: pause_recorder(task, proc, portal, cli, 95))
                         else:
                             row["relink_check"] = interrupt(stop_audio, graph, dump_links, link)
-                        if stop_audio == "disconnect-both":
-                            row["interruption"] = protected_stop(proc, log, folder, saved, inspect)
+                        if stop_audio in DISCONNECT:
+                            row["interruption"] = protected_stop(
+                                proc, log, folder, saved, inspect, gaps=stop_audio == "disconnect-gaps")
                             profiler.send_signal(signal.SIGINT)
                             if profiler.wait(timeout=3):
                                 raise RuntimeError("stop profiler exit")

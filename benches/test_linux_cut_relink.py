@@ -156,3 +156,38 @@ class Relink(unittest.TestCase):
             runs[0]["continuous"] = dict(delay=dict(both=None))
             with self.assertRaisesRegex(ValueError, "mixed recovery"):
                 mixed_recovery(trace, pcm, ("system",), packets)
+
+
+class InterruptedBuffers(unittest.TestCase):
+    def test_distinguish_holes_from_other_shared_losses(self):
+        from linux_cut_relink import buffer_split
+
+        line = "Simultaneous buffer gaps (stereo frames): 4 in published MP4s, 2 outside"
+        result = buffer_split([line], [4, 5], [10, 11], [9, 9])
+        self.assertEqual(result["holes"], [4, 2])
+        self.assertEqual(result["nonholes"], 3)
+        for rows in ([], [line, line], [line.replace("4 in", "5 in")],
+                     [line.replace("4 in", "3 in")], [line.replace("2 outside", "6 outside")]):
+            with self.assertRaises(ValueError):
+                buffer_split(rows, [4, 5], [10, 11], [9, 9])
+
+    def test_clip_shared_ranges_at_the_last_confirmed_picture(self):
+        from unittest.mock import patch
+        from linux_cut_relink import interrupted_buffers
+
+        text = """system mix losses: unavailable
+system mix ranges: 1 spans
+system mix range: 1100 for 800 frames
+microphone mix losses: unavailable
+microphone mix ranges: 1 spans
+microphone mix range: 1300 for 700 frames
+Simultaneous input loss (stereo frames): 300 in published MP4s, 300 outside
+Simultaneous buffer gaps (stereo frames): 300 in published MP4s, 300 outside"""
+        mix = dict(coverage=dict(mixed_frames=2400, preroll_frames=0),
+                   missing={"System": 800, "Microphone": 700, "Both inputs": 600},
+                   breakdown=dict(System=dict(holes=800), Microphone=dict(holes=700)))
+        with patch("audio_gaps.interrupted_coverage", return_value=mix):
+            self.assertEqual(interrupted_buffers(text, 1600)["holes"], [300, 300])
+            for saved in (0, 1599, 1601, 2400):
+                with self.assertRaises(ValueError):
+                    interrupted_buffers(text, saved)

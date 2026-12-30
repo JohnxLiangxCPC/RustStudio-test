@@ -10,6 +10,8 @@ MODES = {"relink-system": ("system",), "relink-microphone": ("microphone",),
 MIXED = {"mixed-" + key.removeprefix("relink-"): routes
          for key, routes in MODES.items() if key.startswith("relink-")}
 MODES.update(MIXED)
+DISCONNECT = ("disconnect-both", "disconnect-gaps")
+MODES["disconnect-gaps"] = tuple(ROUTES)
 
 
 def check_nodes(objects, graph):
@@ -57,7 +59,7 @@ def interrupt(mode, graph, dump, link, *, mic_port="tone-mic:capture"):
         link(*ports[name], "-d")
     check_detached(dump(), graph, initial, routes)
     confirmed = time.monotonic_ns()
-    if mode == "disconnect-both":
+    if mode in DISCONNECT:
         return dict(routes=routes, disconnect_ns=confirmed-start)
     # Both streams stopped sharing a clock. Keep their simultaneous
     # outage below the 200 ms history, including control round trips.
@@ -231,12 +233,13 @@ def clock_failure(text, status):
     return dict(status=status, video_lead_us=int(messages[0].replace(".", "")), submitted=int(pictures[0]))
 
 
-def protected_stop(proc, log, folder, saved, inspect):
+def protected_stop(proc, log, folder, saved, inspect, *, gaps=False):
     from linux_cut_stop import prefix
 
     status = proc.wait(timeout=5)
     log.seek(0)
-    result = clock_failure(log.read(), status)
+    text = log.read()
+    result = clock_failure(text, status)
     count = len(list(folder.glob("[0-9][0-9][0-9][0-9][0-9].mp4")))
     if count not in (1, 2) or prefix(folder, count)[:1] != saved:
         raise ValueError("interruption changed or removed the published prefix")
@@ -244,4 +247,53 @@ def protected_stop(proc, log, folder, saved, inspect):
     edits = review["edits"]
     if len(edits) != count or any(e["frames"] != 48000 or e["seeks"] <= 0 for e in edits):
         raise ValueError("interrupted prefix is not independently playable")
+    if gaps:
+        result["buffers"] = interrupted_buffers(text, review["pictures"]*1600)
     return dict(**result, published=count, edits=edits, weak_windows=review["weak"])
+
+
+def buffer_split(lines, shared, missing, holes):
+    """Bound simultaneous holes using measured loss classes and the two shared spans."""
+    import re
+
+    found = [s for s in lines if s.startswith("Simultaneous buffer gaps")]
+    if len(found) != 1:
+        raise ValueError("expected one interrupted buffer report")
+    match = re.fullmatch(r"Simultaneous buffer gaps \(stereo frames\): (\d+) in published MP4s, (\d+) outside",
+                         found[0])
+    if not match:
+        raise ValueError("expected known published buffer loss")
+    counts = list(map(int, match.groups()))
+    nonholes = sum(n-h for n, h in zip(missing, holes, strict=True))
+    if (any(not 0 <= h <= n for h, n in zip(holes, missing))
+            or not 0 < sum(shared) <= min(missing)
+            or not 0 < sum(counts) <= min(holes)
+            or not 0 <= sum(shared)-sum(counts) <= nonholes
+            or any(not 0 <= n <= s for n, s in zip(counts, shared, strict=True))):
+        raise ValueError("impossible shared buffer publication")
+    return dict(holes=counts, shared=shared, per_input=holes, nonholes=nonholes)
+
+
+def interrupted_buffers(text, saved):
+    from audio_gaps import interrupted_coverage, mix_losses, shared_publication
+
+    mix = interrupted_coverage(text, require_classes=True)
+    coverage = mix["coverage"]
+    mixed = coverage["mixed_frames"]
+    if coverage["preroll_frames"] or not 0 < saved < mixed:
+        raise ValueError("expected a decoded prefix and an unconfirmed tail")
+    names = ("system", "microphone")
+    both = mix["missing"]["Both inputs"]
+    inputs = {k: dict(missing=mix["missing"][k.title()]) for k in names}
+    traces = mix_losses(text, inputs, both, mixed, check_longest=False, allow_unclassified=True)
+    if not traces or not all(traces[k]["complete"] for k in names):
+        raise ValueError("missing interrupted input positions")
+    left, right = (traces[k]["spans"] for k in names)
+    inside = sum(max(0, min(saved, a["start"]+a["frames"], b["start"]+b["frames"])
+                     - max(a["start"], b["start"])) for a in left for b in right)
+    lines = text.splitlines()
+    if shared_publication(lines, both) != dict(minimum=inside, maximum=inside):
+        raise ValueError("shared loss differs from decoded video cut")
+    counts = buffer_split(lines, [inside, both-inside], [inputs[k]["missing"] for k in names],
+                          [mix["breakdown"][k.title()]["holes"] for k in names])
+    return dict(**counts, saved=saved, mixed=mixed)
