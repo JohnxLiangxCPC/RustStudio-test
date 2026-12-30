@@ -1005,7 +1005,7 @@ impl Stats {
                 timestamp - length,
                 scheduler,
                 current.native.reasons.stream_paused().then_some(first),
-                poll.as_ref().and_then(recording_wait::final_event_wait_ns),
+                poll.as_ref().and_then(recording_wait::final_event_ns),
                 [
                     current.dequeued.duration_since(prior.dequeued).as_nanos(),
                     current.delivered.duration_since(prior.delivered).as_nanos(),

@@ -41,8 +41,15 @@ impl EventWait {
     }
 }
 
-pub(super) fn final_event_wait_ns(poll: &NativePollTiming) -> Option<u32> {
-    EventWait::read(poll).map(|event| event.wall_ns)
+// The first callback can be on the other route. Include the time from
+// that callback through this input's dequeue, even when its wait was zero.
+pub(super) fn final_event_ns(poll: &NativePollTiming) -> Option<(u32, u128)> {
+    let event = EventWait::read(poll)?;
+    let from_callback = poll.until_dequeue.checked_sub(poll.until_first_process?)?;
+    Some((
+        event.wall_ns,
+        u128::from(event.after_ns) + from_callback.as_nanos(),
+    ))
 }
 
 // SPA durations are accumulated by class. Only one intervening poll
@@ -572,6 +579,7 @@ mod tests {
                 wait_cpu_ns: None,
             }),
         };
+        assert_eq!(final_event_ns(&poll), Some((0, 11)));
         let describe = |poll: &NativePollTiming| {
             let mut out = Vec::new();
             write_poll(&mut out, "Microphone", "shared", 3, poll).unwrap();
@@ -594,6 +602,7 @@ mod tests {
         phases.wall_ns = [1, 10, 1];
         phases.wait_cpu_ns = Some(0);
         poll.phases = Some(phases);
+        assert_eq!(final_event_ns(&poll), Some((10, 4)));
         assert_eq!(EventWait::read(&poll).unwrap().cpu_ns, Some(0));
         assert_eq!(EventWait::read(&poll).unwrap().after_cpu_ns, None);
         phases.wait_cpu_ns = Some(11);
@@ -605,6 +614,7 @@ mod tests {
         assert_eq!(EventWait::read(&poll).unwrap().cpu_ns, Some(3));
         assert_eq!(EventWait::read(&poll).unwrap().after_cpu_ns, Some(1));
         poll.until_first_process = Some(ns(15));
+        assert_eq!(final_event_ns(&poll), None);
         assert_eq!(EventWait::read(&poll), None);
         assert!(describe(&poll).ends_with("callback 15 ns, then 0 ns to dequeue.\n"));
         for first in [None, Some(ns(16))] {

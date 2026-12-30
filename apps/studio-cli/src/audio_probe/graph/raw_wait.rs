@@ -26,11 +26,58 @@ struct Pause {
     latest_after: Option<(u64, Option<DispatchTiming>)>,
 }
 
+// Split a late dequeue interval at entry to and return from the final
+// native wait. The worker's runnable wait can overlap all three phases.
+#[derive(Default)]
+struct DequeuePhases {
+    measured: u64,
+    ns: [u128; 3],
+    reached: [u64; 3],
+}
+
+impl DequeuePhases {
+    fn observe(&mut self, prior: u64, interval: u128, event: Option<(u32, u128)>) {
+        let Some((wait, after)) = event else { return };
+        // A u64 bound on one interval keeps sums exact for up to u64::MAX gaps.
+        let Ok(elapsed) = u64::try_from(interval) else {
+            return;
+        };
+        let wait = u128::from(wait);
+        let Some(before) = u128::from(elapsed)
+            .checked_sub(wait)
+            .and_then(|n| n.checked_sub(after))
+        else {
+            return;
+        };
+        self.measured += 1;
+        for (i, ns) in [before, wait, after].into_iter().enumerate() {
+            self.ns[i] += ns;
+            self.reached[i] += u64::from(
+                ns * u128::from(studio_media::SAMPLE_RATE) >= u128::from(prior) * 1_000_000_000,
+            );
+        }
+    }
+
+    fn write(&self, out: &mut impl Write, name: &str, count: u64) -> io::Result<()> {
+        if count > 0 {
+            let [before, wait, after] = self.ns;
+            let [a, b, c] = self.reached;
+            writeln!(
+                out,
+                "{name} late dequeue at raw gaps with short runnable wait: measured {} of {count}, before/in/after final event wait {before}/{wait}/{after} ns total, at least prior duration {a}/{b}/{c}",
+                self.measured
+            )?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Summary {
     // Rows follow the runnable wait groups below, reached and unknown.
     // Columns count dequeue only, mixer delivery only, both and neither.
     late: [[u64; 4]; 3],
+    phases: DequeuePhases,
     below: Bucket,
     // Subset of below. A worker may spend most of the interval off the run queue.
     delayed: Bucket,
@@ -56,7 +103,14 @@ impl Summary {
         paused_return: Option<u64>,
         final_wait_ns: Option<u32>,
     ) {
-        self.record(prior, width, timing, paused_return, final_wait_ns, [0; 2]);
+        self.record(
+            prior,
+            width,
+            timing,
+            paused_return,
+            final_wait_ns.map(|ns| (ns, 0)),
+            [0; 2],
+        );
     }
 
     pub(super) fn record(
@@ -65,7 +119,7 @@ impl Summary {
         width: u64,
         timing: Option<DispatchTiming>,
         paused_return: Option<u64>,
-        final_wait_ns: Option<u32>,
+        final_event: Option<(u32, u128)>,
         [dequeue_ns, delivery_ns]: [u128; 2],
     ) {
         if let Some(end) = paused_return {
@@ -99,7 +153,7 @@ impl Summary {
             if u128::from(ns) * rate >= duration {
                 (&mut self.reached, 1)
             } else {
-                let event = match final_wait_ns {
+                let event = match final_event.map(|(ns, _)| ns) {
                     Some(ns) if u128::from(ns) * rate >= duration => &mut self.event_reached,
                     Some(_) => &mut self.event_below,
                     None => &mut self.event_unknown,
@@ -124,6 +178,9 @@ impl Summary {
             (true, true) => 2,
             (false, false) => 3,
         };
+        if group == 0 && dequeue_ns > limit {
+            self.phases.observe(prior, dequeue_ns, final_event);
+        }
         self.late[group][column] += 1;
         bucket.gaps += 1;
         bucket.frames += u128::from(width);
@@ -240,6 +297,8 @@ impl Summary {
                     )?;
                 }
             }
+            self.phases
+                .write(out, name, self.late[0][0] + self.late[0][2])?;
             writeln!(
                 out,
                 "{name} raw gap short wait dispatch: at least two prior durations {} gaps {} frames",
@@ -283,6 +342,55 @@ fn sample(wait: u64, elapsed: u64) -> Option<DispatchTiming> {
         runnable_wait_ns: wait,
         timeslices: 1,
     })
+}
+
+#[test]
+fn late_dequeue_phases_include_only_short_waits_with_late_retrieval() {
+    let mut s = Summary::default();
+    let short = sample(2_666_666, 6_000_000);
+    for _ in 0..64 {
+        s.record(128, 128, short, None, Some((0, 0)), [4_666_667, 5_000_000]);
+    }
+    let mut out = Vec::new();
+    s.write(&mut out, "mic", 64).unwrap();
+    assert!(
+        !String::from_utf8(out)
+            .unwrap()
+            .contains("late dequeue at raw gaps")
+    );
+    let late = [6_000_000, 0];
+    for event in [Some((2_666_667, 2_666_666)), Some((0, 3_000_000)), None] {
+        s.record(128, 128, short, None, event, late);
+    }
+    s.record(
+        128,
+        128,
+        sample(2_666_667, 6_000_000),
+        None,
+        Some((0, 0)),
+        late,
+    );
+    s.record(128, 128, None, None, Some((0, 0)), late);
+    let mut out = Vec::new();
+    s.write(&mut out, "mic", 69).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains(
+        "mic late dequeue at raw gaps with short runnable wait: measured 2 of 3, before/in/after final event wait 3666667/2666667/5666666 ns total, at least prior duration 1/1/1\n"
+    ));
+}
+
+#[test]
+fn late_dequeue_phases_reject_invalid_spans_and_sum_wide_totals() {
+    let mut phases = DequeuePhases::default();
+    phases.observe(128, 10, Some((7, 4)));
+    phases.observe(128, 10, Some((11, 0)));
+    phases.observe(128, 10, Some((1, u128::MAX)));
+    phases.observe(128, u128::MAX, Some((0, 0)));
+    assert_eq!(phases.measured, 0);
+    for _ in 0..2 {
+        phases.observe(128, u128::from(u64::MAX), Some((0, 0)));
+    }
+    assert_eq!(phases.ns, [2 * u128::from(u64::MAX), 0, 0]);
+    assert_eq!(phases.reached, [2, 0, 0]);
 }
 
 #[test]
