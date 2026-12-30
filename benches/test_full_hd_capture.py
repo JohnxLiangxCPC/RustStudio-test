@@ -254,6 +254,25 @@ class InterruptedProfile(unittest.TestCase):
                 self.assertNotIn("packets", report)
         self.assertEqual(verify.call_count, 3)
 
+        # The trace clocks cover 48480 and 49920 ticks. Repeated readings
+        # of the latter give bounds, while the packet report stays unaligned.
+        records = []
+        graph = {name: (i, 100+i) for i, name in enumerate(("Dummy-Driver", *hd.NODES))}
+        for i, stamp in enumerate([100, 1_010_000_000, 1_040_000_000, 1_040_000_000, 57_000_000_100]):
+            records.extend([dict(type="info", count=i),
+                            dict(type="clock", id=0, duration=480, rate="1/48000", nsec=stamp)])
+            for name in hd.NODES:
+                records.append(dict(type="follower", name=name, id=graph[name][0], xrun_count=i))
+        points = [(0, 10, (0, 0, 0)), (58_000_000_000, 58_000_000_010, (1, 0, 1))]
+        report = {}
+        with self.assertRaises(hd.ProfileBreak):
+            hd.finish(report, "folder", io.StringIO(json.dumps(records)), graph, points, None, text, True, None)
+        self.assertEqual(report["discontinuity"]["unaligned"]["gap_bounds"],
+                         dict(system=[], microphone=[dict(minimum=1, maximum=2, observations=[1, 2])]))
+        self.assertIsNone(report["packets"]["microphone"]["gaps"][0]["xrun_delta"])
+        self.assertNotIn("cycles", report)
+        self.assertEqual(verify.call_count, 4)
+
     @patch("full_hd_capture.observe", return_value=dict(cycles=30))
     @patch("full_hd_capture.verify_files")
     def test_valid_profile_with_good_and_bad_decodes(self, verify, observe):

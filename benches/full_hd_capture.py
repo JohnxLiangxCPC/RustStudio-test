@@ -401,28 +401,32 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         context = clock_context(records, points[0][1], points[1][0], error)
         if context is not None:
             report["discontinuity"]["steps"] = context
-        if error.after == error.before and error.step == 1:
-            # Keep the strict failure. Deltas between unique observations
-            # cannot identify an individual cycle inside a repeated run.
-            from worker_trace_pair import unaligned_xruns
-            try:
-                totals = unaligned_xruns(records, points[0][1], points[1][0])
-            except (ValueError, KeyError):
-                pass
-            else:
-                if totals["span_ns"] >= (SECONDS-5)*10**9:
-                    report["discontinuity"]["unaligned"] = totals
+        pairs = None
         if trace_cycles and text:
             from full_hd_cycles import packet_only
             from full_hd_dispatch import verify_recorder
             try:
                 packets = packet_only(text, SECONDS * RATE)
                 verify_recorder(text, packets)
+                from recording_xruns import gap_history
+                pairs = {name: [(int(a), int(b)) for a, b in gap_history(text, name)[0]]
+                         for name in ("system", "microphone")}
             except ValueError:
                 # Keep the primary failure and never publish a partial trace.
                 report["packet_error"] = "invalid or incomplete recorder trace"
             else:
                 report["packets"] = packets
+        if error.after == error.before and error.step == 1:
+            # Keep the strict failure. Deltas between unique observations
+            # cannot identify an individual cycle inside a repeated run.
+            from worker_trace_pair import unaligned_xruns
+            try:
+                totals = unaligned_xruns(records, points[0][1], points[1][0], gap_pairs=pairs)
+            except (ValueError, KeyError):
+                pass
+            else:
+                if totals["span_ns"] >= (SECONDS-5)*10**9:
+                    report["discontinuity"]["unaligned"] = totals
         raise
     finally:
         # On a second failure Python retains the original profile error as

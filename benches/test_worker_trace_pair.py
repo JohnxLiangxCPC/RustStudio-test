@@ -15,6 +15,27 @@ def cycle(index, runs):
 
 
 class WorkerTracePair(unittest.TestCase):
+    def test_bounds_use_every_candidate_even_after_rounding_to_the_same_tick(self):
+        from worker_trace_pair import unaligned_xruns
+        rows = []
+        # The two 10 ms stamps differ by a nanosecond but have the same tick.
+        for i, stamp in enumerate([0, 10_000_000, 10_000_001, 20_000_000, 20_000_000,
+                                   30_000_000, 40_000_000]):
+            block = cycle(i, ([0, 1, 3, 5, 6, 6, 6][i], int(i > 2)))
+            block[1]["nsec"] = stamp
+            rows.extend(block)
+        pairs = [(480, 960), (960, 1440), (0, 960), (480, 1920), (480, 800),
+                 (960, 480), (480, 480), (480, 1440)]
+        report = unaligned_xruns(rows, 0, 40_000_000, gap_pairs=dict.fromkeys(("system", "microphone"), pairs))
+        system = report["gap_bounds"]["system"]
+        self.assertEqual(system[0], dict(minimum=2, maximum=5, observations=[2, 2]))
+        self.assertEqual(system[1], dict(minimum=0, maximum=1, observations=[2, 1]))
+        self.assertEqual(system[2:7], [None]*5)
+        self.assertEqual(system[7], dict(minimum=3, maximum=5, observations=[2, 1]))
+        mic = report["gap_bounds"]["microphone"]
+        self.assertEqual(mic[0], dict(minimum=1, maximum=1, observations=[2, 2]))
+        self.assertEqual(mic[1], dict(minimum=0, maximum=0, observations=[2, 1]))
+
     def test_repeated_timestamps_use_only_unique_counter_boundaries(self):
         from worker_trace_pair import ProfileBreak, unaligned_xruns
         # Two adjacent repeated groups form the first bracket. The next

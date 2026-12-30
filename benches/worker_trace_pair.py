@@ -387,7 +387,36 @@ def _counter_rows(records, lower, upper, *, allow_equal):
     return rows
 
 
-def unaligned_xruns(records, lower, upper):
+def _gap_counter_bounds(rows, lower, upper, pairs, node):
+    """Compare all admissible readings at the two recorded 48 kHz ticks."""
+    def ticks(ns):
+        return (ns * 48000 + 500_000_000) // 1_000_000_000
+
+    # Ignore the ticks containing the sampling boundaries: a candidate
+    # from the same rounded tick might lie outside the observed interval.
+    left, right = ticks(lower), ticks(upper)
+    wanted = {tick for pair in pairs for tick in pair if left < tick < right}
+    ranges = {}
+    for stamp, _, _, followers in rows:
+        tick = ticks(stamp)
+        if tick in wanted:
+            count = followers[node][1]
+            # _counter_rows already checked order, identity and monotonicity.
+            interval = ranges.setdefault(tick, [count, count, 0])
+            interval[1] = count
+            interval[2] += 1
+
+    bounds = []
+    for start, stop in pairs:
+        if start >= stop or start not in ranges or stop not in ranges:
+            bounds.append(None)
+            continue
+        a, b = ranges[start], ranges[stop]
+        bounds.append(dict(minimum=b[0]-a[1], maximum=b[1]-a[0], observations=[a[2], b[2]]))
+    return bounds
+
+
+def unaligned_xruns(records, lower, upper, *, gap_pairs=None):
     """Bound runs of repeated times using only distinct, unique observations."""
     rows = _counter_rows(records, lower, upper, allow_equal=True)
     repeats = sum(a[0] == b[0] for a, b in zip(rows, rows[1:]))
@@ -412,9 +441,13 @@ def unaligned_xruns(records, lower, upper):
                 enclosed[key] += rows[i][3][name][1] - rows[start][3][name][1]
         start = i
     totals = {key: rows[-1][3][name][1] - rows[0][3][name][1] for key, name in names.items()}
-    return dict(observations=len(rows), repeated_edges=repeats, span_ns=rows[-1][0]-rows[0][0],
-                xruns=totals, repeat_windows=dict(count=windows, edges=edges, span_ns=span, xruns=enclosed),
-                outside_xruns={key: totals[key]-enclosed[key] for key in names})
+    result = dict(observations=len(rows), repeated_edges=repeats, span_ns=rows[-1][0]-rows[0][0],
+                  xruns=totals, repeat_windows=dict(count=windows, edges=edges, span_ns=span, xruns=enclosed),
+                  outside_xruns={key: totals[key]-enclosed[key] for key in names})
+    if gap_pairs is not None:
+        result["gap_bounds"] = {key: _gap_counter_bounds(rows, lower, upper, gap_pairs[key], node)
+                                for key, node in names.items()}
+    return result
 
 
 def counters(records, lower, upper, steps=None, *, matched=None):
