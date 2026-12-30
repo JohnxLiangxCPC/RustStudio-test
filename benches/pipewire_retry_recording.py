@@ -1665,6 +1665,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                                 stdout=raw, stderr=sp.DEVNULL)
             stack.callback(stop, profiler)
             observations = []
+            readings = []
             parent = folder
             attempts = []
             serial = None
@@ -1684,7 +1685,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     with task.open("rb", buffering=0) as handle:
                         points = [sample(handle)]
                         first_count = frame_count(progress)
-                        time.sleep(delay/1000)
+                        from lite_connected import sample_connected
+                        readings.append(sample_connected(handle, delay))
                         frames = frame_count(progress) - first_count
                         if frames <= 0:
                             raise ValueError("no external encoder progress before Lite disconnect")
@@ -1723,9 +1725,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                                    text.count("Microphone input loss (stereo frames):")]
             row["attempts"] = review_pair(attempts, text, trace_loss=True)
             row["stage"] = "schedule"
-            schedules = pair_schedules(json.load(raw), observations)
+            records = json.load(raw)
+            schedules = pair_schedules(records, observations)
             for result, schedule in zip(row["attempts"], schedules, strict=True):
                 result["schedule"] = schedule
+            from lite_connected import attach_windows
+            attach_windows(row["attempts"], text, records, observations, readings)
             row["stage"] = "complete"
             return
 
