@@ -227,6 +227,18 @@ def shared_buffer_gaps(text, inputs, frames):
     if both and counts is None:
         raise ValueError("missing shared loss totals")
     holes = counts["holes"]["holes"] if counts else 0
+    system, mic = (inputs[name]["loss"][1]-holes for name in INPUTS)
+    distinct = system+mic+holes
+    if min(system, mic) < 0 or distinct > sum(v["missing"] for v in inputs.values())-both:
+        raise ValueError("invalid buffer gap intersection")
+    split = [s for s in text.splitlines() if s.startswith("Lite copied Buffer gaps by input")]
+    expected = []
+    if system or mic:
+        unit = "frame" if distinct == 1 else "frames"
+        expected.append(f"Lite copied Buffer gaps by input  ·  System only {system}, microphone only {mic}, "
+                        f"both {holes}  ·  {distinct} stereo {unit} ({distinct/48:.2f} ms) before mixing.")
+    if split != expected:
+        raise ValueError("copied buffer gap counts do not match mixed loss classes")
     rows = [s for s in text.splitlines() if s.startswith("Lite copied Simultaneous buffer gaps")]
     expected = []
     if holes:
@@ -234,11 +246,11 @@ def shared_buffer_gaps(text, inputs, frames):
         line = (f"Lite copied Simultaneous buffer gaps  ·  {holes} stereo {unit} before mixing, "
                 f"included in both totals. Within saved video  ·  {holes} of {holes}.")
         if all(v["gaps"] and v["unmarked"][0] == v["gaps"] for v in inputs.values()):
-            line += " Try a separate take with other video encoders paused. Compare this count."
+            line += " Try a separate take with other video encoders paused until saving finishes. Compare this count."
         expected.append(line)
     if rows != expected:
         raise ValueError("inconsistent shared buffer gap guidance")
-    return dict(both=both, holes=holes, compare=bool(rows and "video encoders" in rows[0]))
+    return dict(both=both, holes=holes, distinct=distinct, compare=bool(rows and "video encoders" in rows[0]))
 
 
 def review_steady(row, take, text, records, graph, points):

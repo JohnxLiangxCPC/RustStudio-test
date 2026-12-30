@@ -14,11 +14,11 @@ fn stream_pauses(timing: &studio_recorder::InputTiming) -> Option<u64> {
 
 // A simultaneous mixer gap may contain several pairs of loss classes.
 // Use the measured intersection, never the smaller individual hole count.
-fn shared_buffer_gaps(take: &crate::Recorder) -> Option<String> {
+fn buffer_gap_summary(take: &crate::Recorder) -> Option<String> {
     let union = take.saved_incomplete_frames()?;
     let inputs = take.saved_inputs.as_ref()?;
     let frames = take.saved_shared_holes?;
-    if frames == 0 || frames > take.both_missing {
+    if frames > take.both_missing || take.published_shared_holes.is_some_and(|n| n > frames) {
         return None;
     }
     let mut compare = true;
@@ -34,23 +34,40 @@ fn shared_buffer_gaps(take: &crate::Recorder) -> Option<String> {
                 })
         });
     }
-    // The union of holes cannot exceed the union of all missing frames.
-    if inputs[0].gaps.holes - frames > union.checked_sub(inputs[1].gaps.holes)? {
+    // Only subtract the actual hole/hole intersection. A missing peer may
+    // be waiting for new input or have already expired at this position.
+    let system = inputs[0].gaps.holes - frames;
+    let mic = inputs[1].gaps.holes - frames;
+    let distinct = system.checked_add(inputs[1].gaps.holes)?;
+    if distinct == 0 || distinct > union {
         return None;
     }
-    let unit = if frames == 1 { "frame" } else { "frames" };
-    let mut text = format!(
-        "Simultaneous buffer gaps  ·  {frames} stereo {unit} before mixing, included in both totals."
-    );
-    if let Some(saved) = take.published_shared_holes {
-        if saved > frames {
-            return None;
+    let mut text = String::new();
+    if system != 0 || mic != 0 {
+        let unit = if distinct == 1 { "frame" } else { "frames" };
+        write!(
+            text,
+            "Buffer gaps by input  ·  System only {system}, microphone only {mic}, both {frames}  ·  {distinct} stereo {unit} ({:.2} ms) before mixing.",
+            distinct as f64 / 48.0
+        )
+        .unwrap();
+        if frames == 0 {
+            return Some(text);
         }
+        text.push('\n');
+    }
+    let unit = if frames == 1 { "frame" } else { "frames" };
+    write!(
+        text,
+        "Simultaneous buffer gaps  ·  {frames} stereo {unit} before mixing, included in both totals."
+    )
+    .unwrap();
+    if let Some(saved) = take.published_shared_holes {
         write!(text, " Within saved video  ·  {saved} of {frames}.").unwrap();
         compare &= saved > 0;
     }
     if compare {
-        text.push_str(" Try a separate take with other video encoders paused. Compare this count.");
+        text.push_str(" Try a separate take with other video encoders paused until saving finishes. Compare this count.");
     }
     Some(text)
 }
@@ -111,7 +128,7 @@ impl Desktop {
                     ui.label("Time missing one or both inputs before volume changes. Overlapping gaps count once.");
                     if let Some(inputs) = &take.saved_inputs {
                         pause_guidance(ui, take.missing, inputs);
-                        if let Some(text) = shared_buffer_gaps(take) {
+                        if let Some(text) = buffer_gap_summary(take) {
                             ui.label(text);
                         }
                         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -214,7 +231,7 @@ impl Desktop {
                 range.start, range.end,
             ).unwrap();
         }
-        if let Some(text) = shared_buffer_gaps(take) {
+        if let Some(text) = buffer_gap_summary(take) {
             write!(report, "\n{text}").unwrap();
         }
         if let Some(inputs) = &take.saved_inputs {
@@ -1141,6 +1158,48 @@ mod tests {
     }
 
     #[test]
+    fn saved_buffer_gap_summary_counts_distinct_positions_across_inputs() {
+        let mut app = Desktop::new(false);
+        finish_take(&mut app.recorder, 1);
+        let input = |n| {
+            let mut data = studio_recorder::InputDiagnostics::default();
+            data.gaps.holes = n;
+            data
+        };
+        let take = &mut app.recorder;
+        take.missing = [480, 240];
+        take.saved_inputs = Some([input(480), input(240)]);
+        assert!(buffer_gap_summary(take).is_none());
+        take.saved_shared_holes = Some(0);
+        let text = buffer_gap_summary(take).unwrap();
+        assert_eq!(
+            text,
+            "Buffer gaps by input  ·  System only 480, microphone only 240, both 0  ·  720 stereo frames (15.00 ms) before mixing."
+        );
+        assert_eq!(app.audio_report().matches(&text).count(), 1);
+        let labels = hover_input_gaps(&mut app, egui::vec2(900.0, 600.0));
+        assert!(labels(&mut app, 1.1).contains(&text));
+
+        let take = &mut app.recorder;
+        take.missing = [0, 1];
+        take.saved_inputs = Some([input(0), input(1)]);
+        let one = buffer_gap_summary(take).unwrap();
+        assert!(one.contains("1 stereo frame (0.02 ms)"));
+        assert!(!one.contains("video encoders"));
+        take.published_shared_holes = Some(1);
+        assert!(buffer_gap_summary(take).is_none());
+        take.published_shared_holes = None;
+        take.missing = [1, 1];
+        take.both_missing = 1;
+        take.saved_inputs = Some([input(1), input(1)]);
+        assert!(buffer_gap_summary(take).is_none());
+        take.saved_shared_holes = Some(1);
+        let both = buffer_gap_summary(take).unwrap();
+        assert!(both.starts_with("Simultaneous buffer gaps"));
+        assert!(!both.contains("Buffer gaps by input"));
+    }
+
+    #[test]
     fn saved_gap_hover_compares_measured_shared_holes_only_for_unmarked_inputs() {
         use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
         let mut app = Desktop::new(false);
@@ -1166,26 +1225,28 @@ mod tests {
         app.recorder.saved_inputs = Some([input(2), input(2)]);
         app.recorder.saved_shared_holes = Some(240);
         let labels = hover_input_gaps(&mut app, egui::vec2(900.0, 600.0));
-        let text = shared_buffer_gaps(&app.recorder).unwrap();
+        let text = buffer_gap_summary(&app.recorder).unwrap();
         assert!(text.contains("240 stereo frames"));
+        assert!(text.contains("System only 160, microphone only 160, both 240"));
+        assert!(text.contains("560 stereo frames (11.67 ms) before mixing."));
         assert!(text.contains("other video encoders paused"));
         assert!(labels(&mut app, 1.1).contains(&text));
         assert_eq!(app.audio_report().matches(&text).count(), 1);
         assert!(!text.contains("Within saved video"));
         app.recorder.published_shared_holes = Some(160);
-        let partial = shared_buffer_gaps(&app.recorder).unwrap();
+        let partial = buffer_gap_summary(&app.recorder).unwrap();
         assert!(partial.contains("Within saved video  ·  160 of 240."));
         assert!(labels(&mut app, 1.2).contains(&partial));
         assert!(app.audio_report().contains(&partial));
         app.recorder.published_shared_holes = Some(0);
-        let excluded = shared_buffer_gaps(&app.recorder).unwrap();
+        let excluded = buffer_gap_summary(&app.recorder).unwrap();
         assert!(excluded.contains("Within saved video  ·  0 of 240."));
         assert!(!excluded.contains("video encoders"));
         app.recorder.published_shared_holes = Some(241);
-        assert!(shared_buffer_gaps(&app.recorder).is_none());
+        assert!(buffer_gap_summary(&app.recorder).is_none());
         app.recorder.published_shared_holes = Some(240);
         app.recorder.saved_inputs = Some([input(1), input(2)]);
-        let text = shared_buffer_gaps(&app.recorder).unwrap();
+        let text = buffer_gap_summary(&app.recorder).unwrap();
         assert!(text.contains("240 stereo frames"));
         assert!(!text.contains("video encoders"));
         assert!(!app.audio_report().contains("video encoders"));
@@ -1195,7 +1256,7 @@ mod tests {
         }
         app.recorder.saved_shared_holes = Some(240);
         app.recorder.missing[1] = 479;
-        assert!(shared_buffer_gaps(&app.recorder).is_none());
+        assert!(buffer_gap_summary(&app.recorder).is_none());
         app.recorder.select("", true, 1, 1, [100; 2]);
         assert_eq!(app.recorder.saved_shared_holes, None);
         assert_eq!(app.recorder.published_shared_holes, None);

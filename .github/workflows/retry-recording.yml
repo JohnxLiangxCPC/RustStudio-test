@@ -1,7 +1,7 @@
-name: Compare encoder CPU placement on two distinct PipeWire drivers
+name: Validate distinct buffer gap durations on two Lite capture clocks
 on:
   push:
-    branches: [probe/lite-dual-clock-placement-20261230]
+    branches: [probe/lite-unique-buffer-gap-duration-20261230]
 permissions:
   contents: read
 env:
@@ -73,7 +73,7 @@ jobs:
           errors = 0
           for attempt in (3,4,5,6):
               try:
-                  pair=run_pair(Path("/lite"),Path("/portal"),attempt,second_driver="microphone" if attempt in (3,4) else "system")
+                  pair=run_pair(Path("/lite"),Path("/portal"),attempt,second_driver="system" if attempt in (3,4) else "microphone")
                   for i,row in enumerate(pair["takes"]):
                       for v in row["inputs"].values():
                           v.pop("clock")
