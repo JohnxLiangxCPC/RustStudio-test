@@ -1471,7 +1471,7 @@ def restore_links(routes, row, connect):
 
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
           cut="microphone", observer=None, lite_delays=None, native_priority=None, stop_pattern=None,
-          stop_audio=None, stop_edits=False):
+          stop_audio=None, stop_edits=False, stop_players=False):
     if lite_delays is not None:
         row["lite_delays"] = lite_delays
     if native_priority is not None:
@@ -1676,6 +1676,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     row["audio_trace"] = correlate(row, log.read(), json.load(raw), pcm)
                     row["stage"] = "aac-history"
                     row["aac_history"] = replay_history(folder, row, pcm)
+                    if stop_players:
+                        from linux_cut_players import playback
+
+                        row["stage"] = "playback-review"
+                        row["playback"] = playback(folder, row, pcm)
                 if stop_pattern is not None:
                     row["stage"] = "markers"
                     verify_pattern(row, folder, producer, report, stop_pattern[1])

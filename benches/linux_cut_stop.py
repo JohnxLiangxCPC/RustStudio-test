@@ -159,7 +159,7 @@ def stop_and_verify(row, folder, proc, log, wait, inspect, *, edited=False):
     return pcm
 
 
-def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None, edited=False):
+def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None, edited=False, players=False):
     from pipewire_retry_recording import trial
     row = dict(profile=profile, stop_cut=cut, delay_ms=delay)
     if (omit not in (None, "pair", "boundary") or (omit and not pattern)
@@ -167,11 +167,14 @@ def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None
         raise ValueError("controlled omissions require a marked 720p30 source and first cut")
     if audio is not None and (audio not in ("observe", "pause", "near-cut") or profile != "720p30" or cut != 1):
         raise ValueError("audio observation requires the first 720p30 cut")
+    if players and not edited:
+        raise ValueError("player comparison requires --aac-edits")
     if edited and audio is None:
         raise ValueError("edited stops require --audio")
     option = (pattern.resolve(strict=True), omit) if pattern else None
     trial(cli.resolve(strict=True), portal.resolve(strict=True), MODES[profile].fps, row,
-          stop_pattern=option, profile=audio is not None, stop_audio=audio, stop_edits=edited)
+          stop_pattern=option, profile=audio is not None, stop_audio=audio, stop_edits=edited,
+          stop_players=players)
     if row["stage"] != "complete":
         raise ValueError("stop trial did not complete")
     return row
@@ -190,6 +193,8 @@ if __name__ == "__main__":
     parser.add_argument("--audio", choices=("observe", "pause", "near-cut"),
                         help="trace audio, optionally pausing the recorder for 55 ms after 600 or 820 ms")
     parser.add_argument("--aac-edits", action="store_true", help="verify the real Linux MP4 edit lists with --audio")
+    parser.add_argument("--players", action="store_true", help="check edited audio through mpv and GStreamer")
     args = parser.parse_args()
     print(json.dumps(run(args.cli, args.portal, args.profile, args.cut, args.delay_ms,
-                         pattern=args.pattern, omit=args.omit, audio=args.audio, edited=args.aac_edits)))
+                         pattern=args.pattern, omit=args.omit, audio=args.audio, edited=args.aac_edits,
+                         players=args.players)))

@@ -1,7 +1,7 @@
-name: Verify the AAC presentation and replay the physical track after stopping
+name: Play each edited MP4 independently through mpv and GStreamer
 on:
   push:
-    branches: [probe/lite-cut-edits-20261230]
+    branches: [probe/lite-cut-players-20261230]
 permissions:
   contents: read
 jobs:
@@ -15,7 +15,7 @@ jobs:
       - name: Check stop and rotation invariants
         working-directory: benches
         run: |
-          python3 -B -m unittest test_linux_cut_stop test_linux_cut_pattern test_linux_cut_audio -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_linux_cut_stop test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' /tmp/tests.log | sed 's/^/::notice::/'
       - name: Build Linux CLI and verify both independent and continuous decoding
         shell: bash
@@ -27,7 +27,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive LC_ALL=C
           sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
           apt-get update -qq
-          apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad ffmpeg libclang-dev libpipewire-0.3-dev libspa-0.2-dev dbus-daemon dbus-bin passwd pipewire-bin libpipewire-0.3-modules libspa-0.2-modules util-linux gstreamer1.0-plugins-good
+          apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad ffmpeg libclang-dev libpipewire-0.3-dev libspa-0.2-dev dbus-daemon dbus-bin passwd pipewire-bin libpipewire-0.3-modules libspa-0.2-modules util-linux gstreamer1.0-plugins-good mpv gstreamer1.0-libav
           mkdir -p sources
           cd sources
           apt-get download gstreamer1.0-plugins-bad
@@ -59,6 +59,8 @@ jobs:
           cd benches
           as_runner cc -std=gnu11 -O2 -Wall -Wextra -Werror pipewire_pattern.c -o /tmp/pattern $(pkg-config --cflags --libs libpipewire-0.3)
           export GST_PLUGIN_PATH_1_0=/tmp/plugins GST_REGISTRY_1_0=/tmp/registry-private.bin
+          dpkg-query -W -f='${Package}=${Version} ' mpv gstreamer1.0-libav gstreamer1.0-plugins-good libavcodec61 | sed 's/^/::notice::Playback /'
+          echo
           as_runner python3 -B -u - <<'PY'
           import json, traceback, base64, zlib, hashlib
           from linux_cut_stop import run, Path
@@ -67,12 +69,12 @@ jobs:
           for index,case in enumerate(("observe","pause","near-cut","near-cut","near-cut","near-cut","pause","observe"),1):
               try:
                   row=run(out/"studio-cli",out/"examples/test_portal","720p30",1,360,
-                          pattern=Path("/tmp/pattern"),audio=case,edited=True)
+                          pattern=Path("/tmp/pattern"),audio=case,edited=True,players=True)
                   row["case"]=case
                   row["trial"]=index
                   # Keep only metrics for comparing output at the verified cut.
                   row={k:row[k] for k in ("case","trial","verified_seeks","video_frames_by_file","audio_packets_by_file",
-                       "reported_missing_frames","weak_windows","reported_stop_us","request_to_exit_us","aac_history",
+                       "reported_missing_frames","weak_windows","reported_stop_us","request_to_exit_us","playback",
                        "audio_trace","captured_frames","profile","edits","reported_aac_edits")}
                   row["audio_trace"]={k:row["audio_trace"][k] for k in ("restart","ranges","recovery","system","microphone")}
                   for source in ("system","microphone"):
