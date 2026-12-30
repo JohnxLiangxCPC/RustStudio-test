@@ -1,7 +1,7 @@
 name: Check the Windows GNU normal dependency notices
 on:
   push:
-    branches: [probe/lite-windows-notice-check-20261230]
+    branches: [probe/lite-windows-host-notice-20261230]
 permissions:
   contents: read
 env:
@@ -21,7 +21,11 @@ jobs:
         run: |
           rustup target add x86_64-pc-windows-gnu
           cargo fetch --locked --target x86_64-pc-windows-gnu
-          python -B - <<'PY' > notice.log 2>&1 || { tail -15 notice.log | sed 's/^/::error::/'; exit 1; }
+          if ! cargo tree --locked --offline --color never -p desktop --target x86_64-pc-windows-gnu --edges normal,build --prefix none --format '{p}|{l}' > first.log 2>&1; then
+            head -4 first.log | sed 's/^/::notice::initial tree /'
+          fi
+          cargo fetch --locked
+          python -B - <<'PY' > notice.log 2>&1 || { head -4 notice.log | sed 's/^/::error::/'; tail -4 notice.log | sed 's/^/::error::/'; exit 1; }
           import sys, hashlib
           from pathlib import Path
           sys.path.insert(0, 'packaging')
