@@ -3,6 +3,32 @@ use super::{Desktop, Ui};
 use std::fmt::Write;
 use studio_core::audio::Clipping;
 
+// A pause marker describes a raw input gap. It does not measure saved silence.
+fn stream_pauses(timing: &studio_recorder::InputTiming) -> Option<u64> {
+    let graph = timing.graph.as_ref()?;
+    let marked = timing.gaps.checked_sub(graph.unmarked)?;
+    (1..=marked)
+        .contains(&graph.pause_marked)
+        .then_some(graph.pause_marked)
+}
+
+fn pause_guidance(ui: &mut Ui, missing: [u64; 2], inputs: &[studio_recorder::InputDiagnostics; 2]) {
+    let routes = [
+        ("System audio", "Check the playback routing."),
+        ("Microphone", "Check the microphone connection and routing."),
+    ];
+    for (i, (name, action)) in routes.into_iter().enumerate() {
+        if missing[i] > 0
+            && let Some(count) = inputs[i].timing.as_ref().and_then(stream_pauses)
+        {
+            let noun = if count == 1 { "gap" } else { "gaps" };
+            ui.label(format!(
+                "{name}  ·  {count} timestamp {noun} with a PipeWire stream pause before mixing. {action}"
+            ));
+        }
+    }
+}
+
 pub(super) fn audio_time(first: u64) -> String {
     let ms = first / 48;
     format!(
@@ -37,7 +63,12 @@ impl Desktop {
         if let Some(total) = take.saved_incomplete_frames().filter(|&n| n > 0) {
             let text = format!("Input gaps  ·  {} ms total", total.div_ceil(48));
             ui.label(super::RichText::new(text).size(12.0).color(super::AMBER))
-                .on_hover_text("Time missing one or both inputs before volume changes. Overlapping gaps count once.");
+                .on_hover_ui(|ui| {
+                    ui.label("Time missing one or both inputs before volume changes. Overlapping gaps count once.");
+                    if let Some(inputs) = &take.saved_inputs {
+                        pause_guidance(ui, take.missing, inputs);
+                    }
+                });
             if let Some(gap) = &take.saved_incomplete_gap
                 && let Some(time) = self.saved_gap_time(gap, total)
             {
@@ -453,15 +484,8 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                     graph.unmarked
                 )
                 .unwrap();
-                if graph.pause_marked > 0
-                    && graph.pause_marked <= timing.gaps.saturating_sub(graph.unmarked)
-                {
-                    write!(
-                        report,
-                        "  ·  {} with a PipeWire stream pause",
-                        graph.pause_marked
-                    )
-                    .unwrap();
+                if let Some(count) = stream_pauses(&timing) {
+                    write!(report, "  ·  {count} with a PipeWire stream pause").unwrap();
                 }
             }
             let packets = graph.gap_packets;
@@ -765,6 +789,77 @@ mod tests {
         ));
         app.recorder.select("", true, 1, 1, [100; 2]);
         assert!(!app.audio_report().contains("Input activity"));
+    }
+
+    #[test]
+    fn saved_gap_hover_guides_only_inputs_with_loss_and_valid_stream_pauses() {
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
+        let mut app = Desktop::new(false);
+        finish_take(&mut app.recorder, 1);
+        let input = |count| InputDiagnostics {
+            timing: Some(InputTiming {
+                gaps: 3,
+                graph: Some(GraphGaps {
+                    unmarked: 1,
+                    pause_marked: count,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        app.recorder.missing = [0, 4800];
+        app.recorder.saved_inputs = Some([input(1), input(2)]);
+        let ctx = egui::Context::default();
+        let render = |app: &mut Desktop, time, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| app.offer_audio_report(ui));
+            assert!(output.platform_output.commands.is_empty());
+            output.shapes
+        };
+        let pos = render(&mut app, 0.0, vec![])
+            .iter()
+            .find_map(|item| match &item.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Input gaps") => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap();
+        render(&mut app, 0.1, vec![egui::Event::PointerMoved(pos)]);
+        render(&mut app, 1.0, vec![]);
+        let hints = |app: &mut Desktop, time| {
+            render(app, time, vec![])
+                .into_iter()
+                .filter_map(|item| match item.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains("stream pause") => {
+                        Some(t.galley.text().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            hints(&mut app, 1.1),
+            ["Microphone  ·  2 timestamp gaps with a PipeWire stream pause before mixing. Check the microphone connection and routing."]
+        );
+        app.recorder.missing = [2400, 2400];
+        app.recorder.saved_inputs = Some([input(1), input(3)]);
+        assert_eq!(
+            hints(&mut app, 1.2),
+            ["System audio  ·  1 timestamp gap with a PipeWire stream pause before mixing. Check the playback routing."]
+        );
+        app.recorder.saved_inputs = None;
+        assert!(hints(&mut app, 1.3).is_empty());
+        assert_eq!(app.recorder.missing, [2400, 2400]);
     }
 
     #[test]
