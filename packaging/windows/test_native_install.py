@@ -44,6 +44,23 @@ class NativeInstall(unittest.TestCase):
         self.assertIsNone(root.find(".//{*}InstallExecuteSequence"))
         self.assertEqual(root.find(".//{*}MajorUpgrade").get("Schedule"), "afterInstallInitialize")
 
+    def test_shared_profile_directories_must_not_be_removed(self):
+        for action in ("extra", "shared", "missing", "files"):
+            with self.subTest(action=action):
+                root = ET.fromstring(trial.template())
+                product = root.find("{*}Product")
+                removal = root.find(".//{*}RemoveFolder")
+                if action == "extra":
+                    ET.SubElement(root.find(".//{*}Directory"), "Directory", Id="Unexpected")
+                elif action == "shared":
+                    removal.set("Directory", "UserPrograms")
+                elif action == "missing":
+                    root.find(".//{*}Component[@Id='LiteDesktop']").remove(removal)
+                else:
+                    ET.SubElement(product, "RemoveFile", Name="*")
+                with self.assertRaises(ValueError):
+                    trial.check_directories(product)
+
     def test_no_install_over_existing_data(self):
         for path in (self.folder, self.settings, self.shortcut):
             with self.subTest(path=path):

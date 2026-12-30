@@ -19,10 +19,32 @@ HERE = Path(__file__).resolve().parent
 NS = "http://schemas.microsoft.com/wix/2006/wi"
 
 
+def check_directories(product):
+    # ICE64 asks for cleanup of every profile directory, including the shared
+    # LocalAppData/Programs. Only Lite owns its child, matching msi_checks.py.
+    directories = product.findall(".//{*}Directory")
+    parents = {child: parent for parent in directories for child in parent.findall("{*}Directory")}
+    layout = {(node.get("Id"), parents[node].get("Id") if node in parents else None,
+               node.get("Name")) for node in directories}
+    expected = {("TARGETDIR", None, "SourceDir"), ("LocalAppDataFolder", "TARGETDIR", None),
+                ("ProgramMenuFolder", "TARGETDIR", None),
+                ("UserPrograms", "LocalAppDataFolder", "Programs"),
+                ("INSTALLFOLDER", "UserPrograms", NAME)}
+    if (layout != expected or len(directories) != len(expected)
+            or product.findall(".//{*}RemoveFile") or product.findall(".//{*}DirectoryRef")):
+        raise ValueError("Review the per-user directory layout")
+    removals = product.findall(".//{*}RemoveFolder")
+    own = product.findall(".//{*}Directory[@Id='INSTALLFOLDER']/{*}Component/{*}RemoveFolder")
+    if (len(removals) != 1 or removals != own
+            or removals[0].attrib != {"Id": "RemoveLiteFolder", "On": "uninstall"}):
+        raise ValueError("Remove only the empty Lite directory")
+
+
 def template():
     """Translate the wixl sequence into WiX 3's single scheduling instruction."""
     root = ET.parse(HERE / "lite.wxs").getroot()
     product, = root.findall(f"{{{NS}}}Product")
+    check_directories(product)
     sequence, = product.findall(f"{{{NS}}}InstallExecuteSequence")
     removal, = sequence
     upgrade, = product.findall(f"{{{NS}}}MajorUpgrade")
@@ -45,7 +67,7 @@ def make_installer(work, program, notices, version):
     subprocess.run([wix / "candle.exe", "-nologo", "-arch", "x64", f"-dVersion={version}",
                     f"-dProductCode={uuid.uuid4()}", f"-dUpgradeCode={uuid.uuid4()}",
                     "trial.wxs"], cwd=work, check=True)
-    subprocess.run([wix / "light.exe", "-nologo", "-out", "trial.msi", "trial.wixobj"],
+    subprocess.run([wix / "light.exe", "-nologo", "-sice:ICE64", "-out", "trial.msi", "trial.wixobj"],
                    cwd=work, check=True)
     return work / "trial.msi"
 

@@ -1,10 +1,52 @@
-name: Exercise native MSI trial guards without installing a product
+name: Verify the installed Windows GNU Lite recording binary
 on:
   push:
-    branches: [probe/lite-install-guards-20261230]
+    branches: [probe/lite-gnu-user-directory-20261230]
 permissions:
   contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  PYTHONUTF8: '1'
 jobs:
+  install:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Locate native packaging and GNU tools
+        shell: pwsh
+        run: |
+          if (-not $env:WIX) {
+            $wix = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset v3*" -Directory | Select-Object -First 1
+            if (-not $wix) { throw "Missing WiX 3" }
+            $env:WIX = $wix.FullName
+            "WIX=$env:WIX" >> $env:GITHUB_ENV
+          }
+          $light = Get-Item (Join-Path $env:WIX 'bin\light.exe')
+          $gcc = (Get-Command gcc.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $gcc) { throw "Missing GNU compiler" }
+          Write-Output "::notice::WiX $($light.VersionInfo.FileVersion) target $(& $gcc -dumpmachine)"
+          rustup target add x86_64-pc-windows-gnu
+      - name: Build the locked GNU release and exercise version output
+        shell: bash
+        run: |
+          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p desktop --test version
+      - name: Install locally with a notice fixture and check removal
+        shell: pwsh
+        run: |
+          $program = "target/x86_64-pc-windows-gnu/release/desktop.exe"
+          $version = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages.Where({$_.name -eq "desktop"})[0].version
+          $notice = Join-Path $env:RUNNER_TEMP "trial-notice.txt"
+          'Isolated MSI test fixture only' | Set-Content -Encoding ascii $notice
+          $lines = @(python -B packaging/windows/native_install.py $program $notice $version 2>&1)
+          if ($LASTEXITCODE -ne 0) {
+            $lines | Select-Object -Last 22 | ForEach-Object { Write-Output "::error::$_" }
+            exit 1
+          }
+          Write-Output "::notice::$($lines[-1])"
   guards:
     strategy:
       fail-fast: false
