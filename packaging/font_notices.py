@@ -61,12 +61,12 @@ def main():
     try:
         directory = font_directory(args.target)
         check_fonts(directory, args.binary.read_bytes())
-        text = notices(directory)
+        body = notices(directory).encode("utf-8")
         if args.check:
-            if args.check.read_text(encoding="utf-8") != text:
-                parser.exit(1, "embedded font notices differ from the reviewed set\n")
+            if args.check.read_bytes() != body:
+                parser.exit(1, "embedded font notices differ from the reviewed UTF-8 file with LF line endings\n")
         else:
-            sys.stdout.buffer.write(text.encode("utf-8"))
+            sys.stdout.buffer.write(body)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 
