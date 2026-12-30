@@ -1,7 +1,7 @@
 name: Check published microphone gaps under shared and separate CPU load
 on:
   push:
-    branches: [probe/lite-saved-silence-20261230]
+    branches: [probe/lite-silence-pressure-20261230]
 permissions:
   contents: read
 env:
@@ -16,7 +16,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Check interrupted report formatting
-        run: rustfmt --edition 2024 --check apps/desktop/src/audio_report.rs
+        shell: bash
+        run: |
+          rustfmt --edition 2024 --check apps/desktop/src/audio_report.rs 2>&1 | tee "$RUNNER_TEMP/format" || {
+            head -20 "$RUNNER_TEMP/format" | paste -sd "|" | sed 's/^/::error::/'
+            exit 1
+          }
       - name: Reject stale ranges and invalid cuts
         working-directory: benches
         run: |

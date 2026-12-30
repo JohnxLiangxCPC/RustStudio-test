@@ -274,8 +274,10 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
 
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 pub(super) fn check_interrupted_tail(control: &studio_recorder::Control, audio: &str) {
-    for line in audio.lines().filter(|s| s.starts_with("Before final gap  ·")) {
-        println!("Lite copied {line}");
+    for line in audio.lines() {
+        if line.starts_with("Before final gap  ·") {
+            println!("Lite copied {line}");
+        }
     }
     let expected = control.linux_aac_tail_advice();
     let mut lines = audio
