@@ -5,7 +5,9 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
+from copy import deepcopy
 
 import plugin_inputs
 import plugin_notices
@@ -13,6 +15,9 @@ import plugin_notices
 
 # Canonical inventory in docs/measurements/debian-plugin-notices-20261229.json.
 INVENTORY = "b2900a4ae51ad9398f63f8cd18109bbc4cbe1479f71c095b8c6bec8524888ff6"
+ENCODER = "ext/openh264/gstopenh264enc.cpp"
+CHANGE = (b"RustStudio local change, 2026-12-30. Removed the OpenH264 finish callback "
+          b"that submitted a null frame. Based on the drain behavior of GStreamer 1.28.1.")
 NAMES = ("openh264", "voaacenc")
 PRIVATE = Path("usr/lib/ruststudio-lite")
 DIRECTORY = PRIVATE / "gstreamer-1.0"
@@ -42,13 +47,48 @@ def compiler_environment(source, build):
     return env
 
 
+def remove_null_drain(body):
+    """Only called for the pinned Debian 1.26.2 source after inventory review."""
+    declaration = b"static GstFlowReturn gst_openh264enc_finish (GstVideoEncoder * encoder);\n"
+    assignment = b"  video_encoder_class->finish = GST_DEBUG_FUNCPTR (gst_openh264enc_finish);\n"
+    start = b"static GstFlowReturn\ngst_openh264enc_finish (GstVideoEncoder * encoder)\n{"
+    end = b"static gboolean\nopenh264enc_element_init (GstPlugin * plugin)"
+    if any(body.count(marker) != 1 for marker in (declaration, assignment, start, end)):
+        raise ValueError("review changed OpenH264 finish callback")
+    prefix, _, rest = body.partition(start)
+    callback, found, suffix = rest.partition(end)
+    if not found or callback.count(b"gst_openh264enc_handle_frame (encoder, NULL)") != 1:
+        raise ValueError("unexpected OpenH264 drain implementation")
+    return prefix.replace(declaration, b"").replace(assignment, b"") + end + suffix
+
+
+def prepare_source(deb, original, destination, inventory):
+    if destination.is_relative_to(original):
+        raise ValueError("build outside the plugin source tree")
+    shutil.copytree(original, destination, symlinks=True)
+    path = destination / ENCODER
+    original_digest = inventory["plugins"]["openh264"]["files"][ENCODER]["sha256"]
+    if path.resolve(strict=True) != path or plugin_notices.sha(path) != original_digest:
+        raise ValueError("unexpected OpenH264 source copy")
+    updated = remove_null_drain(path.read_bytes())
+    path.write_bytes(updated)
+    expected = deepcopy(inventory)
+    expected["plugins"]["openh264"]["files"][ENCODER]["sha256"] = hashlib.sha256(updated).hexdigest()
+    if plugin_notices.inspect(deb, destination) != expected:
+        raise ValueError("plugin files or licensing evidence changed beyond the drain correction")
+    return expected
+
+
 def rebuild(deb, source, work):
     """Use only a trusted source checkout extracted by APT in a disposable builder."""
-    source = source.resolve(strict=True)
-    inventory = review(deb, source)
-    build = work.resolve(strict=True) / "plugin-build"
+    original = source.resolve(strict=True)
+    reviewed = review(deb, original)
+    work = work.resolve(strict=True)
+    build = work / "plugin-build"
     if build.exists():
         raise FileExistsError(build)
+    source = work / "plugin-source"
+    inventory = prepare_source(deb, original, source, reviewed)
     env = compiler_environment(source, build)
     subprocess.run(["meson", "setup", build, source, "--buildtype=release", "--wrap-mode=nodownload",
                     "-Dauto_features=disabled", "-Dopenh264=enabled", "-Dvoaacenc=enabled"], check=True, env=env)
@@ -61,12 +101,12 @@ def rebuild(deb, source, work):
         if record["unobserved"] or path.is_symlink() or not path.is_file():
             raise ValueError(f"unexpected plugin build inputs or output for {name}")
         plugins[target.name] = path
-    if inventory != review(deb, source):
+    if inventory != plugin_notices.inspect(deb, source) or reviewed != review(deb, original):
         raise ValueError("plugin source inventory changed during build")
     # Keep the Debian text plus the file-specific license headers in the
     # combined copyright file, including under dpkg documentation filters.
     notices = [b"Local test build only. GStreamer gst-plugins-bad1.0 " + inventory["version"].encode(),
-               (source / "debian/copyright").read_bytes()]
+               (source / "debian/copyright").read_bytes(), CHANGE]
     for name in NAMES:
         for relative in sorted(inventory["plugins"][name]["files"]):
             # Include the complete file to avoid accidentally truncating its license.

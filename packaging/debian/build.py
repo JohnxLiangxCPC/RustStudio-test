@@ -144,7 +144,7 @@ def package(binary, version, output, epoch, *, plugin_sources=None):
                 files[local_plugins.DIRECTORY / filename] = (path, 0o644)
                 modules.append(tree / local_plugins.DIRECTORY / filename)
             body += b"\n\n" + notices
-            suffix = "~prototype1+localcodecs1"
+            suffix = "~prototype1+localcodecs2"
         files[program] = (binary, 0o755)
         copyright_file.write_bytes(body)
         for key, (source, mode) in files.items():

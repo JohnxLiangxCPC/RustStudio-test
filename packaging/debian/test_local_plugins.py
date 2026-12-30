@@ -86,7 +86,7 @@ class LocalPlugins(unittest.TestCase):
         self.package()
         self.assertEqual(len(deps.call_args.args[2]), 2)
         self.assertEqual(subprocess.check_output(
-            ["dpkg-deb", "-f", self.archive, "Version"], text=True).strip(), "0.1.0~prototype1+localcodecs1")
+            ["dpkg-deb", "-f", self.archive, "Version"], text=True).strip(), "0.1.0~prototype1+localcodecs2")
         raw = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", self.archive])
         with tarfile.open(fileobj=io.BytesIO(raw)) as tree:
             launcher = "./usr/bin/ruststudio-lite"
@@ -103,3 +103,28 @@ class LocalPlugins(unittest.TestCase):
                 self.assertEqual(tree.extractfile(entry).read(), plugins[Path(entry.name).name].read_bytes())
             self.assertTrue(tree.extractfile("./usr/share/doc/ruststudio-lite/copyright").read()
                             .endswith(b"Cargo\n\nplugin notices"))
+
+    def test_do_not_build_inside_or_patch_the_original_source(self):
+        with self.assertRaisesRegex(ValueError, "outside"):
+            local_plugins.prepare_source(None, self.root, self.root / "copy", {})
+
+    @patch("local_plugins.plugin_notices.inspect")
+    def test_reject_inventory_changes_outside_the_edited_encoder(self, inspect):
+        source = self.root / "original"
+        path = source / local_plugins.ENCODER
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"original")
+        file = {"sha256": local_plugins.plugin_notices.sha(path)}
+        inventory = {"plugins": {"openh264": {"files": {local_plugins.ENCODER: file}}}}
+        destination = self.root / "copy"
+        with patch("local_plugins.remove_null_drain", return_value=b"altered"):
+            inspect.return_value = {"unexpected": True}
+            with self.assertRaisesRegex(ValueError, "licensing evidence"):
+                local_plugins.prepare_source(None, source, destination, inventory)
+        self.assertEqual(path.read_bytes(), b"original")
+        self.assertEqual((destination / local_plugins.ENCODER).read_bytes(), b"altered")
+        self.assertEqual(file["sha256"], local_plugins.plugin_notices.sha(path))
+
+    def test_unrecognized_callback_is_not_modified(self):
+        with self.assertRaisesRegex(ValueError, "review changed"):
+            local_plugins.remove_null_drain(b"unrecognized")

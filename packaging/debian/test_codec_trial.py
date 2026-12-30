@@ -66,3 +66,34 @@ class CodecTrial(unittest.TestCase):
                 inspect.return_value = "".join(f"  Filename  {name}\n" for name in names)
                 with self.assertRaisesRegex(ValueError, "plugin path"):
                     codec_trial.inspect_plugin(folder, {}, "openh264", "openh264enc")
+
+    @patch("codec_trial.video_trial")
+    def test_drain_comparison_requires_a_diagnostic_control_and_unchanged_frames(self, video):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = root / "original"
+            original.mkdir()
+            candidate = root / "candidate"
+            candidate.mkdir()
+
+            def sample(directory, _work, env, n):
+                self.assertEqual(env["GST_PLUGIN_PATH_1_0"], str(directory))
+                before = directory == original.resolve()
+                row = dict(bytes=10, stream={"nb_read_frames": str(n)}, encoded_sha256="encoded",
+                           decoded_sha256="decoded", plugin_sha256="before" if before else "after",
+                           openh264_drain_diagnostics=int(before))
+                if n == 31 and not before:
+                    row.update(fault)
+                return row
+
+            video.side_effect = sample
+            fault = {}
+            result = codec_trial.compare_drain(original, candidate)
+            self.assertEqual(sorted(result["original"]), [1, 2, 29, 30, 31, 59, 60, 61])
+            for fault in ({"encoded_sha256": "other"}, {"decoded_sha256": "other"}, {"bytes": 9},
+                          {"plugin_sha256": "before"}, {"openh264_drain_diagnostics": 1}):
+                with self.subTest(fault=fault), self.assertRaises(ValueError):
+                    codec_trial.compare_drain(original, candidate)
+            fault = {}
+            with self.assertRaises(ValueError):
+                codec_trial.compare_drain(candidate, original)
