@@ -1471,7 +1471,7 @@ def restore_links(routes, row, connect):
 
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
           cut="microphone", observer=None, lite_delays=None, native_priority=None, stop_pattern=None,
-          stop_audio=None):
+          stop_audio=None, stop_edits=False):
     if lite_delays is not None:
         row["lite_delays"] = lite_delays
     if native_priority is not None:
@@ -1644,7 +1644,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if stop_audio is not None:
                 if not profile or stop_audio not in ("observe", "pause", "near-cut"):
                     raise ValueError("expected profiled audio stop")
-                scenario = "trace-stop"
+                scenario = "trace-stop-edits" if stop_edits else "trace-stop"
                 raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
                 profiler = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], cwd=root, env=audio,
                                     stdout=raw, stderr=sp.DEVNULL)
@@ -1663,7 +1663,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     time.sleep(.82 if stop_audio == "near-cut" else .60)
                     if stop_audio in ("pause", "near-cut"):
                         row["pause"] = pause_recorder(task, proc, portal, cli, 55)
-                pcm = stop_and_verify(row, folder, proc, log, wait, inspect)
+                pcm = stop_and_verify(row, folder, proc, log, wait, inspect, edited=stop_edits)
                 if stop_audio is not None:
                     from linux_cut_audio import correlate, replay_history
 

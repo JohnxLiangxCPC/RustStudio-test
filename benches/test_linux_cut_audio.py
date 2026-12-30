@@ -142,3 +142,51 @@ class History(unittest.TestCase):
         self.row["audio_trace"]["restart"] += 1
         with self.assertRaisesRegex(ValueError, "restart"):
             compare_history(self.row, self.pcm, self.decode)
+
+
+class EditedPresentation(unittest.TestCase):
+    def setUp(self):
+        self.row = cut()
+        self.row["video_frames_by_file"] = [30, 13]
+        self.row["edits"] = [dict(frames=48000, leading=0, padding=128),
+                             dict(frames=20800, leading=2944, padding=832)]
+
+    def test_weak_bin_moves_to_presented_clock(self):
+        self.row["weak_bins"] = [dict(start=46080, files=file_ranges([48000, 20800], 47680, 480))]
+        data = window_map(self.row, dict(ranges=[]))
+        self.assertEqual(data["restart"], 46400)
+        self.assertEqual(data["windows"][0]["from_restart"], -320)
+        self.row["weak_bins"][0]["files"] = file_ranges([48128, 21504], 47680, 480)
+        with self.assertRaisesRegex(ValueError, "weak window"):
+            window_map(self.row, dict(ranges=[]))
+
+    def test_presented_history_includes_the_prior_packet_tail(self):
+        from array import array
+        from linux_cut_audio import verify_presentation
+        actual = array("f", [0.0]) * (68800 * 2)
+        actual[48000 * 2] = .25
+        actual[-1] = -.5
+        raw = array("f", [1.0]) * (2944 * 2) + actual[96000:] + array("f", [1.0]) * 1664
+
+        def decode(first, end):
+            self.assertEqual((first, end), (44, 68))
+            return raw
+
+        result = verify_presentation(self.row, dict(independent=actual), decode)
+        self.assertEqual((result["carried"], result["frames"], result["peak"]), (128, 20800, 0))
+        raw[2944 * 2] = 0.0
+        with self.assertRaisesRegex(ValueError, "edited AAC differs"):
+            verify_presentation(self.row, dict(independent=actual), decode)
+        self.row["edits"][1]["leading"] = 3072
+        with self.assertRaisesRegex(ValueError, "physical AAC"):
+            verify_presentation(self.row, dict(independent=actual), decode)
+
+    def test_recovery_files_use_the_presentation_boundary(self):
+        from recording_content import LEAD_IN
+        import math
+        samples = [0.0] * ((LEAD_IN + 46400) * 2)
+        for i in range(20800):
+            samples.extend([sum(0.1 * math.sin(math.tau * hz * i / 48000) for hz in (440, 660))] * 2)
+        data = dict(restart=46400, ranges=[dict(start=44000, frames=2400)])
+        check, = recovery_windows(self.row, data, dict(continuous=samples, independent=samples))
+        self.assertEqual(check["independent"]["files"], [dict(file="00002.mp4", start=0, frames=2400)])

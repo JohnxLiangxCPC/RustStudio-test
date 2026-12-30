@@ -429,9 +429,12 @@ fn main() -> std::process::ExitCode {
             command.arg("--software");
         }
         command.args(["--system-and-mic", "--no-cursor"]);
-        if scenario == "trace-stop" {
+        if scenario == "trace-stop" || scenario == "trace-stop-edits" {
             assert!(destination.is_some(), "traced stop requires a recording");
             command.args(["--trace-gaps", "--stop-on-enter"]);
+            if scenario == "trace-stop-edits" {
+                command.arg("--aac-edits");
+            }
         }
         if scenario == "trace-nice" {
             let nice = args.next().expect("OpenH264 nice level");

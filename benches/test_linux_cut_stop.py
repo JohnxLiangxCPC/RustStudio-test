@@ -103,3 +103,26 @@ class CutStop(unittest.TestCase):
                 stop_and_verify(dict(stop_cut=1, delay_ms=0), folder, Recorder(), StringIO(),
                                 lambda read: self.assertTrue(read()), None)
             self.assertEqual(Recorder.stdin.getvalue(), b"\n")
+
+
+class EditedStop(unittest.TestCase):
+    def test_report_and_history_match_the_actual_cut(self):
+        summary = report(submitted=42, samples=67200, files=2)
+        edits = ("Linux AAC edits: 68800 stereo frames at 48000 Hz including lead-in. "
+                 "Last file 00002.mp4 presents 20800 frames. Use a player that supports MP4 edit lists.\n")
+        parts = tracks((30, 13), (47, 21))
+        parts[0].update(leading=0, padding=128)
+        parts[1].update(leading=2944, padding=832)
+
+        def check(text):
+            return reconcile_cut("720p30", 1, text, parts, 42, edited=True)
+
+        result = check(summary + edits)
+        self.assertEqual(result["reported_aac_edits"]["frames"], 68800)
+        with self.assertRaisesRegex(ValueError, "edit report"):
+            check(summary)
+        with self.assertRaises(ValueError):
+            check(summary + edits.replace("20800", "21632"))
+        parts[1]["leading"] = 3072
+        with self.assertRaisesRegex(ValueError, "ownership"):
+            check(summary + edits)

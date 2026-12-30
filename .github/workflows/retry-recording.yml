@@ -1,7 +1,7 @@
-name: Replay the same Linux AAC packets with zero to three prior units
+name: Verify the AAC presentation and replay the physical track after stopping
 on:
   push:
-    branches: [probe/lite-cut-history-import-20261230]
+    branches: [probe/lite-cut-edits-20261230]
 permissions:
   contents: read
 jobs:
@@ -67,13 +67,13 @@ jobs:
           for index,case in enumerate(("observe","pause","near-cut","near-cut","near-cut","near-cut","pause","observe"),1):
               try:
                   row=run(out/"studio-cli",out/"examples/test_portal","720p30",1,360,
-                          pattern=Path("/tmp/pattern"),audio=case)
+                          pattern=Path("/tmp/pattern"),audio=case,edited=True)
                   row["case"]=case
                   row["trial"]=index
                   # Keep only metrics for comparing output at the verified cut.
                   row={k:row[k] for k in ("case","trial","verified_seeks","video_frames_by_file","audio_packets_by_file",
                        "reported_missing_frames","weak_windows","reported_stop_us","request_to_exit_us","aac_history",
-                       "audio_trace","captured_frames","profile")}
+                       "audio_trace","captured_frames","profile","edits","reported_aac_edits")}
                   row["audio_trace"]={k:row["audio_trace"][k] for k in ("restart","ranges","recovery","system","microphone")}
                   for source in ("system","microphone"):
                       stats=row["audio_trace"][source]

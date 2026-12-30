@@ -31,7 +31,7 @@ def prefix(folder, count, *, stopped=False):
     return [hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)]
 
 
-def reconcile_cut(profile, cut, text, segments, submitted):
+def reconcile_cut(profile, cut, text, segments, submitted, *, edited=False):
     mode = MODES[profile]
     if "cmInitParaError" in text or "[OpenH264]" in text and "Error:" in text:
         raise ValueError("unexpected OpenH264 diagnostic during stop")
@@ -52,7 +52,15 @@ def reconcile_cut(profile, cut, text, segments, submitted):
     result = dict(profile=profile, captured_frames=submitted, frames=sum(video),
                   segments=len(video), interrupted=False, video_frames_by_file=video,
                   audio_packets_by_file=audio, aac_carry_frames=carry)
+    if edited:
+        if (profile != "720p30" or cut != 1 or segments[0]["leading"] != 0
+                or segments[1]["leading"] != 3 * 1024 - carry[0]
+                or [s["padding"] for s in segments] != carry):
+            raise ValueError("AAC edit differs from packet ownership at the cut")
+        result["aac_leading_frames"] = 0
     result.update(reconcile(text, result))
+    if edited != ("reported_aac_edits" in result):
+        raise ValueError("expected an edit report matching the requested layout")
     check_stop(result)
     if result["reported_encoder"] != "openh264enc" or "reported_source_pictures" not in result:
         raise ValueError("missing OpenH264 source picture evidence")
@@ -85,7 +93,7 @@ def weak_bins(review, pcm, lengths):
     return bins
 
 
-def stop_and_verify(row, folder, proc, log, wait, inspect):
+def stop_and_verify(row, folder, proc, log, wait, inspect, *, edited=False):
     cut = row["stop_cut"]
     row["stage"] = "rotate"
     wait(lambda: (folder / f"{cut:05d}.mp4").is_file()
@@ -114,31 +122,44 @@ def stop_and_verify(row, folder, proc, log, wait, inspect):
     pcm = {}
 
     def decoded(segments, lengths, separate, continuous):
-        if counts or len(separate) != len(continuous) or len(continuous) != 2 * sum(lengths):
+        unique = sum(s["audio_packets"] for s in segments)
+        if counts or len(separate) != 2 * sum(lengths) or len(continuous) != 2048 * unique:
             raise ValueError("independent and continuous stereo lengths disagree")
         counts.extend(segments)
         pcm.update(independent=separate, continuous=continuous)
 
-    review = inspect(folder, MODES[row["profile"]].fps, submitted, on_decode=decoded)
-    result = reconcile_cut(row["profile"], cut, text, counts, submitted)
+    review = inspect(folder, MODES[row["profile"]].fps, submitted, on_decode=decoded, edited=edited)
+    result = reconcile_cut(row["profile"], cut, text, counts, submitted, edited=edited)
     verify_stop(result, elapsed)
-    result["weak_bins"] = weak_bins(review, pcm, [n * 1024 for n in result["audio_packets_by_file"]])
+    lengths = [n * 1024 for n in result["audio_packets_by_file"]]
+    if edited:
+        result["edits"] = review["edits"]
+        lengths = [part["frames"] for part in result["edits"]]
+    result["weak_bins"] = weak_bins(review, pcm, lengths)
     if row["profile"] == "720p30":
         from linux_cut_pattern import timing
         result["capture"] = timing(text, submitted)
-    tracks = verify_tracks(folder, 1, profile=row["profile"], check_seeks=True,
-                           lead_frames=MODES[row["profile"]].linux_lead,
-                           include_audio_counts=True, include_video_counts=True)
-    for field in ("video_frames_by_file", "audio_packets_by_file"):
-        if tracks[field] != result[field]:
-            raise ValueError("packet counts disagree with independently decoded MP4 tracks")
-    row.update(result, verified_seeks=tracks["verified_seeks"],
+    if edited:
+        # retry_edits.segment already checked the duplicated payloads,
+        # leading samples, packet timestamps and fresh seeks for each file.
+        seeks = sum(s["seeks"] for s in counts)
+        if not all(s["seeks"] > 0 for s in counts):
+            raise ValueError("missing seeks in edited stop")
+    else:
+        tracks = verify_tracks(folder, 1, profile=row["profile"], check_seeks=True,
+                               lead_frames=MODES[row["profile"]].linux_lead,
+                               include_audio_counts=True, include_video_counts=True)
+        for field in ("video_frames_by_file", "audio_packets_by_file"):
+            if tracks[field] != result[field]:
+                raise ValueError("packet counts disagree with independently decoded MP4 tracks")
+        seeks = tracks["verified_seeks"]
+    row.update(result, verified_seeks=seeks,
                prefix_sha256=saved, weak_windows=review["weak"], windows=review["windows"],
                observed_to_request_us=(sent - observed) // 1000, request_to_exit_us=(elapsed + 999) // 1000)
     return pcm
 
 
-def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None):
+def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None, edited=False):
     from pipewire_retry_recording import trial
     row = dict(profile=profile, stop_cut=cut, delay_ms=delay)
     if (omit not in (None, "pair", "boundary") or (omit and not pattern)
@@ -146,9 +167,11 @@ def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None
         raise ValueError("controlled omissions require a marked 720p30 source and first cut")
     if audio is not None and (audio not in ("observe", "pause", "near-cut") or profile != "720p30" or cut != 1):
         raise ValueError("audio observation requires the first 720p30 cut")
+    if edited and audio is None:
+        raise ValueError("edited stops require --audio")
     option = (pattern.resolve(strict=True), omit) if pattern else None
     trial(cli.resolve(strict=True), portal.resolve(strict=True), MODES[profile].fps, row,
-          stop_pattern=option, profile=audio is not None, stop_audio=audio)
+          stop_pattern=option, profile=audio is not None, stop_audio=audio, stop_edits=edited)
     if row["stage"] != "complete":
         raise ValueError("stop trial did not complete")
     return row
@@ -166,6 +189,7 @@ if __name__ == "__main__":
                         help="withhold marked source slots 14 and 29 (pair) or 29 through 31 (boundary)")
     parser.add_argument("--audio", choices=("observe", "pause", "near-cut"),
                         help="trace audio, optionally pausing the recorder for 55 ms after 600 or 820 ms")
+    parser.add_argument("--aac-edits", action="store_true", help="verify the real Linux MP4 edit lists with --audio")
     args = parser.parse_args()
     print(json.dumps(run(args.cli, args.portal, args.profile, args.cut, args.delay_ms,
-                         pattern=args.pattern, omit=args.omit, audio=args.audio)))
+                         pattern=args.pattern, omit=args.omit, audio=args.audio, edited=args.aac_edits)))
