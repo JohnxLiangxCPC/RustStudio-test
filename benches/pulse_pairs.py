@@ -146,6 +146,18 @@ def pulse_windows(trace, mixed):
     return rows
 
 
+def decoded_step(pairs, offsets, shift, first, stop):
+    """Attribute the largest decoded step to its right-hand pair, including window cuts."""
+    right = max(1, first)
+    if right >= stop:
+        return None
+    peak = max(range(right, stop), key=lambda i: abs(offsets[i]-offsets[i-1]))
+    decoded = offsets[peak]-offsets[peak-1]
+    codec = shift[peak]-shift[peak-1]
+    return dict(steps=stop-right, pair=peak, system_span=pairs[peak]["system"]-pairs[peak-1]["system"],
+                corrected_frames=decoded-codec, decoded_frames=decoded, codec_frames=codec)
+
+
 def decoded_windows(windows, pairs, offsets):
     """Keep the original groups and x coordinates for both sides of the codec."""
     shift = [offset - (p["microphone"] - p["system"]) for offset, p in zip(offsets, pairs, strict=True)]
@@ -153,9 +165,10 @@ def decoded_windows(windows, pairs, offsets):
     for window in windows:
         first = window["first_pair"]
         row = dict(window, decoded_offset_frames=None, codec_shift_frames=None,
-                   decoded_offset_trend=None, codec_shift_trend=None)
+                   decoded_offset_trend=None, codec_shift_trend=None, peak_decoded_step=None)
         if first is not None:
             stop = first + window["pairs"]
+            row["peak_decoded_step"] = decoded_step(pairs, offsets, shift, first, stop)
             row["decoded_offset_frames"] = offset_range(offsets, first, stop)
             peak = max(range(first, stop), key=lambda i: abs(shift[i]))
             row["codec_shift_frames"] = dict(pair=peak, change=shift[peak])

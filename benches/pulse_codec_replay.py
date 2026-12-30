@@ -1,4 +1,5 @@
 """Exercise the paired trend calculation across one hour of VisualOn AAC."""
+import argparse
 import json
 import math
 from pathlib import Path
@@ -39,7 +40,7 @@ def reference(offset):
     return data, starts
 
 
-def replay(path):
+def replay(path, *, boundary_steps=False):
     blocks = {}
     pairs = []
     command = ["gst-launch-1.0", "-q", "fdsrc", "fd=0", "!", "rawaudioparse",
@@ -51,6 +52,8 @@ def replay(path):
     with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
         for i in range(SECONDS):
             delay = marker(i)
+            if boundary_steps and (i//300) % 2:
+                delay += 48
             if delay not in blocks:
                 blocks[delay] = reference(delay)
             block, (left, right) = blocks[delay]
@@ -85,9 +88,22 @@ def replay(path):
         if (row["pairs"] != 300 or before*(-1)**i <= 0
                 or not math.isclose(after-before, change, abs_tol=1e-12)):
             raise ValueError("inconsistent paired slopes")
+        step = row["peak_decoded_step"]
+        if step["steps"] != 300-int(i == 0):
+            raise ValueError("missing or repeated adjacent pair")
+        if boundary_steps and i:
+            expected = 48 if i % 2 else -48
+            if (step["pair"] != i*300 or step["corrected_frames"] != expected
+                    or step["decoded_frames"] != expected+step["codec_frames"]):
+                raise ValueError("incorrect attribution of the injected boundary step")
     return dict(packets=padded//1024, decoded_frames=padded, pairs=len(pairs), windows=rows)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--boundary-steps", action="store_true",
+                        help="shift microphone pulses by one millisecond in alternating five-minute windows")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        print(json.dumps(replay(Path(folder)/"pulses.aac"), separators=(",", ":")))
+        result = replay(Path(folder)/"pulses.aac", boundary_steps=args.boundary_steps)
+        print(json.dumps(result, separators=(",", ":")))
