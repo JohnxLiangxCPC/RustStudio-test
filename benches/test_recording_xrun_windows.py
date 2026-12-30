@@ -125,6 +125,8 @@ class WindowReports(unittest.TestCase):
         text = self.bounded_log().replace("dispatch: 0 unavailable", "dispatch: 0 "+zero)
         text = text.replace("dispatch: 1 unavailable", "dispatch: 1 "+full)
         text += "".join(f"\nsystem gap buffer: {i} prior 128 frames held 200 ns, next dequeue 10 ns after return"
+                        f"\nsystem gap handoff: {i} prior producer 1 ns consumer 2 ns, "
+                        "next held 2 ns producer 2 ns consumer 1 ns"
                         for i in range(64))
         text += ("\nsystem raw gap runnable wait: below prior duration 2 gaps 608 frames, "
                  "at least prior duration 2 gaps 736 frames, unavailable 63 gaps 30240 frames"
@@ -146,6 +148,8 @@ class WindowReports(unittest.TestCase):
     def test_complete_trace_must_leave_zero_unlocated_frames(self):
         text = self.text + ("\nsystem input: 3 packets, forward gaps 1, widest 480 frames, overlaps 0"
                             "\nsystem gap buffer: 0 prior 480 frames held 10 ns, next dequeue 50 ns after return"
+                            "\nsystem gap handoff: 0 prior producer 1 ns consumer 2 ns, "
+                            "next held 2 ns producer 2 ns consumer 1 ns"
                             "\nsystem raw gap runnable wait: below prior duration 1 gaps 480 frames, "
                             "at least prior duration 0 gaps 0 frames, unavailable 0 gaps 0 frames")
         coverage = windows.report(text, self.rows)["system"]["raw_gap_waits"]

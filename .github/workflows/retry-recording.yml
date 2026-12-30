@@ -1,7 +1,7 @@
 name: Verify omitted raw gap waits in long recording profiles
 on:
   push:
-    branches: [probe/window-waits-20261230]
+    branches: [probe/window-waits-fix-20261230]
 permissions:
   contents: read
 jobs:

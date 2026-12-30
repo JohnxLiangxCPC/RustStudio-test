@@ -76,17 +76,16 @@ def raw_wait_coverage(text, name, gaps, omitted):
     widest = int(widest)
     if not 96 < widest < 2**64 or not 0 <= omitted < 2**64-len(gaps):
         raise ValueError("invalid raw gap range")
-    buffers = [line for line in text.splitlines() if line.startswith(f"{name} gap buffer:")]
-    for i, (edge, line) in enumerate(zip(gaps, buffers, strict=True)):
-        row = re.fullmatch(rf"{name} gap buffer: {i} prior (\d{{1,20}}) frames held \d+ ns, "
-                           r"next dequeue \d+ ns after return", line)
+    from probe_relink import trace_intervals
+    _, timings = trace_intervals(text, name, len(gaps))
+    for edge, (prior, _, _) in zip(gaps, timings, strict=True):
         wait = edge["wait_ns"]
-        if (not row or not 0 < int(row[1]) < 2**64 or not 96 < edge["frames"] <= widest
+        if (not 0 < prior < 2**64 or not 96 < edge["frames"] <= widest
                 or wait is not None and not 0 <= wait < 2**64):
             raise ValueError("invalid retained raw gap timing")
         key = "unavailable"
         if wait is not None:
-            key = "reached" if wait * RATE >= int(row[1]) * 10**9 else "below"
+            key = "reached" if wait * RATE >= prior * 10**9 else "below"
         pending[key]["gaps"] -= 1
         pending[key]["frames"] -= edge["frames"]
     if sum(r["gaps"] for r in pending.values()) != omitted:
