@@ -1100,7 +1100,8 @@ def stereo_bookends(audio, gaps):
 
 
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
-            retry=False, history=False, edited=False, shared=None, on_decode=None, microphone_marker=None, lite_gap=None):
+            retry=False, history=False, edited=False, shared=None, on_decode=None, microphone_marker=None, lite_gap=None,
+            system_hz=660):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -1146,7 +1147,7 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         audio = retry_edits.decode(folder, pictures * step, segments, step, ends,
                                    on_decode=on_decode, microphone_marker=microphone_marker)
     else:
-        audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends,
+        audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends, system_hz=system_hz,
                                      on_decode=on_decode, microphone_marker=microphone_marker)
     weak = {}
     for mode in ("independent", "continuous"):
@@ -1567,7 +1568,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             return spans
 
         # Some SPA versions keep both audiotestsrc nodes at 440 Hz.
-        # Feed independently generated 660 Hz stereo through the monitor.
+        # Feed independently generated stereo through the monitor.
         row["stage"] = "playback"
         tone = root / "playback.wav"
 
@@ -1578,7 +1579,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                                   for n in range(2400))
                 out.writeframes(period * (20*45))
 
-        write_tone(tone, 660)
+        write_tone(tone, row.get("system_hz", 660))
         mic_port = "tone-mic:capture"
         player = start(["pw-play", "--target", "0", tone], audio)
         source = wait_for(player, lambda: nodes(audio).get("pw-play"))

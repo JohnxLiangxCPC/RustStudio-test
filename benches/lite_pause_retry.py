@@ -108,7 +108,7 @@ def verify_runs(output, trace, action, name, report):
     report["pause_packets"] = [packets[i] for i in pauses]
 
 
-def paired_marker(separate, continuous, sizes, frames, offset, channel):
+def paired_marker(separate, continuous, sizes, frames, offset, channel, *, system_hz=660):
     """Compare the same unpadded channel window, including partial overlaps with AAC starts."""
     if (not sizes or any(n <= 0 or n % 1024 for n in sizes)
             or not 0 <= sum(sizes)-LEAD_IN-frames < 1024 or not 0 <= offset <= frames-SHORT
@@ -121,8 +121,8 @@ def paired_marker(separate, continuous, sizes, frames, offset, channel):
     window = slice(start*2+index, end*2, 2)
     return dict(frame=offset, channel=channel, restart_frames=overlap,
                 same_pcm=separate[window] == continuous[window],
-                levels=marker_context(separate, offset, index, frames),
-                continuous_levels=marker_context(continuous, offset, index, frames))
+                levels=marker_context(separate, offset, index, frames, system_hz=system_hz),
+                continuous_levels=marker_context(continuous, offset, index, frames, system_hz=system_hz))
 
 
 def review(row, text, first, saved, inspect):
@@ -130,6 +130,7 @@ def review(row, text, first, saved, inspect):
     access = scenario == "lite-retry-source-hidden"
     switch = row["lite_pause_retry"].startswith("switch-")
     row["stage"] = "compare-reports"
+    system_hz = row.get("system_hz", 660)
     repeat = row.get("repeat")
     traced = row.get("packet_edges", False) or bool(repeat)
     first_order = [source] * (2 if repeat in ("first", "both") else 1) if source else []
@@ -164,9 +165,10 @@ def review(row, text, first, saved, inspect):
             windows = length//SHORT
             for label, pcm in (("mp4", separate), ("aac", continuous)):
                 try:
-                    weak = weak_stereo_windows(pcm, length, microphone_marker=marker)
+                    weak = weak_stereo_windows(pcm, length, microphone_marker=marker, system_hz=system_hz)
                 except MarkerExcess as error:
-                    pair = paired_marker(separate, continuous, counts, length, error.offset, error.channel)
+                    pair = paired_marker(separate, continuous, counts, length, error.offset, error.channel,
+                                         system_hz=system_hz)
                     error.add_note(f"Paired marker ({label}) {json.dumps(pair, separators=(',', ':'))}")
                     raise
                 if switch:
@@ -178,16 +180,18 @@ def review(row, text, first, saved, inspect):
                             ((weak[key][side], i) for key in ("excluded_peak", "excluded_tail") if key in weak
                              for i, side in enumerate(("left", "right"))), key=lambda item: item[0]["level"])
                         result["marker_context"] = paired_marker(
-                            separate, continuous, counts, length, peak["frame"], ("left", "right")[channel])
+                            separate, continuous, counts, length, peak["frame"], ("left", "right")[channel],
+                            system_hz=system_hz)
                 if failed and not access:
                     result[label] = interrupted(weak, windows, source)
                 else:
                     order = first_order if failed else retry_order
                     result[label] = decoded(weak, windows, order, report)
             if result["mp4"] != result["aac"]:
-                raise ValueError("inconsistent decoded interruptions")
+                raise ValueError(f"inconsistent decoded interruptions, MP4 {result['mp4']}, AAC {result['aac']}")
 
-        checked = inspect(path, 30, count, interrupted=failed, on_decode=compare, microphone_marker=marker)
+        checked = inspect(path, 30, count, interrupted=failed, on_decode=compare, microphone_marker=marker,
+                          system_hz=system_hz)
         if "mp4" not in result or (checked["segments"] != 1 if failed else checked["segments"] < 2):
             raise ValueError("unexpected number of verified MP4s")
         result.update(files=checked["segments"], pictures=checked["pictures"], windows=checked["windows"])
@@ -197,9 +201,14 @@ def review(row, text, first, saved, inspect):
     row["saved"] = verify(saved, False, int(pictures), after)
 
 
-def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None):
+def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None,
+        system_hz=660, retry_delay_ms=300):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
+    if system_hz != 660 or retry_delay_ms != 300:
+        if not repeat or system_hz not in (660, 2640) or retry_delay_ms not in (140, 300):
+            raise ValueError("tone and timing controls require a repeated access trial")
+        row.update(system_hz=system_hz, retry_delay_ms=retry_delay_ms)
     if repeat is not None:
         scenario, source, retry = CASES[case]
         if (scenario != "lite-retry-source-hidden" or not source or not retry or profile or packet_edges
@@ -232,6 +241,9 @@ if __name__ == "__main__":
     parser.add_argument("--packet-edges", action="store_true", help="profile and match both traced capture clocks")
     parser.add_argument("--right-first", action="store_true", help="reverse both stereo commands with --packet-edges")
     parser.add_argument("--repeat", choices=("first", "retry", "both"), help="repeat the selected temporary outage")
+    parser.add_argument("--system-hz", type=int, choices=(660, 2640), default=660)
+    parser.add_argument("--retry-delay-ms", type=int, choices=(140, 300), default=300)
     args = parser.parse_args()
     print(json.dumps(run(args.lite, args.portal, args.case, profile=args.profile,
-                         packet_edges=args.packet_edges, right_first=args.right_first, repeat=args.repeat)))
+                         packet_edges=args.packet_edges, right_first=args.right_first, repeat=args.repeat,
+                         system_hz=args.system_hz, retry_delay_ms=args.retry_delay_ms)))

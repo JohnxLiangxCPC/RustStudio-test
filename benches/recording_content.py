@@ -95,7 +95,7 @@ def tone_window(pcm, offset, index):
     return [x * w for x, w in zip(pcm[pos:pos + 2 * SHORT:2], HANN, strict=True)]
 
 
-def marker_context(pcm, offset, index, frames):
+def marker_context(pcm, offset, index, frames, *, system_hz=660):
     """Three 10 ms windows on one channel. Do not read codec lead-in or padding."""
     levels = []
     for start in (offset-SHORT, offset, offset+SHORT):
@@ -103,7 +103,7 @@ def marker_context(pcm, offset, index, frames):
             levels.append(None)
         else:
             samples = tone_window(pcm, start, index)
-            levels.append([round(tone_level(samples, hz), 6) for hz in (ORIGINAL_MIC, 660, ALTERNATE_MIC)])
+            levels.append([round(tone_level(samples, hz), 6) for hz in (ORIGINAL_MIC, system_hz, ALTERNATE_MIC)])
     return levels
 
 
@@ -116,7 +116,7 @@ class MarkerExcess(ValueError):
         self.offset = offset
 
 
-def stereo_windows(pcm, offsets, *, microphone_marker=None, presented_frames=None):
+def stereo_windows(pcm, offsets, *, microphone_marker=None, presented_frames=None, system_hz=660):
     """Test both private tones in both speakers, using mix-relative offsets."""
     forbidden = None
     if microphone_marker is not None:
@@ -134,12 +134,12 @@ def stereo_windows(pcm, offsets, *, microphone_marker=None, presented_frames=Non
                 if level >= MARKER_LIMIT:
                     error = MarkerExcess(forbidden, channel, offset)
                     if presented_frames is not None:
-                        values = marker_context(pcm, offset, index, presented_frames)
-                        error.add_note(f"Adjacent 440/660/1160 Hz levels: {values}")
+                        values = marker_context(pcm, offset, index, presented_frames, system_hz=system_hz)
+                        error.add_note(f"Adjacent 440/{system_hz}/1160 Hz levels: {values}")
                     raise error
                 if peak is None or level > peak["level"]:
                     peak = dict(hz=forbidden, level=level, frame=offset)
-            for name, hz in (("system", 660), ("microphone", microphone_marker or ORIGINAL_MIC)):
+            for name, hz in (("system", system_hz), ("microphone", microphone_marker or ORIGINAL_MIC)):
                 flags[name].append("1" if tone_level(samples, hz) >= 0.02 else "0")
         channels[channel] = {key: "".join(bits) for key, bits in flags.items()}
         if peak is not None:
@@ -297,12 +297,12 @@ def joined_aac(folder, segments, *, edited=False, timeout=15):
         yield packets
 
 
-def weak_stereo_windows(pcm, frames, *, microphone_marker=None):
+def weak_stereo_windows(pcm, frames, *, microphone_marker=None, system_hz=660):
     """Ignore the one-time AAC delay and final packet padding."""
     if frames < SHORT or len(pcm) != 2 * ((frames + LEAD_IN + 1023) // 1024) * 1024:
         raise ValueError("unexpected decoded stereo duration")
     flags = stereo_windows(pcm, range(0, frames - SHORT + 1, SHORT), microphone_marker=microphone_marker,
-                           presented_frames=frames)
+                           presented_frames=frames, system_hz=system_hz)
     result = {name: {channel: [i for i, bit in enumerate(values[name]) if bit == "0"]
                      for channel, values in flags.items()} for name in ("system", "microphone")}
     if microphone_marker is not None:
@@ -311,7 +311,7 @@ def weak_stereo_windows(pcm, frames, *, microphone_marker=None):
         # Check the same full-length window ending exactly at the cut.
         # Keep it out of weak-run counts because it overlaps the last bin.
         if frames % SHORT:
-            tail = stereo_windows(pcm, [frames - SHORT], microphone_marker=microphone_marker, presented_frames=frames)
+            tail = stereo_windows(pcm, [frames - SHORT], microphone_marker=microphone_marker, presented_frames=frames, system_hz=system_hz)
             result["excluded_tail"] = {side: values["excluded_peak"] for side, values in tail.items()}
     return result
 
@@ -357,7 +357,7 @@ def recovery_edges(pcm, frames, ends):
     return result
 
 
-def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, on_decode=None,
+def decode_stereo_frames(folder, frames, segments, *, system_hz=660, recovery_ends=None, on_decode=None,
                          microphone_marker=None):
     """Decode the presented prefix, retaining only full analysis windows."""
     if type(frames) is not int or not SHORT <= frames <= 60 * 48000:
@@ -387,13 +387,13 @@ def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, on_dec
     if on_decode is not None:
         continuous = decode_joined()
         on_decode(segments, [n*1024 for n in counts], separate, continuous)
-    independent = weak_stereo_windows(separate, frames, microphone_marker=microphone_marker)
+    independent = weak_stereo_windows(separate, frames, microphone_marker=microphone_marker, system_hz=system_hz)
     if recovery_ends is not None:
         edges = recovery_edges(separate, frames, recovery_ends)
     del separate
     if on_decode is None:
         continuous = decode_joined()
-    result = dict(windows=frames // SHORT, independent=independent, continuous=weak_stereo_windows(continuous, frames, microphone_marker=microphone_marker))
+    result = dict(windows=frames // SHORT, independent=independent, continuous=weak_stereo_windows(continuous, frames, microphone_marker=microphone_marker, system_hz=system_hz))
     if recovery_ends is not None:
         result["edges"] = dict(independent=edges, continuous=recovery_edges(continuous, frames, recovery_ends))
     return result

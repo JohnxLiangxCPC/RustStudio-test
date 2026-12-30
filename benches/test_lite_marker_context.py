@@ -64,3 +64,22 @@ class MarkerContext(unittest.TestCase):
         with self.assertRaises(MarkerExcess) as failure:
             stereo_windows(example(True), [SHORT], microphone_marker=ALTERNATE_MIC, presented_frames=3*SHORT)
         self.assertEqual((failure.exception.offset, failure.exception.channel), (SHORT, "left"))
+
+    def test_wider_frequency_spacing_keeps_strict_microphone_gate(self):
+        for leak in (False, True):
+            samples = [0.0]*(2*LEAD_IN)
+            for n in range(3*SHORT):
+                phase = math.tau*n/48000
+                system = .125*math.sin(2640*phase) if n >= SHORT+SHORT//2 else 0
+                mic = .125*math.sin(ALTERNATE_MIC*phase)
+                value = system+mic+(.05*math.sin(440*phase) if leak else 0)
+                samples.extend((value, value))
+            def decode():
+                return stereo_windows(samples, [0, SHORT, 2*SHORT], microphone_marker=ALTERNATE_MIC,
+                                      system_hz=2640, presented_frames=3*SHORT)
+            if leak:
+                with self.assertRaisesRegex(ValueError, "unexpected 440 Hz"):
+                    decode()
+            else:
+                self.assertEqual(decode()["left"]["system"], "011")
+                self.assertEqual(decode()["right"]["microphone"], "111")

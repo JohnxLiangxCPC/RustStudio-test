@@ -1,7 +1,7 @@
-name: Compare excluded microphone tones across identical MP4 and AAC windows
+name: Control repeated Lite pauses with separated tones and earlier recovery
 on:
   push:
-    branches: [probe/lite-marker-paired-restart-20261230]
+    branches: [probe/lite-spaced-playback-and-early-return-20261230]
 permissions:
   contents: read
 env:
@@ -69,9 +69,9 @@ jobs:
           from lite_pause_retry import run
           import traceback
           errors = 0
-          for index, (case, repeat) in enumerate((("switch-mic","both"),("switch-mic","retry"),("switch-mic","both"),("switch-mic","retry"))):
+          for index, (case, repeat) in enumerate((("access-mic","first"),("access-system","retry"),("switch-mic","both"),("switch-system","both"))):
               try:
-                  row = run(Path("/lite"), Path("/portal"), case, repeat=repeat)
+                  row = run(Path("/lite"), Path("/portal"), case, repeat=repeat, system_hz=2640, retry_delay_ms=140)
               except Exception as error:
                   errors += 1
                   row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
