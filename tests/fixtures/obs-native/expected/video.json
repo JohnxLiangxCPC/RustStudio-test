@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "type": "obs-repairs",
+  "collection": [
+    {"part": {"kind": "current_transition", "review_before_output": true}, "status": "reassign", "reason": "UnlistedTransition", "action": "Check for a built-in or missing effect before output."}
+  ],
+  "sources": [
+    {"source": 0, "scene_ranges": [[0, 1]], "review_before_output": false, "candidates": null,
+     "findings": [
+       {"part": {"kind": "source"}, "status": "reassign", "reason": "LocalDevice", "action": "Select and authorize a local camera or video capture device."}
+     ]},
+    {"source": 1, "scene_ranges": [[0, 1]], "review_before_output": false, "candidates": null,
+     "findings": [
+       {"part": {"kind": "source"}, "status": "reassign", "reason": "LocalDevice", "action": "Select and authorize the intended display. Check the shared area."}
+     ]},
+    {"source": 2, "scene_ranges": [[0, 0]], "review_before_output": false, "candidates": null,
+     "findings": [
+       {"part": {"kind": "source"}, "status": "reassign", "reason": "LocalDevice", "action": "Select and authorize the intended window. Check its content."}
+     ]},
+    {"source": 3, "scene_ranges": [[0, 1]], "review_before_output": false, "candidates": null,
+     "findings": [
+       {"part": {"kind": "source"}, "status": "converted", "reason": "SceneStructure", "action": "Check individual layers below."}
+     ]},
+    {"source": 4, "scene_ranges": [[0, 0]], "review_before_output": false, "candidates": null,
+     "findings": [
+       {"part": {"kind": "source"}, "status": "converted", "reason": "SceneStructure", "action": "Check individual layers below."}
+     ]}
+  ]
+}

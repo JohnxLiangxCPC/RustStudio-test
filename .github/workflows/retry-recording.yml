@@ -1,7 +1,7 @@
-name: Check OBS source membership across a scene change
+name: Verify native OBS collection transfers and switch reports on three systems
 on:
   push:
-    branches: [probe/obs-shared-scene-inputs-20261230]
+    branches: [probe/obs-native-switch-matrix-20261230]
 permissions:
   contents: read
 env:
@@ -28,14 +28,30 @@ jobs:
           echo "::notice::$(rustup show active-toolchain)"
           if [[ "$RUNNER_OS" == Windows ]]; then PYTHON_BIN=python; else PYTHON_BIN=python3; fi
           echo "PYTHON_BIN=$PYTHON_BIN" >> "$GITHUB_ENV"
-          "$PYTHON_BIN" .github/cargo-check.py test --locked -p studio-import-obs --test scene_audio --test scene_video
-          "$PYTHON_BIN" .github/cargo-check.py test --locked -p studio-cli --test inspect_obs -- scene_switch_ inspect_scene_audio_ video_inventory_
-      - name: Check all importer scenarios and CLI inspection
+          "$PYTHON_BIN" -B -m unittest discover -s benches -p test_obs_collections.py
+          "$PYTHON_BIN" .github/cargo-check.py build --locked -p studio-cli --bin studio-cli
+          "$PYTHON_BIN" .github/cargo-check.py test --locked -p studio-import-obs --test native_collections
+      - name: Verify hashes, placements, repairs and both switch directions
         run: |
-          "$PYTHON_BIN" .github/cargo-check.py test --locked -p studio-import-obs --no-fail-fast
-          "$PYTHON_BIN" .github/cargo-check.py test --locked -p studio-cli --test inspect_obs
-      - name: Test CLI and default Linux workspace
-        if: runner.os == 'Linux'
-        run: |
-          "$PYTHON_BIN" .github/cargo-check.py build --locked --workspace
-          "$PYTHON_BIN" .github/cargo-check.py test --locked --workspace --no-fail-fast
+          "$PYTHON_BIN" -B - <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0,"benches")
+          import obs_collections as o
+          cli=Path("target/debug/studio-cli.exe" if sys.platform=="win32" else "target/debug/studio-cli").resolve()
+          assert len(o.CASES)==7 and len(o.DEVICE_CASES)==4
+          for name,(mode,digest) in o.CASES.items():
+              try:
+                  o.check_case(cli,o.FIXTURES/name,mode,digest)
+              except Exception as exc:
+                  print("::error::",name,str(exc) if isinstance(exc,o.CheckFailure) else type(exc).__name__)
+                  raise SystemExit(1)
+              print("::notice::Verified",name,mode,"layers and reports")
+          for name,(kind,mode,digest) in o.DEVICE_CASES.items():
+              try:
+                  o.check_inputs(cli,o.FIXTURES/name,kind,mode,digest)
+              except Exception as exc:
+                  print("::error::",name,str(exc) if isinstance(exc,o.CheckFailure) else type(exc).__name__)
+                  raise SystemExit(1)
+              print("::notice::Verified",name,mode,"inputs and reports")
+          PY

@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "type": "obs-repairs",
+  "collection": [
+    {"part": {"kind": "current_transition", "review_before_output": true}, "status": "reassign", "reason": "UnlistedTransition", "action": "Check for a built-in or missing effect before output."},
+    {"part": {"index": 0, "kind": "quick_transition"}, "status": "reassign", "reason": "UnlistedTransition", "action": "Check for a built-in or missing effect before output."},
+    {"part": {"index": 0, "kind": "quick_transition"}, "status": "unsupported", "reason": "FadeToBlack", "action": "Confirm black output and replace the shortcut before use."},
+    {"part": {"index": 0, "kind": "scene_override", "review_before_output": true}, "status": "reassign", "reason": "UnlistedTransition", "action": "Check for a built-in or missing effect before output."}
+  ],
+  "sources": [
+    {"source": 0, "scene_ranges": [[0, 1]], "review_before_output": false, "candidates": null,
+     "findings": [
+       {"part": {"kind": "source"}, "status": "converted", "reason": "SolidColor", "action": "Keep the color and dimensions."},
+       {"part": {"kind": "filter", "path": [0]}, "status": "unsupported", "reason": "InactiveFilter", "action": "Keep disabled or replace before enabling."}
+     ]},
+    {"source": 1, "scene_ranges": [[1, 1]], "review_before_output": false, "candidates": null,
+     "findings": [
+       {"part": {"kind": "source"}, "status": "converted", "reason": "SceneStructure", "action": "Check individual layers below."}
+     ]},
+    {"source": 2, "scene_ranges": [[0, 0]], "review_before_output": true, "candidates": null,
+     "findings": [
+       {"part": {"kind": "source"}, "status": "converted", "reason": "SceneStructure", "action": "Check individual layers below."},
+       {"part": {"field": "show_transition", "index": 0, "kind": "item"}, "status": "unsupported", "reason": "VisibilityTransition", "action": "Recreate the effect or confirm the visibility change before output."}
+     ]},
+    {"source": 3, "scene_ranges": [[1, 1]], "review_before_output": false, "candidates": null,
+     "findings": [
+       {"part": {"kind": "source"}, "status": "approximate", "reason": "NestedGroup", "action": "Review group placement before flattening."}
+     ]}
+  ]
+}

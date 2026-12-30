@@ -487,10 +487,48 @@ fn linux_obs_31_preserves_absolute_mode_or_migrates_with_a_known_resolution() {
     }
 }
 
+const HOSTED_LAYERS: [(&[u8], Format); 4] = [
+    (
+        include_bytes!("../../../tests/fixtures/obs-native/windows-30.2.3.json"),
+        Format::Legacy,
+    ),
+    (
+        include_bytes!("../../../tests/fixtures/obs-native/windows-31.0.3.json"),
+        Format::Absolute,
+    ),
+    (
+        include_bytes!("../../../tests/fixtures/obs-native/macos-30.2.3.json"),
+        Format::Legacy,
+    ),
+    (
+        include_bytes!("../../../tests/fixtures/obs-native/macos-31.0.3.json"),
+        Format::Absolute,
+    ),
+];
+
+#[test]
+fn windows_and_macos_saves_match_the_linux_project_on_the_original_canvas() {
+    let canvas = Canvas::new(1280, 720);
+    let expected = draft(LINUX_31_RELATIVE).unwrap().project;
+    for (bytes, format) in HOSTED_LAYERS {
+        let raw = draft(bytes).unwrap();
+        assert_eq!(raw.format, format);
+        assert!(raw.project.canvas.is_none());
+        verify_shared_scene(bytes);
+        assert_eq!(draft_with_canvas(bytes, canvas).unwrap().project, expected);
+    }
+}
+
+fn native_layers() -> impl Iterator<Item = &'static [u8]> {
+    [LINUX_30, LINUX_31_ABSOLUTE, LINUX_31_RELATIVE]
+        .into_iter()
+        .chain(HOSTED_LAYERS.into_iter().map(|(bytes, _)| bytes))
+}
+
 #[test]
 fn native_group_does_not_depend_on_cached_width_or_draw_the_backup() {
     use studio_core::scene::DrawKind;
-    for bytes in [LINUX_30, LINUX_31_ABSOLUTE, LINUX_31_RELATIVE] {
+    for bytes in native_layers() {
         let project = draft_with_canvas(bytes, Canvas::new(1280, 720))
             .unwrap()
             .project;
@@ -511,7 +549,7 @@ fn native_group_does_not_depend_on_cached_width_or_draw_the_backup() {
 
 #[test]
 fn native_group_composes_once_at_its_parent_offset() {
-    for bytes in [LINUX_30, LINUX_31_ABSOLUTE, LINUX_31_RELATIVE] {
+    for bytes in native_layers() {
         let draft = draft_with_canvas(bytes, Canvas::new(1280, 720)).unwrap();
         let frame = draft
             .project
@@ -527,17 +565,4 @@ fn native_group_composes_once_at_its_parent_offset() {
             assert_eq!(*pixel, expected, "pixel {offset}");
         }
     }
-}
-
-#[test]
-#[ignore = "requires a synthetic save on the hosted worker"]
-fn hosted_collection() {
-    let bytes = std::fs::read("../../synthetic.json").unwrap();
-    verify_shared_scene(&bytes);
-    let project = |input: &[u8]| {
-        draft_with_canvas(input, Canvas::new(1280, 720))
-            .unwrap()
-            .project
-    };
-    assert_eq!(project(&bytes), project(LINUX_30));
 }

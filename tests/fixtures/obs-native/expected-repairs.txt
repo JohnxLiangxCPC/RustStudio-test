@@ -1,0 +1,15 @@
+current_transition ReviewBeforeOutput Reassign UnlistedTransition — Check for a built-in or missing effect before output.
+quick_transitions[0] Reassign UnlistedTransition — Check for a built-in or missing effect before output.
+quick_transitions[0] Unsupported FadeToBlack — Confirm black output and replace the shortcut before use.
+scene[0].transition ReviewBeforeOutput Reassign UnlistedTransition — Check for a built-in or missing effect before output.
+source[0] scenes=[0-1]
+  source Converted SolidColor — Keep the color and dimensions.
+  filter[0] Unsupported InactiveFilter — Keep disabled or replace before enabling.
+source[1] scenes=[1]
+  source Converted SceneStructure — Check individual layers below.
+source[2] scenes=[0] ReviewBeforeOutput
+  source Converted SceneStructure — Check individual layers below.
+  item[0].show_transition Unsupported VisibilityTransition — Recreate the effect or confirm the visibility change before output.
+source[3] scenes=[1]
+  source Approximate NestedGroup — Review group placement before flattening.
+Findings Converted=3 Reassign=3 Approximate=1 Unsupported=3
