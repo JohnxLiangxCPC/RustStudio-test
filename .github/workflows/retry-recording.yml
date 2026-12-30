@@ -1,7 +1,7 @@
-name: Test callback offsets relative to actual mixer recovery
+name: Verify callback clock bounds on connected PipeWire takes
 on:
   push:
-    branches: [probe/lite-mix-callback-delay-20261230]
+    branches: [probe/lite-callback-vs-mix-20261230]
 permissions:
   contents: read
   checks: read
@@ -27,3 +27,88 @@ jobs:
         run: |
           python3 -B -m unittest -v test_lite_loss_lead test_lite_loss_onsets test_lite_callback_windows 2> "$RUNNER_TEMP/test" || { tail -20 "$RUNNER_TEMP/test" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
           grep "Ran .* tests" "$RUNNER_TEMP/test" | sed "s/^/::notice::/"
+      - name: Read connected observations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/check-runs/163062632486/annotations?per_page=100" > "$RUNNER_TEMP/results"
+      - name: Reconcile all mix windows and visible driver events
+        working-directory: benches
+        run: |
+          python3 -B - <<'PY' 2> "$RUNNER_TEMP/errors" || { tail -12 "$RUNNER_TEMP/errors" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
+          import base64, json, os, subprocess, sys, zlib
+          from pathlib import Path
+          chunks = {}
+          for annotation in json.loads((Path(os.environ["RUNNER_TEMP"])/"results").read_text()):
+              text = annotation["message"]
+              if text.startswith('{"chunk":'):
+                  item = json.loads(text)
+                  chunks.setdefault((item["low"], item["pair"]), []).append(item)
+          assert set(chunks) == {(n,p) for n in (1,2) for p in range(2,6)}
+          with open("takes.jsonl", "w") as out:
+              for key,pieces in sorted(chunks.items()):
+                  packed = ""
+                  for piece in sorted(pieces, key=lambda p:p["offset"]):
+                      assert len(packed) == piece["offset"]
+                      packed += piece["chunk"]
+                  assert len(packed) == pieces[0]["size"]
+                  row, = json.loads(zlib.decompress(base64.b64decode(packed, validate=True)))
+                  assert key == (row["low_priority"], row["pair"]) and len(row["attempts"]) == 2
+                  assert row["stage"] == "complete"
+                  print(json.dumps(row), file=out)
+          def execute(tool, *args):
+              output = subprocess.check_output([sys.executable,"-B",tool,"takes.jsonl",*args],text=True)
+              return list(map(json.loads,output.splitlines()))
+          from collections import Counter, defaultdict
+          from fractions import Fraction
+          starts = execute("lite_loss_onsets.py","--details")
+          measured = execute("lite_callback_windows.py")
+          source = [json.loads(s)["attempts"] for s in Path("takes.jsonl").read_text().splitlines()]
+          totals=defaultdict(Counter)
+          limits=defaultdict(list)
+          for i,takes in enumerate(source,1):
+              for j,take in enumerate(takes,1):
+                  mix=take["connected_mix"]
+                  for name,trace in mix["callbacks"].items():
+                      assert not trace["omitted"]
+                      counts = totals[name]
+                      counts["takes"]+=1
+                      counts["raw"]+=len(trace["gaps"])
+                      counts["bounded"]+=sum("callback_ns" in e for e in trace["gaps"])
+          for a,d in zip(starts,measured,strict=True):
+              assert all(a[k]==d[k] for k in ("row","take","source","start","rising","nice","mode"))
+              assert d["frames"]==a["observed_frames"] and a["window"]==d["onset"]
+              counts=totals[d["source"]]
+              counts["starts"]+=1
+              counts[d["status"]]+=1
+              if d["status"]!="matched":
+                  continue
+              mix=source[d["row"]-1][d["take"]-1]["connected_mix"]
+              windows=mix["windows"]
+              end=d["start"]+d["frames"]
+              raw,=[g for g in mix["callbacks"][d["source"]]["gaps"] if g["start"]==d["start"] and g["frames"]==d["frames"]]
+              # Use fractional nanoseconds for the feasible time of the recovered sample.
+              constraints=[Fraction((end-w["start"]-n)*10**9,48000)+w["offset_ns"]+t
+                           for w in windows for n,t in ((0,0),(w["frames"],w["elapsed_ns"]))]
+              lower=max(constraints)
+              upper=min(constraints) + Fraction(10**9-1,48000)
+              assert lower<=upper
+              low,high=raw["callback_ns"]
+              x,y=d["callback_minus_recovery_ns"]
+              assert x<=low-upper<x+1 and y-1<high-lower<=y
+              counts["after" if x>0 else "before" if y<0 else "uncertain"]+=1
+              counts["rising"]+=int(bool(d["rising"]))
+              if d["callback"] is not None:
+                  counts["known_sample"]+=1
+                  counts["overrun"]+=int(d["sample_wait_ns"]>d["sample_elapsed_ns"])
+                  counts["same_sample"]+=int(d["callback"]==d["recovery"])
+                  counts["same_delivery"]+=int(d["callback"]==d["delivery"])
+              limits[d["source"]].append(d)
+          for name,counts in totals.items():
+              print("::notice::"+json.dumps([name,counts]))
+              items=limits[name]
+              if items:
+                  print("::notice::"+json.dumps(max(items,key=lambda d:d["frames"])))
+                  print("::notice::"+json.dumps(dict(min_lower=min(d["callback_minus_recovery_ns"][0] for d in items),
+                      max_upper=max(d["callback_minus_recovery_ns"][1] for d in items), max_delivery=max(d["delivery_lag_ns"] for d in items))))
+          print("::notice::"+str(Counter((d["nice"],d["mode"],d["status"]) for d in measured)))
+          PY
