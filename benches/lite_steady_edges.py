@@ -143,7 +143,7 @@ def late_by_wait(source, rows, edges, spans, omitted):
     return dict(groups=groups, omitted=missing)
 
 
-def track_returns(inputs, text, clocks, records):
+def track_returns(inputs, text, clocks, records, *, load_bounds=None):
     both, = re.findall(r"^Lite both missing (\d+) frames$", text, re.M)
     lengths = re.findall(r"^(?:system|microphone): \d+/(\d+) aligned frames,", text, re.M)
     if len(lengths) != 2 or lengths[0] != lengths[1]:
@@ -196,6 +196,10 @@ def track_returns(inputs, text, clocks, records):
         result[name] = dict(omitted=omitted, summary=summarize(rows), adjacency=adjacency, rows=rows,
                             coverage=coverage, dispatch_rises=dispatch_rises(rows, ticks))
         result[name]["short_waits"] = short_waits(rows, ticks)
+        if load_bounds is not None:
+            from lite_steady_load import partition
+            result[name]["load"] = partition(ticks, node, result[name], traces and traces[name],
+                                               inputs[name]["missing"], load_bounds)
         if f"{name} raw gap runnable wait" in text:
             from recording_xrun_windows import raw_wait_coverage
             from recording_xruns import gap_edges

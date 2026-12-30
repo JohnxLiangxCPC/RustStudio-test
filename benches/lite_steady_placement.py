@@ -48,7 +48,7 @@ def run_pair(lite, portal, attempt, *, second_driver=None, second_period=None, w
     return dict(takes=takes, shared_minus_separate=compare(attempt, takes))
 
 
-def inherited_pair(lite, portal, attempt, second_driver):
+def inherited_pair(lite, portal, attempt, second_driver, *, sustained=False):
     """Keep the recorder's default CPU set with and without an external encoder."""
     if attempt not in (3, 6) or second_driver not in INPUTS:
         raise ValueError("expected a normal-priority dual-driver trial")
@@ -56,7 +56,22 @@ def inherited_pair(lite, portal, attempt, second_driver):
     takes = []
     for mode in modes:
         row = run(lite, portal, 512, trace=True, pressure=attempt, tones=True, second_driver=second_driver,
-                  second_period=128, wide=True, inherited_load=mode)
+                  second_period=128, wide=True, inherited_load=mode, sustained=sustained,
+                  encoder_nice=0 if sustained and mode == "active" else None)
+        if sustained:
+            elapsed = row["schedule"]["worker"]["elapsed_ns"]
+            if (not 18_000_000_000 <= elapsed < 19_000_000_000
+                    or elapsed != row["phase_ns"]["sample"]
+                    or (mode == "active") != (row["phase_ns"]["stop"] > 0)
+                    or (mode == "active" and elapsed > row["encoder"]["inner_ns"])):
+                raise ValueError("invalid inherited load sample")
+            for name in INPUTS:
+                result = row["returns"][name]
+                phases = result["load"]
+                if (sum(phases["xruns"].values()) != sum(result["wide"]["xruns"])
+                        or sum(phases["mix"].values()) != row["inputs"][name]["missing"]
+                        or sum(phases["gaps"].values()) != row["inputs"][name]["gaps"]):
+                    raise ValueError("inconsistent load phase totals")
         allowed = row["capture_cpus"]
         if (row["stage"] != "complete" or row["mode"] != "inherited" or row["capture_cpu"] is not None
                 or row["inherited_load"] != mode or row["worker_nice"] != 0 or row["attempt"] != attempt

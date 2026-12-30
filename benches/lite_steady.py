@@ -77,8 +77,13 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):
         if phases:
             closing = checkpoint()
     if pressure is not None:
+        track_load = row.get("sustained") and "inherited_load" in row
+        if track_load:
+            stopping = time.monotonic_ns()
         if until_saved is None and encoder is not None:
             stop(encoder)
+        if track_load:
+            stopped = time.monotonic_ns() if encoder is not None else stopping
         if phases:
             after = checkpoint()
             time.sleep(16)
@@ -91,7 +96,10 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):
         # The external load has already stopped. Keep the timing and length
         # of the scheduler sample independent of the larger profiler window.
         wait(lambda: (take/"00022.mp4").is_file(), seconds=28)
-        row["_wide_bounds"] = opened, time.monotonic_ns()
+        end = time.monotonic_ns()
+        row["_wide_bounds"] = opened, end
+        if track_load:
+            row["_load_bounds"] = opened, points[0][1], points[-1][0], stopping, stopped, end
     return take, points
 
 
@@ -373,7 +381,11 @@ def review_steady(row, take, text, records, graph, points):
         if row.get("wide"):
             from lite_steady_window import extend, partition as partition_wide
             clocks = extend(records, graph, row.pop("_wide_bounds"), row, cycles)
-        row["returns"] = track_returns(row["inputs"], text, clocks, records)
+        bounds = row.pop("_load_bounds", None)
+        if bounds:
+            from lite_steady_load import windows
+            row["phase_ns"] = {key: b-a for key, (a, b) in windows(bounds).items()}
+        row["returns"] = track_returns(row["inputs"], text, clocks, records, load_bounds=bounds)
         verify_runnable_comparison(text, row["inputs"], row["returns"])
         if row.get("wide"):
             for name, node in zip(INPUTS, NODES, strict=True):
@@ -412,7 +424,8 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
     if type(sustained) is not bool or sustained and (
-            not wide or encoder_nice is None or second_period != 128 or not tones):
+            not wide or (encoder_nice is None and inherited_load != "idle")
+            or second_period != 128 or not tones):
         raise ValueError("sustained load requires a wide mixed-period encoder comparison with tones")
     if sustained:
         row["sustained"] = True
