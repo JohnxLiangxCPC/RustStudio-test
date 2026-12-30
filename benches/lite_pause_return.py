@@ -41,6 +41,12 @@ def packet_return(text, source, index, end, ticks, *, paused=True):
     stats = dict(zip(keys, map(int, worker.groups()), strict=True)) if worker[1] else None
     result = dict(callback_ns=callback, dequeue_ns=[a, b], delivery_ns=[c, d], worker=stats)
     if not paused:
+        if timing:
+            # Only relative durations leave this parser. The raw callback
+            # bracket has already been checked against the driver above.
+            result["poll"] = {key: timing[key] for key in (
+                "until_dequeue_ns", "spa_phases", "intervening_polls", "intervening_ns",
+                "before_final_poll_ns", "intervening_work", "route_callbacks") if key in timing}
         # Delivery includes consumer time. Both dispatches precede that step.
         result["dispatch_ns"] = [[a-elapsed, b-elapsed], [c-receive, d-receive]]
     return result

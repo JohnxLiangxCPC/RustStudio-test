@@ -1,7 +1,7 @@
-name: Compare CPU placement across short and long PipeWire cycles in Lite
+name: Locate short runnable waits relative to PipeWire poll and wake events
 on:
   push:
-    branches: [probe/lite-dual-clock-mixed-periods-20261230]
+    branches: [probe/lite-dual-short-wait-polls-20261230]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_lite_steady_phases test_lite_steady_encoder test_lite_steady_placement test_lite_steady_dispatch test_lite_steady_tones test_lite_steady_coverage test_lite_input_marker test_lite_marker_context test_lite_steady_cuts test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_steady_poll test_lite_steady_phases test_lite_steady_encoder test_lite_steady_placement test_lite_steady_dispatch test_lite_steady_tones test_lite_steady_coverage test_lite_input_marker test_lite_marker_context test_lite_steady_cuts test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -71,12 +71,11 @@ jobs:
           import traceback
           from lite_steady_placement import run_pair
           errors = 0
-          for attempt in (3,4,5,6):
+          for index,attempt in enumerate((3,6,6,3)):
               try:
-                  pair=run_pair(Path("/lite"),Path("/portal"),attempt,second_driver="system" if attempt in (3,4) else "microphone",second_period=128)
+                  pair=run_pair(Path("/lite"),Path("/portal"),attempt,second_driver="system" if index in (0,2) else "microphone",second_period=128)
                   for i,row in enumerate(pair["takes"]):
-                      for v in row["inputs"].values():
-                          v.pop("clock")
+                      row["inputs"]={k:{"missing":v["missing"],"gaps":v["gaps"]} for k,v in row["inputs"].items()}
                       for v in row["returns"].values():
                           v.pop("rows")
                           v.pop("adjacency")
@@ -84,7 +83,7 @@ jobs:
                       dec=row["decoded"]
                       row["decoded"]=dict(pictures=dec["pictures"],segments=dec["segments"],
                               tone_path={k:{"aac":v["aac"]} for k,v in dec["tone_path"].items()})
-                      row.update(trial_index=(attempt-3)*2+i)
+                      row.update(trial_index=index*2+i)
                       if i:
                           row.update(shared_minus_separate=pair["shared_minus_separate"])
                       output=json.dumps(row,separators=(",",":"))
