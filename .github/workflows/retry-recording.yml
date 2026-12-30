@@ -1,7 +1,7 @@
 name: Include missing and discontinuous windows in busy CPU comparisons
 on:
   push:
-    branches: [probe/native-final-window-20261230]
+    branches: [probe/native-clip-workspace-20261230]
 permissions:
   contents: read
 env:
@@ -132,7 +132,7 @@ jobs:
           python3 .github/cargo-check.py build --locked --workspace --all-features
           python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
       - name: Check mixer boundary classifications
-        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- private_tones::
+        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- 'private_tones::'
       - name: Check Linux desktop lints
         run: python3 .github/cargo-check.py clippy --locked -p desktop --bin desktop --features linux-recording -- -D warnings
       - name: Check Linux audio lints
