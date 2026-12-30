@@ -1,7 +1,7 @@
-name: Compare unmarked Lite input gaps with xrun timing on a shared CPU
+name: Partition adjacent packet gap and return xrun deltas on a shared CPU
 on:
   push:
-    branches: [probe/lite-shared-worker-returns-20261230]
+    branches: [probe/lite-adjacent-xrun-counts-20261230]
 permissions:
   contents: read
 env:

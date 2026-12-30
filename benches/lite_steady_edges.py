@@ -60,6 +60,52 @@ def summarize(rows):
     return result
 
 
+def adjacent_returns(rows, omitted, packets, counters):
+    """Classify consecutive packet gaps and count each observed xrun delta once."""
+    ids = [r["packet_index"] for r in rows]
+    if (ids != sorted(set(ids)) or (ids and (ids[0] < 1 or ids[-1]+omitted >= packets))
+            or any(b < a for a, b in zip(counters, counters[1:]))):
+        raise ValueError("invalid packet order or xrun counters")
+    groups = {}
+    during = set()
+    following = set()
+    for i, row in enumerate(rows):
+        if row["scope"] != "matched":
+            continue
+        prior = i > 0 and ids[i-1]+1 == ids[i]
+        if i+1 == len(ids) and omitted:
+            group = "truncated"
+        elif i+1 < len(ids) and ids[i]+1 == ids[i+1]:
+            group = "middle" if prior else "first"
+        else:
+            group = "last" if prior else "isolated"
+        left, right = row["ticks"]
+        if (not 0 <= left < right < len(counters)-1
+                or counters[right]-counters[left] != row["xruns"]
+                or counters[right+1]-counters[right] != row["next_xruns"]):
+            raise ValueError("inconsistent matched xrun interval")
+        # Endpoints are indices into this input's observations. A run of
+        # adjacent gaps can reuse the edge immediately after a return.
+        if prior and rows[i-1]["scope"] == "matched" and rows[i-1]["ticks"][1] != left:
+            raise ValueError("consecutive gaps must share the intervening packet clock")
+        row["group"] = group
+        counts = groups.setdefault(group, dict(count=0, rises=0, delta=0))
+        counts["count"] += 1
+        counts["rises"] += int(row["next_xruns"] > 0)
+        counts["delta"] += row["next_xruns"]
+        during.update(range(left, right))
+        following.add(right)
+
+    def total(edges):
+        return sum(counters[i+1]-counters[i] for i in edges)
+
+    union = during | following
+    repeated = sum(r["xruns"]+r["next_xruns"] for r in rows if r["scope"] == "matched") - total(union)
+    return dict(groups=groups, interval_only=total(during-following), shared=total(during & following),
+                following_only=total(following-during), remainder=counters[-1]-counters[0]-total(union),
+                repeated=repeated)
+
+
 def track_returns(inputs, text, ticks, records):
     by_frame = defaultdict(list)
     for i, tick in enumerate(ticks):
@@ -76,6 +122,9 @@ def track_returns(inputs, text, ticks, records):
         total = inputs[name]["gaps"]
         cycles = re.findall(rf"^{name} gap cycles: (\d+) to (\d+), missing (\d+) input frames$", text, re.M)
         positions = re.findall(rf"^{name} gap position: (\d+) starts (-?\d+) for (\d+) frames$", text, re.M)
+        ids = re.findall(rf"^{name} gap late: (\d+) packet (\d+) ", text, re.M)
+        if [int(index) for index, _ in ids] != list(range(count)):
+            raise ValueError("missing or unordered gap packet identifiers")
         if (count+omitted != total or count != min(64, total)
                 or len(positions) != count or len(cycles) != count):
             raise ValueError("incomplete steady gap trace")
@@ -86,7 +135,7 @@ def track_returns(inputs, text, ticks, records):
             if number != i or length != width or not 96 < width <= inputs[name]["widest"]:
                 raise ValueError("invalid steady gap width or index")
             match = scope(ticks, by_frame, before, end)
-            row = dict(index=i, start=start, frames=width)
+            row = dict(index=i, packet_index=int(ids[i][1]), start=start, frames=width)
             rows.append(row)
             if isinstance(match, str):
                 row["scope"] = match
@@ -99,9 +148,10 @@ def track_returns(inputs, text, ticks, records):
             if traces and traces[name]["complete"]:
                 overlap = sum(max(0, min(start+width, s["start"]+s["frames"])-max(start, s["start"]))
                               for s in traces[name]["spans"])
-            row.update(scope="matched", xruns=b-a, next_xruns=c-b, mix_overlap=overlap,
+            row.update(scope="matched", ticks=[left, right], xruns=b-a, next_xruns=c-b, mix_overlap=overlap,
                        wait_ns=packet["worker"]["wait_ns"] if packet["worker"] else None,
                        packet=packet, signals=signals,
                        bracket=[bracket(s, packet["callback_ns"]) for s in signals])
-        result[name] = dict(omitted=omitted, summary=summarize(rows), rows=rows)
+        adjacency = adjacent_returns(rows, omitted, inputs[name]["packets"], [t["inputs"][node] for t in ticks])
+        result[name] = dict(omitted=omitted, summary=summarize(rows), adjacency=adjacency, rows=rows)
     return result
