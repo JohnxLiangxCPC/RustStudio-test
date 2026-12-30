@@ -141,6 +141,8 @@ pub struct Recorder {
     pub(super) take_latency: studio_platform::linux::audio::AudioLatency,
     pub saved_inputs: Option<[studio_recorder::InputDiagnostics; 2]>,
     pub(super) saved_mix_returns: Option<String>,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) saved_audio_cpus: Option<u32>,
     pub saved_dropouts: [Option<studio_recorder::DropoutWindow>; 2],
     pub saved_gaps: [Option<std::ops::Range<u64>>; 2],
     pub(super) saved_clipping: Option<studio_core::audio::Clipping>,
@@ -153,6 +155,10 @@ impl Recorder {
         self.both_missing = 0;
         self.saved_inputs = None;
         self.saved_mix_returns = None;
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        {
+            self.saved_audio_cpus = None;
+        }
         self.saved_dropouts = Default::default();
         self.saved_gaps = Default::default();
         self.saved_shared_gap = None;
@@ -549,6 +555,10 @@ impl Recorder {
             }
             self.saved_inputs = job.control.input_diagnostics();
             self.saved_mix_returns = job.control.mix_interruption_report();
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            {
+                self.saved_audio_cpus = job.control.audio_cpus_at_stop();
+            }
             self.saved_dropouts = job.control.peak_audio_dropouts();
             self.saved_gaps = job.control.longest_audio_gaps();
             self.saved_shared_gap = job.control.longest_shared_gap();

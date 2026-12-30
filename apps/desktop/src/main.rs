@@ -2240,6 +2240,9 @@ fn lite_session() {
         assert_eq!(signal.completed_segments(), if long_retry { 2 } else { 1 });
         let audio = desktop.recorder.interrupted_audio.clone().unwrap();
         audio_report::check_interrupted_tail(&signal, &audio);
+        let cpus = signal.audio_cpus_at_stop().expect("interrupted worker mask");
+        let line = format!("Audio worker at stop  ·  Allowed logical CPUs {cpus}");
+        assert_eq!(audio.lines().filter(|s| *s == line).count(), 1);
         if retry_visibility {
             assert!(desktop.recorder.failed_microphone_pin);
             assert!(desktop.recorder.fixed_microphone().unwrap().is_bound());

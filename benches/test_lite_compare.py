@@ -28,6 +28,24 @@ Lite saved 60 frames
 
 
 class CompareSaved(unittest.TestCase):
+    def test_worker_count_and_advice_belong_to_the_matching_take(self):
+        cpu = "Audio worker at stop  ·  Allowed logical CPUs "
+        advice = ". If your launcher restricts CPUs, compare a take with normal desktop settings."
+        text = REPORT.replace("Lite saved holes 48", "Lite saved worker CPUs 1\nLite saved holes 48")
+        text = text.replace("Lite saved holes 0", "Lite saved worker CPUs 4\nLite saved holes 0")
+        text = text.replace("Raw packet sizes (frames)  ·  System 128",
+                            cpu+"1"+advice+"\nLite comparison Raw packet sizes (frames)  ·  System 128")
+        text = text.replace("Raw packet sizes (frames)  ·  System 1024",
+                            cpu+"4\nLite comparison Raw packet sizes (frames)  ·  System 1024")
+        result = check(text, ["a", "b"], self.inspect)
+        self.assertEqual([r["worker_cpus_at_stop"] for r in result], [1, 4])
+        for before, after in [(advice, ""), (cpu+"4", cpu+"1"), ("worker CPUs 1", "worker CPUs 0"),
+                              ("worker CPUs 4", ""), (cpu+"4", cpu+"4"+advice)]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                check(text.replace(before, after), ["a", "b"], self.inspect)
+        with self.assertRaises(ValueError):
+            check(text, ["a", "b"], self.inspect, expected_cpus=4)
+
     def inspect(self, folder, fps, submitted):
         self.assertEqual(fps, 30)
         self.assertEqual(folder, {30: "a", 60: "b"}[submitted])

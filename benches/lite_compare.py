@@ -1,5 +1,6 @@
 """Replay two Lite saves on an isolated graph and check the copied per-minute counts."""
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -8,12 +9,17 @@ from lite_pause_retry import first_partial
 from worker_trace_pair import NODES
 
 
-def check(text, folders, inspect):
+def check(text, folders, inspect, *, expected_cpus=None):
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
     packets = re.findall(r"^Lite saved packets (\d+) (\d+)$", text, re.M)
     lines = re.findall(r"^Lite comparison (.*)$", text, re.M)
-    if len(counts) != 2 or len(inputs) != 2 or len(lines) != 12 or len(packets) != 4:
+    cpus = list(map(int, re.findall(r"^Lite saved worker CPUs (\d+)$", text, re.M)))
+    if expected_cpus is not None and cpus != [expected_cpus]*2:
+        raise ValueError("saved CPU count differs from the native mask")
+    if cpus and (len(cpus) != 2 or min(cpus) < 1):
+        raise ValueError("incomplete CPU comparison")
+    if len(counts) != 2 or len(inputs) != 2 or len(lines) != 12+len(cpus) or len(packets) != 4:
         raise ValueError("incomplete saved comparison")
     if "Buffer gaps per minute" not in lines[0] or "Shared frames" not in lines[-1]:
         raise ValueError("missing gap comparison context")
@@ -21,9 +27,17 @@ def check(text, folders, inspect):
     for index, label in enumerate(("Previous", "Latest")):
         decoded = inspect(folders[index], 30, counts[index])
         frames = decoded["pictures"] * 1600
-        offset = 1 + 5 * index
+        offset = 1 + (6 if cpus else 5) * index
         if lines[offset] != f"{label}  ·  720p30  ·  {frames/48000:.3f} s  ·  960 frames requested":
             raise ValueError("wrong saved duration, mode or latency request")
+        holes = list(map(int, inputs[index]))
+        if cpus:
+            offset += 1
+            message = f"Audio worker at stop  ·  Allowed logical CPUs {cpus[index]}"
+            if cpus[index] == 1 and any(holes):
+                message += ". If your launcher restricts CPUs, compare a take with normal desktop settings."
+            if lines[offset] != message:
+                raise ValueError("wrong worker CPU count or advice")
         sizes = []
         for lo, hi in packets[index*2:index*2+2]:
             if not 0 < int(lo) <= int(hi):
@@ -31,7 +45,6 @@ def check(text, folders, inspect):
             sizes.append(lo if lo == hi else f"{lo}–{hi}")
         if lines[offset+1] != f"Raw packet sizes (frames)  ·  System {sizes[0]}  ·  Mic {sizes[1]}":
             raise ValueError("comparison disagrees with raw packet sizes")
-        holes = list(map(int, inputs[index]))
         if min(holes[:2]) < holes[2] or sum(holes[:2])-holes[2] > frames:
             raise ValueError("impossible saved buffer overlap")
         for i, name in enumerate(("System audio", "Microphone", "Both at once")):
@@ -42,6 +55,8 @@ def check(text, folders, inspect):
             if lines[offset+2+i] != f"{name}  ·  {n} {unit}  ·  {amount} ms/min":
                 raise ValueError("comparison disagrees with saved holes or decoded duration")
         outputs.append(dict(holes=holes, packets=sizes, decoded=decoded))
+        if cpus:
+            outputs[-1]["worker_cpus_at_stop"] = cpus[index]
     if not any(outputs[0]["holes"]):
         raise ValueError("first take did not exercise the buffer gap comparison")
     return outputs
@@ -55,6 +70,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli):
         first = first_partial(folder, wait)
         time.sleep(.28)
         task = capture_task(json.loads(dump()), graph)
+        cpus = len(os.sched_getaffinity(int(task.parent.name)))
         row["pause"] = pause_recorder(task, proc, portal, cli, 95)
         connect(graph[NODES[1]][1])
         if proc.wait(timeout=15):
@@ -67,7 +83,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli):
         raise
     second, = set(folder.iterdir())-{first}
     log.seek(0)
-    row["takes"] = check(log.read(), [first, second], inspect)
+    row["takes"] = check(log.read(), [first, second], inspect, expected_cpus=cpus)
 
 
 def run(lite, portal, period):

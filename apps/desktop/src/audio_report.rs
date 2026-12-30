@@ -170,6 +170,8 @@ impl Desktop {
         );
         let take = &self.recorder;
         if let Some(total) = take.saved_incomplete_frames() {
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            append_audio_cpus(&mut report, take.saved_audio_cpus);
             if let Some(returns) = &take.saved_mix_returns {
                 write!(report, "\n{returns}").unwrap();
             }
@@ -345,6 +347,13 @@ fn interrupted_header(
     Some(report)
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn append_audio_cpus(report: &mut String, cpus: Option<u32>) {
+    if let Some(n) = cpus {
+        write!(report, "\nAudio worker at stop  ·  Allowed logical CPUs {n}").unwrap();
+    }
+}
+
 /// Freeze the joined worker's measurements before a retry replaces it.
 /// Use only the mix summary and typed recording measurements, never the error or destination.
 pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>) -> Option<String> {
@@ -366,6 +375,8 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
         None,
         aac_tail.as_deref(),
     )?;
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    append_audio_cpus(&mut report, control.audio_cpus_at_stop());
     let Some(inputs) = inputs else {
         return Some(report);
     };

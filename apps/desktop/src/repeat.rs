@@ -103,6 +103,10 @@ pub(super) fn check(
         let [system, mic] = app.recorder.published_input_holes.expect("saved holes");
         let both = app.recorder.published_shared_holes.expect("saved overlap");
         println!("Lite saved holes {system} {mic} {both}");
+        let cpus = app.recorder.saved_audio_cpus.expect("saved worker mask");
+        let line = format!("Audio worker at stop  ·  Allowed logical CPUs {cpus}");
+        assert_eq!(app.audio_report().lines().filter(|s| *s == line).count(), 1);
+        println!("Lite saved worker CPUs {cpus}");
         for input in app.recorder.saved_inputs.as_ref().unwrap() {
             let sizes = input.timing.unwrap().packet_sizes.unwrap();
             println!("Lite saved packets {} {}", sizes.minimum, sizes.maximum);
