@@ -80,6 +80,17 @@ pub struct FailedTake {
     pub(super) published: Option<Published>,
 }
 
+#[cfg(any(
+    windows,
+    all(target_os = "linux", feature = "linux-recording"),
+    all(target_os = "macos", feature = "macos-recording")
+))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MicrophoneRetry {
+    Stalled,
+    VerificationFailed,
+}
+
 #[derive(Default)]
 pub struct Recorder {
     #[cfg(any(
@@ -108,7 +119,7 @@ pub struct Recorder {
         all(target_os = "linux", feature = "linux-recording"),
         all(target_os = "macos", feature = "macos-recording")
     ))]
-    pub(super) failed_microphone_pin: bool,
+    microphone_retry: Option<MicrophoneRetry>,
     outputs: Outputs,
     job: Option<Job>,
     published: Option<Published>,
@@ -223,10 +234,50 @@ impl Recorder {
     pub fn keep_microphone(&mut self, keep: bool) {
         if self.job.is_none() && keep != self.microphone.is_some() {
             self.microphone = keep.then(Default::default);
-            if self.failed_microphone_pin {
-                self.failed_microphone_pin = false;
+            // Re-enabling creates a new, unbound pin. Never restore advice
+            // or a fallback action that belonged to a released microphone.
+            if self.microphone_retry.take().is_some() {
                 self.retry_hint = Some("Check the current default microphone before retrying.");
             }
+        }
+    }
+
+    #[cfg(any(
+        windows,
+        all(target_os = "linux", feature = "linux-recording"),
+        all(target_os = "macos", feature = "macos-recording")
+    ))]
+    pub(super) fn failed_microphone_pin(&self) -> bool {
+        self.microphone_retry == Some(MicrophoneRetry::VerificationFailed)
+    }
+
+    #[cfg(any(
+        windows,
+        all(target_os = "linux", feature = "linux-recording"),
+        all(target_os = "macos", feature = "macos-recording")
+    ))]
+    fn note_microphone_failure(&mut self, error: &io::Error) {
+        if self.microphone.is_none() {
+            return;
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        let failed = studio_platform::FixedMicrophoneError::from_error(error).is_some();
+        #[cfg(target_os = "linux")]
+        let failed = {
+            use studio_platform::linux::audio::AudioFailure;
+            AudioFailure::from_error(error).is_some_and(AudioFailure::is_microphone_pin_failure)
+        };
+        if failed {
+            self.microphone_retry = Some(MicrophoneRetry::VerificationFailed);
+        } else if studio_platform::DeliveryStall::from_error(error)
+            == Some(studio_platform::DeliveryStall::Microphone)
+        {
+            self.microphone_retry = Some(MicrophoneRetry::Stalled);
+            #[cfg(any(windows, target_os = "macos"))]
+            let hint = "Reconnect the original microphone before retrying.";
+            #[cfg(target_os = "linux")]
+            let hint = "Check the original microphone route. If the source changed, uncheck Keep the same microphone before retrying.";
+            self.retry_hint = Some(hint);
         }
     }
 
@@ -337,7 +388,7 @@ impl Recorder {
             all(target_os = "macos", feature = "macos-recording")
         ))]
         {
-            self.failed_microphone_pin = false;
+            self.microphone_retry = None;
         }
         self.clear_audio_report();
         self.frames = 0;
@@ -616,39 +667,12 @@ impl Recorder {
                 self.deadline = studio_recorder::PlayoutDeadline::from_error(error);
                 self.suggested_profile = studio_recorder::suggested_profile(error);
                 self.retry_hint = studio_recorder::input_retry_hint(error);
-                #[cfg(any(windows, all(target_os = "macos", feature = "macos-recording")))]
-                {
-                    self.failed_microphone_pin = self.microphone.is_some()
-                        && studio_platform::FixedMicrophoneError::from_error(error).is_some();
-                }
-                #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-                {
-                    use studio_platform::linux::audio::AudioFailure;
-                    self.failed_microphone_pin = self.microphone.is_some()
-                        && AudioFailure::from_error(error)
-                            .is_some_and(AudioFailure::is_microphone_pin_failure);
-                }
                 #[cfg(any(
                     windows,
                     all(target_os = "linux", feature = "linux-recording"),
                     all(target_os = "macos", feature = "macos-recording")
                 ))]
-                if self.microphone.is_some()
-                    && studio_platform::DeliveryStall::from_error(error)
-                        == Some(studio_platform::DeliveryStall::Microphone)
-                {
-                    #[cfg(any(windows, target_os = "macos"))]
-                    {
-                        self.retry_hint =
-                            Some("Reconnect the original microphone before retrying.");
-                    }
-                    #[cfg(target_os = "linux")]
-                    {
-                        self.retry_hint = Some(
-                            "Check the original microphone route. If the source changed, uncheck Keep the same microphone before retrying.",
-                        );
-                    }
-                }
+                self.note_microphone_failure(error);
                 let mut message = error.to_string();
                 if !self.preflight_failed
                     && let Some(pictures) = job.control.picture_use()
@@ -1287,9 +1311,10 @@ mod tests {
             });
             finish(&mut recorder);
             assert!(recorder.retry_hint.unwrap().contains(hint));
-            assert!(!recorder.failed_microphone_pin);
+            assert!(!recorder.failed_microphone_pin());
         }
         recorder.keep_microphone(false);
+        assert!(recorder.retry_hint.unwrap().contains("playback device"));
         recorder.launch("default".into(), [100; 2], |_| {
             Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -1324,7 +1349,7 @@ mod tests {
         ] {
             recorder.launch("fixed".into(), [100; 2], move |_| Err(error));
             finish(&mut recorder);
-            assert_eq!(recorder.failed_microphone_pin, offer);
+            assert_eq!(recorder.failed_microphone_pin(), offer);
             assert!(recorder.fixed_microphone().is_some());
             if offer {
                 assert!(recorder.retry_hint.unwrap().contains("original"));
@@ -1362,7 +1387,7 @@ mod tests {
             recorder.launch("failed".into(), [100; 2], move |_| Err(error.into()));
             finish(&mut recorder);
             assert!(recorder.retry_hint.unwrap().contains(expected));
-            assert_eq!(recorder.failed_microphone_pin, allow_release);
+            assert_eq!(recorder.failed_microphone_pin(), allow_release);
             assert!(recorder.fixed_microphone().is_some());
             assert!(recorder.folder_recovery.is_none());
         }

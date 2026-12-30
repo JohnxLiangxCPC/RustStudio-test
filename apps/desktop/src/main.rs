@@ -2141,7 +2141,7 @@ fn lite_session() {
             assert!(!started && !desktop.failure_visible);
             if refused_pin.is_some() {
                 assert!(desktop.recorder.fixed_microphone().is_none());
-                assert!(!desktop.recorder.failed_microphone_pin);
+                assert!(!desktop.recorder.failed_microphone_pin());
                 assert!(desktop.texture.is_none());
                 assert_eq!(desktop.peaks, [0.0; 2]);
                 assert_eq!(desktop.rms, [0.0; 2]);

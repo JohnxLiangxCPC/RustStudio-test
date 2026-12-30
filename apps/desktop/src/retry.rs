@@ -171,7 +171,7 @@ impl Desktop {
                     }
                 }
                 #[cfg(any(windows, all(target_os = "linux", feature = "linux-recording"), all(target_os = "macos", feature = "macos-recording")))]
-                if self.recorder.failed_microphone_pin {
+                if self.recorder.failed_microphone_pin() {
                     ui.horizontal_wrapped(|ui| {
                         if ui.add_enabled(can_retry, egui::Button::new("Preview with default mic"))
                             .on_hover_text("Release the original microphone and choose a source again. Recording waits for Record or F9.")
@@ -891,7 +891,7 @@ pub(super) fn retry_private(
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(
-            desktop.recorder.failed_microphone_pin,
+            desktop.recorder.failed_microphone_pin(),
             "{:?}",
             desktop.recorder.result
         );
@@ -1483,6 +1483,49 @@ mod tests {
         all(target_os = "linux", feature = "linux-recording"),
         all(target_os = "macos", feature = "macos-recording")
     ))]
+    fn releasing_a_stalled_microphone_updates_advice_without_changing_the_failure() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new(false);
+        let checkbox = "Keep the same microphone";
+        click_text(&ctx, &mut app, checkbox);
+        app.recorder.launch("fixed".into(), [100; 2], |_| {
+            Err(studio_recorder::DeliveryStall::Microphone.pipewire())
+        });
+        check_failed_preflight(&mut app);
+        let original = app.recorder.retry_hint.unwrap();
+        assert!(original.contains("original microphone"));
+        let message = app.recorder.result.clone().unwrap().unwrap_err();
+        app.recorder.keep_microphone(true);
+        assert_eq!(app.recorder.retry_hint, Some(original));
+        for keep in [false, true] {
+            click_text(&ctx, &mut app, checkbox);
+            assert_eq!(app.recorder.fixed_microphone().is_some(), keep);
+            assert!(!app.recorder.failed_microphone_pin());
+            assert!(app.recorder.control().is_none());
+            let hint = app.recorder.retry_hint.unwrap();
+            assert!(hint.contains("current default microphone"));
+            let (frame, _) = crate::draw(&ctx, &mut app, None, false);
+            let shown = |label: &str| {
+                frame.shapes.iter().any(|s| {
+                    matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(label))
+                })
+            };
+            assert!(shown(hint));
+            assert!(!shown(original));
+            assert!(!shown("Preview with default mic"));
+            let copy = click_text(&ctx, &mut app, "Copy details");
+            assert!(copy.platform_output.commands.iter().any(
+                |cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == &message)
+            ));
+        }
+    }
+
+    #[test]
+    #[cfg(any(
+        windows,
+        all(target_os = "linux", feature = "linux-recording"),
+        all(target_os = "macos", feature = "macos-recording")
+    ))]
     fn default_mic_preview_requires_explicit_consent_after_a_failed_pin() {
         let root = tempfile::tempdir().unwrap();
         let mut app = Desktop::new(false);
@@ -1499,13 +1542,13 @@ mod tests {
             check_failed_preflight(app);
         };
         fail(&mut app);
-        assert!(!app.recorder.failed_microphone_pin);
+        assert!(!app.recorder.failed_microphone_pin());
         app.recorder.keep_microphone(true);
         fail(&mut app);
-        assert!(app.recorder.failed_microphone_pin);
+        assert!(app.recorder.failed_microphone_pin());
         app.recorder.keep_microphone(false);
         app.recorder.keep_microphone(true);
-        assert!(!app.recorder.failed_microphone_pin);
+        assert!(!app.recorder.failed_microphone_pin());
         fail(&mut app);
         app.folder.clear();
         click_text(&ctx, &mut app, button);
@@ -1515,7 +1558,7 @@ mod tests {
         click_text(&ctx, &mut app, "Retry preview");
         assert!(app.recorder.fixed_microphone().is_some());
         check_failed_preflight(&mut app);
-        assert!(!app.recorder.failed_microphone_pin);
+        assert!(!app.recorder.failed_microphone_pin());
         fail(&mut app);
         click_text(&ctx, &mut app, button);
         assert!(app.recorder.fixed_microphone().is_none());
