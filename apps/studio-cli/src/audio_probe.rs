@@ -1684,11 +1684,14 @@ impl Levels {
         let end = first.saturating_sub(origin).saturating_add(FRAMES as u64);
         let mut mix = [[0.0; 2]; FRAMES];
         let mut system: Option<studio_core::audio::BlockCoverage> = None;
+        let mut input_holes = [0_u16; 2];
         for (i, buffer) in buffers.iter_mut().enumerate() {
             let mut pcm = [[0.0; 2]; FRAMES];
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             let read = self.test_clock.as_ref().map(|_| std::time::Instant::now());
+            let previous = buffer.gaps().holes;
             let coverage = buffer.read_coverage(first, &mut pcm);
+            input_holes[i] = (buffer.gaps().holes - previous) as u16;
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             if let Some(reads) = &mut self.cut_reads {
                 let (low, high) = coverage.retention_bounds();
@@ -1726,19 +1729,24 @@ impl Levels {
                 self.intervals.observe(
                     first.checked_sub(origin),
                     self.control.mode().ticks_per_frame(),
-                    [(FRAMES - system.received()) as u16, (FRAMES - count) as u16, shared as u16, holes],
+                    [(FRAMES - system.received()) as u16, (FRAMES - count) as u16, shared as u16, holes, input_holes[0], input_holes[1]],
                     |n| {
                         let ([a, b], both) = system.prefix_losses(&coverage, n).expect("same mix block");
-                        // Only split the class masks when the block contains
-                        // both simultaneous holes and other shared losses.
-                        let part = if holes == 0 {
-                            0
-                        } else if usize::from(holes) == shared {
-                            both as u16
+                        // Split the holes at the same video cut as the total losses.
+                        // No need to inspect the class masks on a pure underrun.
+                        let [joint, left, right] = if input_holes == [0, 0] {
+                            [0; 3]
                         } else {
-                            system.prefix_transitions(&coverage, n).expect("same mix block")[2][2]
+                            let classes = system
+                                .prefix_transitions(&coverage, n)
+                                .expect("same mix block");
+                            [
+                                classes[2][2],
+                                classes[2].iter().sum(),
+                                classes.iter().map(|row| row[2]).sum(),
+                            ]
                         };
-                        [a as u16, b as u16, both as u16, part]
+                        [a as u16, b as u16, both as u16, joint, left, right]
                     },
                 );
                 self.control.record_incomplete(origin, end, &self.shared);
@@ -2384,10 +2392,12 @@ fn interrupted_holes_only_count_the_confirmed_segment_before_retry() {
     assert_eq!(control.both_missing_frames(), 2880);
     assert_eq!(control.shared_buffer_holes(), Some(2400));
     assert_eq!(control.published_shared_buffer_holes(), None);
+    assert_eq!(control.published_input_buffer_holes(), None);
     let report = || control.interrupted_mix().unwrap();
     assert!(report().contains("2400 measured, saved amount unknown"));
     control.track_publication(session.progress()).unwrap();
     assert_eq!(control.published_shared_buffer_holes(), Some(0));
+    assert_eq!(control.published_input_buffer_holes(), Some([0; 2]));
     assert!(report().contains("0 in published MP4s, 2400 outside"));
 
     session
@@ -2406,6 +2416,7 @@ fn interrupted_holes_only_count_the_confirmed_segment_before_retry() {
     }
     let inside = 1920 - u64::from(lead) * 1600;
     assert_eq!(control.published_shared_buffer_holes(), Some(inside));
+    assert_eq!(control.published_input_buffer_holes(), Some([inside; 2]));
     assert!(report().contains(&format!(
         "Simultaneous buffer gaps (stereo frames): {inside} in published MP4s, {} outside",
         2400 - inside
@@ -2413,7 +2424,31 @@ fn interrupted_holes_only_count_the_confirmed_segment_before_retry() {
     let retry = control.next_attempt();
     assert_eq!(retry.shared_buffer_holes(), None);
     assert_eq!(retry.published_shared_buffer_holes(), None);
+    assert_eq!(retry.published_input_buffer_holes(), None);
     assert_eq!(retry.interrupted_mix(), None);
+}
+
+#[test]
+fn input_holes_split_independently_from_pending_frames_at_the_video_cut() {
+    use studio_core::audio::ClockedInput;
+
+    let mut levels = Levels::default();
+    let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+    // Both inputs have a hole at 1440. Only the system hole crosses 1600.
+    // At 1780 both inputs are waiting for the next packet.
+    for (input, next) in inputs.iter_mut().zip([1680, 1560]) {
+        input.push(0, &[[0.0; 2]; 1440], false).unwrap();
+        input.push(next, &[[0.0; 2]; 100], true).unwrap();
+    }
+    for start in [0, 480, 960, 1440] {
+        levels.add(&mut inputs, start).unwrap();
+    }
+    let step = levels.control.mode().ticks_per_frame();
+    // The microphone is pending for the last 20 frames of the system hole.
+    assert_eq!(
+        levels.intervals.outside(1920, 0..1600, step),
+        Some([220, 260, 160, 0, 80, 0])
+    );
 }
 
 #[test]
@@ -2435,7 +2470,7 @@ fn shared_holes_are_split_at_a_video_cut_inside_a_mixed_loss_block() {
     let step = levels.control.mode().ticks_per_frame();
     assert_eq!(
         levels.intervals.outside(1920, 0..1600, step),
-        Some([220, 220, 220, 100])
+        Some([220, 220, 220, 100, 100, 100])
     );
     assert_eq!(levels.intervals.outside(1920, 0..1599, step), None);
 }

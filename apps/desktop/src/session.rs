@@ -135,6 +135,7 @@ pub struct Recorder {
     pub saved_shared_gap: Option<std::ops::Range<u64>>,
     pub saved_shared_holes: Option<u64>,
     pub published_shared_holes: Option<u64>,
+    pub published_input_holes: Option<[u64; 2]>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) take_latency: studio_platform::linux::audio::AudioLatency,
     pub saved_inputs: Option<[studio_recorder::InputDiagnostics; 2]>,
@@ -156,6 +157,7 @@ impl Recorder {
         self.saved_shared_gap = None;
         self.saved_shared_holes = None;
         self.published_shared_holes = None;
+        self.published_input_holes = None;
         self.saved_incomplete_gap = None;
     }
 
@@ -551,6 +553,7 @@ impl Recorder {
             self.saved_shared_gap = job.control.longest_shared_gap();
             self.saved_shared_holes = job.control.shared_buffer_holes();
             self.published_shared_holes = job.control.published_shared_buffer_holes();
+            self.published_input_holes = job.control.published_input_buffer_holes();
             self.saved_incomplete_gap = job.control.longest_incomplete_gap();
             (self.missing, self.both_missing) = audio_loss(&job.control);
         } else {

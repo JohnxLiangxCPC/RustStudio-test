@@ -50,16 +50,28 @@ impl Control {
     /// Simultaneous buffered holes in the confirmed video prefix, before gain.
     /// Unknown when preroll or an older cut prevents exact subtraction.
     pub fn published_shared_buffer_holes(&self) -> Option<u64> {
-        let (_, shared, outside) = self.saved_counts_and_holes()?;
+        let (_, shared, [outside, ..]) = self.saved_counts_and_holes()?;
         let holes = self.shared_buffer_holes()?.checked_sub(outside)?;
         (holes <= shared).then_some(holes)
     }
 
-    fn saved_counts_and_holes(&self) -> Option<([u64; 2], u64, u64)> {
+    /// Buffered holes per input inside confirmed files, including shared holes
+    /// in each total. Read after join, with the same cut as the shared count.
+    pub fn published_input_buffer_holes(&self) -> Option<[u64; 2]> {
+        let (missing, _, [_, system, mic]) = self.saved_counts_and_holes()?;
+        let inputs = self.input_diagnostics()?;
+        let saved = [
+            inputs[0].gaps.holes.checked_sub(system)?,
+            inputs[1].gaps.holes.checked_sub(mic)?,
+        ];
+        (saved[0] <= missing[0] && saved[1] <= missing[1]).then_some(saved)
+    }
+
+    fn saved_counts_and_holes(&self) -> Option<([u64; 2], u64, [u64; 3])> {
         let mixed = self.0.mixed_frames.load(Ordering::Relaxed);
         let saved = self.published_mix_range()?;
         let step = self.mode().ticks_per_frame();
-        let [system, mic, both, holes] = self
+        let [system, mic, both, holes, left, right] = self
             .0
             .diagnostics
             .lock()
@@ -70,8 +82,12 @@ impl Control {
         let [a, b] = self.missing_audio_frames();
         let inputs = [a.checked_sub(system)?, b.checked_sub(mic)?];
         let shared = self.both_missing_frames().checked_sub(both)?;
-        (holes <= both && incomplete_frames(inputs, shared)? <= saved.end)
-            .then_some((inputs, shared, holes))
+        (holes <= both
+            && holes <= left.min(right)
+            && left <= system
+            && right <= mic
+            && incomplete_frames(inputs, shared)? <= saved.end)
+            .then_some((inputs, shared, [holes, left, right]))
     }
 
 

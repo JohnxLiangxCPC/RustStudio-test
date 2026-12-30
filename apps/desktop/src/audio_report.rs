@@ -51,6 +51,21 @@ fn buffer_gap_summary(take: &crate::Recorder) -> Option<String> {
             distinct as f64 / 48.0
         )
         .unwrap();
+        if let (Some([a, b]), Some(shared)) =
+            (take.published_input_holes, take.published_shared_holes)
+        {
+            let left = a.checked_sub(shared)?;
+            let right = b.checked_sub(shared)?;
+            if left > system || right > mic {
+                return None;
+            }
+            let saved = left.checked_add(b)?;
+            write!(
+                text,
+                " Within saved video  ·  {saved} of {distinct} (system only {left}, microphone only {right}, both {shared})."
+            )
+            .unwrap();
+        }
         if frames == 0 {
             return Some(text);
         }
@@ -1197,6 +1212,38 @@ mod tests {
         let both = buffer_gap_summary(take).unwrap();
         assert!(both.starts_with("Simultaneous buffer gaps"));
         assert!(!both.contains("Buffer gaps by input"));
+    }
+
+    #[test]
+    fn saved_buffer_gap_cut_preserves_individual_and_shared_holes_once() {
+        let mut app = Desktop::new(false);
+        finish_take(&mut app.recorder, 1);
+        let take = &mut app.recorder;
+        let mut input = studio_recorder::InputDiagnostics::default();
+        input.gaps.holes = 480;
+        take.saved_inputs = Some([input; 2]);
+        take.missing = [480, 480];
+        take.both_missing = 240;
+        take.saved_shared_holes = Some(240);
+        take.published_shared_holes = Some(120);
+        take.published_input_holes = Some([200, 300]);
+        let text = buffer_gap_summary(take).unwrap();
+        assert!(text.contains(
+            "Within saved video  ·  380 of 720 (system only 80, microphone only 180, both 120)."
+        ));
+        let labels = hover_input_gaps(&mut app, egui::vec2(900.0, 600.0));
+        assert!(labels(&mut app, 1.1).contains(&text));
+        assert_eq!(app.audio_report().matches(&text).count(), 1);
+        let take = &mut app.recorder;
+        for invalid in [[119, 120], [120, 119], [361, 120], [120, 361]] {
+            take.published_input_holes = Some(invalid);
+            assert!(buffer_gap_summary(take).is_none());
+        }
+        take.published_input_holes = Some([0; 2]);
+        take.published_shared_holes = Some(0);
+        assert!(buffer_gap_summary(take).unwrap().contains("0 of 720 (system only 0"));
+        take.select("", true, 1, 1, [100; 2]);
+        assert_eq!(take.published_input_holes, None);
     }
 
     #[test]

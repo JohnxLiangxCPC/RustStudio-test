@@ -8,14 +8,15 @@ use std::ops::Range;
 // the encoder queue is empty. Older cuts still use the gap bounds.
 const CAPACITY: usize = 64;
 
-// Count each input, their overlap and simultaneous buffer holes. Complete
+// Count system, mic and both for missing frames, then both, system and
+// mic for the buffered-hole subset of those same frames. Complete
 // intervals use at most 1600 frames at the supported 30 and 60 fps.
 #[derive(Clone, Copy)]
 pub(crate) struct IntervalLoss {
     pub opening: OpeningLoss,
     through: u64,
-    pending: [u16; 4],
-    rows: [[u16; 4]; CAPACITY],
+    pending: [u16; 6],
+    rows: [[u16; 6]; CAPACITY],
     discontinuous: bool,
 }
 
@@ -24,8 +25,8 @@ impl Default for IntervalLoss {
         Self {
             opening: OpeningLoss::default(),
             through: 0,
-            pending: [0; 4],
-            rows: [[0; 4]; CAPACITY],
+            pending: [0; 6],
+            rows: [[0; 6]; CAPACITY],
             discontinuous: false,
         }
     }
@@ -56,8 +57,8 @@ impl IntervalLoss {
         &mut self,
         start: Option<u64>,
         step: u32,
-        block: [u16; 4],
-        prefix: impl FnOnce(usize) -> [u16; 4],
+        block: [u16; 6],
+        prefix: impl FnOnce(usize) -> [u16; 6],
     ) {
         use studio_core::audio::FRAMES;
         if self.discontinuous || start != Some(self.through) {
@@ -69,7 +70,7 @@ impl IntervalLoss {
         let index = self.through / step;
         let remaining = step - self.through % step;
         self.through += FRAMES as u64;
-        let head = if remaining < FRAMES as u64 && block != [0; 4] {
+        let head = if remaining < FRAMES as u64 && block != [0; 6] {
             prefix(remaining as usize)
         } else {
             block
@@ -79,7 +80,7 @@ impl IntervalLoss {
         }
         if remaining <= FRAMES as u64 {
             if index == 0 {
-                let [system, mic, both, _] = self.pending.map(u32::from);
+                let [system, mic, both, ..] = self.pending.map(u32::from);
                 self.opening = OpeningLoss {
                     frames: step as u32,
                     missing: [system, mic],
@@ -95,7 +96,7 @@ impl IntervalLoss {
 impl IntervalLoss {
     // A confirmed file cut can fall inside the last mixer block. Never
     // infer an exact count from the number of submitted pictures alone.
-    pub fn outside(&self, mixed: u64, saved: Range<u64>, step: u32) -> Option<[u64; 4]> {
+    pub fn outside(&self, mixed: u64, saved: Range<u64>, step: u32) -> Option<[u64; 6]> {
         let step = u64::from(step);
         if self.discontinuous
             || mixed != self.through
@@ -128,7 +129,7 @@ mod tests {
     fn history_matches_sample_counts_through_wraps_at_both_frame_rates() {
         for step in [800, 1600] {
             let mut loss = IntervalLoss::default();
-            let mut prefix = vec![[0_u64; 4]];
+            let mut prefix = vec![[0_u64; 6]];
             for i in 0..480 {
                 let start = i * 480;
                 for j in start..start + 480 {
@@ -136,10 +137,12 @@ mod tests {
                     let b = j % 179 > 112;
                     let prev = *prefix.last().unwrap();
                     prefix.push(std::array::from_fn(|k| {
-                        prev[k] + u64::from([a, b, a && b, a && b && j % 3 == 0][k])
+                        let left = a && j % 3 == 0;
+                        let right = b && j % 5 == 0;
+                        prev[k] + u64::from([a, b, a && b, left && right, left, right][k])
                     }));
                 }
-                let counts = |n: usize| -> [u16; 4] {
+                let counts = |n: usize| -> [u16; 6] {
                     std::array::from_fn(|k| (prefix[start + n][k] - prefix[start][k]) as u16)
                 };
                 loss.observe(Some(start as u64), step, counts(480), counts);
@@ -163,13 +166,18 @@ mod tests {
             let saved = 94_400;
             let mixed = 142_560;
             for first in (0..mixed).step_by(480) {
-                loss.observe(Some(first), step, [480, 0, 0, 0], |n| [n as u16, 0, 0, 0]);
+                loss.observe(Some(first), step, [480, 0, 0, 0, 0, 0], |n| {
+                    [n as u16, 0, 0, 0, 0, 0]
+                });
             }
-            assert_eq!(loss.outside(mixed, 0..saved, step), Some([48_160, 0, 0, 0]));
+            assert_eq!(
+                loss.outside(mixed, 0..saved, step),
+                Some([48_160, 0, 0, 0, 0, 0])
+            );
             let oldest = (mixed / u64::from(step) - 64) * u64::from(step);
             assert_eq!(
                 loss.outside(mixed, 0..oldest, step),
-                Some([mixed - oldest, 0, 0, 0])
+                Some([mixed - oldest, 0, 0, 0, 0, 0])
             );
             assert_eq!(loss.outside(mixed, 0..oldest - u64::from(step), step), None);
         }
@@ -179,9 +187,9 @@ mod tests {
     fn only_contiguous_mix_and_aligned_confirmed_prefix_are_exact() {
         let mut loss = IntervalLoss::default();
         for i in 0..4 {
-            loss.observe(Some(i * 480), 1600, [0; 4], |_| unreachable!());
+            loss.observe(Some(i * 480), 1600, [0; 6], |_| unreachable!());
         }
-        assert_eq!(loss.outside(1920, 0..1600, 1600), Some([0; 4]));
+        assert_eq!(loss.outside(1920, 0..1600, 1600), Some([0; 6]));
         for (mixed, saved) in [
             (1919, 0..1600),
             (1920, 0..1599),
@@ -192,7 +200,7 @@ mod tests {
         }
         for start in [None, Some(1440), Some(2400)] {
             let mut invalid = loss;
-            invalid.observe(start, 1600, [0; 4], |_| unreachable!());
+            invalid.observe(start, 1600, [0; 6], |_| unreachable!());
             assert_eq!(invalid.outside(1920, 0..1600, 1600), None);
         }
     }

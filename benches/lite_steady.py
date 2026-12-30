@@ -236,7 +236,9 @@ def shared_buffer_gaps(text, inputs, frames):
     if system or mic:
         unit = "frame" if distinct == 1 else "frames"
         expected.append(f"Lite copied Buffer gaps by input  ·  System only {system}, microphone only {mic}, "
-                        f"both {holes}  ·  {distinct} stereo {unit} ({distinct/48:.2f} ms) before mixing.")
+                        f"both {holes}  ·  {distinct} stereo {unit} ({distinct/48:.2f} ms) before mixing."
+                        f" Within saved video  ·  {distinct} of {distinct} "
+                        f"(system only {system}, microphone only {mic}, both {holes}).")
     if split != expected:
         raise ValueError("copied buffer gap counts do not match mixed loss classes")
     rows = [s for s in text.splitlines() if s.startswith("Lite copied Simultaneous buffer gaps")]
