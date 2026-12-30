@@ -1067,6 +1067,16 @@ impl eframe::App for Desktop {
 }
 
 fn main() -> eframe::Result {
+    if std::env::args_os().skip(1).any(|arg| arg == "--version") {
+        println!(
+            "RustStudio Lite {} ({} {}) recording={}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            if AVAILABLE { "enabled" } else { "disabled" }
+        );
+        return Ok(());
+    }
     let report_startup = std::env::args_os().any(|arg| arg == "--benchmark");
     let options = eframe::NativeOptions {
         // Install the same native provider lazily after egui exhausts its own fonts.
