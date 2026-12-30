@@ -48,6 +48,41 @@ def runnable_summary(track):
     return result
 
 
+def gap_timing_summary(track, result):
+    """Compare only reported groups. Do not substitute mixer losses for packet counts."""
+    if "runnable_waits" not in result or not integer(track, "timestamp_gaps"):
+        raise ValueError("late gap groups require traced gaps")
+    waits = track["runnable_waits"]["gap"]
+    groups = track["gap_lateness"]
+    if not isinstance(groups, dict) or set(groups) != {k for k, n in waits.items() if n}:
+        raise ValueError("missing or unexpected late gap group")
+    summary = result["gap_lateness"] = {}
+    for key, row in groups.items():
+        counts = {k: integer(row, k) for k in ("dequeue_only", "delivery_only", "both", "neither")}
+        if sum(counts.values()) != waits[key]:
+            raise ValueError("late intervals disagree with the runnable wait group")
+        summary[key] = counts
+    if "dequeue_phases" not in track:
+        return
+    phases = track["dequeue_phases"]
+    short = summary.get("below", {})
+    count = integer(phases, "gaps", 1)
+    measured = integer(phases, "measured")
+    if measured > count or count != short.get("dequeue_only", 0)+short.get("both", 0):
+        raise ValueError("invalid short wait phase coverage")
+    ns, reached = phases["ns"], phases["reached"]
+    if (not all(isinstance(v, list) and len(v) == 3 for v in (ns, reached))
+            or any(type(n) is not int or n < 0 for n in ns+reached)
+            or sum(ns) > measured*(2**64-1) or ns[1] > measured*(2**32-1)
+            or sum(ns) < measured*(2_000_001 + (10**9+RATE-1)//RATE)
+            or any(n > measured or elapsed*RATE < n*10**9 for elapsed, n in zip(ns, reached))):
+        raise ValueError("invalid late dequeue phase totals")
+    result["dequeue_phases"] = dict(gaps=count, measured=measured, unavailable=count-measured)
+    for key, elapsed, n in zip(("before", "wait", "after"), ns, reached, strict=True):
+        result["dequeue_phases"][key] = dict(total_ns=elapsed, reached=n,
+                                              mean_us=elapsed/1000/measured if measured else None)
+
+
 def track_summary(track, mixed):
     missing = integer(track, "missing")
     if missing >= mixed or missing != sum(integer(track, k) for k in ("expired", "holes", "underrun")):
@@ -55,6 +90,10 @@ def track_summary(track, mixed):
     result = dict(missing=missing, resyncs=integer(track, "resyncs"), clock=None, coverage=None)
     if "runnable_waits" in track:
         result["runnable_waits"] = runnable_summary(track)
+    if "gap_lateness" in track or "dequeue_phases" in track:
+        if "gap_lateness" not in track:
+            raise ValueError("dequeue phases without late gap groups")
+        gap_timing_summary(track, result)
     clock = track["clock"]
     measured = 0
     if clock is not None:
@@ -107,6 +146,9 @@ def capture(report, *, baseline):
     traced = [name for name in INPUTS if "runnable_waits" in tracks[name]]
     if traced and (len(traced) != len(INPUTS) or report.get("report_type") == "offline_clock_replay"):
         raise ValueError("expected a complete dual-input scheduler trace from a live capture")
+    if any("gap_lateness" in t for t in tracks.values()):
+        if any(integer(report[k], "timestamp_gaps") and "gap_lateness" not in tracks[k] for k in INPUTS):
+            raise ValueError("missing late gap groups for one input")
     system, mic = (tracks[k]["missing"] for k in INPUTS)
     both = integer(report, "both_missing")
     if not max(0, system+mic-frames) <= both <= min(system, mic):

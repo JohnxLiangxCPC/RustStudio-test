@@ -111,6 +111,39 @@ def prefix():
 
 
 class RecoveryReview(unittest.TestCase):
+    def test_late_group_coverage_can_change_across_restarts(self):
+        from copy import deepcopy
+
+        row = fixture()
+        for key in ("system", "microphone"):
+            row[key].update(timestamp_gaps=2, runnable_waits=dict(
+                packets=100, gap=dict(below=2, reached=0, unavailable=0),
+                contiguous=dict(below=97, reached=0, unavailable=0),
+                other=dict(below=0, reached=0, unavailable=0)),
+                gap_lateness=dict(below=dict(dequeue_only=1, delivery_only=0, both=1, neither=0)),
+                dequeue_phases=dict(gaps=2, measured=0, ns=[0, 0, 0], reached=[0, 0, 0]))
+        row["system"]["gap_lateness"]["below"]["device"] = "PRIVATE"
+        result = review(row, "synthetic", hotplug=(prefix(), fixture(6)))
+        self.assertNotIn("PRIVATE", json.dumps(result))
+        data = result["baseline"]["tracks"]["system"]["dequeue_phases"]
+        self.assertIsNone(data["wait"]["mean_us"])
+        self.assertEqual(data["unavailable"], 2)
+        self.assertNotIn("dequeue_phases", result["recovery"]["hotplug"]["restarted"]["tracks"]["system"])
+        for change in (dict(ns=[1, 0, 0]), dict(reached=[0, 0, True]), dict(measured=3),
+                       dict(ns=[]), dict(gaps=1), dict(measured=1, ns=[0, 2**32, 0])):
+            bad = deepcopy(row)
+            bad["system"]["dequeue_phases"].update(change)
+            with self.assertRaises(ValueError):
+                review(bad, "synthetic")
+        for key in ("gap_lateness", "runnable_waits"):
+            bad = deepcopy(row)
+            del bad["system"][key], bad["system"]["dequeue_phases"]
+            with self.assertRaises(ValueError):
+                review(bad, "synthetic")
+        row["microphone"]["gap_lateness"]["below"]["both"] = 0
+        with self.assertRaises(ValueError):
+            review(row, "synthetic")
+
     def test_scheduler_counts_belong_to_one_dual_input_take(self):
         def with_waits(seconds):
             row = fixture(seconds)

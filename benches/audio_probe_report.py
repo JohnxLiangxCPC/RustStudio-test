@@ -9,6 +9,34 @@ def timestamp_summary(name, jumps, widest):
     return dict(timestamp_gaps=jumps, widest_jump=widest)
 
 
+def gap_timing_totals(text, name, timing):
+    """Use aggregate counters only. Raw gap details may end at packet gap 64."""
+    from full_hd_pairs import wait_buckets
+    from recording_xrun_windows import dequeue_phases, event_coverage, late_coverage
+
+    def rows(label):
+        return [line for line in text.splitlines() if line.startswith(f"{name} {label}")]
+
+    lines = rows("raw gap late intervals")
+    phases = rows("late dequeue at raw gaps")
+    if not timing["timestamp_gaps"]:
+        if lines or phases:
+            raise ValueError("gap timing without timestamp gaps")
+        return
+    if "runnable_waits" not in timing or not lines:
+        raise ValueError("missing scheduler or late interval groups")
+    total, _ = wait_buckets(f"{name} raw gap runnable wait", rows("raw gap runnable wait"))
+    groups = late_coverage(text, name, lines, total, {k: [0]*4 for k in total})
+    labels = ("dequeue_only", "delivery_only", "both", "neither")
+    timing["gap_lateness"] = {k: dict(zip(labels, v["total"], strict=True)) for k, v in groups.items()}
+    if phases:
+        line, = phases
+        events = event_coverage(name, rows("raw gap final event wait"), [], [], [], [],
+                                total["below"], timing["widest_jump"])
+        coverage = dict(late=groups, final_events=events)
+        timing["dequeue_phases"] = dequeue_phases(name, line, [], [], [], coverage)["total"]
+
+
 def device_row(text, name, mixed, *, recovery):
     aligned, total, missing, resets, rejected, runs, longest = one(
         text, f"{name}: ",
@@ -39,6 +67,8 @@ def device_row(text, name, mixed, *, recovery):
             raise ValueError(f"missing {name} runnable waits")
         timing["runnable_waits"] = dict(
             packets=packets, **{kind: group["runnable"] for kind, group in groups.items()})
+    if " raw gap late intervals" in text or " late dequeue at raw gaps" in text:
+        gap_timing_totals(text, name, timing)
     if recovery:
         _, start = gap_offsets(text, name, jumps, runs, longest, mixed)
         timing.update(missing_runs=runs, longest_gap_start=start)

@@ -40,6 +40,30 @@ class ProbeRunnable(unittest.TestCase):
             with self.assertRaises(ValueError):
                 timing(bad)
 
+    def test_gap_summary_preserves_whole_probe_intervals_without_packet_details(self):
+        from audio_device_review import track_summary
+
+        text = report()+"""system dequeue: 63 late intervals, 61 with timestamp gaps, max excess 9000 us
+system delivery: 65 late intervals, 62 with timestamp gaps, max excess 9000 us
+system raw gap late intervals with short runnable wait: dequeue only 1, delivery only 0, both 0, neither 0
+system raw gap late intervals with long runnable wait: dequeue only 0, delivery only 2, both 60, neither 5
+system raw gap late intervals with unavailable runnable wait: dequeue only 0, delivery only 0, both 0, neither 2
+system raw gap final event wait with short runnable wait: below prior duration 0 gaps 0 frames, at least prior duration 1 gaps 128 frames, unavailable 0 gaps 0 frames
+"""
+        line = ("system late dequeue at raw gaps with short runnable wait: measured 1 of 1, "
+                "before/in/after final event wait 2000000/3000000/123456 ns total, at least prior duration 0/1/0\n")
+        self.assertNotIn("dequeue_phases", timing(text))
+        track = dict(timing(text+line), missing=0, expired=0, holes=0, underrun=0, resyncs=0, clock=None)
+        data = track_summary(track, 48000)
+        self.assertEqual(data["gap_lateness"]["reached"]["both"], 60)
+        self.assertEqual(data["dequeue_phases"]["after"]["mean_us"], 123.456)
+        self.assertEqual(data["dequeue_phases"]["wait"]["reached"], 1)
+        for bad in (report()+line, text+line*2, text.replace("61 with", "60 with")+line,
+                    text.replace("system raw gap late", "microphone raw gap late"),
+                    text.replace("neither 5", "neither 6"), text+line.replace("0/1/0", "0/0/1")):
+            with self.assertRaises(ValueError):
+                timing(bad)
+
     def test_review_rates_use_measured_pairs_and_preserve_unavailable(self):
         from audio_device_review import track_summary
 
