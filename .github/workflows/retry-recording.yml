@@ -1,7 +1,7 @@
-name: Check six locked members with Studio editing and Lite gap rates
+name: Verify two Lite saves and compare buffer gaps with decoded durations
 on:
   push:
-    branches: [probe/check-take-rate-units-20261230]
+    branches: [probe/lite-repeat-capture-check-20261230]
 permissions:
   contents: read
 env:
@@ -10,48 +10,80 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  linux:
+  lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 7
-        run: |
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
-          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Compile and test default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Compile and test with all features
-        if: always() && !cancelled()
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check the OBS integration and lint its source
-        run: |
-          python3 .github/cargo-check.py test --locked --all-features -p studio-cli --test inspect_obs
-          python3 .github/cargo-check.py clippy --locked -p studio-import-obs --all-targets -- -D warnings
-      - name: Check recorded scheduler intervals and raw counts
-        run: |
-          set -o pipefail
-          cargo test --locked -p studio-cli --lib --all-features -- interrupted_holes_only_count single_holes_intersect_both before_wait_preserves_class before_wait_distinguishes_no late_dequeue_phases_ peak_poll_keeps_zero_wait audio_handoff_is_distinct pair_runnable_wait_counts_every missing_attribution_reports_only_checked_input_totals single_ready_wait_uses_one 2>&1 | tee "$RUNNER_TEMP/cuts"
-          grep '^test result: ok. 11 passed' "$RUNNER_TEMP/cuts" | sed 's/^/::notice::Cut /'
-      - name: Check late intervals on affected inputs and reject invalid counts
-        run: |
-          set -o pipefail
-          cargo test --locked -p desktop --bin desktop --all-features -- late_delivery_uses_separate late_dequeue_comparison_requires_two input_timestamp_gaps_are_independent_of_mix_loss 2>&1 | tee "$RUNNER_TEMP/hints"
-          grep '^test result: ok. 3 passed' "$RUNNER_TEMP/hints" | sed 's/^/::notice::Hints /'
-      - name: Verify optional summary fields and missing reports
+      - name: Reject inconsistent copies and incomplete stereo recovery
         working-directory: benches
+        shell: bash
         run: |
-          set -o pipefail
-          python3 -B -m unittest test_lite_compare test_obs_collections test_lite_steady_window test_lite_steady_placement test_audio_device_review test_probe_runnable test_lite_steady test_lite_steady_edges test_lite_steady_poll test_lite_steady_encoder test_recording_xrun_windows test_full_hd_cycles test_full_hd_pairs 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_full_hd_pairs test_full_hd_cycles test_recording_xrun_windows test_lite_steady_poll test_lite_steady_window test_lite_steady_phases test_lite_steady_encoder test_lite_steady_placement test_lite_steady_dispatch test_lite_steady_tones test_lite_steady_coverage test_lite_input_marker test_lite_marker_context test_lite_steady_cuts test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return test_lite_compare 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Build the release Lite session fixture
+        run: |
+          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
+          #!/bin/bash
+          set -e
+          install -m755 "$1" "$RUNNER_TEMP/lite"
+          exec "$@"
+          RUNNER
+          chmod +x "$RUNNER_TEMP/keep-test"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
+          set -o pipefail
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording 2>&1 | tee "$RUNNER_TEMP/capture" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/capture" | cut -c1-285 | sed 's/^/::error::/'; exit 1; }
+
+          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
+          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
+      - name: Check gap runs and raw pause totals with and without tracing
+        run: |
+          cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- other_waits_preserve_ before_wait_preserves_class before_wait_distinguishes_no late_dequeue_phases_ peak_poll_keeps_zero_wait raw_gap_intervals_include_delivery_only late_intervals_separate_worker_wait audio_handoff_is_distinct missing_attribution_reports_only_checked_input_totals pair_runnable_wait_counts_every single_ready_wait_uses_one final_event_wait_partitions_short shared_holes_are_split interval_loss::tests:: unmarked_gap_widths speaker_masks_survive_interval_edges pause_markers_ consecutive_gap_runs_ raw_jumps_do_not_change_ 2>&1 | tee "$RUNNER_TEMP/raw" || { tail -15 "$RUNNER_TEMP/raw" | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 25 passed' "$RUNNER_TEMP/raw" | sed 's/^/::notice::Raw /'
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Check private capture and every MP4
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm \
+            -v "$RUNNER_TEMP/lite:/lite:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              /lite --exact lite_session --list | grep "^lite_session: test"
+              cd /project/benches
+              python3 -B - <<PYTEST
+          import json, traceback
+          from lite_compare import run
+          errors=0
+          for period in (128,512):
+              try:
+                  print(json.dumps(run("/lite","/portal",period)),flush=True)
+              except Exception as error:
+                  errors+=1
+                  print(json.dumps(dict(failure=type(error).__name__,period=period,
+                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]],
+                      reason=str(error)[:190] if type(error) in (ValueError,NameError) else "")),flush=True)
+          raise SystemExit(int(errors>0))
+          PYTEST
+            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          if test "$failed" -ne 0; then
+            tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          fi

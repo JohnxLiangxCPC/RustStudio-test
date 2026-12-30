@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 import re
-import tempfile
 import time
 
 from lite_pause_retry import first_partial
@@ -40,31 +39,27 @@ def check(text, folders, inspect):
     return outputs
 
 
-def exercise(row, folder, audio, launch, connect, wait, dump, inspect, portal, cli):
+def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli):
     from pipewire_retry_recording import capture_task, pause_recorder
 
-    folder.mkdir()
-    audio["RUSTSTUDIO_PRIVATE_COMPARE"] = "1"
-    with tempfile.TemporaryFile(mode="w+") as log:
-        proc = launch(2, ["lite-repeat", folder], log)
-        try:
-            graph = connect()
-            first = first_partial(folder, wait)
-            time.sleep(.28)
-            task = capture_task(json.loads(dump()), graph)
-            row["pause"] = pause_recorder(task, proc, portal, cli, 95)
-            connect(graph[NODES[1]][1])
-            if proc.wait(timeout=15):
-                raise ValueError("repeat failed")
-        except Exception:
-            log.seek(0)
-            panic = re.search(r"panicked at ([a-zA-Z0-9/_.:-]+)", log.read())
-            if panic:
-                raise ValueError(f"repeat failed at {panic[1]}") from None
-            raise
-        second, = set(folder.iterdir())-{first}
+    try:
+        graph = connect()
+        first = first_partial(folder, wait)
+        time.sleep(.28)
+        task = capture_task(json.loads(dump()), graph)
+        row["pause"] = pause_recorder(task, proc, portal, cli, 95)
+        connect(graph[NODES[1]][1])
+        if proc.wait(timeout=15):
+            raise ValueError("repeat failed")
+    except Exception:
         log.seek(0)
-        row["takes"] = check(log.read(), [first, second], inspect)
+        panic = re.search(r"panicked at ([a-zA-Z0-9/_.:-]+)", log.read())
+        if panic:
+            raise ValueError(f"repeat failed at {panic[1]}") from None
+        raise
+    second, = set(folder.iterdir())-{first}
+    log.seek(0)
+    row["takes"] = check(log.read(), [first, second], inspect)
 
 
 def run(lite, portal, period):

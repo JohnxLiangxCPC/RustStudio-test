@@ -1681,7 +1681,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 raise ValueError("expected a private comparison at 720p30")
             run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(period))
             row["stage"] = "compare-saves"
-            exercise(row, folder, audio, launch, connect, wait, lambda: run(audio, "pw-dump"), inspect, portal, cli)
+            folder.mkdir()
+            audio["RUSTSTUDIO_PRIVATE_COMPARE"] = "1"
+            log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            proc = launch(2, ["lite-repeat", folder], log)
+            exercise(row, folder, proc, log, connect, wait, lambda: run(audio, "pw-dump"), inspect, portal, cli)
             row["stage"] = "complete"
             return
 
