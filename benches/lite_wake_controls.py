@@ -39,7 +39,8 @@ def checked_edges(mix):
             or cycles[-1]["start"] > windows[-1]["start"]+windows[-1]["frames"]):
         raise ValueError("invalid connected capture bounds")
     for cycle in cycles:
-        if any(type(cycle[k]) is not int or cycle[k] < 0 for k in ("start", "period", "sequence")) or not cycle["period"]:
+        fields = (cycle["start"], cycle["period"], cycle["sequence"])
+        if any(type(v) is not int or v < 0 for v in fields) or not cycle["period"]:
             raise ValueError("invalid capture cycle")
         for name in SOURCES:
             check_snapshot(cycle[name])
@@ -78,18 +79,19 @@ def controls(mix):
         a, b = mix["capture_cycles"][j-1:j+1]
         if prior is None or current is None or a["period"] != b["period"]:
             continue
+        prior_rises, prior_loss = prior
+        rises, loss = current
         for i, name in enumerate(SOURCES):
-            if prior[0][i] or prior[1][i]:
+            if prior_rises[i] or prior_loss[i]:
                 continue
-            rise, lost = current[0][i], current[1][i]
+            rise, lost = rises[i], loss[i]
             if lost:
                 category = "rise_loss" if rise else "loss_only"
             else:
                 category = "rise_only" if rise else "intact"
             # b is the shared endpoint. c's wake data would look ahead.
-            snap = b[name]
-            yield dict(source=name, edge=j, period=b["period"], category=category,
-                       missing=lost, **{k: v for k, v in snap.items() if k != "xruns"}, xruns=rise)
+            yield dict(b[name], source=name, edge=j, period=b["period"],
+                       category=category, missing=lost, xruns=rise)
 
 
 def details(rows):
@@ -99,14 +101,17 @@ def details(rows):
                 yield dict(row=line, take=number, nice=nice, mode=mode, **item)
 
 
-def summarize(items):
+def summarize(items, *, by_take=False):
     groups = defaultdict(list)
+    keys = ("mode", "nice", "period", "source", "category")
+    if by_take:
+        keys = ("row", "take", *keys)
     for d in items:
-        groups[d["mode"], d["nice"], d["period"], d["source"], d["category"]].append(d)
-    for (mode, nice, period, source, category), group in sorted(groups.items()):
+        groups[tuple(d[k] for k in keys)].append(d)
+    for values, group in sorted(groups.items()):
         valid = [d for d in group if d["state"] == "ordered"]
-        result = dict(mode=mode, nice=nice, period=period, source=source, category=category,
-                      edges=len(group), states=Counter(d["state"] for d in group))
+        result = dict(zip(keys, values, strict=True))
+        result.update(edges=len(group), states=Counter(d["state"] for d in group))
         for key in ("wait_ns", "work_ns", "signal_ns"):
             values = sorted(d[key] for d in valid)
             result[key] = (dict(median=median(values), p95=values[(95*len(values)-1)//100],
@@ -117,9 +122,12 @@ def summarize(items):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("observations", type=argparse.FileType("r", encoding="utf-8"))
-    parser.add_argument("--details", action="store_true")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--details", action="store_true", help="list individual driver edges")
+    output.add_argument("--by-take", action="store_true", help="separate recording attempts")
     args = parser.parse_args()
     rows = (json.loads(s.removeprefix("::notice::LITE ")) for s in args.observations if s.strip())
     data = details(rows)
-    for result in data if args.details else summarize(data):
+    results = data if args.details else summarize(data, by_take=args.by_take)
+    for result in results:
         print(json.dumps(result, sort_keys=True))

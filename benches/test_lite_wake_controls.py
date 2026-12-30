@@ -88,3 +88,13 @@ class WakeControls(unittest.TestCase):
                 mix["breaks"] += 1
             with self.subTest(error=error), self.assertRaises(ValueError):
                 list(controls(mix))
+
+    def test_same_load_controls_can_be_compared_within_each_take(self):
+        first, second = fixture(), fixture()
+        second["capture_cycles"][1]["system"]["wait_ns"] = 1010
+        rows = [dict(nice=19, connected_mix=mix) for mix in (first, second)]
+        pooled = [r for r in summarize(details(rows)) if r["category"] == "rise_loss"]
+        self.assertEqual(pooled[0]["wait_ns"]["median"], 555)
+        separate = [r for r in summarize(details(rows), by_take=True) if r["category"] == "rise_loss"]
+        self.assertEqual([(r["row"], r["take"], r["wait_ns"]["median"]) for r in separate],
+                         [(1, 1, 100), (2, 1, 1010)])

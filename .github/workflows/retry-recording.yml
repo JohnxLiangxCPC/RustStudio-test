@@ -1,7 +1,7 @@
-name: Verify matched load controls on the connected worker
+name: Audit capture wake controls against each driver tick and mixer span
 on:
   push:
-    branches: [probe/lite-wake-cohorts-20261230]
+    branches: [probe/lite-control-sample-replay-20261230]
 permissions:
   contents: read
   checks: read
@@ -27,3 +27,100 @@ jobs:
         run: |
           python3 -B -m unittest -v test_lite_loss_lead test_lite_loss_onsets test_lite_wake_controls 2> "$RUNNER_TEMP/test" || { tail -20 "$RUNNER_TEMP/test" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
           grep "Ran .* tests" "$RUNNER_TEMP/test" | sed "s/^/::notice::/"
+      - name: Read connected observations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/check-runs/163078431411/annotations?per_page=100" > "$RUNNER_TEMP/results"
+      - name: Reconcile all mix windows and visible driver events
+        working-directory: benches
+        run: |
+          python3 -B - <<'PY' 2> "$RUNNER_TEMP/errors" || { tail -12 "$RUNNER_TEMP/errors" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
+          import base64, json, os, subprocess, sys, zlib
+          from pathlib import Path
+          chunks = {}
+          for annotation in json.loads((Path(os.environ["RUNNER_TEMP"])/"results").read_text()):
+              text = annotation["message"]
+              if text.startswith('{"chunk":'):
+                  item = json.loads(text)
+                  chunks.setdefault((item["low"], item["pair"]), []).append(item)
+          assert set(chunks) == {(n,p) for n in (1,2) for p in range(2,6)}
+          with open("takes.jsonl", "w") as out:
+              for key,pieces in sorted(chunks.items()):
+                  packed = ""
+                  for piece in sorted(pieces, key=lambda p:p["offset"]):
+                      assert len(packed) == piece["offset"]
+                      packed += piece["chunk"]
+                  assert len(packed) == pieces[0]["size"]
+                  row, = json.loads(zlib.decompress(base64.b64decode(packed, validate=True)))
+                  assert key == (row["low_priority"], row["pair"]) and len(row["attempts"]) == 2
+                  assert row["stage"] == "complete"
+                  print(json.dumps(row), file=out)
+          def execute(tool, *args):
+              output = subprocess.check_output([sys.executable,"-B",tool,"takes.jsonl",*args],text=True)
+              return list(map(json.loads,output.splitlines()))
+          from collections import Counter,defaultdict
+          from statistics import median
+          attempts=[json.loads(line)["attempts"] for line in Path("takes.jsonl").read_text().splitlines()]
+          observed=execute("lite_wake_controls.py","--details")
+          summary=execute("lite_wake_controls.py")
+          separate=execute("lite_wake_controls.py","--by-take")
+          lookup={(d["row"],d["take"],d["edge"],d["source"]):d for d in observed}
+          assert len(lookup)==len(observed)
+          total=0
+          route_samples=0
+          for i,pair in enumerate(attempts,1):
+              for j,attempt in enumerate(pair,1):
+                  mix=attempt["connected_mix"]
+                  ticks=mix["capture_cycles"]
+                  total+=len(ticks)
+                  for name in ("system","microphone"):
+                      for g in mix["callbacks"][name]["gaps"]:
+                          route=g["route"]
+                          if route["status"]!="matched":
+                              continue
+                          first=route["first_edge"]
+                          values=ticks[first:first+route["edges"]+1]
+                          for col,k in (("states","state"),("wait_ns","wait_ns")):
+                              assert route["capture"][col]==[a[name][k] for a in values]
+                          route_samples+=len(values)
+                      missing={k for a,b in mix["loss_spans"][name] for k in range(a,b)}
+                      for edge,(a,b,c) in enumerate(zip(ticks,ticks[1:],ticks[2:]),1):
+                          item=lookup.pop((i,j,edge,name),None)
+                          contiguous=(a["sequence"]+1==b["sequence"]==c["sequence"]-1 and
+                                      b["start"]-a["start"]==c["start"]-b["start"]==a["period"]==b["period"])
+                          eligible=contiguous and a[name]["xruns"]==b[name]["xruns"] and missing.isdisjoint(range(a["start"],b["start"]))
+                          assert bool(item)==eligible
+                          if eligible:
+                              lost=len(missing.intersection(range(b["start"],c["start"])))
+                              change=c[name]["xruns"]-b[name]["xruns"]
+                              assert (item["missing"],item["xruns"])==(lost,change)
+                              assert item["category"]=={(0,0):"intact",(0,1):"loss_only",(1,0):"rise_only",(1,1):"rise_loss"}[bool(change),bool(lost)]
+                              assert all(item[k]==b[name][k] for k in ("state","wait_ns"))
+          assert not lookup
+          for rows in (summary,separate):
+              assert sum(r["edges"] for r in rows)==len(observed)
+              for r in rows:
+                  members=[d for d in observed if all(d[k]==v for k,v in r.items() if k in ("row","take","mode","nice","period","source","category"))]
+                  assert len(members)==r["edges"]
+                  for key in ("wait_ns","work_ns","signal_ns"):
+                      values=sorted(d[key] for d in members if d["state"]=="ordered")
+                      if values:
+                          import math
+                          assert r[key]==dict(median=median(values),p95=values[math.ceil(.95*len(values))-1],maximum=max(values))
+                      else:
+                          assert r[key] is None
+          print("::notice::"+json.dumps(dict(ticks=total,raw_snapshots=route_samples,eligible=len(observed))))
+          for name in ("system","microphone"):
+              metrics=[]
+              for r in summary:
+                  if r["source"]!=name: continue
+                  stats=[r[k] for k in ("mode","nice","period","category","edges","states")]
+                  for key in ("wait_ns","work_ns","signal_ns"):
+                      stats.append([r[key][k] for k in ("median","p95","maximum")] if r[key] else None)
+                  metrics.append(stats)
+              print("::notice::"+json.dumps([name,metrics]))
+              paired=[[r["row"],r["take"],r["category"],r["edges"],(r["wait_ns"] or {}).get("median")] for r in separate if r["source"]==name and r["mode"]=="shared" and r["nice"]==19]
+              print("::notice::"+json.dumps([name,paired]))
+              kinds=Counter((d["category"],d["wait_ns"]>10000000) for d in observed if d["source"]==name and d["mode"]=="shared" and d["nice"]==19 and d["wait_ns"] is not None)
+              print("::notice::"+str((name,kinds)))
+          PY
