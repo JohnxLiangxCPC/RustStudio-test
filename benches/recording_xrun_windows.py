@@ -58,10 +58,37 @@ def records(stream, chunk=65536):
         offset += 1
 
 
+def relative_peak(line, name, gaps, timings, total, omitted):
+    """Validate the winning ratio without inferring an omitted gap's location."""
+    match = re.fullmatch(
+        rf"{name} raw gap peak relative wait: index (\d{{1,20}}), measured (\d{{1,20}}) gaps, "
+        r"(\d{1,20}) ns, prior (\d{1,20}) frames, width (\d{1,20}) frames", line)
+    if not match:
+        raise ValueError("invalid relative wait peak")
+    index, measured, ns, prior, width = map(int, match.groups())
+    if (index >= len(gaps)+omitted or not measured
+            or measured != total["below"]["gaps"] + total["reached"]["gaps"]
+            or not 0 < prior < 2**64 or ns >= 2**64
+            or (ns * RATE >= prior * 10**9) != bool(total["reached"]["gaps"])
+            or ns == 0 and index > total["unavailable"]["gaps"]):
+        raise ValueError("inconsistent relative wait peak")
+    for i, (edge, (frames, _, _)) in enumerate(zip(gaps, timings, strict=True)):
+        wait = edge["wait_ns"]
+        if i == index and (ns, prior, width) != (wait, frames, edge["frames"]):
+            raise ValueError("relative wait peak disagrees with retained gap")
+        if wait is not None and (wait*prior > ns*frames or i < index and wait*prior == ns*frames):
+            raise ValueError("larger or earlier tied relative wait in retained gaps")
+    return dict(index=index, measured=measured, wait_ns=ns, prior_frames=prior, frames=width,
+                retained=index < len(gaps))
+
+
 def raw_wait_coverage(text, name, gaps, omitted):
     """Subtract the retained edges without assigning omitted gaps to windows."""
     prefix = f"{name} raw gap runnable wait"
     lines = [line for line in text.splitlines() if line.startswith(prefix)]
+    peaks = [line for line in text.splitlines() if line.startswith(f"{name} raw gap peak relative wait")]
+    if len(peaks) > 1 or peaks and not lines:
+        raise ValueError("duplicate or unpaired relative wait peak")
     if not lines:
         return None  # Legacy traces and inputs without gaps.
     bucket = r"(\d{1,20}) gaps (\d{1,39}) frames"
@@ -90,10 +117,23 @@ def raw_wait_coverage(text, name, gaps, omitted):
         pending[key]["frames"] -= edge["frames"]
     if sum(r["gaps"] for r in pending.values()) != omitted:
         raise ValueError("unaccounted raw gaps")
+    result = dict(total=total, omitted=pending)
+    remaining = pending
     # Every forward jump exceeds the 96-frame tolerance. At least one
     # retained or omitted gap must actually reach the reported maximum.
     maximum_seen = any(edge["frames"] == widest for edge in gaps)
-    for row in pending.values():
+    if peaks:
+        peak = result["relative_peak"] = relative_peak(peaks[0], name, gaps, timings, total, omitted)
+        if not peak["retained"]:
+            # Reserve its exact width before checking the other omitted gaps.
+            if not 96 < peak["frames"] <= widest:
+                raise ValueError("invalid omitted peak width")
+            maximum_seen |= peak["frames"] == widest
+            remaining = {key: row.copy() for key, row in pending.items()}
+            row = remaining["reached" if total["reached"]["gaps"] else "below"]
+            row["gaps"] -= 1
+            row["frames"] -= peak["frames"]
+    for row in remaining.values():
         count, frames = row["gaps"], row["frames"]
         if count < 0 or not 97*count <= frames <= widest*count:
             raise ValueError("impossible omitted raw gap lengths")
@@ -106,7 +146,7 @@ def raw_wait_coverage(text, name, gaps, omitted):
         frames = sum(r["frames"] for r in total.values())
         if len(sums) != 1 or not sums[0].startswith(f"{name} raw gap frames: {frames} total,"):
             raise ValueError("inconsistent raw gap frame total")
-    return dict(total=total, omitted=pending)
+    return result
 
 
 class Track:

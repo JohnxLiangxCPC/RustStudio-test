@@ -119,7 +119,7 @@ class WindowReports(unittest.TestCase):
         self.assertEqual(ranges[1]["microphone"], dict(packet="unseen", gaps=[0]))
         self.assertTrue(all(r["system"]["gaps"] is None for r in ranges if "system" in r))
 
-    def test_wait_totals_preserve_unknown_gaps_beyond_the_retained_prefix(self):
+    def bounded_wait_log(self):
         zero = "elapsed 10000000 ns, CPU 100 ns, runnable wait 0 ns, timeslices 1"
         full = zero.replace("wait 0 ns", "wait 2666667 ns")
         text = self.bounded_log().replace("dispatch: 0 unavailable", "dispatch: 0 "+zero)
@@ -131,8 +131,13 @@ class WindowReports(unittest.TestCase):
         text += ("\nsystem raw gap runnable wait: below prior duration 2 gaps 608 frames, "
                  "at least prior duration 2 gaps 736 frames, unavailable 63 gaps 30240 frames"
                  "\nsystem raw gap frames: 31584 total, 0 matching both driver and cycle, gap count 0")
+        return text
+
+    def test_wait_totals_preserve_unknown_gaps_beyond_the_retained_prefix(self):
+        text = self.bounded_wait_log()
         result = windows.report(text, self.rows)
         summary = result["system"]["raw_gap_waits"]
+        self.assertNotIn("relative_peak", summary)
         self.assertEqual(summary["omitted"], dict(below=dict(gaps=1, frames=128),
                                                   reached=dict(gaps=1, frames=256),
                                                   unavailable=dict(gaps=1, frames=480)))
@@ -145,6 +150,44 @@ class WindowReports(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 windows.report(text.replace(old, new), self.rows)
 
+    def test_omitted_peak_reserves_width_without_fabricating_a_timestamp(self):
+        text = self.bounded_wait_log()
+        line = ("\nsystem raw gap peak relative wait: index 65, measured 4 gaps, "
+                "3000000 ns, prior 128 frames, width 256 frames")
+        result = windows.report(text + line, self.rows)["system"]
+        summary = result["raw_gap_waits"]
+        self.assertEqual(summary["relative_peak"], dict(index=65, measured=4, wait_ns=3000000,
+                                                        prior_frames=128, frames=256, retained=False))
+        self.assertEqual(summary["omitted"]["reached"], dict(gaps=1, frames=256))
+        self.assertEqual(len(result["gaps"]), 64)
+        self.assertNotIn("relative_peak", result["windows"][0])
+        for old, new in (("65,", "67,"), ("65,", "0,"), ("4 gaps", "5 gaps"),
+                         ("3000000", "2666667"), ("3000000", "2666666"),
+                         ("3000000", str(2**64)), ("prior 128", "prior 0"),
+                         ("width 256", "width 255"), ("width 256", "width 481")):
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                windows.report(text + line.replace(old, new), self.rows)
+        for bad in (text + line*2, self.bounded_log() + line, text + line + " extra"):
+            with self.assertRaises(ValueError):
+                windows.report(bad, self.rows)
+
+    def test_retained_peak_checks_ratio_and_original_index(self):
+        text = self.bounded_wait_log()
+        line = ("\nsystem raw gap peak relative wait: index 1, measured 4 gaps, "
+                "2666667 ns, prior 128 frames, width 480 frames")
+        summary = windows.report(text + line, self.rows)["system"]["raw_gap_waits"]
+        self.assertTrue(summary["relative_peak"]["retained"])
+        # A longer absolute wait can be smaller in packet periods.
+        candidate = line.replace("index 1", "index 65").replace("width 480", "width 256")
+        candidate = candidate.replace("prior 128", "prior 256")
+        with self.assertRaisesRegex(ValueError, "earlier tied"):
+            windows.report(text + candidate.replace("2666667", "5333334"), self.rows)
+        shorter = candidate.replace("prior 256", "prior 255").replace("2666667", "5312500")
+        with self.assertRaisesRegex(ValueError, "larger"):
+            windows.report(text + shorter, self.rows)
+        with self.assertRaisesRegex(ValueError, "disagrees"):
+            windows.report(text + line.replace("2666667", "2666668"), self.rows)
+
     def test_complete_trace_must_leave_zero_unlocated_frames(self):
         text = self.text + ("\nsystem input: 3 packets, forward gaps 1, widest 480 frames, overlaps 0"
                             "\nsystem gap buffer: 0 prior 480 frames held 10 ns, next dequeue 50 ns after return"
@@ -154,6 +197,10 @@ class WindowReports(unittest.TestCase):
                             "at least prior duration 0 gaps 0 frames, unavailable 0 gaps 0 frames")
         coverage = windows.report(text, self.rows)["system"]["raw_gap_waits"]
         self.assertTrue(all(row == dict(gaps=0, frames=0) for row in coverage["omitted"].values()))
+        peak = ("\nsystem raw gap peak relative wait: index 0, measured 1 gaps, "
+                "0 ns, prior 480 frames, width 480 frames")
+        data = windows.report(text + peak, self.rows)["system"]["raw_gap_waits"]
+        self.assertEqual(data["relative_peak"]["wait_ns"], 0)
         with self.assertRaises(ValueError):
             windows.report(text.replace("1 gaps 480", "1 gaps 481"), self.rows)
 
