@@ -141,7 +141,18 @@ def compare(row, pcm, parts, history=None):
                 raw_first_window_peak=peaks(raw, reference, cut, SHORT), recovery=checks)
 
 
+def full_track_parts(folder, edits):
+    for n, edit in enumerate(edits, 1):
+        length = edit["frames"]
+        samples = mpv(folder / f"{n:05d}.mp4", edit=(edit["leading"], length))
+        if len(samples) != 2 * length:
+            raise ValueError(f"mpv edit at file {n} returned {len(samples)} samples for {length} frames")
+        yield samples
+
+
 def playback(folder, row, pcm):
     history = prefixes(folder, row)
-    return {name: compare(row, pcm, (reader(folder / f"{n:05d}.mp4") for n in (1, 2)), history)
-            for name, reader in (("mpv", mpv), ("gstreamer_avdec_aac", play))}
+    players = {name: compare(row, pcm, (reader(folder / f"{n:05d}.mp4") for n in (1, 2)), history)
+               for name, reader in (("mpv", mpv), ("gstreamer_avdec_aac", play))}
+    players["mpv_full_track"] = compare(row, pcm, full_track_parts(folder, row["edits"]), history)
+    return players

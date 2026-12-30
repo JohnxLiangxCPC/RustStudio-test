@@ -65,3 +65,17 @@ class Players(unittest.TestCase):
             self.assertEqual(trim_history(raw, n, 128, 20800), self.b)
             with self.assertRaises(ValueError):
                 trim_history(raw, n, 128, 20800 + 833)
+
+    def test_mpv_full_track_applies_per_file_edits_and_rejects_one_extra_frame(self):
+        from pathlib import Path
+        from unittest.mock import call, patch
+        from linux_cut_players import full_track_parts
+
+        folder = Path("clips")
+        with patch("linux_cut_players.mpv", side_effect=[self.a, self.b]) as reader:
+            self.assertEqual(list(full_track_parts(folder, self.row["edits"])), [self.a, self.b])
+            self.assertEqual(reader.call_args_list, [call(folder / "00001.mp4", edit=(0, 48000)),
+                                                     call(folder / "00002.mp4", edit=(2944, 20800))])
+        with patch("linux_cut_players.mpv", return_value=self.a + array("f", [0., 0.])):
+            with self.assertRaisesRegex(ValueError, "mpv edit"):
+                list(full_track_parts(folder, self.row["edits"]))
