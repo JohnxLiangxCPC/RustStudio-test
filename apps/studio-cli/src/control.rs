@@ -164,6 +164,11 @@ pub struct GraphGaps {
     pub gap_packets: GapPackets,
     /// Forward timestamp gaps whose next input packet carried no discontinuity marker.
     pub unmarked: u64,
+    /// Full widths at raw packet boundaries, before clock correction or mixing.
+    /// A timestamp reset can revisit the same frame positions.
+    pub unmarked_gap_frames: u128,
+    /// Maximum raw width in the unmarked subset only.
+    pub widest_unmarked_frames: u64,
     /// Forward gaps with a stream pause marker, possibly overlapping EMPTY.
     pub pause_marked: u64,
     /// Full widths of those raw gaps, including any overlapping EMPTY markers.

@@ -143,6 +143,32 @@ def gap_runs(text, name, total, details, *, action="copied"):
     return [runs, longest]
 
 
+def unmarked_widths(text, name, entry):
+    from lite_pause_report import LABELS
+
+    total = entry["gaps"]
+    count, = re.findall(rf"^{name} gap markers: (\d+) of {total} forward gaps without a discontinuity flag$", text, re.M)
+    count = int(count)
+    label = LABELS[name]
+    prefix = f"Lite copied Input timestamp gaps  ·  {label}  ·  "
+    line, = [s for s in text.splitlines() if s.startswith(prefix)]
+    if count > total or (total and f"{count} without a discontinuity flag" not in line.split("  ·  ")):
+        raise ValueError("inconsistent unmarked gap count")
+    cli = re.findall(rf"^{name} unmarked gap frames: (.*)$", text, re.M)
+    copied = re.findall(rf"^Lite copied Gaps without a discontinuity flag  ·  {label}  ·  (.*)$", text, re.M)
+    if cli != copied or len(cli) != int(count > 0):
+        raise ValueError("copied unmarked widths differ from raw capture")
+    if not count:
+        return [0, 0, 0]
+    match = re.fullmatch(r"(\d+) raw frames before mixing, widest (\d+) frames", cli[0])
+    if not match:
+        raise ValueError("invalid unmarked gap widths")
+    frames, widest = map(int, match.groups())
+    if not (96 < widest <= entry["widest"] and widest + (count-1)*97 <= frames <= count*widest):
+        raise ValueError("impossible unmarked gap widths")
+    return [count, frames, widest]
+
+
 def review_steady(row, take, text, records, graph, points):
     from pipewire_retry_recording import inspect
 
@@ -151,6 +177,8 @@ def review_steady(row, take, text, records, graph, points):
     if not 720 <= int(count) < 810:
         raise ValueError("unexpected steady duration")
     row["inputs"] = reports(text, traced=row["trace"])
+    for name, entry in row["inputs"].items():
+        entry["unmarked"] = unmarked_widths(text, name, entry)
     row["stage"] = "steady-driver"
     profile = dict(separate="shared")
     cycles = verify(records, points[0][1], points[-1][0], graph, profile,

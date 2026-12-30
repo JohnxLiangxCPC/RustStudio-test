@@ -2543,6 +2543,7 @@ fn lite_session() {
                 if row.starts_with("Clock estimate  ·") {
                     println!("Lite saved clock {row}");
                 } else if row.starts_with("Input timestamp gaps  ·")
+                    || row.starts_with("Gaps without a discontinuity flag  ·")
                     || row.starts_with("PipeWire stream pause  ·")
                     || row.starts_with("Short PipeWire packets  ·")
                 {

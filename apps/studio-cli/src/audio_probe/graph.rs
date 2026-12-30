@@ -512,6 +512,8 @@ pub(super) struct Stats {
     gap_packets: crate::GapPackets,
     raw_wait: raw_wait::Summary,
     unmarked: u64,
+    unmarked_gap_frames: u128,
+    widest_unmarked_frames: u64,
     pause_marked: u64,
     pause_gap_frames: u128,
     pause_empty_marked: u64,
@@ -573,6 +575,8 @@ impl Stats {
             gap_packets: self.gap_packets,
             driver_matches: self.driver_matches,
             unmarked: self.unmarked,
+            unmarked_gap_frames: self.unmarked_gap_frames,
+            widest_unmarked_frames: self.widest_unmarked_frames,
             pause_marked: self.pause_marked,
             pause_gap_frames: self.pause_gap_frames,
             pause_empty_marked: self.pause_empty_marked,
@@ -1002,7 +1006,11 @@ impl Stats {
         } else {
             None
         };
-        self.unmarked += u64::from(!current.native.reasons.marked());
+        if !current.native.reasons.marked() {
+            self.unmarked += 1;
+            self.unmarked_gap_frames += u128::from(timestamp - length);
+            self.widest_unmarked_frames = self.widest_unmarked_frames.max(timestamp - length);
+        }
         if current.native.reasons.stream_paused() {
             self.pause_marked += 1;
             self.pause_gap_frames += u128::from(timestamp - length);
@@ -1395,6 +1403,13 @@ impl Stats {
             "{name} pause markers: {} of {gaps} forward gaps with a stream pause",
             self.pause_marked
         )?;
+        if self.unmarked > 0 {
+            writeln!(
+                out,
+                "{name} unmarked gap frames: {} raw frames before mixing, widest {} frames",
+                self.unmarked_gap_frames, self.widest_unmarked_frames
+            )?;
+        }
         if self.pause_marked > 0 {
             writeln!(
                 out,
@@ -2265,6 +2280,44 @@ mod tests {
         let snapshot = stats.snapshot();
         assert_eq!(snapshot.gap_runs, 4);
         assert_eq!(snapshot.longest_gap_run, 2);
+    }
+
+    #[test]
+    fn unmarked_gap_widths_exclude_marked_packets_and_survive_trace_limits() {
+        for traced in [false, true] {
+            let mut stats = Stats::default();
+            if traced {
+                stats.enable_trace();
+            }
+            let mut first = 0;
+            for i in 0..=70 {
+                if i != 0 {
+                    first += 480 + match i {
+                        1 => 96,
+                        2 => 2048,
+                        70 => 960,
+                        _ => 480,
+                    };
+                }
+                let mut edge = Stats::test_boundary(time(first, first * 2), first, 480);
+                edge.native.reasons = match i {
+                    2 => GapReasons::PAUSE,
+                    3 => GapReasons::HEADER,
+                    _ => GapReasons::default(),
+                };
+                stats.observe_boundary(edge);
+            }
+            let summary = stats.snapshot();
+            assert_eq!(summary.unmarked, 67);
+            assert_eq!(summary.unmarked_gap_frames, 66 * 480 + 960);
+            assert_eq!(summary.widest_unmarked_frames, 960);
+            assert_eq!(summary.pause_gap_frames, 2048);
+            let mut report = Vec::new();
+            stats.write_report(&mut report, "system", 69, 0).unwrap();
+            assert!(String::from_utf8(report).unwrap().contains(
+                "system unmarked gap frames: 32640 raw frames before mixing, widest 960 frames"
+            ));
+        }
     }
 
     #[test]

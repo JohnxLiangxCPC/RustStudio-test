@@ -565,6 +565,23 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
             {
                 write!(report, "  ·  Gap runs {runs}, longest {longest} in a row").unwrap();
             }
+            let count = graph.unmarked;
+            let total = graph.unmarked_gap_frames;
+            let widest = graph.widest_unmarked_frames;
+            let min = studio_core::audio::TIMESTAMP_TOLERANCE + 1;
+            if (1..=timing.gaps).contains(&count)
+                && graph.pause_marked <= timing.gaps - count
+                && (min..=timing.widest_frames).contains(&widest)
+                && (count < timing.gaps || widest == timing.widest_frames)
+                && total >= u128::from(widest) + u128::from(count - 1) * u128::from(min)
+                && total <= u128::from(count) * u128::from(widest)
+            {
+                write!(
+                    report,
+                    "\nGaps without a discontinuity flag  ·  {name}  ·  {total} raw frames before mixing, widest {widest} frames"
+                )
+                .unwrap();
+            }
             let frames = graph.pause_gap_frames;
             if let Some(count) = stream_pauses(&timing)
                 && frames >= u128::from(count)
@@ -1113,6 +1130,47 @@ mod tests {
         app.recorder.saved_inputs = None;
         assert!(hints(&mut app, 1.3).is_empty());
         assert_eq!(app.recorder.missing, [2400, 2400]);
+    }
+
+    #[test]
+    fn unmarked_gap_widths_are_input_specific_and_require_consistent_bounds() {
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
+        let render = |count, frames, widest, paused| {
+            let input = InputDiagnostics {
+                timing: Some(InputTiming {
+                    gaps: 3,
+                    widest_frames: 2048,
+                    graph: Some(GraphGaps {
+                        unmarked: count,
+                        unmarked_gap_frames: frames,
+                        widest_unmarked_frames: widest,
+                        pause_marked: paused,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let mut report = String::new();
+            append_timing(&mut report, "System audio", &input);
+            report
+        };
+        let label = "Gaps without a discontinuity flag  ·  System audio";
+        assert!(render(2, 1440, 960, 1).contains(&format!(
+            "{label}  ·  1440 raw frames before mixing, widest 960 frames"
+        )));
+        assert!(render(3, 2242, 2048, 0).contains(label));
+        for invalid in [
+            render(0, 0, 0, 0),
+            render(1, 96, 96, 0),
+            render(2, 1056, 960, 0),
+            render(2, 1921, 960, 0),
+            render(2, 1440, 960, 2),
+            render(3, 2880, 960, 0),
+            render(4, 3840, 960, 0),
+        ] {
+            assert!(!invalid.contains(label));
+        }
     }
 
     #[test]
