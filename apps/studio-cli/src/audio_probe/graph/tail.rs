@@ -12,6 +12,7 @@ struct Edge {
     before: u64,
     after: u64,
     wait: char,
+    event: char,
 }
 
 pub(super) struct Tail(Vec<Edge>);
@@ -29,13 +30,14 @@ impl Tail {
         prior: &Boundary,
         current: &Boundary,
         wait: Option<u64>,
+        event_ns: Option<u64>,
     ) {
         if self.0.len() == LIMIT {
             return;
         }
         // The caller established a forward gap larger than the tolerance.
         let start = prior.first + prior.frames;
-        let wait = match wait {
+        let classify = |duration: Option<u64>| match duration {
             None => 'U',
             Some(ns)
                 if u128::from(ns) * u128::from(studio_media::SAMPLE_RATE)
@@ -51,7 +53,8 @@ impl Tail {
             frames: current.first - start,
             before: prior.graph.cycle,
             after: current.graph.cycle,
-            wait,
+            wait: classify(wait),
+            event: classify(event_ns),
         });
     }
 
@@ -71,14 +74,15 @@ impl Tail {
         for (i, edge) in self.0.iter().enumerate() {
             writeln!(
                 out,
-                "Private edge {name}: {} {} {} {} {} {} {}",
+                "Private edge {name}: {} {} {} {} {} {} {} {}",
                 MAX_GAPS + i,
                 edge.packet,
                 i128::from(edge.start) - i128::from(origin),
                 edge.frames,
                 edge.before,
                 edge.after,
-                edge.wait
+                edge.wait,
+                edge.event
             )?;
         }
         Ok(())
@@ -113,8 +117,8 @@ mod tests {
         let report = String::from_utf8(out).unwrap();
         assert!(report.contains("system gap trace: 64 intervals, 2 omitted"));
         assert!(report.contains("Private gap tail system: 2 intervals, 0 omitted"));
-        assert!(report.contains("Private edge system: 64 65 -128 128 16384 16640 U"));
-        assert!(report.contains("Private edge system: 65 66 128 128 16640 16896 U"));
+        assert!(report.contains("Private edge system: 64 65 -128 128 16384 16640 U U\n"));
+        assert!(report.contains("Private edge system: 65 66 128 128 16640 16896 U U\n"));
         stats.enable_trace();
         assert!(stats.tone_tail.is_none());
     }
@@ -127,14 +131,22 @@ mod tests {
         let prior = Stats::test_boundary(clock(0), 0, 128);
         let after = Stats::test_boundary(clock(1), 256, 512);
         for i in 0..=LIMIT {
-            tail.record(65 + i as u64, &prior, &after, Some(2_666_666 + i as u64));
+            tail.record(
+                65 + i as u64,
+                &prior,
+                &after,
+                Some(2_666_666 + i as u64),
+                Some(2_666_667 - i as u64),
+            );
         }
         assert_eq!(tail.0.len(), LIMIT);
         assert_eq!(tail.0[0].wait, 'S');
         assert_eq!(tail.0[1].wait, 'L');
+        assert_eq!(tail.0[0].event, 'L');
+        assert_eq!(tail.0[1].event, 'S');
         let mut out = Vec::new();
         tail.write(&mut out, "microphone", 0, (MAX_GAPS + LIMIT + 1) as u64)
             .unwrap();
-        assert!(out.starts_with(b"Private gap tail microphone: 4096 intervals, 1 omitted\n"));
+        assert!(out.starts_with(b"Private gap tail microphone: 4096 intervals, 1 omitted\nPrivate edge microphone: 64 65 128 128 0 256 S L\n"));
     }
 }

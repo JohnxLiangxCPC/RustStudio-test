@@ -171,16 +171,18 @@ def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame):
     last = rows[-1]["packet_index"] if rows else 0
     edges = []
     for index, line in enumerate(lines, 64):
-        m = re.fullmatch(rf"Private edge {name}: (\d+) (\d+) (-?\d+) (\d+) (\d+) (\d+) ([LSU])", line)
+        m = re.fullmatch(rf"Private edge {name}: (\d+) (\d+) (-?\d+) (\d+) (\d+) (\d+) ([LSU])(?: ([LSU]))?", line)
         if not m:
             raise ValueError("invalid private edge")
-        seq, packet, start, width, before, after = map(int, m.groups()[:-1])
+        seq, packet, start, width, before, after = map(int, m.groups()[:6])
         if (seq != index or not last < packet < source["packets"]
                 or packet+source["gaps"]-index-1 >= source["packets"]
                 or not 96 < width <= source["widest"]):
             raise ValueError("invalid private gap order or width")
         last = packet
         edge = dict(start=start, frames=width, wait_class=m[7])
+        if m[8] is not None:
+            edge["event_class"] = m[8]
         match = scope(ticks, by_frame, before, after)
         if isinstance(match, str):
             _unpaired(edge, match, ticks, node, by_frame, before, after)

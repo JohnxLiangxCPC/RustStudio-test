@@ -138,6 +138,35 @@ class TailOverlap(unittest.TestCase):
         self.assertEqual(_correlation(rows, tail, 4, [3, 1, 2, 3], labels, rises),
                          dict(edges=6, omitted=0, located=4, new_rise=4, long=1, short=4, unknown=1))
 
+    def test_event_wait_is_independent_of_scheduler_wait_at_the_trace_boundary(self):
+        setup = SteadyTones()
+        setup.setUp()
+        poll = dict(spa_phases=dict(wait=dict(wall_ns=2666666)))
+        prefix = dict(start=480, frames=128, scope="matched", xruns=1,
+                      wait_ns=0, prior_frames=128, packet=dict(poll=poll))
+        edge = dict(start=608, frames=128, scope="matched", xruns=2, wait_class="S")
+        setup.returns["system"].update(rows=[prefix], omitted=1, tone_tail=dict(rows=[edge], omitted=0))
+
+        def check(key):
+            report = tone_path(setup.text, setup.returns, setup.audio, 1440)["system"]["short_events"]
+            self.assertEqual(report, dict(windows={key: 1} if key else {},
+                                          weak_channels={key: 2} if key else {}))
+
+        check("unknown")
+        edge["event_class"] = "S"
+        check("short")
+        edge["event_class"] = "L"
+        check("long")
+        edge["event_class"] = "U"
+        poll["spa_phases"]["wait"]["wall_ns"] += 1
+        check("long")
+        for wait in ("U", "L"):
+            edge["wait_class"] = wait
+            check(None)
+        edge.update(xruns=0, event_class="L")
+        poll.clear()
+        check("unknown")
+
     def test_partial_tail_keeps_unresolved_and_complete_tail_certifies_outside(self):
         setup = SteadyTones()
         setup.setUp()

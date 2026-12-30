@@ -167,6 +167,11 @@ class ToneTail(unittest.TestCase):
         self.assertEqual(read(text), dict(omitted=0, rows=[
             dict(start=-1, frames=128, wait_class="L", scope="matched", xruns=2, next_xruns=1),
             dict(start=480, frames=128, wait_class="U", scope="outside")]))
+        timed = text.replace(" L\n", " L S\n")+" U"
+        self.assertEqual([e["event_class"] for e in read(timed)["rows"]], ["S", "U"])
+        for invalid in (timed+" X", timed[:-1]+"Z", timed.replace(" L S", " S L S")):
+            with self.assertRaises(ValueError):
+                read(invalid)
         changed = cycles()
         changed[-1]["inputs"][NODES[0]] = 1
         with self.assertRaisesRegex(ValueError, "decreasing"):

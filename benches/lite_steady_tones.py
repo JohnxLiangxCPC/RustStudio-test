@@ -23,7 +23,19 @@ def _candidate_group(row):
     return "all" if low else "some" if high else "none"
 
 
-def _gap_windows(rows, count, evidence=None):
+def _event_class(row):
+    if "wait_class" in row:
+        # Older compact traces did not carry the final SPA wait.
+        return row.get("event_class", "U")
+    poll = (row.get("packet") or {}).get("poll") or {}
+    phases = poll.get("spa_phases")
+    if not phases:
+        return "U"
+    wait = phases["wait"]["wall_ns"]
+    return "L" if wait*48000 >= row["prior_frames"]*10**9 else "S"
+
+
+def _gap_windows(rows, count, evidence=None, events=None):
     """Classify each touched bin once, retaining the original rise indicator."""
     labels = {}
     rises = {}
@@ -43,6 +55,8 @@ def _gap_windows(rows, count, evidence=None):
             if wait_class is None:
                 wait_class = ("U" if wait is None else
                               "L" if wait*48000 >= row["prior_frames"]*10**9 else "S")
+        if events is not None and label == "rise" and wait_class == "S":
+            event = _event_class(row)
         start = max(0, row["start"])
         end = min(count*SHORT, row["start"]+row["frames"])
         if start < end:
@@ -63,6 +77,8 @@ def _gap_windows(rows, count, evidence=None):
                     # A shared bin counts once. A confirmed long wait takes
                     # priority. A missing wait rules out a short-only claim.
                     rises.setdefault(i, set()).add(wait_class)
+                    if events is not None and wait_class == "S":
+                        events.setdefault(i, set()).add(event)
     return labels, rises
 
 
@@ -116,6 +132,22 @@ def _correlation(rows, tail, count, masks, labels, rises):
             counts[key] += channels
     return dict(edges=len(tail["rows"]), omitted=tail["omitted"],
                 **{key: counts[key] for key in ("located", "new_rise", "long", "short", "unknown")})
+
+
+def _short_events(missing, rises, events, joined, expected):
+    """Classify incomplete bins with only short runnable waits on rising edges."""
+    counts = Counter()
+    weak = Counter()
+    for i, gap in enumerate(missing):
+        if not gap or rises.get(i) != {"S"}:
+            continue
+        waits = events[i]
+        key = "long" if "L" in waits else "unknown" if "U" in waits else "short"
+        counts[key] += 1
+        weak[key] += joined[i].bit_count()
+    if sum(counts.values()) != expected:
+        raise ValueError("inconsistent short wait windows")
+    return dict(windows=dict(counts), weak_channels=dict(weak))
 
 
 def _repeated_edges(rows):
@@ -172,7 +204,8 @@ def tone_path(text, returns, audio, frames):
                 raise ValueError("private gap tail disagrees with omitted count")
             rows = rows+tail["rows"]
         evidence = {} if tail is not None else None
-        labels, rises = _gap_windows(rows, count, evidence)
+        events = {} if tail is not None else None
+        labels, rises = _gap_windows(rows, count, evidence, events)
         outside = "unresolved" if (details if tail is None else tail).get("omitted") else "outside"
         by_gap = {}
         totals = Counter(partial_input=0, rise_window=0, aac_partial_input=0, aac_partial_rise=0)
@@ -220,6 +253,7 @@ def tone_path(text, returns, audio, frames):
             partial["without_rise"] = totals["partial_input"]-matched
             partial["without_gap"] = totals["rise_window"]-matched
             result[name]["partial_wait"] = partial
+            result[name]["short_events"] = _short_events(missing, rises, events, joined, partial["short"])
             result[name]["repeated_edges"] = _repeated_edges(rows)
             result[name]["exceptions"] = _exceptions(missing, evidence, outside, native, route,
                                                      joined, partial)
