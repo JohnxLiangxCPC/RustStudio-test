@@ -255,7 +255,7 @@ pub struct Control(Arc<Shared>);
 
 #[derive(Default)]
 struct Commands {
-    overlay: Mutex<Option<Arc<studio_platform::overlay::Overlay>>>,
+    overlay: Mutex<overlay::Track>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     audio_latency: AudioLatency,
     #[cfg(all(

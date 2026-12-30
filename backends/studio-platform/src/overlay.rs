@@ -4,6 +4,7 @@
 use crate::Yuv420Layout;
 use std::io;
 use studio_media::codec::RecordingMode;
+mod fade;
 
 // Rec.709 limited range with fixed-point coefficients scaled by 65536.
 pub(crate) fn y_value(r: i32, g: i32, b: i32) -> u8 {

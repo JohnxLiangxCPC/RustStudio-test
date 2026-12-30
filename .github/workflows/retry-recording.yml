@@ -1,7 +1,7 @@
-name: Compare opaque UV filling and mixing on the same host
+name: Verify premultiplied overlay fades and output slot progression
 on:
   push:
-    branches: [probe/overlay-opaque-pairs-20261230]
+    branches: [probe/studio-fade-slots-20261230]
 permissions:
   contents: read
 env:
@@ -23,34 +23,19 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          fetch-depth: 2
-      - name: Build the baseline and the edited release on this host
+      - name: Check snapshot independence and rejection of invalid edits
         run: |
-          set -euo pipefail
           if [[ "$RUNNER_OS" == Windows ]]; then PYTHON_BIN=python; else PYTHON_BIN=python3; fi
           echo "PYTHON_BIN=$PYTHON_BIN" >> "$GITHUB_ENV"
-          file=backends/studio-platform/src/overlay.rs
-          cp "$file" "$RUNNER_TEMP/next.rs"
-          git show HEAD^:"$file" > "$file"
-          cargo build --locked --release -p studio-platform --example overlay_cost
-          "$PYTHON_BIN" -c 'import pathlib,os,shutil; f=pathlib.Path("target/release/examples/overlay_cost"+(".exe" if os.name=="nt" else ""));shutil.copyfile(f,f.with_name("old"+f.suffix));f.with_name("old"+f.suffix).chmod(0o755)'
-          cp "$RUNNER_TEMP/next.rs" "$file"
-          git diff --exit-code
-          cargo build --locked --release -p studio-platform --example overlay_cost
-      - name: Alternate releases and retain all 100-sample rows
+          set -o pipefail
+          "$PYTHON_BIN" .github/cargo-check.py test --locked --release -p studio-platform --lib overlay:: 2>&1 | tee "$RUNNER_TEMP/edit" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/edit" | cut -c1-240 | sed 's/^/::error::/'; exit 1; }
+      - name: Check platform conversion and Clippy
         run: |
-          "$PYTHON_BIN" - <<'PY'
-          import subprocess, os, pathlib
-          for index in (0,1,1,0):
-              binary=pathlib.Path('target/release/examples')/(('old','overlay_cost')[index]+('.exe' if os.name=='nt' else ''))
-              out=subprocess.check_output([str(binary)],text=True)
-              rows=[line.split() for line in out.splitlines() if line.startswith('overlay_ns ')]
-              assert len(rows)==20 and len({tuple(r[1:4]) for r in rows})==20
-              assert all(r[4]=='100' and 0<int(r[5])<=int(r[6])<=int(r[7]) for r in rows)
-              print('::notice::'+str(index)+' '+'|'.join(' '.join(r) for r in rows))
-          PY
-      - name: Check all opaque and fractional coverage boundaries
+          "$PYTHON_BIN" .github/cargo-check.py test --locked --release -p studio-platform --lib
+          "$PYTHON_BIN" .github/cargo-check.py clippy --locked -p studio-platform --lib -- -D warnings
+
+      - name: Verify snapshot replacement and held-frame output
         run: |
           set -o pipefail
-          "$PYTHON_BIN" .github/cargo-check.py test --locked --release -p studio-platform --lib overlay:: 2>&1 | tee "$RUNNER_TEMP/tests" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/tests" | cut -c1-200 | sed 's/^/::error::/'; exit 1; }
-          "$PYTHON_BIN" .github/cargo-check.py clippy --locked -p studio-platform --lib --example overlay_cost -- -D warnings
+          "$PYTHON_BIN" .github/cargo-check.py test --locked --release -p studio-cli --lib overlay 2>&1 | tee "$RUNNER_TEMP/slot" || { grep -A6 -E '^error|panicked at' "$RUNNER_TEMP/slot" | cut -c1-240 | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 3 passed' "$RUNNER_TEMP/slot" | sed 's/^/::notice::/'
