@@ -999,12 +999,12 @@ mod tests {
             let graph = &mut source.dispatch.graph;
             graph.enable_trace();
             for _ in 0..64 {
-                graph.raw_wait.observe(128, 128, None, None);
+                graph.raw_wait.observe(128, 128, None, None, None);
             }
             for wait in [2_666_667, 0] {
                 let timing = timed(0..128, 6_000_000, wait).timing;
                 let end = (wait == 0).then_some(480);
-                graph.raw_wait.observe(128, 128, timing, end);
+                graph.raw_wait.observe(128, 128, timing, end, None);
             }
         }
         let mut out = Vec::new();
