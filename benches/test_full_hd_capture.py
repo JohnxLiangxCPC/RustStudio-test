@@ -222,6 +222,8 @@ class InterruptedProfile(unittest.TestCase):
         text += "\nMicrophone EMPTY declarations for 520 missing mix frames. Covered 0, outside 520, unknown 0."
         text += pair_log("system", 0) + pair_log("microphone", 1)
         text += "microphone gap widths: prior packet 480 to 480 frames, one length 0, multiple lengths 1, other 0"
+        text += ("\nmicrophone raw gap runnable wait: below prior duration 1 gaps 960 frames, "
+                 "at least prior duration 0 gaps 0 frames, unavailable 0 gaps 0 frames")
         for sample in (text, text.replace("worker: 0", "worker: 1"), text.replace("outside 520", "outside 0")):
             report = {}
             points = [(100, 120, (0, 0, 0)), (200, 210, (1, 1, 1))]
@@ -236,6 +238,7 @@ class InterruptedProfile(unittest.TestCase):
                 self.assertNotIn("xruns", mic)
                 self.assertEqual(mic["ready_pairs"]["gap"]["measured"], 0)
                 self.assertEqual(mic["gap_widths"]["multiple"], 1)
+                self.assertEqual(mic["raw_gap_waits"]["below"], dict(gaps=1, frames=960))
                 self.assertIsNone(report["packets"]["system"]["gap_widths"])
                 self.assertEqual(mic["losses"], [dict(start=200, frames=520, gap=0, status="unaligned")])
                 gap, = mic["gaps"]

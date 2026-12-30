@@ -1,6 +1,6 @@
 import unittest
 
-from full_hd_pairs import gap_widths, ready_pairs
+from full_hd_pairs import gap_widths, raw_gap_waits, ready_pairs
 
 
 def pair_log(name, gaps, gap_detail=None):
@@ -14,6 +14,25 @@ def pair_log(name, gaps, gap_detail=None):
 
 
 class PairChecks(unittest.TestCase):
+    def test_raw_gap_waits_rebuild_counts_and_frames_before_mixing(self):
+        rows = [(128, 128, 2666666), (128, 512, 2666667), (480, 128, 10000000),
+                (480, 960, None), (128, 256, 0)]
+        gaps = [dict(prior_frames=p, frames=f, wait_ns=w) for p, f, w in rows]
+        line = ("system raw gap runnable wait: below prior duration 2 gaps 384 frames, "
+                "at least prior duration 2 gaps 640 frames, unavailable 1 gaps 960 frames")
+        report = raw_gap_waits(line, "system", gaps)
+        self.assertEqual(report["reached"], dict(gaps=2, frames=640))
+        self.assertEqual(report["unavailable"], dict(gaps=1, frames=960))
+        self.assertIsNone(raw_gap_waits(line, "microphone", []))
+        for bad in ("", line+"\n"+line, line.replace("640", "641"), line.replace("1 gaps", "0 gaps")):
+            with self.assertRaises(ValueError):
+                raw_gap_waits(bad, "system", gaps)
+        with self.assertRaises(ValueError):
+            raw_gap_waits(line, "system", [])
+        for invalid in (False, -1, 2**64):
+            with self.assertRaisesRegex(ValueError, "invalid raw gap runnable wait"):
+                raw_gap_waits(line, "system", [dict(gaps[0], wait_ns=invalid)])
+
     def test_gap_summary_counts_pairs_separately_from_positive_polls(self):
         def gap(work):
             return dict(dispatch=dict(earlier=work))

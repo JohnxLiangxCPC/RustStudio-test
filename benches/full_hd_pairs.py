@@ -47,6 +47,37 @@ def gap_widths(text, name, gaps):
     return dict(minimum_prior_frames=low, maximum_prior_frames=high, one=one, multiple=multiple, other=other)
 
 
+def raw_gap_waits(text, name, gaps):
+    """Check every raw gap before clipping to the mixer or the profiler window."""
+    prefix = f"{name} raw gap runnable wait:"
+    lines = [s for s in text.splitlines() if s.startswith(prefix)]
+    if not gaps:
+        if lines:
+            raise ValueError("unexpected runnable wait summary without gaps")
+        return None
+    buckets = {key: dict(gaps=0, frames=0) for key in ("below", "reached", "unavailable")}
+    # gap_widths has already verified each prior length and raw gap width.
+    for gap in gaps:
+        wait = gap["wait_ns"]
+        key = "unavailable"
+        if wait is not None:
+            if type(wait) is not int or not 0 <= wait < 2**64:
+                raise ValueError("invalid raw gap runnable wait")
+            minimum_ns = (gap["prior_frames"] * 10**9 + 47999) // 48000
+            key = "reached" if wait >= minimum_ns else "below"
+        buckets[key]["gaps"] += 1
+        buckets[key]["frames"] += gap["frames"]
+
+    def show(bucket):
+        row = buckets[bucket]
+        return f"{row['gaps']} gaps {row['frames']} frames"
+
+    if lines != [f"{prefix} below prior duration {show('below')}, at least prior duration {show('reached')}, "
+                 f"unavailable {show('unavailable')}"]:
+        raise ValueError("raw gap waits disagree with per-packet timings")
+    return buckets
+
+
 def ready_pairs(text, name, gaps):
     prefix = f"{name} ready pairs:"
     lines = [line[len(prefix):].strip() for line in text.splitlines() if line.startswith(prefix)]
