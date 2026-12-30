@@ -1,7 +1,7 @@
 name: Match Linux mix loss and capture counters to weak decoded audio
 on:
   push:
-    branches: [probe/lite-cut-audio-20261230]
+    branches: [probe/lite-cut-audio-summary-20261230]
 permissions:
   contents: read
 jobs:
@@ -60,7 +60,7 @@ jobs:
           as_runner cc -std=gnu11 -O2 -Wall -Wextra -Werror pipewire_pattern.c -o /tmp/pattern $(pkg-config --cflags --libs libpipewire-0.3)
           export GST_PLUGIN_PATH_1_0=/tmp/plugins GST_REGISTRY_1_0=/tmp/registry-private.bin
           as_runner python3 -B -u - <<'PY'
-          import json, traceback
+          import json, traceback, base64, zlib, hashlib
           from linux_cut_stop import run, Path
           out=Path("/project/target/release")
           failures=0
@@ -70,7 +70,11 @@ jobs:
                           pattern=Path("/tmp/pattern"),audio=case)
                   row["case"]=case
                   row["trial"]=index
-                  print("::notice::Take",json.dumps(row,separators=(",",":")))
+                  payload=json.dumps(row,separators=(",",":")).encode()
+                  digest=hashlib.sha256(payload).hexdigest()
+                  packed=base64.b64encode(zlib.compress(payload,9)).decode()
+                  assert len(packed)<3900, len(packed)
+                  print("::notice::Compressed",digest,packed)
               except Exception as e:
                   traceback.print_exc()
                   failures+=1
