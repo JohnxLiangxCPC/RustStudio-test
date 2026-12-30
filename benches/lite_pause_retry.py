@@ -108,11 +108,25 @@ def verify_runs(output, trace, action, name, report):
     report["pause_packets"] = [packets[i] for i in pauses]
 
 
-def paired_marker(separate, continuous, sizes, frames, offset, channel, *, system_hz=660):
+def edited_window_pcm(separate, continuous, frames):
+    """Adapt verified presentation samples to the whole-packet window reader."""
+    end = frames + LEAD_IN
+    if frames < SHORT or len(separate) != 2*end or len(continuous) != 2048*((end+1023)//1024):
+        raise ValueError("invalid edited retry duration")
+    # Only the tail after the last presented sample is synthetic. Never
+    # insert padding between files or change the original comparison buffer.
+    padded = separate[:]
+    padded.extend([0.] * (len(continuous)-len(separate)))
+    return padded
+
+
+def paired_marker(separate, continuous, sizes, frames, offset, channel, *, system_hz=660, edited=False):
     """Compare the same unpadded channel window, including partial overlaps with AAC starts."""
-    if (not sizes or any(n <= 0 or n % 1024 for n in sizes)
-            or not 0 <= sum(sizes)-LEAD_IN-frames < 1024 or not 0 <= offset <= frames-SHORT
-            or len(separate) != len(continuous) or len(separate) != 2*sum(sizes)):
+    end = frames+LEAD_IN
+    if (not sizes or any(n <= 0 or (not edited and n % 1024) for n in sizes)
+            or sum(sizes) != (end if edited else ((end+1023)//1024)*1024)
+            or not 0 <= offset <= frames-SHORT
+            or len(separate) != len(continuous) or len(separate) != 2048*((end+1023)//1024)):
         raise ValueError("invalid paired microphone window")
     index = ("left", "right").index(channel)
     start = LEAD_IN + offset
@@ -166,6 +180,8 @@ def review(row, text, first, saved, inspect):
         def compare(segments, counts, separate, continuous):
             length = (sum(s["video_packets"] for s in segments)-1)*1600
             windows = length//SHORT
+            if edited:
+                separate = edited_window_pcm(separate, continuous, length)
             if row.get("input_marker"):
                 from lite_input_marker import check_input, original_marker
                 measured = original_marker(original if failed else replacement, count*1600, length,
@@ -181,7 +197,7 @@ def review(row, text, first, saved, inspect):
                     weak = weak_stereo_windows(pcm, length, microphone_marker=marker, system_hz=system_hz)
                 except MarkerExcess as error:
                     pair = paired_marker(separate, continuous, counts, length, error.offset, error.channel,
-                                         system_hz=system_hz)
+                                         system_hz=system_hz, edited=edited)
                     if "original_440" in result:
                         error.add_note("Original marker "+json.dumps(result["original_440"], separators=(",", ":")))
                     error.add_note(f"Paired marker ({label}) {json.dumps(pair, separators=(',', ':'))}")
@@ -196,7 +212,7 @@ def review(row, text, first, saved, inspect):
                              for i, side in enumerate(("left", "right"))), key=lambda item: item[0]["level"])
                         result["marker_context"] = paired_marker(
                             separate, continuous, counts, length, peak["frame"], ("left", "right")[channel],
-                            system_hz=system_hz)
+                            system_hz=system_hz, edited=edited)
                 if failed and not access:
                     result[label] = interrupted(weak, windows, source)
                 else:

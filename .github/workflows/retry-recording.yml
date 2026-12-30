@@ -1,7 +1,7 @@
-name: Validate copied fixed packet hints after changing the second PipeWire latency
+name: Verify interrupted edited presentations and retry windows after trimming AAC padding
 on:
   push:
-    branches: [probe/lite-latency-request-and-fixed-packets-20261230]
+    branches: [probe/lite-retry-aac-presentation-window-20261230]
 permissions:
   contents: read
 env:
@@ -22,11 +22,11 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Check copied rates and fixed packet hints
+      - name: Check retry accounting and steady readings
         working-directory: benches
         run: |
           set -o pipefail
-          python3 -B -m unittest test_lite_compare 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_pause_retry test_lite_steady 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
       - name: Build the release Lite session fixture
         run: |
@@ -65,28 +65,26 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from lite_compare import run
+          from lite_pause_retry import run
           errors=0
-          for period,request in [(128,1024),(512,2048),(128,2048),(512,1024)]:
+          for case in ("clean","mic","system"):
               try:
-                  row=run(Path("/lite"),Path("/portal"),period,second_request=request)
-                  out=dict(period=period,request=request,stage=row["stage"],takes=[])
-                  for take in row["takes"]:
-                      out["takes"].append(dict(holes=take["holes"],packets=take["packets"],
-                          frames=take["decoded"]["pictures"],files=take["decoded"]["segments"],
-                          cpus=take["worker_cpus_at_stop"]))
-                  out.update(notes=row["takes"][1]["fixed_notes"],change=row["takes"][1]["change"])
+                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True)
+                  out=dict(case=case,stage=row["stage"],terminal_ns=row["terminal_ns"])
+                  for section in ("archived","saved"):
+                      take=row[section]
+                      out[section]={k:take[k] for k in ("submitted","pictures","files","presentation","mp4")}
                   print(json.dumps(out),flush=True)
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,period=period,request=request,
+                  print(json.dumps(dict(failure=type(error).__name__,case=case,
                       where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
                       reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

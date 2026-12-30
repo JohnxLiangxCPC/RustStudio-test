@@ -11,6 +11,29 @@ class LitePauseRetry(unittest.TestCase):
             "system": {"left": [], "right": []},
         }
 
+    def test_edited_windows_keep_the_cut_and_only_fill_the_unpresented_tail(self):
+        from array import array
+        from lite_pause_retry import edited_window_pcm, paired_marker
+        from recording_content import LEAD_IN, weak_stereo_windows
+
+        sizes = [48000, 6400]
+        frames = sum(sizes)-LEAD_IN
+        original = array("f", [0.]) * (sum(sizes)*2)
+        original[96000] = 0.5
+        full = original + array("f", [0.25]) * (896*2)
+        padded = edited_window_pcm(original, full, frames)
+        self.assertEqual(len(original), 108800)
+        self.assertEqual(padded[:len(original)], original)
+        self.assertFalse(any(padded[len(original):]))
+        self.assertEqual(weak_stereo_windows(padded, frames), weak_stereo_windows(full, frames))
+        info = paired_marker(padded, full, sizes, frames, 46400, "left", edited=True)
+        self.assertEqual(info["restart_frames"], 480)
+        with self.assertRaises(ValueError):
+            paired_marker(padded, full, sizes, frames, 46400, "left")
+        for short, raw in [(original[:-2], full), (original, full[:-2]), (full, full)]:
+            with self.assertRaises(ValueError):
+                edited_window_pcm(short, raw, frames)
+
     def test_original_needs_a_return_before_the_terminal_loss(self):
         self.assertEqual(interrupted(self.weak, 96, "microphone"), [[26, 44], [72, 96]])
         self.weak["microphone"]["right"] = list(range(26, 44))
