@@ -1660,7 +1660,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     task = capture_task(json.loads(run(audio, "pw-dump")), graph)
                     verify_recorder(task, proc, portal, cli)
                     wait(lambda: (folder / "00001.partial.mp4").is_file())
-                    time.sleep(.82 if stop_audio == "near-cut" else .60)
+                    time.sleep(row["stop_cut"] - 1 + (.82 if stop_audio == "near-cut" else .60))
                     if stop_audio in ("pause", "near-cut"):
                         row["pause"] = pause_recorder(task, proc, portal, cli, 55)
                 pcm = stop_and_verify(row, folder, proc, log, wait, inspect, edited=stop_edits)

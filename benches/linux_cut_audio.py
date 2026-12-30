@@ -12,17 +12,17 @@ def window_map(row, losses):
         raise ValueError("complete input loss traces required")
     lengths = [n * 1024 for n in row["audio_packets_by_file"]]
     frames = row["captured_frames"] * 1600
-    if (row["profile"] != "720p30" or len(lengths) != 2 or row["windows"] != frames // SHORT
+    if (row["profile"] != "720p30" or len(lengths) not in (2, 3) or row["windows"] != frames // SHORT
             or not 0 <= sum(lengths) - LEAD_IN - frames < 1024):
-        raise ValueError("expected two 720p30 AAC tracks covering the mix")
+        raise ValueError("expected two or three 720p30 AAC tracks covering the mix")
     if "edits" in row:
         lengths = [part["frames"] for part in row["edits"]]
-        if lengths != [n * 1600 for n in row["video_frames_by_file"]] or sum(lengths) != frames + LEAD_IN:
+        if (len(lengths) != len(row["audio_packets_by_file"]) or sum(lengths) != frames + LEAD_IN
+                or lengths != [n * 1600 for n in row["video_frames_by_file"]]):
             raise ValueError("unexpected AAC presentation lengths")
-    restart = lengths[0] - LEAD_IN
-    bins = {}
-    if 0 <= restart < row["windows"] * SHORT:
-        bins[restart // SHORT * SHORT] = []
+    restarts = [sum(lengths[:i]) - LEAD_IN for i in range(1, len(lengths))]
+    restart = restarts[-1]
+    bins = {pos // SHORT * SHORT: [] for pos in restarts if 0 <= pos < row["windows"] * SHORT}
     for i, weak in enumerate(row["weak_bins"]):
         start = weak["start"]
         if (start < 0 or start % SHORT or start + SHORT > frames
@@ -62,7 +62,9 @@ def window_map(row, losses):
                 missing["both"] += end - left
         windows.append(dict(start=start, from_restart=start - restart, weak_indices=weak,
                             missing=missing, parts=parts))
-    return dict(restart=restart, ranges=losses["ranges"], windows=windows)
+    ranges = [dict(span, files=file_ranges(lengths, LEAD_IN + span["start"], span["frames"]))
+              for span in losses["ranges"]]
+    return dict(restart=restart, restarts=restarts, ranges=ranges, windows=windows)
 
 
 def counter_groups(source):
@@ -141,17 +143,17 @@ def compare_history(row, pcm, decode):
     audio = row["audio_trace"]
     reference = pcm["continuous"]
     edited = "edits" in row
-    first = row["edits"][0]["frames"] if edited else counts[0] * 1024
-    if len(counts) != 2 or audio["restart"] != first - LEAD_IN:
+    prefix = sum(e["frames"] for e in row["edits"][:-1]) if edited else sum(counts[:-1]) * 1024
+    if len(counts) not in (2, 3) or audio["restart"] != prefix - LEAD_IN:
         raise ValueError("unexpected AAC restart position")
     if decode(0, sum(counts)) != reference:
         raise ValueError("packet replay disagrees with continuous audio")
     trials = []
     for history in range(4):
-        replay, (cut,) = replay_cuts(counts, frames, history, reference, decode)
+        replay, cuts = replay_cuts(counts, frames, history, reference, decode)
         if not edited and history == 0 and replay != pcm["independent"]:
             raise ValueError("zero history disagrees with the independent MP4 decode")
-        if history == 3 and max(cut["first_peak"], cut["rest_peak"] or 0) > .001:
+        if history == 3 and any(max(c["first_peak"], c["rest_peak"] or 0) > .001 for c in cuts):
             raise ValueError("three AAC history packets exceeded the edited playback tolerance")
         recovery = recovery_windows(row, audio, dict(independent=replay, continuous=reference))
         checks = []
@@ -161,7 +163,7 @@ def compare_history(row, pcm, decode):
                 raise ValueError("changed reference recovery during AAC replay")
             checks.append(dict(end=now["end"], peak=now.get("peak_difference"),
                                delay=now["independent"]["delay"]))
-        trials.append(dict(history=history, cut=cut, recovery=checks))
+        trials.append(dict(history=history, cut=cuts[-1], cuts=cuts, recovery=checks))
     return trials
 
 
@@ -182,26 +184,33 @@ def replay_history(folder, row, pcm):
 
         data = dict(adts_sha256=digest, trials=compare_history(row, pcm, decode))
         if "edits" in row:
-            data["presentation"] = verify_presentation(row, pcm, decode)
+            data["presentations"] = [verify_presentation(row, pcm, decode, index=i) for i in range(1, len(segments))]
+            data["presentation"] = data["presentations"][-1]
         return data
 
 
-def verify_presentation(row, pcm, decode):
-    """Compare the actual second MP4 with a fresh decode of its exact physical AAC sequence."""
+def verify_presentation(row, pcm, decode, *, index=1):
+    """Decode only the physical packets of a successor MP4, including its carried tail."""
     from retry_edits import compare_segments
 
     counts = row["audio_packets_by_file"]
-    first, second = row["edits"]
-    leading, padding = second["leading"], second["padding"]
-    if (first["frames"] + first["padding"] != counts[0] * 1024 or first["leading"]
-            or leading != 3072 - first["padding"]
-            or leading + second["frames"] + padding != (3 + counts[1]) * 1024):
+    edits = row["edits"]
+    if len(edits) != len(counts) or not 1 <= index < len(counts):
+        raise ValueError("invalid AAC successor")
+    packets = sum(counts[:index])
+    offset = sum(e["frames"] for e in edits[:index])
+    carried = edits[index - 1]["padding"]
+    part = edits[index]
+    leading, padding, length = part["leading"], part["padding"], part["frames"]
+    if (offset + carried != packets * 1024 or edits[0]["leading"]
+            or not 0 <= carried < 1024 or leading != 3072 - carried
+            or not 0 <= padding < 1024 or leading + length + padding != (3 + counts[index]) * 1024):
         raise ValueError("invalid physical AAC presentation")
-    raw = decode(counts[0] - 3, sum(counts))
-    if len(raw) != 2048 * (counts[1] + 3):
-        raise ValueError("incomplete second AAC decode")
-    audible = raw[2 * leading:2 * (leading + second["frames"])]
-    actual = pcm["independent"][2 * first["frames"]:2 * (first["frames"] + second["frames"])]
-    check, = compare_segments(actual, audible, [second["frames"]])
-    return dict(leading=leading, padding=padding, frames=second["frames"],
-                carried=first["padding"], peak=check["peak"], first_peak=check["first_peak"])
+    raw = decode(packets - 3, packets + counts[index])
+    if len(raw) != 2048 * (counts[index] + 3):
+        raise ValueError("incomplete successor AAC decode")
+    audible = raw[2 * leading:2 * (leading + length)]
+    actual = pcm["independent"][2 * offset:2 * (offset + length)]
+    check, = compare_segments(actual, audible, [length])
+    return dict(leading=leading, padding=padding, frames=length,
+                carried=carried, peak=check["peak"], first_peak=check["first_peak"])

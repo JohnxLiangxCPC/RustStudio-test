@@ -126,3 +126,15 @@ class EditedStop(unittest.TestCase):
         parts[1]["leading"] = 3072
         with self.assertRaisesRegex(ValueError, "ownership"):
             check(summary + edits)
+
+    def test_third_file_uses_cumulative_carry(self):
+        text = report() + ("Linux AAC edits: 102400 stereo frames at 48000 Hz including lead-in. "
+                           "Last file 00003.mp4 presents 6400 frames. Use a player that supports MP4 edit lists.\n")
+        parts = tracks()
+        for part, leading, pad in zip(parts, (0, 2944, 2816), (128, 256, 0), strict=True):
+            part.update(leading=leading, padding=pad)
+        result = reconcile_cut("720p30", 2, text, parts, 63, edited=True)
+        self.assertEqual(result["aac_carry_frames"], [128, 256, 0])
+        parts[-1]["leading"] = 2944
+        with self.assertRaisesRegex(ValueError, "ownership"):
+            reconcile_cut("720p30", 2, text, parts, 63, edited=True)

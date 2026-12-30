@@ -190,3 +190,53 @@ class EditedPresentation(unittest.TestCase):
         data = dict(restart=46400, ranges=[dict(start=44000, frames=2400)])
         check, = recovery_windows(self.row, data, dict(continuous=samples, independent=samples))
         self.assertEqual(check["independent"]["files"], [dict(file="00002.mp4", start=0, frames=2400)])
+
+
+class SecondRotation(unittest.TestCase):
+    def setUp(self):
+        self.row = dict(profile="720p30", captured_frames=63, windows=210, weak_bins=[],
+                        video_frames_by_file=[30, 30, 4], audio_packets_by_file=[47, 47, 6],
+                        reported_missing_frames=dict(system=600, microphone=600, both=600),
+                        edits=[dict(frames=48000, leading=0, padding=128),
+                               dict(frames=48000, leading=2944, padding=256),
+                               dict(frames=6400, leading=2816, padding=0)])
+        self.loss = dict(ranges=[dict(start=94200, frames=600, system={}, microphone={})])
+
+    def test_gap_files_and_both_restart_windows(self):
+        for edited, cuts, split in ((True, [46400, 94400], 200), (False, [46528, 94656], 456)):
+            if not edited:
+                del self.row["edits"]
+            result = window_map(self.row, self.loss)
+            self.assertEqual(result["restarts"], cuts)
+            self.assertEqual(result["restart"], cuts[-1])
+            self.assertEqual([w["start"] for w in result["windows"]], [t // 480 * 480 for t in cuts])
+            files = result["ranges"][0]["files"]
+            self.assertEqual([s["frames"] for s in files], [split, 600 - split])
+            self.assertEqual(files[-1], dict(file="00003.mp4", start=0, frames=600 - split))
+        self.assertNotIn("files", self.loss["ranges"][0])
+
+    def test_replay_does_not_include_packets_from_the_next_file(self):
+        from array import array
+        from linux_cut_audio import compare_history, verify_presentation
+
+        source = array("f", [0.]) * 204800
+        source[192000] = .25
+        calls = []
+
+        def decode(start, end):
+            calls.append((start, end))
+            return source[2048 * start:2048 * end]
+
+        pcm = dict(independent=source[:], continuous=source)
+        for index, carry in ((1, 128), (2, 256)):
+            self.assertEqual(verify_presentation(self.row, pcm, decode, index=index)["carried"], carry)
+        self.assertEqual(calls, [(44, 94), (91, 100)])
+        audio = self.row["audio_trace"] = window_map(self.row, self.loss)
+        audio["recovery"] = recovery_windows(self.row, audio, pcm)
+        trials = compare_history(self.row, pcm, decode)
+        for result in trials:
+            self.assertEqual([c["start"] for c in result["cuts"]], [46528, 94656])
+            self.assertEqual(result["cut"], result["cuts"][-1])
+        pcm["independent"][192000] = 0.
+        with self.assertRaisesRegex(ValueError, "edited AAC differs"):
+            verify_presentation(self.row, pcm, decode, index=2)

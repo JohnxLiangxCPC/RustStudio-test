@@ -53,8 +53,7 @@ def reconcile_cut(profile, cut, text, segments, submitted, *, edited=False):
                   segments=len(video), interrupted=False, video_frames_by_file=video,
                   audio_packets_by_file=audio, aac_carry_frames=carry)
     if edited:
-        if (profile != "720p30" or cut != 1 or segments[0]["leading"] != 0
-                or segments[1]["leading"] != 3 * 1024 - carry[0]
+        if (profile != "720p30" or [s["leading"] for s in segments] != [0] + [3072 - n for n in carry[:-1]]
                 or [s["padding"] for s in segments] != carry):
             raise ValueError("AAC edit differs from packet ownership at the cut")
         result["aac_leading_frames"] = 0
@@ -163,12 +162,12 @@ def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None
     from pipewire_retry_recording import trial
     row = dict(profile=profile, stop_cut=cut, delay_ms=delay)
     if (omit not in (None, "pair", "boundary") or (omit and not pattern)
-            or (pattern and (profile != "720p30" or cut != 1))):
+            or (pattern and profile != "720p30") or (omit and cut != 1)):
         raise ValueError("controlled omissions require a marked 720p30 source and first cut")
-    if audio is not None and (audio not in ("observe", "pause", "near-cut") or profile != "720p30" or cut != 1):
-        raise ValueError("audio observation requires the first 720p30 cut")
-    if players and not edited:
-        raise ValueError("player comparison requires --aac-edits")
+    if audio is not None and (audio not in ("observe", "pause", "near-cut") or profile != "720p30" or cut not in (1, 2)):
+        raise ValueError("audio observation requires the first or second 720p30 cut")
+    if players and (not edited or cut != 1):
+        raise ValueError("player comparison requires --aac-edits and --cut 1")
     if edited and audio is None:
         raise ValueError("edited stops require --audio")
     option = (pattern.resolve(strict=True), omit) if pattern else None
@@ -187,11 +186,11 @@ if __name__ == "__main__":
     parser.add_argument("--profile", choices=MODES, default="720p30")
     parser.add_argument("--cut", type=int, choices=(1, 2), default=1)
     parser.add_argument("--delay-ms", type=int, default=0)
-    parser.add_argument("--pattern", type=Path, help="test-only pipewire_pattern binary for 720p30 cut 1")
+    parser.add_argument("--pattern", type=Path, help="test-only pipewire_pattern binary for 720p30")
     parser.add_argument("--omit", nargs="?", const="pair", choices=("pair", "boundary"),
                         help="withhold marked source slots 14 and 29 (pair) or 29 through 31 (boundary)")
     parser.add_argument("--audio", choices=("observe", "pause", "near-cut"),
-                        help="trace audio, optionally pausing the recorder for 55 ms after 600 or 820 ms")
+                        help="trace audio, optionally pausing the recorder for 55 ms after 600 or 820 ms plus one second for cut 2")
     parser.add_argument("--aac-edits", action="store_true", help="verify the real Linux MP4 edit lists with --audio")
     parser.add_argument("--players", action="store_true", help="check edited audio through mpv and GStreamer")
     args = parser.parse_args()
