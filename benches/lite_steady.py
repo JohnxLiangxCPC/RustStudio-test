@@ -419,7 +419,7 @@ def review_steady(row, take, text, records, graph, points):
     row["stage"] = "steady-decode"
     if row.get("draft"):
         from lite_overlay import check, costs
-        row["overlay"] = check(take)
+        row["overlay"] = check(take, text)
         row["program_cost"] = costs(text, int(count))
     if row.get("tones"):
         from lite_steady_tones import tone_path

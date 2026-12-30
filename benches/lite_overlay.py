@@ -33,7 +33,7 @@ def image_trial(lite, portal, period):
         return row
 
 
-def check(folder):
+def check(folder, text=""):
     # Compare raw limited-range Y, U and V to avoid display conversion and
     # leave two seconds around each UI action for scheduling and rotation.
     r, g, b = 88, 217, 186
@@ -64,8 +64,42 @@ def check(folder):
         if counts != [30 if active else 0]*len(probes):
             raise ValueError(f"unexpected overlay in segment {number}: {counts}")
         observed[number] = counts
+    if os.environ.get("RUSTSTUDIO_PRIVATE_CAPTION"):
+        observed["caption"] = caption_match(folder, text)
     observed["fade"] = decoded_fade(folder)
     return observed
+
+
+def caption_match(folder, text):
+    """Check the glyph shape rather than accepting any white rectangle."""
+    import json
+    import re
+
+    reference, = re.findall(r"^Lite synthetic caption luma (.*)$", text, re.M)
+    expected = json.loads(reference)
+    if (len(expected) != 384 or not all(type(v) is int and 16 <= v <= 235 for v in expected)
+            or max(expected) <= 215 or min(expected) >= 140):
+        raise ValueError("expected both ink and shadow over the test layer")
+    result = {}
+    for number in (9, 13):
+        raw = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-i", folder/f"{number:05d}.mp4",
+            "-map", "0:v:0", "-vf", "crop=128:48:512:312,extractplanes=y",
+            "-fps_mode", "passthrough", "-f", "rawvideo", "-"], timeout=20)
+        if len(raw) != 30*128*48:
+            raise ValueError("unexpected caption patch count")
+        errors = []
+        for start in range(0, len(raw), 128*48):
+            error = 0.0
+            for i, target in enumerate(expected):
+                at = start + (i//32)*4*128 + (i%32)*4
+                actual = sum(sum(raw[at+j:at+j+4]) for j in range(0, 512, 128))/16
+                error += abs(actual-target)
+            errors.append(error/len(expected))
+        if max(errors) > 6:
+            raise ValueError(f"caption does not match draft in {number}: {max(errors):.3f}")
+        result[number] = round(max(errors), 3)
+    return result
 
 
 def decoded_fade(folder):

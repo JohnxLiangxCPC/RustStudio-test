@@ -82,6 +82,40 @@ fn drop_image(ctx: &egui::Context, app: &mut Desktop, path: std::path::PathBuf) 
     assert_eq!(draft.editor.draft().images.pixel_count(), 160 * 90);
 }
 
+// Capture a synthetic reference under the first glyph. This rectangle
+// lies entirely over Mint and outside the later Coral placement.
+fn caption(ctx: &egui::Context, app: &mut Desktop) {
+    ctx.all_styles_mut(|s| s.animation_time = 0.0);
+    edit(ctx, app, "Text layer");
+    edit(ctx, app, "Title or caption");
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900., 1250.),
+        )),
+        events: vec![egui::Event::Text("繁中".into())],
+        ..Default::default()
+    };
+    ctx.run_ui(input, |ui| app.view(ui)).textures_delta.clear();
+    edit(ctx, app, "Add text");
+    edit(ctx, app, "Center");
+    let draft = app.studio.draft.as_ref().unwrap();
+    assert_eq!(draft.error, None);
+    let frame = draft.editor.snapshot().render_reference().unwrap();
+    let mut luma = Vec::new();
+    for y in 78..90 {
+        for x in 128..160 {
+            let [r, g, b, a] = frame.pixels[y * 320 + x];
+            assert_eq!(a, 255);
+            let v = 16.0 + 0.1826 * f64::from(r) + 0.6142 * f64::from(g) + 0.0620 * f64::from(b);
+            luma.push(v.round() as u8);
+        }
+    }
+    assert!(luma.iter().any(|&v| v > 215));
+    assert!(luma.iter().any(|&v| v < 140));
+    println!("Lite synthetic caption luma {luma:?}");
+}
+
 impl Trial {
     pub(crate) fn observe(&mut self, ctx: &egui::Context, app: &mut Desktop) {
         let Some(&second) = [2, 6, 10, 14].get(self.step) else {
@@ -115,6 +149,9 @@ impl Trial {
                 edit(ctx, app, "Reset layer");
                 edit(ctx, app, "Navy #2");
                 edit(ctx, app, "Hide");
+                if std::env::var_os("RUSTSTUDIO_PRIVATE_CAPTION").is_some() {
+                    caption(ctx, app);
+                }
                 edit(ctx, app, "Apply overlay");
                 assert!(signal.overlay_active());
             }

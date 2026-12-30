@@ -1,7 +1,7 @@
-name: Check Studio caption rasterization with CJK fallback and native builds
+name: Verify Traditional Chinese title and PNG pixels through saved MP4 fades
 on:
   push:
-    branches: [probe/studio-caption-layers-20261230]
+    branches: [probe/lite-caption-output-20261230]
 permissions:
   contents: read
 env:
@@ -10,153 +10,78 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  linux:
+  lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
       - name: Install Linux development libraries
-        timeout-minutes: 7
+        timeout-minutes: 9
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Verify placement rollback and bounded decoding
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Check transition shape and program cost counters
         run: |
-          python3 .github/cargo-check.py test --locked -p studio-core --test scene_editor
-          python3 .github/cargo-check.py test --locked -p studio-cli --lib -- still::
-      - name: Check the scene editor and clipboard in headless egui
+          (cd benches; python3 -B -m unittest test_lite_overlay 2>&1 | tee "$RUNNER_TEMP/fade" || { tail -10 "$RUNNER_TEMP/fade" | sed 's/^/::error::/'; exit 1; })
+          python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- overlay
+      - name: Build the release Lite session fixture
         run: |
-          export RUSTSTUDIO_REQUIRE_TC_FONT=1
+          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
+          #!/bin/bash
+          set -e
+          install -m755 "$1" "$RUNNER_TEMP/lite"
+          exec "$@"
+          RUNNER
+          chmod +x "$RUNNER_TEMP/keep-test"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
           set -o pipefail
-          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording -- studio:: audio_report::comparison:: 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 17 passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
-      - name: Exercise remaining Lite interactions
-        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording 2>&1 | tee "$RUNNER_TEMP/capture" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/capture" | cut -c1-285 | sed 's/^/::error::/'; exit 1; }
 
-      - name: Verify default workspace
+          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
+          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
+      - name: Build test portal
         run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check mixer boundary classifications
-        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- 'private_tones::' 'graph::tail::'
-      - name: Check Linux desktop lints
-        run: python3 .github/cargo-check.py clippy --locked -p desktop --bin desktop --features linux-recording -- -D warnings
-      - name: Check Linux audio lints
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings
-  apple:
-    runs-on: macos-15-intel
-    timeout-minutes: 22
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Exercise the macOS recording panel and snapshot
-        run: |
-          set -o pipefail
-          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features macos-recording -- studio:: 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 9 passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
-          python3 .github/cargo-check.py test --locked -p studio-cli --features macos-capture,macos-codecs --lib overlay
-
-  portable:
-    runs-on: windows-2025
-    env:
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      PYTHONUTF8: '1'
-    timeout-minutes: 18
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Build the locked GUI executable and exercise the version contract
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Check private capture and every MP4
         shell: bash
         run: |
-          rustup target add x86_64-pc-windows-gnu
-          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p desktop --test version
-      - name: Supply a verified software OpenGL driver only for the hosted display
-        shell: pwsh
-        run: |
-          $package = Join-Path $env:RUNNER_TEMP mesa.7z
-          $dir = Join-Path $env:RUNNER_TEMP mesa
-          Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $package
-          if ((Get-FileHash $package -Algorithm SHA256).Hash -ne "13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c") { throw "Wrong Mesa archive" }
-          7z x $package "-o$dir" "x64/*"
-          if ($LASTEXITCODE -ne 0) { throw "Extraction failed" }
-          "GALLIUM_DRIVER=llvmpipe" >> $env:GITHUB_ENV
-      - name: Open the extracted app and require its first frame without starting a capture
-        shell: pwsh
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'RustStudio 測試'
-          $zip = Join-Path $env:RUNNER_TEMP lite.zip
-          Copy-Item target/x86_64-pc-windows-gnu/release/desktop.exe RustStudio.exe
-          Compress-Archive RustStudio.exe -DestinationPath $zip
-          Expand-Archive $zip -DestinationPath $dir
-          $app = Join-Path $dir RustStudio.exe
-          if ((Get-FileHash $app).Hash -ne (Get-FileHash RustStudio.exe).Hash) { throw 'File mismatch' }
-          $version = & $app --version | Out-String
-          if ($LASTEXITCODE -ne 0 -or $version.Trim() -ne 'RustStudio Lite 0.1.0 (windows x86_64) recording=enabled') { throw "Unexpected version $version" }
-          Write-Output "::notice::$version"
-          Copy-Item "$env:RUNNER_TEMP/mesa/x64/*" -Destination $dir -Recurse
-          $env:TRIAL_EXE = $app
-          @'
-          import ctypes as c, os, subprocess as sp, time, tempfile
-          from ctypes import wintypes as t
-          user=c.WinDLL("user32",use_last_error=True)
-          cb=c.WINFUNCTYPE(t.BOOL,t.HWND,t.LPARAM)
-          user.GetWindowThreadProcessId.argtypes=[t.HWND,c.POINTER(t.DWORD)]
-          user.GetWindowTextW.argtypes=[t.HWND,t.LPWSTR,c.c_int]
-          user.IsWindowVisible.argtypes=[t.HWND]
-          user.PostMessageW.argtypes=[t.HWND,t.UINT,t.WPARAM,t.LPARAM]
-          with tempfile.TemporaryFile() as log:
-              p=sp.Popen([os.environ["TRIAL_EXE"],"--benchmark"],stdout=log,stderr=sp.PIPE)
-              seen=[]
-              @cb
-              def visit(h,l):
-                  pid=t.DWORD()
-                  user.GetWindowThreadProcessId(h,c.byref(pid))
-                  if pid.value==p.pid and user.IsWindowVisible(h):
-                      title=c.create_unicode_buffer(128)
-                      user.GetWindowTextW(h,title,128)
-                      if title.value=="RustStudio":
-                          seen.append(h)
-                  return True
+          failed=0
+          docker run --rm \
+            -v "$RUNNER_TEMP/lite:/lite:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core fonts-noto-cjk util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              /lite --exact lite_session --list | grep "^lite_session: test"
+              cd /project/benches
+              python3 -B - <<PYTEST
+          import json, traceback, os
+          os.environ["RUSTSTUDIO_PRIVATE_CAPTION"]="1"
+          from lite_overlay import image_trial
+          from pathlib import Path
+          errors=0
+          for period in (128,512):
               try:
-                  for i in range(100):
-                      time.sleep(.2)
-                      assert p.poll() is None, p.returncode
-                      seen.clear()
-                      user.EnumWindows(visit,0)
-                      log.seek(0)
-                      if len(seen)==1 and b"RUSTSTUDIO_FIRST_FRAME" in log.read():
-                          break
-                  else:
-                      raise RuntimeError("no visible RustStudio frame")
-                  print("::notice::Observed first frame in one visible RustStudio window",flush=True)
-                  time.sleep(2)
-                  assert user.PostMessageW(seen[0],0x10,0,0)
-                  code=p.wait(timeout=20)
-                  print("::notice::RustStudio exit after WM_CLOSE",code,flush=True)
-                  assert code==0
-              except Exception as e:
-                  print("::error::Window",repr(e))
-                  raise
-              finally:
-                  if p.poll() is None:
-                      p.kill()
-                      p.wait()
-                  print(p.stderr.read()[:300])
-          '@ | python -B -
-          if ($LASTEXITCODE -ne 0) { throw 'Windows GUI probe failed' }
-      - name: Run desktop tests on Windows x64
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p desktop --bin desktop
+                  row=image_trial(Path("/lite"),Path("/portal"),period)
+                  print(json.dumps(dict(period=period,stage=row["stage"],decoded={k:row["decoded"][k] for k in ("pictures","segments")},overlay=row["overlay"],cost=row["program_cost"],
+                      inputs={k:[v["gaps"],v["missing"]] for k,v in row["inputs"].items()})),flush=True)
+              except Exception as error:
+                  errors+=1
+                  print(json.dumps(dict(failure=type(error).__name__,period=period,
+                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]],
+                      reason=str(error)[:190] if type(error) in (ValueError,NameError,KeyError,TypeError) else "")),flush=True)
+          raise SystemExit(int(errors>0))
+          PYTEST
+            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          if test "$failed" -ne 0; then
+            tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          fi
