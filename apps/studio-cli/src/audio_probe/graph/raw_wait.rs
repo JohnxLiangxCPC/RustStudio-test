@@ -21,6 +21,9 @@ struct Pause {
     index: u64,
     end: u64,
     width: u64,
+    // Only the most recent subsequent gap, in delivery order. A missing
+    // scheduler sample must replace an earlier measured interval too.
+    latest_after: Option<(u64, Option<DispatchTiming>)>,
 }
 
 #[derive(Default)]
@@ -50,7 +53,10 @@ impl Summary {
                 index: self.below.gaps + self.reached.gaps + self.unknown.gaps,
                 end,
                 width,
+                latest_after: None,
             });
+        } else if let Some(pause) = &mut self.last_pause {
+            pause.latest_after = Some((width, timing));
         }
         let duration = u128::from(prior) * 1_000_000_000;
         let rate = u128::from(studio_media::SAMPLE_RATE);
@@ -100,12 +106,14 @@ impl Summary {
         expected: u64,
     ) -> io::Result<()> {
         if self.complete(gaps)
-            && let Some(Pause { index, end, width }) = self.last_pause
+            && let Some(pause) = self.last_pause
             && let Some(origin) = origin
-            && let Some(stop) = end.checked_sub(origin)
+            && let Some(stop) = pause.end.checked_sub(origin)
             && stop <= expected
-            && let Some(start) = stop.checked_sub(width)
+            && let Some(start) = stop.checked_sub(pause.width)
         {
+            let index = pause.index;
+            let width = pause.width;
             let ms = u128::from(start) * 1000 / u128::from(studio_media::SAMPLE_RATE);
             writeln!(
                 out,
@@ -136,6 +144,27 @@ impl Summary {
                 "{name} stream paused before the returning packet at {} of {gaps} raw timestamp gaps. Check input routing and source availability.",
                 self.stream_pauses
             )?;
+        }
+        if let Some(pause) = self.last_pause
+            && let Some((width, timing)) = pause.latest_after
+        {
+            let latest = gaps - 1;
+            let count = latest - pause.index;
+            let noun = if count == 1 { "gap" } else { "gaps" };
+            write!(
+                out,
+                "{name} had {count} more raw timestamp {noun} after the last stream pause marker. Latest gap {latest} spans {width} frames, "
+            )?;
+            if let Some(sample) = timing {
+                writeln!(
+                    out,
+                    "dispatch {} ns, runnable wait {} ns.",
+                    sample.elapsed.as_nanos(),
+                    sample.runnable_wait_ns
+                )?;
+            } else {
+                writeln!(out, "dispatch timing unavailable.")?;
+            }
         }
         if self.reached.gaps > 0 {
             writeln!(
@@ -320,4 +349,33 @@ fn last_paused_return_uses_delivery_order_and_requires_full_mix_bounds() {
     assert!(hint(67, Some(u64::MAX), u64::MAX).is_empty());
     assert!(hint(67, None, 1120).is_empty());
     assert!(hint(66, Some(480), 1120).is_empty());
+}
+
+#[test]
+fn later_raw_gaps_keep_only_the_latest_timing_until_another_pause() {
+    let mut summary = Summary::default();
+    let hint = |s: &Summary, gaps| {
+        let mut out = Vec::new();
+        s.write_fallback(&mut out, "System audio", gaps).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    for _ in 0..64 {
+        summary.observe(512, 512, None, None);
+    }
+    assert!(!hint(&summary, 64).contains("Latest gap"));
+    summary.observe(512, 1024, None, Some(48000));
+    assert!(!hint(&summary, 65).contains("Latest gap"));
+    summary.observe(512, 2048, sample(9000, 50_000), None);
+    summary.observe(512, 4096, sample(0, 95_000_000), None);
+    let text = hint(&summary, 67);
+    assert!(text.contains("2 more raw timestamp gaps after the last stream pause marker."));
+    assert!(text.contains("Latest gap 66 spans 4096 frames, dispatch 95000000 ns"));
+    assert!(text.contains("runnable wait 0 ns."));
+    assert!(hint(&summary, 66).is_empty());
+    summary.observe(512, 512, None, None);
+    let text = hint(&summary, 68);
+    assert!(text.contains("Latest gap 67 spans 512 frames, dispatch timing unavailable."));
+    assert!(!text.contains("95000000 ns"));
+    summary.observe(512, 1024, None, Some(8000));
+    assert!(!hint(&summary, 69).contains("Latest gap"));
 }

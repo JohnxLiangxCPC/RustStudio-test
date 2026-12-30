@@ -1660,8 +1660,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if profiler.wait(timeout=3) or player.poll() is not None or set(NODES).intersection(nodes(audio)):
                     raise ValueError("unexpected profiler, playback or capture state after series")
 
-            capture(row, folder, proc, log, wait, inspect, finished, graph,
-                    lambda: json.loads(run(audio, "pw-dump")), link)
+            def dump_links():
+                return json.loads(run(audio, "pw-dump"))
+
+            def pause_after_links():
+                task = capture_task(dump_links(), graph)
+                return pause_recorder(task, proc, portal, cli, 95)
+
+            capture(row, folder, proc, log, wait, inspect, finished, graph, dump_links, link,
+                    pause_after_links if row.get("pause_after_links") else None)
             log.seek(0)
             raw.seek(0)
             review(row, log.read(), raw)

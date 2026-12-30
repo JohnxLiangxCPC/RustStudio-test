@@ -1,7 +1,7 @@
-name: Check the last marked raw gap against decoded audio after 67 interruptions
+name: Keep the last link pause distinct from a later process stall
 on:
   push:
-    branches: [probe/pipewire-final-pause-offset-20261230]
+    branches: [probe/pipewire-pause-then-process-stop-20261230]
 permissions:
   contents: read
 jobs:
@@ -62,6 +62,7 @@ jobs:
           as_runner cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- audio_probe::graph::raw_wait:: audio_probe::graph::recording_wait:: 2>&1 | tee /tmp/rust.log || { tail -18 /tmp/rust.log | sed 's/^/::error::/'; exit 1; }
           as_runner cargo test --locked --release -p studio-platform --lib --features linux-pipewire,linux-codecs -- only_a_stream_transition_sets_the_pause_marker 2>&1 | tee /tmp/flag.log || { tail -18 /tmp/flag.log | sed 's/^/::error::/'; exit 1; }
           grep '^test result: ok. 1 passed' /tmp/flag.log | sed 's/^/::notice::Platform /'
+          grep -q 'later_raw_gaps_keep_only_the_latest_timing_until_another_pause .* ok' /tmp/rust.log
           grep -q 'last_paused_return_uses_delivery_order_and_requires_full_mix_bounds .* ok' /tmp/rust.log
           grep -q 'stream_markers_survive_the_trace_limit_without_wait_samples .* ok' /tmp/rust.log
           grep -q 'repeated_pause_summary_merges_classes_and_breaks_ties_by_trace_index .* ok' /tmp/rust.log
@@ -79,8 +80,8 @@ jobs:
           batch=[]
           for i,mode in enumerate(("microphone","system"),1):
               try:
-                  r=run(out/"studio-cli",out/"examples/test_portal",mode)
-                  item={k:r[k] for k in ("last_pause","verified_seeks","reported_missing_frames","video_frames_by_file",
+                  r=run(out/"studio-cli",out/"examples/test_portal",mode,pause_after_links=True)
+                  item={k:r[k] for k in ("process_pause","process_check","following_gap","last_pause","verified_seeks","reported_missing_frames","video_frames_by_file",
                         "weak_windows","operations","marked_indices","decoded_bins","audio","max_aac_difference",
                         "reported_stop_us","request_to_exit_us","reported_source_pictures","capture")}
                   item.update(trial=i,case=mode)

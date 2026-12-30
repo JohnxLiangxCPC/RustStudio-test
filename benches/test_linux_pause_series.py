@@ -77,3 +77,61 @@ class PauseSeries(unittest.TestCase):
                     text.replace("9600", "7200"), text.replace("Microphone", "System audio")):
             with self.assertRaises(ValueError):
                 check(bad)
+
+    def test_shared_pause_requires_both_inputs_and_independent_recovery(self):
+        def verify():
+            return bursts(self.weak, "microphone", 3400, process_pause=True)
+
+        for channel in self.weak.values():
+            for samples in channel.values():
+                samples.update(range(3260, 3269))
+        self.assertEqual(verify(), self.spans + [[3260, 3269]])
+        self.weak["system"]["right"].remove(3264)
+        with self.assertRaisesRegex(ValueError, "final shared"):
+            verify()
+        self.weak["system"]["right"].update(range(3260, 3400))
+        with self.assertRaisesRegex(ValueError, "stable tones"):
+            verify()
+
+    def test_later_gap_uses_raw_index_and_keeps_unknown_wait(self):
+        from linux_pause_series import following_gap
+
+        def check(text):
+            return following_gap(text, "Microphone", self.track, dict(index=66))
+
+        self.assertIsNone(check(""))
+        self.track["omitted_gaps"] = 4
+        self.track["raw_gap_waits"]["omitted"] = dict(below=dict(gaps=3, frames=32000),
+                                                      reached=dict(gaps=0, frames=0),
+                                                      unavailable=dict(gaps=1, frames=4096))
+        line = ("Microphone had 1 more raw timestamp gap after the last stream pause marker. "
+                "Latest gap 67 spans 4096 frames, dispatch timing unavailable.")
+        self.assertEqual(check(line), dict(count=1, index=67, width=4096, elapsed_ns=None, wait_ns=None))
+        measured = line.replace("timing unavailable", "95000000 ns, runnable wait 0 ns")
+        self.assertEqual(check(measured)["wait_ns"], 0)
+        for bad in ("", line+"\n"+line, line.replace("4096", "4097"), line.replace("67", "66"),
+                    measured.replace("1 more", "2 more"), line.replace("Microphone", "System audio")):
+            with self.assertRaises(ValueError):
+                check(bad)
+
+    def test_process_reference_preserves_unknown_counter_delta(self):
+        from linux_pause_series import check_process_pause
+
+        text = ("Longest shared gap: 4096 stereo frames from 48000 at 48000 Hz\n"
+                "Shared mix trace: 1 intervals, 0 omitted\n"
+                "Shared mix gap: 0 starts 48000 for 4096 frames")
+        row = dict(pause_series="microphone", captured_frames=60, reported_missing_frames=dict(both=4096),
+                   last_pause=dict(start=12800, width=9216), following_gap=dict(width=4096))
+        gap = dict(start=48000, frames=4096, xrun_delta=None)
+        measured = dict(system=dict(gaps=[gap], omitted_gaps=0))
+
+        def check():
+            return check_process_pause(text, row, measured, [100, 108])
+
+        self.assertIsNone(check()["peer_gap"]["xrun_delta"])
+        row["following_gap"]["width"] = 9500
+        with self.assertRaisesRegex(ValueError, "differs"):
+            check()
+        measured["system"]["gaps"].append(gap)
+        with self.assertRaisesRegex(ValueError, "unique"):
+            check()
