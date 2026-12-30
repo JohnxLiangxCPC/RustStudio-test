@@ -191,12 +191,52 @@ def compare(mix):
                    sample_elapsed_ns=window["elapsed_ns"] if window else None)
 
 
+def paired_rises(mix):
+    """Join both capture followers by driver edge within a single connected take."""
+    observed = {"system": {}, "microphone": {}}
+    for item in compare(mix):
+        if item["status"] != "matched" or not item.get("accepted"):
+            continue
+        source = item["source"]
+        gap, = (g for g in mix["callbacks"][source]["gaps"] if g["start"] == item["start"])
+        if "route" not in gap:
+            raise ValueError("missing route measurements")
+        route = gap["route"]
+        if route["status"] != "matched":
+            continue
+        capture = route["capture"]
+        for i, delta in enumerate(capture["xruns"]):
+            edge = route["first_edge"]+i
+            entry = dict(delta=delta, before=capture["states"][i], after=capture["states"][i+1],
+                         before_wait_ns=capture["wait_ns"][i], after_wait_ns=capture["wait_ns"][i+1])
+            if observed[source].setdefault(edge, entry) != entry:
+                raise ValueError("conflicting observations on one capture edge")
+    for event in mix["events"]:
+        edge = event["edge"]
+        if not any(edges.get(edge, {}).get("delta") for edges in observed.values()):
+            continue
+        # Both counters come from the same driver sample. A missing route
+        # observation only means its signal and wake details are unavailable.
+        result = dict(edge=edge, start=event["start"], frames=event["frames"], xruns=event["xruns"])
+        for source, edges in observed.items():
+            current = edges.get(edge)
+            prior = edges.get(edge-1)
+            if current and prior and (prior["after"], prior["after_wait_ns"]) != (
+                    current["before"], current["before_wait_ns"]):
+                raise ValueError("inconsistent shared capture observation")
+            result[source] = dict(current, prior_delta=prior["delta"] if prior else None) if current else None
+        yield result
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("observations", type=argparse.FileType("r", encoding="utf-8"))
+    parser.add_argument("--rises", action="store_true",
+                        help="pair capture wake snapshots once per rising driver edge")
     args = parser.parse_args()
+    inspect = paired_rises if args.rises else compare
     for row, line in enumerate(filter(str.strip, args.observations), 1):
         record = json.loads(line.removeprefix("::notice::LITE "))
         for take, (nice, mode, mix) in enumerate(takes(record), 1):
-            for result in compare(mix):
+            for result in inspect(mix):
                 print(json.dumps(dict(row=row, take=take, nice=nice, mode=mode, **result)))

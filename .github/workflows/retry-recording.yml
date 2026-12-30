@@ -1,7 +1,7 @@
-name: Replay raw gap measurements and audit each source on the capture driver
+name: Pair capture followers at identical driver edges and check the previous wake
 on:
   push:
-    branches: [probe/lite-follower-replay-20261230]
+    branches: [probe/lite-shared-driver-rises-20261230]
 permissions:
   contents: read
   checks: read
@@ -62,53 +62,38 @@ jobs:
           from statistics import median
           attempts=[json.loads(line)["attempts"] for line in Path("takes.jsonl").read_text().splitlines()]
           observed=execute("lite_callback_windows.py")
-          categories=Counter()
-          groups=defaultdict(list)
-          for onset,d in zip(execute("lite_loss_onsets.py","--details"),observed,strict=True):
-              assert all(onset[k]==d[k] for k in ("source","row","take","start","nice","mode","rising"))
-              name=d["source"]
-              categories[name,d["status"],d.get("route",{}).get("status"),d.get("accepted")]+=1
-              if d["status"]!="matched" or not d.get("accepted"):
-                  continue
-              mix=attempts[d["row"]-1][d["take"]-1]["connected_mix"]
-              raw,=[g for g in mix["callbacks"][name]["gaps"] if g["start"]==d["start"] and g["frames"]==d["frames"]]
-              route=raw["route"]
-              if route["status"]!="matched":
-                  continue
-              r=d["route"]
-              capture={e["edge"]:e["xruns"][int(name=="microphone")] for e in mix["events"]}
-              edges=range(route["first_edge"],route["first_edge"]+route["edges"])
-              assert r["capture_rises"]==[e for e in edges if capture.get(e,0)]
-              for role,total in r["xruns"].items():
-                  track=route[role]
-                  assert total==(None if "absent" in track["states"] else sum(track["xruns"]))
-                  assert r["states_at_rise"][role]==[track["states"][e-edges.start+1] for e in r["capture_rises"]]
-              groups[name].append((d,onset,route))
-          print("::notice::"+str(categories))
-          for name,items in groups.items():
-              totals=Counter()
-              states=defaultdict(Counter)
-              wakes=defaultdict(list)
-              edges=set()
-              for d,onset,route in items:
-                  r=d["route"]
-                  totals["gaps"]+=1
-                  totals["frames"]+=d["frames"]
-                  totals["edges"]+=r["edges"]
-                  totals["rises"]+=len(r["capture_rises"])
-                  totals["onset_on_rise"]+=int(onset["edge"] in r["capture_rises"])
-                  for e in r["capture_rises"]:
-                      edges.add((d["row"],d["take"],e))
-                  for role,n in r["xruns"].items():
-                      totals[role]+=n or 0
-                      totals[role+"_unknown"]+=int(n is None)
-                      states[role].update(r["states_at_rise"][role])
-                      waits=[route[role]["wait_ns"][e-r["first_edge"]+1] for e in r["capture_rises"]]
-                      wakes[role].extend(w for w in waits if w is not None)
-              totals["distinct_rises"]=len(edges)
-              print("::notice::"+json.dumps([name,totals,states]))
-              print("::notice::"+json.dumps({k:[len(v),median(v),max(v)] for k,v in wakes.items() if v}))
-              print("::notice::"+str(Counter((d["mode"],d["nice"],d["frames"],d["route"]["status"]) for d,_,_ in items)))
-              d,a,r=max(items,key=lambda v:v[0]["frames"])
-              print("::notice::"+json.dumps([d["row"],d["take"],d["start"],d["frames"],d["receipt_to_due_ns"],r])[:1550])
+          paired=execute("lite_callback_windows.py","--rises")
+          def key(d,edge):
+              return d["row"],d["take"],edge
+          verified={(d["source"],key(d,e)) for d in observed if d["status"]=="matched" and d.get("accepted")
+                    for e in d.get("route",{}).get("capture_rises",[])}
+          assert len(paired)==len(set(t for _,t in verified))
+          assert {key(d,d["edge"]) for d in paired}=={t for _,t in verified}
+          print("::notice::"+str(Counter(tuple(d["xruns"]) for d in paired)))
+          print("::notice::"+str(Counter((d["system"]["before"],d["microphone"]["before"]) for d in paired if d["system"] and d["microphone"])))
+          print("::notice::"+str(Counter((d["system"]["after"],d["microphone"]["after"]) for d in paired if d["system"] and d["microphone"])))
+          for i,name in enumerate(("system","microphone")):
+              counts=Counter()
+              waits=defaultdict(list)
+              for d in paired:
+                  mix=attempts[d["row"]-1][d["take"]-1]["connected_mix"]
+                  edge,=[e for e in mix["events"] if e["edge"]==d["edge"]]
+                  assert edge["xruns"]==d["xruns"]
+                  r=d[name]
+                  if not r or not r["delta"]:
+                      counts["unknown" if not r else "flat"]+=1
+                      continue
+                  assert (name,key(d,d["edge"])) in verified
+                  assert r["delta"]==edge["xruns"][i]
+                  prior=r["prior_delta"]
+                  kind="unseen" if prior is None else "rising" if prior else "flat"
+                  counts[kind+"_"+r["before"]]+=1
+                  if r["before_wait_ns"] is not None:
+                      waits[kind].append(r["before_wait_ns"])
+              print("::notice::"+str((name,counts)))
+              print("::notice::"+json.dumps({k:[len(v),min(v),median(v),max(v),sum(x>10000000 for x in v)] for k,v in waits.items()}))
+          for d in paired:
+              if not all(d["xruns"]):
+                  print("::notice::"+json.dumps(d))
+                  break
           PY

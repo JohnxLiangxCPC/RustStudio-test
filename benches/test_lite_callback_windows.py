@@ -1,6 +1,6 @@
 import unittest
 
-from lite_callback_windows import compare, frame_clock
+from lite_callback_windows import compare, frame_clock, paired_rises
 
 
 def fixture():
@@ -184,3 +184,48 @@ class RouteEvidenceTests(unittest.TestCase):
             self.route["capture"][field] = values
             with self.subTest(field=field, values=values), self.assertRaises(ValueError):
                 self.route_result()
+
+
+class PairedRiseTests(unittest.TestCase):
+    def setUp(self):
+        self.mix = fixture()
+        gap = self.mix["callbacks"]["system"]["gaps"][0]
+        gap["mix"] = dict(accepted=True)
+        gap["route"] = dict(status="matched", first_edge=3, edges=2, capture=track(0, 2),
+                            player=track(0, 0), monitor=track(0, 0))
+        gap["route"]["capture"].update(states=["ordered", "ordered", "wake_before_signal"],
+                                       wait_ns=[7, 12345, None])
+        self.mix["events"][0].update(xruns=[2, 1], missing=[480, 240, 240])
+        self.mix["groups"]["boundary"]["xruns"][1] = 1
+        self.mix["windows"][1]["missing"] = [240, 240, 240]
+        self.mix["loss_spans"]["microphone"] = [[480, 720]]
+        self.peer = dict(gap, start=480, frames=240, overlap=240,
+                         route=dict(status="matched", first_edge=4, edges=1,
+                                    capture=track(1), source=track(0)))
+        self.mix["callbacks"]["microphone"]["gaps"].append(self.peer)
+
+    def test_different_gap_starts_and_counter_sizes_share_one_edge(self):
+        row, = paired_rises(self.mix)
+        self.assertEqual((row["edge"], row["xruns"]), (4, [2, 1]))
+        self.assertEqual(row["system"]["before_wait_ns"], 12345)
+        self.assertIsNone(row["system"]["after_wait_ns"])
+        self.assertEqual(row["system"]["prior_delta"], 0)
+        self.assertIsNone(row["microphone"]["prior_delta"])
+
+    def test_missing_peer_details_do_not_erase_its_counter(self):
+        self.peer["route"] = dict(status="unmatched")
+        row, = paired_rises(self.mix)
+        self.assertIsNone(row["microphone"])
+        self.assertEqual(row["xruns"], [2, 1])
+
+    def test_only_accepted_packets_provide_route_evidence(self):
+        self.peer["mix"] = dict(accepted=False)
+        row, = paired_rises(self.mix)
+        self.assertIsNone(row["microphone"])
+        self.mix["callbacks"]["system"]["gaps"][0]["mix"] = dict(accepted=None)
+        self.assertEqual(list(paired_rises(self.mix)), [])
+
+    def test_old_recordings_do_not_imply_no_rises(self):
+        del self.peer["route"]
+        with self.assertRaisesRegex(ValueError, "missing route"):
+            list(paired_rises(self.mix))
