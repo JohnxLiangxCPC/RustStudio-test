@@ -180,6 +180,68 @@ fn native_worker_writes_an_unaligned_clip_without_capture() {
 }
 
 #[test]
+fn native_interrupted_cut_splits_a_microphone_gap_before_retry() {
+    use super::{Driver, Input, STEP, worker::Writer};
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    let profile = RecordingProfile::Hd30;
+    let control = crate::Control::with_profile(profile);
+    let mut clip = open(&first, 60, NonZeroU32::MIN, profile, false).unwrap();
+    control.track_publication(clip.job.progress()).unwrap();
+    let mut image = vec![128; profile.nv12_bytes()];
+    image[..profile.width() * profile.height()].fill(16);
+    {
+        let mut driver = Driver::controlled(&control, profile.nv12_bytes(), 60, |interval| {
+            clip.write(interval.index, interval.nv12, interval.pcm)
+        });
+        driver.timeline.video(7000, &image).unwrap();
+        // Align the first picture with the mix. The two missing blocks
+        // bracket the one-second cut, with further data on both inputs.
+        for block in 0..=112 {
+            let time = 7000 + block * 480;
+            driver
+                .audio(Input::Playback, time, &[[0.25, 0.0]; 480])
+                .unwrap();
+            if !matches!(block, 99 | 100) {
+                driver
+                    .audio(Input::Microphone, time, &[[0.0, 0.25]; 480])
+                    .unwrap();
+            }
+        }
+        driver.mix.interrupted();
+    }
+    drop(clip);
+    assert_eq!(control.frames(), 33);
+    assert_eq!(control.published_mix_range(), Some(0..48000));
+    assert_eq!(control.missing_audio_frames(), [0, 960]);
+    assert_eq!(control.published_input_buffer_holes(), Some([0, 480]));
+    let report = control.interrupted_mix().unwrap();
+    assert!(
+        report.contains("Microphone buffer gaps (stereo frames): 480 in published MP4s, 480 outside"),
+        "{report}"
+    );
+
+    let original = || {
+        ["00001.mp4", "00002.partial.mp4"].map(|name| fs::read(first.join(name)).unwrap())
+    };
+    let saved = original();
+    let retry = control.next_attempt();
+    assert_eq!(retry.published_input_buffer_holes(), None);
+    let mut clip = open(&second, 4, NonZeroU32::MIN, profile, false).unwrap();
+    retry.track_publication(clip.job.progress()).unwrap();
+    for index in 0..4 {
+        clip.write(index, &image, &[[0.0; 2]; STEP]).unwrap();
+    }
+    assert_eq!(clip.finish(4).unwrap().segments, 1);
+    assert!(second.join("00001.mp4").is_file());
+    assert_eq!(original(), saved);
+    assert_eq!(control.published_input_buffer_holes(), Some([0, 480]));
+}
+
+#[test]
 fn native_encoders_rotate_on_the_requested_second_without_capture() {
     use super::{STEP, worker::Writer};
     let dir = tempfile::tempdir().unwrap();

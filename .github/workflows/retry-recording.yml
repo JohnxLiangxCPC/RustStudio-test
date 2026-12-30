@@ -1,21 +1,26 @@
-name: Check previous packet and poll coverage in device summaries
+name: Check native interruption at an exact input cut
 on:
   push:
-    branches: [probe/device-before-wait-20261230]
+    branches: [probe/mac-interrupted-cut-20261230]
 permissions:
   contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
 jobs:
-  reports:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Confirm raw counts and measured denominators
-        working-directory: benches
+      - name: Test native codecs and two host-clock alignments
         run: |
-          set -o pipefail
-          python3 -B -m unittest -v test_probe_runnable test_audio_device_review test_recording_xrun_windows test_full_hd_pairs test_lite_steady_edges 2>&1 | tee "$RUNNER_TEMP/out" || { tail -15 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
-          grep '^test_.*(test_audio_device_review.* ok$' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
+          echo "::notice::$(sw_vers -productVersion) $(uname -m) $(rustup show active-toolchain)"
+          python3 .github/cargo-check.py test --locked -p studio-cli --lib --features macos-capture,macos-codecs -- native_interrupted_cut_ native_encoders_rotate_ host_gap_straddles_ --test-threads=1 | tee "$RUNNER_TEMP/out"
+          grep '^test result: ok. 3 passed' "$RUNNER_TEMP/out" | sed 's/^/::notice::Selected /'
+      - name: Exercise the macOS recording module
+        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features macos-capture,macos-codecs -- macos_av:: --test-threads=1
