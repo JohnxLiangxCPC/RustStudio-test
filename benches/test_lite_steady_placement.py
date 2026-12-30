@@ -1,0 +1,33 @@
+import unittest
+
+from lite_steady import INPUTS, run
+from lite_steady_placement import compare, order
+
+
+def take(mode, n):
+    return dict(stage="complete", attempt=4, worker_nice=19, mode=mode, capture_cpu=2,
+                encoder_cpu=2 if mode == "shared" else 3, encoder_frames=40, lite_steady=512,
+                trace=True, tones=True, restart=False,
+                schedule=dict(worker=dict(elapsed_ns=1_000_000*n, wait_ns=50_000),
+                              xruns=dict(within=[n, 2*n], across=[0, n], skipped=[n, 0])),
+                inputs={k: dict(missing=i*n) for i, k in enumerate(INPUTS)},
+                decoded=dict(tone_path={k: dict(aac=n) for k in INPUTS}))
+
+
+class Placement(unittest.TestCase):
+    def test_mirror_order_and_subtract_normalized_wait_after_matching(self):
+        self.assertEqual([order(i)[0] for i in range(3, 7)], ["shared", "separate", "shared", "separate"])
+        pair = [take("separate", 1), take("shared", 2)]
+        self.assertEqual(compare(4, pair), dict(xruns=[2, 3], missing=[0, 1], weak=[1, 1], wait_ms_per_s=-25))
+        with self.assertRaises(ValueError):
+            compare(4, pair[::-1])
+
+    def test_reject_changed_placement_priority_or_missing_load(self):
+        for change in (dict(worker_nice=0), dict(capture_cpu=4), dict(encoder_cpu=2), dict(encoder_frames=0),
+                       dict(attempt=5), dict(stage="steady-driver"), dict(tones=False)):
+            with self.assertRaises(ValueError):
+                compare(4, [dict(take("separate", 1), **change), take("shared", 2)])
+        with self.assertRaises(ValueError):
+            run(None, None, 512, trace=True, separate_encoder=True)
+        with self.assertRaises(ValueError):
+            run(None, None, 512, trace=True, pressure=3, separate_encoder=1)

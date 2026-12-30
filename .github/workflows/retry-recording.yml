@@ -1,7 +1,7 @@
-name: Locate previous packet dispatch against the first missed cycle
+name: Compare steady Lite recordings with shared and separate CPU placement
 on:
   push:
-    branches: [probe/lite-dispatch-at-missed-cycle-20261230]
+    branches: [probe/lite-move-only-external-encoder-20261230]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_lite_steady_dispatch test_lite_steady_tones test_lite_steady_coverage test_lite_input_marker test_lite_marker_context test_lite_steady_cuts test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_steady_placement test_lite_steady_dispatch test_lite_steady_tones test_lite_steady_coverage test_lite_input_marker test_lite_marker_context test_lite_steady_cuts test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -69,44 +69,37 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from lite_steady import run
+          from lite_steady_placement import run_pair
           errors = 0
-          for i,(period,attempt) in enumerate(((512,3),(512,4),(512,5),(512,4),(512,5),(512,6))):
+          for attempt in (3,4,5,6):
               try:
-                  row=run(Path("/lite"),Path("/portal"),period,trace=True,pressure=attempt,tones=True)
-                  row.pop("decoded")
-                  for entry in row["inputs"].values():
-                      entry.pop("clock")
-                  for src,info in row["returns"].items():
-                      details=info.pop("rows")
-                      short=[v for v in details if v.get("dispatch",{}).get("wait")=="short"]
-                      info["samples"]=[dict(packet=v["packet_index"],width=v["frames"],prior=v["prior_frames"],
-                                         wait=v["wait_ns"],first=v["dispatch"]["prior_from_first_ns"],
-                                         wake=v["dispatch"]["wake_ns"],end=v["dispatch"]["return_dispatch_ns"],
-                                         span=v["dispatch"]["dispatch_span_ns"],overlap=v["mix_overlap"]) for v in short[:3]]
-                      info["short_wakes"]=sum(v["dispatch"]["wake_ns"] is not None for v in short)
-                      info["short_frames"]=sum(v["frames"] for v in short)
-                      info.pop("adjacency")
-                      info["scope"]=info.pop("summary")["scopes"]
-                      info["states"]=sorted(set(v["empty"]["status"] for v in details))
-                  if row["stage"]!="complete":
-                      raise ValueError("unfinished steady trial")
+                  pair=run_pair(Path("/lite"),Path("/portal"),attempt)
+                  for i,row in enumerate(pair["takes"]):
+                      for entry in row["inputs"].values():
+                          entry.pop("clock")
+                      for info in row["returns"].values():
+                          info.pop("rows")
+                          info.pop("adjacency")
+                          info["scope"]=info.pop("summary")["scopes"]
+                      row.update(trial_index=(attempt-3)*2+i)
+                      if i:
+                          row.update(shared_minus_separate=pair["shared_minus_separate"])
+                      output=json.dumps(row,separators=(",",":"))
+                      if len(output)>4050:
+                          raise ValueError("oversized summary")
+                      print(output,flush=True)
               except Exception as error:
                   errors+=1
-                  row=dict(failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
+                  row=dict(failure=type(error).__name__,stage=getattr(error,"__notes__",[]),attempt=attempt,
                            where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]])
                   if isinstance(error,ValueError):
                       row["reason"]=str(error)[:200]
-              row.update(trial_index=i,requested_period=period,pressure=attempt)
-              output=json.dumps(row,separators=(",",":"))
-              if len(output)>4050:
-                  raise ValueError("oversized summary")
-              print(output,flush=True)
+                  print(json.dumps(row),flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 6 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

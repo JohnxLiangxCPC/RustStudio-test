@@ -1,0 +1,45 @@
+"""Compare moving only the external encoder while recording both Lite inputs."""
+from lite_steady import INPUTS, pressure_case, run
+
+
+def order(attempt):
+    pressure_case(attempt)
+    # Reverse the order for each priority when switching capture CPUs.
+    return ("shared", "separate") if attempt in (3, 5) else ("separate", "shared")
+
+
+def measurements(row):
+    worker = row["schedule"]["worker"]
+    if worker["elapsed_ns"] <= 0 or worker["wait_ns"] < 0:
+        raise ValueError("invalid scheduler interval")
+    return dict(wait_ms_per_s=1000*worker["wait_ns"]/worker["elapsed_ns"],
+                xruns=[sum(pair[i] for pair in row["schedule"]["xruns"].values()) for i in range(2)],
+                missing=[row["inputs"][name]["missing"] for name in INPUTS],
+                weak=[row["decoded"]["tone_path"][name]["aac"] for name in INPUTS])
+
+
+def compare(attempt, takes):
+    """Keep the direction shared minus separate, regardless of run order."""
+    plan = pressure_case(attempt)
+    if len(takes) != 2 or takes[0]["capture_cpu"] != takes[1]["capture_cpu"]:
+        raise ValueError("expected two runs on the same capture CPU")
+    samples = {}
+    for mode, row in zip(order(attempt), takes, strict=True):
+        capture, encoder = row["capture_cpu"], row["encoder_cpu"]
+        if (row["stage"] != "complete" or row["mode"] != mode or row["attempt"] != attempt
+                or row["worker_nice"] != plan["worker_nice"] or row["lite_steady"] != 512
+                or not row["trace"] or not row.get("tones") or row["restart"]
+                or any(type(i) is not int or i < 0 for i in (capture, encoder))
+                or (capture == encoder) != (mode == "shared") or row["encoder_frames"] <= 0):
+            raise ValueError("inconsistent steady placement or load")
+        samples[mode] = measurements(row)
+    shared, separate = samples["shared"], samples["separate"]
+    delta = {k: [a-b for a, b in zip(shared[k], separate[k], strict=True)] for k in ("xruns", "missing", "weak")}
+    delta["wait_ms_per_s"] = round(shared["wait_ms_per_s"]-separate["wait_ms_per_s"], 3)
+    return delta
+
+
+def run_pair(lite, portal, attempt):
+    takes = [run(lite, portal, 512, trace=True, pressure=attempt, tones=True, separate_encoder=mode == "separate")
+             for mode in order(attempt)]
+    return dict(takes=takes, shared_minus_separate=compare(attempt, takes))

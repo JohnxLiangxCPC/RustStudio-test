@@ -223,15 +223,19 @@ def pressure_case(attempt):
     return recording_pressure(attempt)
 
 
-def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False):
+def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False, separate_encoder=False):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
     if tones:
         if not trace or restart:
             raise ValueError("tone comparison requires a traced steady recording without restart replay")
         row["tones"] = True
+    if type(separate_encoder) is not bool or (separate_encoder and pressure is None):
+        raise ValueError("separate encoder placement requires a pressure trial")
     if pressure is not None:
         row.update(pressure_case(pressure))
+        if separate_encoder:
+            row["mode"] = "separate"
         if not trace or restart or period != 512:
             raise ValueError("expected traced 512-frame steady pressure case")
     try:
