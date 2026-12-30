@@ -5,8 +5,6 @@ from worker_trace_pair import NODES
 
 
 def capture_phases(records, graph, points):
-    from pipewire_retry_recording import worker_intervals
-
     labels = ("connected", "disconnect", "disconnected")
     if len(points) == 8:
         labels = ("connected", "unlink", "single", "relink", "restored", "disconnect", "disconnected")
@@ -14,6 +12,12 @@ def capture_phases(records, graph, points):
         labels = ("connected", "unlink", "single", "disconnect", "disconnected")
     elif len(points) != 4:
         raise ValueError("expected worker samples bracketing each link change")
+    return _phases(records, graph, points, labels, "microphone")
+
+
+def _phases(records, graph, points, labels, interrupted):
+    from pipewire_retry_recording import worker_intervals
+
     phases = worker_intervals(points)
     bounds = [(a[1], b[0]) for a, b in zip(points, points[1:])]
     options = dict(separate="shared", switch=True)
@@ -26,8 +30,8 @@ def capture_phases(records, graph, points):
         if any(delta <= 0 for delta in steps):
             raise ValueError("driver sequence reset during one attempt")
         seen = [node in t["inputs"] for t in ticks]
-        if not all(seen) and key == "system":
-            raise ValueError("system follower disappeared")
+        if not all(seen) and key != interrupted:
+            raise ValueError(f"{key} follower disappeared")
         stages = {}
         for label, (start, end) in zip(labels, bounds, strict=True):
             inside = [t for t in ticks if start <= t["stamp"] <= end]
@@ -36,8 +40,8 @@ def capture_phases(records, graph, points):
                 raise ValueError(f"incomplete {label} phase")
             if label in ("unlink", "relink") and len(counts) != len(inside):
                 raise ValueError("capture follower disappeared during link change")
-            if label == "disconnected" and len(inside) < 2:
-                raise ValueError("missing post-command driver cycles")
+            if label in ("disconnected", "transition", "steady") and len(inside) < 2:
+                raise ValueError("missing driver cycles during observation")
             # Do not bridge absent observations. An increase over such an
             # edge remains unassigned even if both endpoints are in a phase.
             edges = [b["inputs"][node]-a["inputs"][node]
@@ -52,12 +56,28 @@ def capture_phases(records, graph, points):
     return result
 
 
-def pair_schedules(records, observations):
+def _check_pair(observations):
     (first, a), (second, b) = observations
     if (a[-1][1] >= b[0][0] or any(first[name][1] == second[name][1] for name in NODES)
             or first["Dummy-Driver"] != second["Dummy-Driver"]):
         raise ValueError("expected disjoint attempts and fresh capture nodes on one driver")
+
+
+def pair_schedules(records, observations):
+    _check_pair(observations)
     return [capture_phases(records, graph, points) for graph, points in observations]
+
+
+def access_schedules(records, observations, sources):
+    """Separate stable phases from the entire stereo relink, including both commands."""
+    _check_pair(observations)
+    result = []
+    for (graph, points), source in zip(observations, sources, strict=True):
+        if len(points) != 4 or source not in (None, "microphone", "system"):
+            raise ValueError("expected one optional stereo relink per take")
+        labels = ("connected", "transition" if source else "steady", "restored")
+        result.append(_phases(records, graph, points, labels, source))
+    return result
 
 
 def compare_zero_tail(start, zeros, preceding):

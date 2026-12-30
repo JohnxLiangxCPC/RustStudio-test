@@ -49,12 +49,12 @@ def fail_first(row, parent, wait, graph, dump, link, source):
     return folder
 
 
-def save_retry(row, parent, wait, graph, dump, link, source, mic_port):
+def save_retry(row, parent, wait, graph, dump, link, source, mic_port, observations):
+    from lite_pause_access import observe_link
+
     row["stage"] = "record-retry"
     folder = first_partial(parent, wait)
-    if source:
-        time.sleep(.30)
-        row["retry_link"] = interrupt("relink-"+source, graph, dump, link, mic_port=mic_port)
+    observe_link(row, graph, dump, link, source, mic_port, observations, first=False)
     row["stage"] = "save-retry"
     return folder
 
@@ -135,11 +135,11 @@ def review(row, text, first, saved, inspect):
     row["saved"] = verify(saved, False, int(pictures), after)
 
 
-def run(lite, portal, case):
+def run(lite, portal, case, *, profile=False):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
     try:
-        trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row)
+        trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row, profile=profile)
     except Exception as error:
         error.add_note(row.get("stage", "setup"))
         raise
@@ -153,5 +153,6 @@ if __name__ == "__main__":
     parser.add_argument("lite", type=Path)
     parser.add_argument("portal", type=Path)
     parser.add_argument("case", choices=CASES)
+    parser.add_argument("--profile", action="store_true", help="sample worker and xrun counters in access and switch cases")
     args = parser.parse_args()
-    print(json.dumps(run(args.lite, args.portal, args.case)))
+    print(json.dumps(run(args.lite, args.portal, args.case, profile=args.profile)))

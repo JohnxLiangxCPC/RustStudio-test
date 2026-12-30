@@ -1,7 +1,7 @@
-name: Verify stereo source identity and clocks after explicit Lite microphone release
+name: Compare Lite worker waits and PipeWire xruns across fixed and replaced microphones
 on:
   push:
-    branches: [probe/lite-change-mic-after-access-20261230]
+    branches: [probe/lite-retry-xrun-scheduler-20261230]
 permissions:
   contents: read
 env:
@@ -19,7 +19,7 @@ jobs:
       - name: Reject inconsistent copies and incomplete stereo recovery
         working-directory: benches
         run: |
-          python3 -B -m unittest test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
@@ -65,9 +65,9 @@ jobs:
           from lite_pause_retry import run, CASES
           import traceback
           errors = 0
-          for case in ("switch-clean", "switch-mic", "switch-system"):
+          for case in ("access-clean", "access-mic", "access-system", "switch-clean", "switch-mic", "switch-system"):
               try:
-                  row = run(Path("/lite"), Path("/portal"), case)
+                  row = run(Path("/lite"), Path("/portal"), case, profile=True)
               except Exception as error:
                   errors += 1
                   row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
@@ -79,7 +79,7 @@ jobs:
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 6 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

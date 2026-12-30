@@ -9,7 +9,7 @@ from lite_retry_visibility import REASON, hide_source
 from pipewire_access import readable_graph
 from pipewire_manual_recovery import active_client
 from pipewire_retry_recording import capture_task
-from worker_trace_pair import NODES
+from worker_trace_pair import NODES, sample
 
 
 def owner(graph, objects, env):
@@ -21,14 +21,42 @@ def owner(graph, objects, env):
     return (serial, task.parents[2]), task
 
 
-def revoke(row, parent, wait, graph, dump, link, source, env, root, run, proc, portal, lite):
+def observe_link(row, graph, dump, link, source, mic_port, observations, *, first):
+    delay = .20 if first else .30
+
+    def change():
+        if source:
+            key = "first_link" if first else "retry_link"
+            row[key] = interrupt("relink-"+source, graph, dump, link, mic_port=mic_port)
+        else:
+            time.sleep(.22)
+
+    if observations is None:
+        if source:
+            time.sleep(delay)
+            change()
+        return
+
+    task = capture_task(dump(), graph)
+    with task.open("rb", buffering=0) as handle:
+        points = [sample(handle)]
+        time.sleep(delay)
+        points.append(sample(handle))
+        change()
+        points.append(sample(handle))
+        time.sleep(.20)
+        points.append(sample(handle))
+    if task != capture_task(dump(), graph):
+        raise ValueError("capture thread changed within one take")
+    observations.append((graph, points))
+
+
+def revoke(row, parent, wait, graph, dump, link, source, env, root, run, proc, portal, lite, observations):
     from lite_pause_retry import first_partial
 
     row["stage"] = "record-before-access-loss"
     folder = first_partial(parent, wait)
-    if source:
-        time.sleep(.20)
-        row["first_link"] = interrupt("relink-"+source, graph, dump, link)
+    observe_link(row, graph, dump, link, source, "tone-mic:capture", observations, first=True)
     wait(lambda: (folder/"00001.mp4").is_file() and (folder/"00002.partial.mp4").is_file())
     row["stage"] = "revoke"
     client, task = owner(graph, dump(), env)

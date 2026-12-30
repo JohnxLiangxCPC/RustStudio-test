@@ -1668,9 +1668,16 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         if "lite_pause_retry" in row:
             from lite_pause_retry import CASES, fail_first, save_retry, review
 
-            if fps != 30 or profile or row["lite_pause_retry"] not in CASES:
+            if fps != 30 or row["lite_pause_retry"] not in CASES:
                 raise ValueError("expected a private Lite retry")
             scenario, failed, replacement = CASES[row["lite_pause_retry"]]
+            observations = None
+            if profile:
+                if scenario != "lite-retry-source-hidden":
+                    raise ValueError("retry profiling requires a microphone access trial")
+                observations = []
+                raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+                profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, raw)
             parent = folder
             parent.mkdir()
             audio.pop("RUSTSTUDIO_PRIVATE_TRACE_GAPS", None)
@@ -1690,7 +1697,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if access:
                     from lite_pause_access import revoke, verify_reopened
                     folder, owner = revoke(row, parent, wait, graph, current_links, link, failed,
-                                           audio, root, run, proc, portal, cli)
+                                           audio, root, run, proc, portal, cli, observations)
                     if switch:
                         row["stage"] = "replace-after-access-loss"
                         wait((root / "mic-stopped").is_file)
@@ -1709,7 +1716,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     raise ValueError("retry reused a capture node")
                 if switch and retained != preserved:
                     raise ValueError("first recording changed during microphone replacement")
-                saved = save_retry(row, parent, wait, retry, current_links, link, replacement, mic_port)
+                saved = save_retry(row, parent, wait, retry, current_links, link, replacement, mic_port, observations)
                 if access:
                     verify_reopened(owner, graph, retry, current_links(), audio, mic if switch else None)
                 if proc.wait(timeout=12) or snapshot(folder) != preserved:
@@ -1724,6 +1731,14 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     or set(NODES).intersection(nodes(audio))):
                 raise ValueError("unexpected outputs or incomplete retry teardown")
             log.seek(0)
+            if profile:
+                from lite_retry_schedule import access_schedules
+                row["stage"] = "profile-both-takes"
+                profiler.send_signal(signal.SIGINT)
+                if profiler.wait(timeout=3):
+                    raise RuntimeError("Lite access profiler exit")
+                raw.seek(0)
+                row["schedules"] = access_schedules(json.load(raw), observations, (failed, replacement))
             review(row, log.read(), folder, saved, inspect)
             row["stage"] = "complete"
             return
