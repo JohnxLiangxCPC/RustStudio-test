@@ -2489,6 +2489,7 @@ fn raw_jumps_do_not_change_mixed_coverage_or_carry_across_attempts() {
             },
             driver_matches: 1,
             unmarked: 2,
+            pause_marked: 0,
             unmapped: 1
         })
     );

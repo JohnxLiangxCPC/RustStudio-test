@@ -453,6 +453,16 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                     graph.unmarked
                 )
                 .unwrap();
+                if graph.pause_marked > 0
+                    && graph.pause_marked <= timing.gaps.saturating_sub(graph.unmarked)
+                {
+                    write!(
+                        report,
+                        "  ·  {} with a PipeWire stream pause",
+                        graph.pause_marked
+                    )
+                    .unwrap();
+                }
             }
             let packets = graph.gap_packets;
             if packets.covers(timing.gaps) {
@@ -755,6 +765,43 @@ mod tests {
         ));
         app.recorder.select("", true, 1, 1, [100; 2]);
         assert!(!app.audio_report().contains("Input activity"));
+    }
+
+    #[test]
+    fn pause_marked_gaps_belong_only_to_the_affected_input() {
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
+        let mut app = Desktop::new(false);
+        let input = |gaps, unmarked, pause_marked| InputDiagnostics {
+            timing: Some(InputTiming {
+                gaps,
+                graph: Some(GraphGaps {
+                    unmarked,
+                    pause_marked,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mic = input(70, 1, 68);
+        app.recorder.saved_inputs = Some([input(1, 1, 0), mic]);
+        let text = app.audio_report();
+        let label = "68 with a PipeWire stream pause";
+        assert_eq!(text.matches("PipeWire stream pause").count(), 1);
+        assert!(
+            text.lines()
+                .any(|line| line.contains("Microphone") && line.contains(label))
+        );
+        let mut interrupted = String::new();
+        append_timing(&mut interrupted, "Microphone", &mic);
+        assert!(interrupted.contains(label));
+        for invalid in [input(0, 0, 1), input(2, 1, 2), input(1, u64::MAX, 1)] {
+            let mut text = String::new();
+            append_timing(&mut text, "System audio", &invalid);
+            assert!(!text.contains("PipeWire stream pause"));
+        }
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert!(!app.audio_report().contains(label));
     }
 
     #[test]

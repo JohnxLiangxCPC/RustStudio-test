@@ -509,6 +509,7 @@ pub(super) struct Stats {
     gap_packets: crate::GapPackets,
     raw_wait: raw_wait::Summary,
     unmarked: u64,
+    pause_marked: u64,
     unmapped: u64,
     cycle_matches: u64,
     first: Option<Gap>,
@@ -537,6 +538,7 @@ impl Stats {
             gap_packets: self.gap_packets,
             driver_matches: self.driver_matches,
             unmarked: self.unmarked,
+            pause_marked: self.pause_marked,
             unmapped: self.unmapped,
         }
     }
@@ -957,6 +959,7 @@ impl Stats {
             None
         };
         self.unmarked += u64::from(!current.native.reasons.marked());
+        self.pause_marked += u64::from(current.native.reasons.stream_paused());
         if let Some(trace) = &mut self.trace
             && trace.len() < MAX_GAPS
         {
@@ -2107,6 +2110,35 @@ mod tests {
                 "Shared mix gap: 1 starts 100 for 860 frames"
             )
         );
+    }
+
+    #[test]
+    fn pause_markers_survive_trace_limits_and_do_not_need_tracing() {
+        for traced in [false, true] {
+            let mut stats = Stats::default();
+            if traced {
+                stats.enable_trace();
+            }
+            for first in [0, 576] {
+                let mut edge = Stats::test_boundary(time(first, first * 2), first, 480);
+                edge.native.reasons = GapReasons::PAUSE;
+                stats.observe_boundary(edge);
+            }
+            assert_eq!(stats.snapshot().pause_marked, 0);
+            for i in 1..=70 {
+                let first = 576 + i * 960;
+                let mut edge = Stats::test_boundary(time(first, first * 2), first, 480);
+                edge.native.reasons = match i {
+                    1 => GapReasons::HEADER,
+                    2 => GapReasons::default(),
+                    _ => GapReasons::PAUSE,
+                };
+                stats.observe_boundary(edge);
+            }
+            let summary = stats.snapshot();
+            assert_eq!(summary.pause_marked, 68);
+            assert_eq!(summary.unmarked, 1);
+        }
     }
 
     fn time(cycle: u64, ticks: u64) -> GraphTime {

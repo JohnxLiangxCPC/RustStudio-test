@@ -101,7 +101,8 @@ impl GapReasons {
     /// At least one skipped chunk was flagged EMPTY with a nonzero declared size.
     pub const EMPTY_SIZED: Self = Self(1 << 10);
     const NO_CLOCK: Self = Self(1 << 6);
-    pub(super) const PAUSE: Self = Self(1 << 7);
+    /// PipeWire transitioned from Streaming to Paused before this packet.
+    pub const PAUSE: Self = Self(1 << 7);
     pub(super) const ROUTE: Self = Self(1 << 8);
 
     pub fn marked(self) -> bool {

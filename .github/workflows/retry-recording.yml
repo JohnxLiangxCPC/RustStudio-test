@@ -1,108 +1,34 @@
-name: Keep the last link pause distinct from a later process stall
+name: Check Lite stream pause counts with and without PipeWire diagnostics
 on:
   push:
-    branches: [probe/pipewire-pause-then-process-stop-20261230]
+    branches: [probe/lite-stream-pause-counts-20261230]
 permissions:
   contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  codecs:
+  workspace:
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check stop and rotation invariants
-        shell: bash
-        working-directory: benches
+      - name: Install Linux development libraries
+        timeout-minutes: 7
         run: |
-          python3 -B -m unittest test_linux_pause_series test_linux_cut_stop test_linux_cut_load test_linux_cut_relink test_recording_xruns test_recording_xrun_windows test_linux_cut_dispatch test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst test_linux_cut_carried -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' /tmp/tests.log | sed 's/^/::notice::/'
-      - name: Build Linux CLI and verify both independent and continuous decoding
-        shell: bash
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Check default Linux workspace
         run: |
-          rustup show active-toolchain
-          cargo fetch --locked --target x86_64-unknown-linux-gnu
-          cat > test.sh <<'SH'
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-          sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
-          apt-get update -qq
-          apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad ffmpeg libclang-dev libpipewire-0.3-dev libspa-0.2-dev dbus-daemon dbus-bin passwd pipewire-bin libpipewire-0.3-modules libspa-0.2-modules util-linux gstreamer1.0-plugins-good
-          mkdir -p sources
-          cd sources
-          apt-get download gstreamer1.0-plugins-bad
-          v=$(dpkg-deb -f ./*.deb Version)
-          apt-get source --only-source "gst-plugins-bad1.0=$v"
-          cd ..
-          PYTHONPATH=/project/packaging/debian python3 -B - <<'PY'
-          import local_plugins, codec_trial, shutil, json
-          from pathlib import Path
-          src,=Path("sources").glob("gst-plugins-bad1.0-*/")
-          deb,=Path("sources").glob("*.deb")
-          plugins,notices=local_plugins.rebuild(deb,src,Path.cwd())
-          dest=Path("plugins")
-          dest.mkdir()
-          for name,path in plugins.items():
-              shutil.copyfile(path,dest/name)
-          r=codec_trial.trial(dest,coexist=True)
-          assert not r["video"]["openh264_drain_diagnostics"]
-          print("::notice::Plugins",json.dumps({s:r[s]["plugin_sha256"] for s in ("video","audio")}))
-          PY
-          cd /project
-          export PATH="/cargo/bin:$PATH" HOME=/tmp
-          as_runner() { setpriv --reuid="$UID_RUNNER" --regid="$GID_RUNNER" --clear-groups "$@"; }
-          getent passwd "$UID_RUNNER" >/dev/null || useradd --no-create-home --no-user-group --uid "$UID_RUNNER" --home-dir /tmp trial
-          dbus-uuidgen --ensure
-          as_runner dbus-run-session -- dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
-          fmt_status=0
-          as_runner rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/graph/recording_wait.rs apps/studio-cli/src/audio_probe/graph/raw_wait.rs 2>&1 | tee /tmp/fmt.log || { grep '^[+-]' /tmp/fmt.log | sed 's/^/::error::/'; fmt_status=1; }
-          as_runner cargo build --locked --release -p studio-cli --bin studio-cli --features linux-pipewire,linux-codecs
-          as_runner cargo build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-          as_runner cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- audio_probe::graph::raw_wait:: audio_probe::graph::recording_wait:: 2>&1 | tee /tmp/rust.log || { tail -18 /tmp/rust.log | sed 's/^/::error::/'; exit 1; }
-          as_runner cargo test --locked --release -p studio-platform --lib --features linux-pipewire,linux-codecs -- only_a_stream_transition_sets_the_pause_marker 2>&1 | tee /tmp/flag.log || { tail -18 /tmp/flag.log | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 1 passed' /tmp/flag.log | sed 's/^/::notice::Platform /'
-          grep -q 'later_raw_gaps_keep_only_the_latest_timing_until_another_pause .* ok' /tmp/rust.log
-          grep -q 'last_paused_return_uses_delivery_order_and_requires_full_mix_bounds .* ok' /tmp/rust.log
-          grep -q 'stream_markers_survive_the_trace_limit_without_wait_samples .* ok' /tmp/rust.log
-          grep -q 'repeated_pause_summary_merges_classes_and_breaks_ties_by_trace_index .* ok' /tmp/rust.log
-          grep -q 'stream_pause_counts_unique_positions_even_without_timing .* ok' /tmp/rust.log
-          grep -q 'measured_zero_wait_does_not_imply_a_stream_pause .* ok' /tmp/rust.log
-          grep '^test result: ok.' /tmp/rust.log | sed 's/^/::notice::Rust /'
-          cd benches
-
-          export GST_PLUGIN_PATH_1_0=/tmp/plugins GST_REGISTRY_1_0=/tmp/registry-private.bin
-          as_runner python3 -B -u - <<'PY'
-          import json, traceback, base64, zlib, hashlib
-          from linux_pause_series import run, Path
-          out=Path("/project/target/release")
-          failures=0
-          batch=[]
-          for i,mode in enumerate(("microphone","system"),1):
-              try:
-                  r=run(out/"studio-cli",out/"examples/test_portal",mode,pause_after_links=True)
-                  item={k:r[k] for k in ("process_pause","process_check","following_gap","last_pause","verified_seeks","reported_missing_frames","video_frames_by_file",
-                        "weak_windows","operations","marked_indices","decoded_bins","audio","max_aac_difference",
-                        "reported_stop_us","request_to_exit_us","reported_source_pictures","capture")}
-                  item.update(trial=i,case=mode)
-                  batch.append(item)
-                  print("::notice::Verified",i,mode,len(r["decoded_bins"]),r["verified_seeks"])
-              except Exception as e:
-                  failures+=1
-                  frames=traceback.extract_tb(e.__traceback__)
-                  print("::error::Trial",i,mode,type(e).__name__,str(e).splitlines()[:1],
-                        [(f.name,f.lineno) for f in frames[-5:]])
-          payload=json.dumps(batch,separators=(",",":")).encode()
-          digest=hashlib.sha256(payload).hexdigest()
-          packed=base64.b64encode(zlib.compress(payload,9)).decode()
-          print("::notice::Compressed",digest,packed[:3450])
-          for i in range(3450,len(packed),3450):
-              print("::warning::Continuation",digest,i,packed[i:i+3450])
-          raise SystemExit(bool(failures))
-          PY
-          exit "$fmt_status"
-          SH
-          docker run --rm -v "$PWD:/project" -w /tmp -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" \
-            -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup -e SOURCE_DATE_EPOCH=1798618804 \
-            -e CARGO_INCREMENTAL=0 -e CARGO_NET_OFFLINE=true -e UID_RUNNER="$(id -u)" -e GID_RUNNER="$(id -g)" \
-            debian:trixie-slim bash /project/test.sh 2>&1 | tee output.log || { tail -9 output.log | tac | sed 's/^/::error::/'; exit 1; }
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace
+      - name: Check all Linux features
+        if: success() || failure()
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features

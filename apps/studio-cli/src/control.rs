@@ -159,6 +159,8 @@ pub struct GraphGaps {
     pub gap_packets: GapPackets,
     /// Forward timestamp gaps whose next input packet carried no discontinuity marker.
     pub unmarked: u64,
+    /// Forward gaps with a stream pause marker, possibly overlapping EMPTY.
+    pub pause_marked: u64,
     /// Gaps with a matching driver jump, within the 2 ms timestamp tolerance.
     pub driver_matches: u64,
     /// Gaps where a driver reset or rate change prevented comparison.
