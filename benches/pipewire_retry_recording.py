@@ -1676,6 +1676,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_STEADY"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_TRACE_GAPS", None)
+            if row.get("trace"):
+                audio["RUSTSTUDIO_PRIVATE_TRACE_GAPS"] = "1"
             log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
             raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
             profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, raw)

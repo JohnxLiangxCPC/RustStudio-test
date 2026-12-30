@@ -105,7 +105,7 @@ def review_steady(row, take, text, records, graph, points):
     count, = re.findall(r"^Lite saved (\d+) frames$", text, re.M)
     if not 720 <= int(count) < 810:
         raise ValueError("unexpected steady duration")
-    row["inputs"] = reports(text, traced=False)
+    row["inputs"] = reports(text, traced=row["trace"])
     row["stage"] = "steady-driver"
     profile = dict(separate="shared")
     cycles = verify(records, points[0][1], points[-1][0], graph, profile,
@@ -123,13 +123,17 @@ def review_steady(row, take, text, records, graph, points):
         if len(counts) != len(ticks) or any(x > y for x, y in zip(counts, counts[1:])):
             raise ValueError("incomplete steady upstream counters")
         row["upstream"][name] = counts[-1]-counts[0]
+    if row["trace"]:
+        from lite_steady_edges import track_returns
+        row["stage"] = "steady-returns"
+        row["returns"] = track_returns(row["inputs"], text, ticks, records)
     row["stage"] = "steady-decode"
     row["decoded"] = inspect(take, 30, int(count))
 
 
-def run(lite, portal, period):
+def run(lite, portal, period, *, trace=False):
     from pipewire_retry_recording import trial
-    row = dict(lite_steady=period)
+    row = dict(lite_steady=period, trace=trace)
     try:
         trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row, profile=True)
     except Exception as error:

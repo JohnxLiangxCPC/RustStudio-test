@@ -1,7 +1,7 @@
-name: Match Lite steady recordings with both capture and upstream counters
+name: Bound non-pause callback timing and gap-adjacent xrun rises in sustained Lite recordings
 on:
   push:
-    branches: [probe/steady-lite-quantum-20261230]
+    branches: [probe/lite-sustained-packet-signals-20261230]
 permissions:
   contents: read
 env:
@@ -19,7 +19,7 @@ jobs:
       - name: Reject inconsistent copies and incomplete stereo recovery
         working-directory: benches
         run: |
-          python3 -B -m unittest test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
@@ -71,13 +71,28 @@ jobs:
           errors = 0
           for index, case in enumerate((512,128,128,512)):
               try:
-                  row = run(Path("/lite"), Path("/portal"), case)
+                  row = run(Path("/lite"), Path("/portal"), case, trace=True)
               except Exception as error:
                   errors += 1
                   row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
                              where=[(frame.name,frame.lineno) for frame in traceback.extract_tb(error.__traceback__)[-5:]])
                   if isinstance(error,ValueError):
                       row["reason"] = str(error)[:220]
+              if row["stage"] == "complete":
+                  for name, r in row["returns"].items():
+                      r["examples"] = []
+                      for event in r.pop("rows"):
+                          if event["scope"] != "matched":
+                              continue
+                          example = {k:v for k,v in event.items() if k not in ("signals","packet","scope")}
+                          example["callback_ns"] = event["packet"]["callback_ns"]
+                          example["delivery_ns"] = event["packet"]["delivery_ns"]
+                          example["states"] = [s["state"] for s in event["signals"]]
+                          example["wake"] = [[s["wake_ns"],s["finish_ns"]] if "wake_ns" in s else None for s in event["signals"]]
+                          r["examples"].append(example)
+                          break
+                  for name in ("system","microphone"):
+                      row["inputs"][name] = {k:row["inputs"][name][k] for k in ("missing","loss","packets","gaps","widest","repeats","overlaps","hint")}
               row["trial_index"] = index
               if len(json.dumps(row,separators=(",",":"))) > 4050:
                   raise ValueError("observation too large for the check annotation")

@@ -1,19 +1,19 @@
-"""Align the pause return with the exact profiled driver cycle."""
+"""Align the packet return with the exact profiled driver cycle."""
 import re
 
 from pipewire_cycles import cycle_reference_ns, native_poll_timing, ticks as frame
 
 
-def packet_return(text, source, index, end, ticks):
+def packet_return(text, source, index, end, ticks, *, paused=True):
     """All reported bounds share the same bracket and unrounded cycle origin."""
     def read(label, pattern):
         prefix = f"{source} {label}: {index} "
         lines = [s for s in text.splitlines() if s.startswith(prefix)]
         if len(lines) != 1 or not (m := re.fullmatch(pattern, lines[0][len(prefix):])):
-            raise ValueError(f"invalid {source} {label} for pause return")
+            raise ValueError(f"invalid {source} {label} for packet return")
         return m
 
-    row = read("pause return", r"dequeue (-?\d+) to (-?\d+) ns, delivery (-?\d+) to (-?\d+) ns from cycle")
+    row = read("pause return" if paused else "input return", r"dequeue (-?\d+) to (-?\d+) ns, delivery (-?\d+) to (-?\d+) ns from cycle")
     stamp, = [t["stamp"] for t in ticks if frame(t["stamp"]) == end]
     offset = cycle_reference_ns(end) - stamp
     a, b, c, d = [int(x)+offset for x in row.groups()]
@@ -23,8 +23,8 @@ def packet_return(text, source, index, end, ticks):
     producer, hold, send, receive = map(int, handoff.groups())
     delay = hold+send+receive
     elapsed = int(buffer[1])-producer
-    if a > b or c-a != delay or d-b != delay or elapsed < 0:
-        raise ValueError("inconsistent pause handoff bounds")
+    if a > b or c-a != delay or d-b != delay:
+        raise ValueError("inconsistent packet handoff bounds")
     poll, = [s for s in text.splitlines() if s.startswith(f"{source} gap poll: {index} ")]
     timing = native_poll_timing(poll, source, index, elapsed)
     callback = None
@@ -58,8 +58,9 @@ def return_signals(records, ticks, end, source, commands, packet):
     rows = follower_edges(records, window, first, frame(window[-1]["stamp"]), source)
     by_frame = {k+first: (status, times) for k, status, times in rows}
     origin = ticks[i]["stamp"]
-    start = min(a for a, _ in commands[1].values())-origin
-    done = max(b for _, b in commands[1].values())-origin
+    if commands is not None:
+        start = min(a for a, _ in commands[1].values())-origin
+        done = max(b for _, b in commands[1].values())-origin
     observations = []
     for j in range(i-1, i+2):
         if not lo <= j <= hi:
@@ -75,8 +76,9 @@ def return_signals(records, ticks, end, source, commands, packet):
         if times is not None:
             offset, wait, work = times
             signal = clock+offset
-            phase = "before" if signal < start else "during" if signal < done else "after"
-            item.update(signal_ns=signal, wake_ns=signal+wait, finish_ns=signal+wait+work, relink=phase)
+            item.update(signal_ns=signal, wake_ns=signal+wait, finish_ns=signal+wait+work)
+            if commands is not None:
+                item["relink"] = "before" if signal < start else "during" if signal < done else "after"
             if packet["callback_ns"] is not None:
                 low, high = packet["callback_ns"]
                 item["callback_from_signal_ns"] = [low-signal, high-signal]

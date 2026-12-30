@@ -1304,7 +1304,12 @@ impl Stats {
                     interval.next.producer.as_nanos(),
                     interval.next.consumer.as_nanos(),
                 )?;
-                if after.reasons.stream_paused() {
+                {
+                    let kind = if after.reasons.stream_paused() {
+                        "pause"
+                    } else {
+                        "input"
+                    };
                     // Both events use the same monotonic bracket. Do not infer
                     // their timing from the most recent profiler snapshot.
                     let dequeued = interval.dispatch[1] - interval.next.producer - interval.next.hold;
@@ -1313,7 +1318,7 @@ impl Stats {
                     let (c, d) = anchor.offset(delivered, interval.after);
                     writeln!(
                         out,
-                        "{name} pause return: {index} dequeue {a} to {b} ns, delivery {c} to {d} ns from cycle"
+                        "{name} {kind} return: {index} dequeue {a} to {b} ns, delivery {c} to {d} ns from cycle"
                     )?;
                 }
                 write!(out, "{name} gap late: {index} packet {} ", interval.packet)?;
@@ -2271,6 +2276,10 @@ mod tests {
             let mut report = Vec::new();
             stats.write_report(&mut report, "system", 70, 0).unwrap();
             let text = String::from_utf8(report).unwrap();
+            assert_eq!(
+                text.matches("system input return:").count(),
+                if traced { 2 } else { 0 }
+            );
             assert_eq!(
                 text.matches("system pause return:").count(),
                 if traced { MAX_GAPS - 2 } else { 0 }
