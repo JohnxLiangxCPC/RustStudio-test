@@ -1,7 +1,7 @@
 name: Exercise the saved Lite pause tooltip on the affected route
 on:
   push:
-    branches: [probe/lite-stream-route-guidance-20261230]
+    branches: [probe/lite-stream-route-guidance2-20261230]
 permissions:
   contents: read
 env:
@@ -37,6 +37,7 @@ jobs:
           cargo test --locked --all-features -p desktop --bin desktop -- saved_gap_hover_guides_only_inputs 2>&1 | tee "$RUNNER_TEMP/hover"
           grep '^test result: ok. 1 passed' "$RUNNER_TEMP/hover" | sed 's/^/::notice::Tooltip /'
       - name: Verify formatting of the edited report
+        if: success() || failure()
         run: |
           rustfmt --edition 2024 --check apps/desktop/src/audio_report.rs 2>&1 | tee "$RUNNER_TEMP/fmt" || {
             head -18 "$RUNNER_TEMP/fmt" | sed 's/^/::error::/'

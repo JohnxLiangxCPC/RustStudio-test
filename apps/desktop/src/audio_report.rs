@@ -821,7 +821,8 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let output = ctx.run_ui(input, |ui| app.offer_audio_report(ui));
+            let mut output = ctx.run_ui(input, |ui| app.offer_audio_report(ui));
+            output.textures_delta.clear();
             assert!(output.platform_output.commands.is_empty());
             output.shapes
         };
