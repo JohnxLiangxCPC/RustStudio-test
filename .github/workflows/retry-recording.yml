@@ -1,7 +1,7 @@
-name: Measure installed Debian Lite files in isolated dpkg roots
+name: Check Lite dependency downloads on a Debian GNOME baseline
 on:
   push:
-    branches: [probe/lite-debian-sizes-20261230]
+    branches: [probe/lite-debian-gnome-20261230]
 permissions:
   contents: read
 jobs:
@@ -38,27 +38,22 @@ jobs:
           assert len(normal) == 178 and len(body) == 481606 and digest == "9fcf290df3ce2f7f858dccd4a9578245439bd4176f0d253bcec041bbec81934a"
           Path("notice.txt").write_bytes(body)
           PY
-      - name: Build recording Lite and measure both installations without installing host packages
+      - name: Test accounting and build the recording package
         shell: bash
         run: |
+          python3 -B -m unittest discover -s benches -p test_debian_size.py -v 2>&1 | tee unit.log || { tail -12 unit.log | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' unit.log | sed 's/^/::notice::/'
           cat > trial.py <<'PY'
           from pathlib import Path
-          import build, lifecycle, json, subprocess, os
-          assert os.getuid() != 0
+          import build, os, hashlib
           build.cargo_notices = Path("notice.txt").read_bytes
-          version = next(p["version"] for p in json.loads(subprocess.check_output(
-              ["cargo","metadata","--locked","--no-deps","--format-version=1"]))["packages"] if p["name"] == "desktop")
-          report = lifecycle.exercise(Path("target/release/desktop").resolve(), version, int(os.environ["SOURCE_DATE_EPOCH"]))
-          assert report["full"]["files"].items() >= report["minimal"]["files"].items()
-          for profile in ("full","minimal"):
-              row = report.pop(profile)
-              files = row.pop("files")
-              print("::notice::Files",json.dumps([profile,files],separators=(",",":")))
-              print("::notice::Stage",json.dumps([profile,row]))
-          print("::notice::Trial",json.dumps(report))
+          binary, version = build.build()
+          archive = Path("lite.deb").resolve()
+          build.package(binary, version, archive, int(os.environ["SOURCE_DATE_EPOCH"]))
+          print("::notice::Package",version,archive.stat().st_size,hashlib.sha256(archive.read_bytes()).hexdigest())
           PY
           docker run --rm -v "$PWD:/project" -w /project -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" \
-            -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup -e SOURCE_DATE_EPOCH=1798618804 \
             -e UID_RUNNER="$(id -u)" -e GID_RUNNER="$(id -g)" debian:trixie-slim bash -ec '
             export PATH="/cargo/bin:$PATH"
             apt-get update -qq
@@ -66,10 +61,56 @@ jobs:
             export CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_NET_OFFLINE=true HOME=/tmp
             as_runner() { setpriv --reuid="$UID_RUNNER" --regid="$GID_RUNNER" --clear-groups "$@"; }
             echo "::notice::Debian $(cat /etc/debian_version) $(dpkg-query -W dpkg) epoch $SOURCE_DATE_EPOCH"
-            as_runner python3 -B -m unittest discover -s packaging/debian -v
-            as_runner python3 .github/cargo-check.py test --locked --release -p desktop --features linux-recording --test version
-            as_runner python3 -B packaging/font_notices.py target/release/desktop --target x86_64-unknown-linux-gnu --check packaging/FONT-NOTICES.txt
             export PYTHONPATH=packaging/debian
             as_runner python3 -B trial.py
           ' 2>&1 | tee "$RUNNER_TEMP/debian" || { tail -16 "$RUNNER_TEMP/debian" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/debian" | sed 's/^/::notice::/'
+      - name: Check real downloads on a clean GNOME runtime with no build toolchain
+        shell: bash
+        run: |
+          cat > baseline.sh <<'SH'
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+          apt-get update -qq
+          baseline=(gnome-shell gnome-session xdg-desktop-portal-gnome wireplumber pipewire-pulse python3)
+          apt-get install -y --no-install-recommends "${baseline[@]}"
+          dpkg-query -W "${baseline[@]}" apt dpkg > baseline
+          dpkg-query -W | LC_ALL=C sort > packages
+          mkdir indexes
+          for f in /var/lib/apt/lists/*_binary-amd64_Packages*; do
+            /usr/lib/apt/apt-helper cat-file "$f" > "indexes/$(basename "$f" .lz4)"
+          done
+          args=(--no-install-recommends -o Dir::Cache::archives=/tmp/archives install /project/lite.deb)
+          apt-get -s "${args[@]}" > plan
+          cat plan
+          mkdir -p archives/partial
+          apt-get -y --download-only "${args[@]}"
+          ls -l archives/*.deb || true
+          python3 -B /project/benches/debian_size.py --downloaded archives /project/lite.deb plan indexes/* > report.json
+          cat report.json
+          apt-get -y --no-download "${args[@]}"
+          dpkg --audit > audit
+          test ! -s audit
+          apt-get check
+          ruststudio-lite --version | tee version
+          grep -Fx 'RustStudio Lite 0.1.0 (linux x86_64) recording=enabled' version
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import hashlib, json, subprocess, base64, zlib
+          def sha(p):
+              return hashlib.sha256(p.read_bytes()).hexdigest()
+          r=json.loads(Path("report.json").read_bytes())
+          for name,row in r["dependencies"].items():
+              v=subprocess.check_output(["dpkg-query","-W","-f=${Version} ${db:Status-Status}",name],text=True)
+              assert v == row["version"] + " installed", (name,v)
+          print("::notice::Summary",r["verified_downloads"],r["cold_download_bytes"],r["within_download_limit"])
+          r["baseline"]=dict(debian=Path("/etc/debian_version").read_text().strip(), packages=dict(line.split() for line in Path("baseline").read_text().splitlines()),
+              count=len(Path("packages").read_text().splitlines()), package_list_sha256=sha(Path("packages")),
+              indexes={p.name:sha(p) for p in sorted(Path("indexes").iterdir())})
+          r["installed_version"]=Path("version").read_text().strip()
+          data=base64.b64encode(zlib.compress(json.dumps(r,sort_keys=True).encode(),9)).decode()
+          for i in range(0,len(data),3000):
+              print("::notice::Receipt",i,data[i:i+3000])
+          PY
+          SH
+          docker image inspect debian:trixie-slim --format '{{index .RepoDigests 0}}' | sed 's/^/::notice::Image /'
+          docker run --rm -v "$PWD:/project:ro" -w /tmp debian:trixie-slim bash /project/baseline.sh 2>&1 | tee "$RUNNER_TEMP/apt" || { tail -14 "$RUNNER_TEMP/apt" | sed 's/^/::error::/'; exit 1; }
