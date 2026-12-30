@@ -153,6 +153,9 @@ def package(binary, version, output):
             raise ValueError("Unexpected app contents after ZIP extraction")
         if inspect_binary.verify(restored_exe, MINIMUM) != linkage:
             raise ValueError("Mach-O dependencies changed during packaging")
+        expected = f"RustStudio Lite {version} (macos aarch64) recording=enabled\n"
+        if subprocess.check_output([restored_exe, "--version"], timeout=10) != expected.encode():
+            raise ValueError(f"Expected packaged executable to report {expected.rstrip()}")
         result = dict(version=version, dependencies=list(linkage["linked_versions"]), **linkage,
                       architecture="arm64", signature="ad-hoc",
                       app_file_bytes=sum(p.stat().st_size for p in restored.rglob("*") if p.is_file()),

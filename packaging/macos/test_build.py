@@ -186,7 +186,8 @@ class ArchiveTests(unittest.TestCase):
 
     @mock.patch.object(build, "cargo_notices", return_value=b"cargo")
     @mock.patch.object(inspect_binary, "verify")
-    def test_publication_requires_unchanged_linkage_and_unused_path(self, verify, notices):
+    @mock.patch.object(subprocess, "check_output")
+    def test_publication_requires_unchanged_linkage_and_unused_path(self, version, verify, notices):
         import shutil
         import zipfile
 
@@ -196,9 +197,12 @@ class ArchiveTests(unittest.TestCase):
             source.write_bytes(b"program")
             output = root / "test.zip"
             competing_writer = True
+            corrupt_notice = False
             versions = {"/usr/lib/libSystem.B.dylib": dict(current="1336.0.0", compatibility="1.0.0")}
             linkage = dict(deployment="14.0", sdk="15.5", linked_versions=versions)
             verify.return_value = linkage
+            good = b"RustStudio Lite 1.0.0 (macos aarch64) recording=enabled\n"
+            version.return_value = good
 
             def tools(command, *, check):
                 self.assertTrue(check)
@@ -214,6 +218,8 @@ class ArchiveTests(unittest.TestCase):
                 elif "-x" in command and command[0].endswith("ditto"):
                     archive, dest = command[-2:]
                     shutil.copytree(archive.parent / build.APP, dest / build.APP)
+                    if corrupt_notice:
+                        (dest / build.APP / "Contents/Resources" / build.CARGO).write_bytes(b"!argo")
                 elif "--verify" in command and competing_writer:
                     output.write_bytes(b"keep this file")
 
@@ -233,7 +239,28 @@ class ArchiveTests(unittest.TestCase):
                         build.package(source, "1.0.0", output)
                     self.assertFalse(output.exists())
                 verify.side_effect = None
+                corrupt_notice = True
+                with self.assertRaisesRegex(ValueError, "after ZIP extraction"):
+                    build.package(source, "1.0.0", output)
+                self.assertFalse(output.exists())
+                corrupt_notice = False
+                for report in (good.replace(b"enabled", b"disabled"), good.replace(b"1.0.0", b"1.0.1"),
+                               good.replace(b"aarch64", b"x86_64"), good.replace(b"macos", b"linux")):
+                    version.return_value = report
+                    with self.assertRaisesRegex(ValueError, "recording=enabled"):
+                        build.package(source, "1.0.0", output)
+                    self.assertFalse(output.exists())
+                version.side_effect = subprocess.TimeoutExpired("RustStudio", 10)
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    build.package(source, "1.0.0", output)
+                self.assertFalse(output.exists())
+                version.side_effect = None
+                version.return_value = good
                 result = build.package(source, "1.0.0", output)
+                command, = version.call_args.args
+                self.assertEqual(command[0].parts[-5:], ("unpacked", build.APP, "Contents", "MacOS", build.EXECUTABLE))
+                self.assertEqual(command[1:], ["--version"])
+                self.assertEqual(version.call_args.kwargs, {"timeout": 10})
                 self.assertEqual(result["sdk"], "15.5")
                 self.assertEqual(result["linked_versions"], versions)
                 self.assertEqual(result["dependencies"], list(versions))

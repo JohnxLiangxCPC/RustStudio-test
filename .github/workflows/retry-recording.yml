@@ -1,46 +1,66 @@
-name: Read Lite build information without a display
+name: Check Lite recording capability before publishing native packages
 on:
   push:
-    branches: [probe/lite-version-20261230]
+    branches: [probe/lite-package-version-20261230]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  MACOSX_DEPLOYMENT_TARGET: '14.0'
 jobs:
-  version:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 18
+  archive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify default capability with piped stdout
+      - name: Check rejection, reproduction and publication
         shell: bash
-        run: |
-          rustfmt --edition 2024 --check apps/desktop/tests/version.rs
-          if [[ "$RUNNER_OS" = Windows ]]; then
-            python .github/cargo-check.py test --release --locked -p desktop --test version
-            target/release/desktop.exe --version | grep -E '\(windows x86_64\) recording=enabled' | sed 's/^/::notice::/'
-          else
-            python3 .github/cargo-check.py test --locked -p desktop --test version
-            target/debug/desktop --version | grep 'recording=disabled' | sed 's/^/::notice::/'
-          fi
-      - name: Install Linux recording libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Verify native recording build
-        if: runner.os != 'Windows'
+          sudo apt-get install -y --no-install-recommends desktop-file-utils dpkg-dev
+          for platform in debian macos; do
+            python3 -B -m unittest discover -s packaging/$platform > "$RUNNER_TEMP/out" 2>&1 || { tail -25 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+            grep '^Ran ' "$RUNNER_TEMP/out" | sed "s/^/::notice::$platform /"
+          done
+      - name: Fetch the pinned build toolchain
+        run: |
+          rustup show active-toolchain
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+      - name: Package and extract the native Debian payload with a notice fixture
         shell: bash
         run: |
-          feature=linux-recording
-          if [[ "$RUNNER_OS" = macOS ]]; then feature=macos-recording; fi
-          python3 .github/cargo-check.py test --locked -p desktop --features "$feature" --test version
-          target/debug/desktop --version | grep 'recording=enabled' | sed 's/^/::notice::/'
+          docker run --rm -v "$PWD:/project" -w /project -v "$HOME/.cargo:/root/.cargo" -v "$HOME/.rustup:/root/.rustup:ro" debian:trixie-slim bash -ec '
+            export PATH="/root/.cargo/bin:$PATH"
+            apt-get update -qq
+            apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+            export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+            python3 .github/cargo-check.py build --offline --locked -p desktop --features linux-recording
+            PYTHONPATH=packaging/debian python3 -B - <<PY
+          import build
+          from pathlib import Path
+          build.cargo_notices = lambda: b"notice fixture for isolated package test"
+          build.package(Path("target/debug/desktop"), "0.1.0", Path("lite.deb"), 1798468871)
+          PY
+            dpkg-deb -x lite.deb result
+            result/usr/bin/ruststudio-lite --version
+          ' 2>&1 | tee "$RUNNER_TEMP/debian" || { tail -14 "$RUNNER_TEMP/debian" | sed 's/^/::error::/'; exit 1; }
+          grep '^RustStudio Lite .*recording=enabled' "$RUNNER_TEMP/debian" | sed 's/^/::notice::/'
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 22
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build and read the signed local Apple Silicon ZIP
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          cargo fetch --locked --target aarch64-apple-darwin
+          python3 -B packaging/macos/build.py Lite.zip > "$RUNNER_TEMP/out" 2>&1 || { tail -15 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          ditto -x -k Lite.zip unpacked
+          "unpacked/RustStudio Lite.app/Contents/MacOS/RustStudio" --version | grep 'recording=enabled' | sed 's/^/::notice::/'
+          stat -f '::notice::ZIP %z bytes' Lite.zip

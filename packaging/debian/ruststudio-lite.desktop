@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=RustStudio Lite
+Comment=Preview and record a screen or window
+Comment[zh_TW]=預覽並錄製螢幕或視窗
+Exec=ruststudio-lite
+Terminal=false
+Categories=AudioVideo;Recorder;
