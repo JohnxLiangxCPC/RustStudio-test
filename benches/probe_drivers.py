@@ -74,7 +74,10 @@ def unsigned(item, key):
     return value
 
 
-def verify(records, lower, upper, nodes, row, *, sequence=False):
+def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=()):
+    upstream_ids = {nodes[name][0]: name for name in upstream}
+    if len(upstream_ids) != len(upstream) or set(upstream).intersection(NODES):
+        raise ValueError("ambiguous upstream selection")
     # Profiler records for distinct clocks can interleave. A new info
     # record ends the preceding cycle, even if its clock was out of range.
     counts_by_clock = {}
@@ -106,6 +109,13 @@ def verify(records, lower, upper, nodes, row, *, sequence=False):
             if name in current["inputs"] or unsigned(item, "id") != nodes[name][0]:
                 raise ValueError("ambiguous capture input")
             current["inputs"][name] = unsigned(item, "xrun_count")
+        elif current is not None and kind == "follower" and upstream_ids:
+            name = item.get("name")
+            if name in upstream or item.get("id") in upstream_ids:
+                if (name not in upstream or unsigned(item, "id") != nodes[name][0]
+                        or name in current["inputs"]):
+                    raise ValueError("ambiguous upstream follower")
+                current["inputs"][name] = unsigned(item, "xrun_count")
     summary = row["drivers"] = {}
     observed_cycles = {}
     for key, name in zip(INPUTS, NODES, strict=True):

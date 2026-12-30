@@ -1,7 +1,7 @@
-name: Compare Lite worker waits and PipeWire xruns across fixed and replaced microphones
+name: Compare upstream and capture xrun visibility during Lite reconnection
 on:
   push:
-    branches: [probe/lite-retry-xrun-scheduler-20261230]
+    branches: [probe/lite-upstream-absence-20261230]
 permissions:
   contents: read
 env:

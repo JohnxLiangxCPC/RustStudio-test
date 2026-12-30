@@ -15,13 +15,43 @@ def capture_phases(records, graph, points):
     return _phases(records, graph, points, labels, "microphone")
 
 
-def _phases(records, graph, points, labels, interrupted):
+UPSTREAM = {"system": {"playback": "pw-play", "monitor": "test-output"},
+            "microphone": {"source": "tone-mic"}}
+
+
+def _adjacent(ticks, node, *, absent=None):
+    """Only count edges whose two endpoints satisfy the visibility condition."""
+    changes = [b["inputs"][node]-a["inputs"][node]
+               for a, b in zip(ticks, ticks[1:])
+               if b["sequence"] == a["sequence"]+1 and node in a["inputs"] and node in b["inputs"]
+               and (absent is None or (absent not in a["inputs"] and absent not in b["inputs"]))]
+    return dict(edges=len(changes), xruns=sum(changes) if changes else None)
+
+
+def route_counters(ticks, middle, key, capture):
+    """Compare the same shared-driver ticks, never across the retry boundary."""
+    silent = [t for t in middle if capture not in t["inputs"]]
+    result = dict(absent_frames=sum(t["duration"] for t in silent))
+    for role, node in UPSTREAM[key].items():
+        counts = [t["inputs"][node] for t in ticks if node in t["inputs"]]
+        if len(counts) < 2 or any(b < a for a, b in zip(counts, counts[1:])):
+            raise ValueError(f"missing or decreasing {role} counter")
+        visible = sum(node in t["inputs"] for t in middle)
+        during = sum(node in t["inputs"] for t in silent)
+        result[role] = dict(total_xruns=counts[-1]-counts[0], visible=visible,
+                            **_adjacent(middle, node),
+                            without_capture=dict(visible=during, **_adjacent(middle, node, absent=capture)))
+    return result
+
+
+def _phases(records, graph, points, labels, interrupted, *, routes=False):
     from pipewire_retry_recording import worker_intervals
 
     phases = worker_intervals(points)
     bounds = [(a[1], b[0]) for a, b in zip(points, points[1:])]
     options = dict(separate="shared", switch=True)
-    cycles = verify(records, bounds[0][0], bounds[-1][1], graph, options, sequence=True)
+    upstream = tuple(n for route in UPSTREAM.values() for n in route.values()) if routes else ()
+    cycles = verify(records, bounds[0][0], bounds[-1][1], graph, options, sequence=True, upstream=upstream)
     result = dict(worker={name: dict(elapsed_ns=wall, cpu_ns=cpu, wait_ns=wait, slices=slices)
                           for name, (wall, cpu, wait, slices) in zip(labels, phases, strict=True)})
     for key, node in zip(("system", "microphone"), NODES, strict=True):
@@ -44,11 +74,10 @@ def _phases(records, graph, points, labels, interrupted):
                 raise ValueError("missing driver cycles during observation")
             # Do not bridge absent observations. An increase over such an
             # edge remains unassigned even if both endpoints are in a phase.
-            edges = [b["inputs"][node]-a["inputs"][node]
-                     for a, b in zip(inside, inside[1:])
-                     if b["sequence"] == a["sequence"]+1 and node in a["inputs"] and node in b["inputs"]]
             stages[label] = dict(visible=len(counts), absent=len(inside)-len(counts),
-                                 edges=len(edges), xruns=sum(edges) if edges else None)
+                                 **_adjacent(inside, node))
+            if routes and label in ("steady", "transition"):
+                stages[label]["route"] = route_counters(ticks, inside, key, node)
         driver = options["drivers"][key]
         result[key] = dict(phases=stages, xruns=driver["xruns"], irregular=driver["other_steps"],
                            skipped_cycles=sum(delta-1 for delta in steps),
@@ -76,7 +105,7 @@ def access_schedules(records, observations, sources):
         if len(points) != 4 or source not in (None, "microphone", "system"):
             raise ValueError("expected one optional stereo relink per take")
         labels = ("connected", "transition" if source else "steady", "restored")
-        result.append(_phases(records, graph, points, labels, source))
+        result.append(_phases(records, graph, points, labels, source, routes=True))
     return result
 
 
