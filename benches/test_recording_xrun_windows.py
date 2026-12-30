@@ -150,6 +150,24 @@ class WindowReports(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 windows.report(text.replace(old, new), self.rows)
 
+    def test_pause_totals_subtract_only_the_retained_returning_markers(self):
+        text = self.bounded_wait_log()
+        for i in range(64):
+            mark = "true" if i == 1 else "false"
+            reasons = "empty_sized+pause" if i == 1 else "none"
+            text += (f"\nsystem gap native: {i} packet {3*i} driver unknown, available 0 to 1, "
+                     f"discontinuity true to {mark}, reasons pause to {reasons}, empty untraced")
+        line = "\nsystem raw gap stream pauses: 3 of 67 gaps"
+        result = windows.report(text+line, self.rows)["system"]
+        self.assertEqual(result["raw_gap_waits"]["stream_pauses"], dict(total=3, retained=1, omitted=2))
+        self.assertNotIn("stream_pauses", result["windows"][0])
+        self.assertNotIn("stream_pauses", windows.report(text, self.rows)["system"]["raw_gap_waits"])
+        for bad in (text+line*2, text+line.replace("67", "66"), text+line.replace("3 of", "0 of"),
+                    text+line.replace("3 of", "5 of"), text.replace("native: 1 ", "native: 0 ")+line,
+                    text.replace("to true, reasons", "to false, reasons")+line, self.bounded_log()+line):
+            with self.assertRaises(ValueError):
+                windows.report(bad, self.rows)
+
     def test_delayed_dispatch_keeps_omitted_and_retained_short_waits_separate(self):
         text = self.bounded_wait_log()
         line = "\nsystem raw gap short wait dispatch: at least two prior durations 2 gaps 608 frames"

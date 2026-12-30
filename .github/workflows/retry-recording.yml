@@ -1,7 +1,7 @@
-name: Check repeated stream pause counts with an intervening recorder stop
+name: Account for PipeWire pause markers beyond the retained trace
 on:
   push:
-    branches: [probe/second-cut-repeated-input-20261230]
+    branches: [probe/stream-pause-beyond-trace-20261230]
 permissions:
   contents: read
 jobs:
@@ -56,12 +56,13 @@ jobs:
           dbus-uuidgen --ensure
           as_runner dbus-run-session -- dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
           fmt_status=0
-          as_runner rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/graph/recording_wait.rs backends/studio-platform/src/linux/audio/reasons.rs 2>&1 | tee /tmp/fmt.log || { grep '^[+-]' /tmp/fmt.log | sed 's/^/::error::/'; fmt_status=1; }
+          as_runner rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/graph/recording_wait.rs apps/studio-cli/src/audio_probe/graph/raw_wait.rs 2>&1 | tee /tmp/fmt.log || { grep '^[+-]' /tmp/fmt.log | sed 's/^/::error::/'; fmt_status=1; }
           as_runner cargo build --locked --release -p studio-cli --bin studio-cli --features linux-pipewire,linux-codecs
           as_runner cargo build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
           as_runner cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- audio_probe::graph::raw_wait:: audio_probe::graph::recording_wait:: 2>&1 | tee /tmp/rust.log || { tail -18 /tmp/rust.log | sed 's/^/::error::/'; exit 1; }
           as_runner cargo test --locked --release -p studio-platform --lib --features linux-pipewire,linux-codecs -- only_a_stream_transition_sets_the_pause_marker 2>&1 | tee /tmp/flag.log || { tail -18 /tmp/flag.log | sed 's/^/::error::/'; exit 1; }
           grep '^test result: ok. 1 passed' /tmp/flag.log | sed 's/^/::notice::Platform /'
+          grep -q 'stream_markers_survive_the_trace_limit_without_wait_samples .* ok' /tmp/rust.log
           grep -q 'repeated_pause_summary_merges_classes_and_breaks_ties_by_trace_index .* ok' /tmp/rust.log
           grep -q 'stream_pause_counts_unique_positions_even_without_timing .* ok' /tmp/rust.log
           grep -q 'measured_zero_wait_does_not_imply_a_stream_pause .* ok' /tmp/rust.log
@@ -100,6 +101,8 @@ jobs:
                       summary=s.get("raw_gap_waits")
                       if s["gaps"]:
                           assert summary and "delayed" in summary
+                          expected=2 if item["links"] and name in item["links"]["routes"] else 0
+                          assert summary["stream_pauses"]==dict(total=expected,retained=expected,omitted=0)
                       item[name]=dict(xruns=s["xruns"],gaps=s["gaps"],deliveries=s["deliveries"],
                                       groups=s["counter_groups"],waits=summary)
                   batch.append(item)

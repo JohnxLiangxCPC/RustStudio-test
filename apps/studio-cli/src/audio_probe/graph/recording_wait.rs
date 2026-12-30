@@ -996,11 +996,11 @@ mod tests {
             let graph = &mut source.dispatch.graph;
             graph.enable_trace();
             for _ in 0..64 {
-                graph.raw_wait.observe(128, 128, None);
+                graph.raw_wait.observe(128, 128, None, false);
             }
             for wait in [2_666_667, 0] {
                 let timing = timed(0..128, 6_000_000, wait).timing;
-                graph.raw_wait.observe(128, 128, timing);
+                graph.raw_wait.observe(128, 128, timing, wait == 0);
             }
         }
         let mut out = Vec::new();
@@ -1011,6 +1011,7 @@ mod tests {
         assert!(text.contains("was shorter at 1, and was unavailable at 64"));
         assert!(text.contains("Check CPU contention"));
         assert!(text.contains("despite short runnable wait at 1 of 66"));
+        assert!(text.contains("returning packet at 1 of 66 raw timestamp gaps"));
         assert!(!text.contains("Microphone"));
         assert!(!text.contains("missing frames"));
 

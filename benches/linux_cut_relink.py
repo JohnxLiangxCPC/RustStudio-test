@@ -173,22 +173,9 @@ def verify(row, pcm):
 
 def boundaries(text, audio):
     """Keep a returning buffer's discontinuity flags independent of the worker timing."""
-    import re
-    from pipewire_cycles import packet_reasons
+    from recording_xrun_windows import returning_packets
 
-    result = {}
-    for name in ROUTES:
-        rows = re.findall(rf"^{name} gap native: (\d+) packet \d+ driver (unknown|\d+), "
-                          r"available \d+ to \d+, discontinuity (?:true|false) to (true|false), "
-                          r"reasons [a-z_+]+ to ([a-z_+]+), empty .*?$", text, re.M)
-        result[name] = []
-        for i, (item, gap) in enumerate(zip(rows, audio[name]["gaps"], strict=True)):
-            index, step, marked, reasons = item
-            if int(index) != i:
-                raise ValueError("out-of-order link return")
-            result[name].append(dict(start=gap["start"], driver=None if step == "unknown" else int(step),
-                                     reasons=packet_reasons(reasons, marked == "true")))
-    return result
+    return {name: returning_packets(text, name, audio[name]["gaps"]) for name in ROUTES}
 
 
 def pause_coverage(text, audio, returns):

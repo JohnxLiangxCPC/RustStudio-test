@@ -122,12 +122,44 @@ def possible_widths(rows, widest, maximum_seen, reserved=None):
     return maximum_seen
 
 
+def returning_packets(text, name, gaps):
+    """Read exactly one ordered return per retained input gap."""
+    from pipewire_cycles import packet_reasons
+
+    rows = [line for line in text.splitlines() if line.startswith(f"{name} gap native:")]
+    packets = []
+    for i, (line, gap) in enumerate(zip(rows, gaps, strict=True)):
+        match = re.fullmatch(rf"{name} gap native: {i} packet \d+ driver (unknown|\d+), "
+                             r"available \d+ to \d+, discontinuity (?:true|false) to (true|false), "
+                             r"reasons [a-z_+]+ to ([a-z_+]+), empty .+", line)
+        if not match:
+            raise ValueError("invalid or out-of-order gap return")
+        step, marked, reasons = match.groups()
+        packets.append(dict(start=gap["start"], driver=None if step == "unknown" else int(step),
+                            reasons=packet_reasons(reasons, marked == "true")))
+    return packets
+
+
+def pause_totals(text, name, lines, gaps, omitted):
+    pattern = rf"{name} raw gap stream pauses: (\d{{1,20}}) of {len(gaps)+omitted} gaps"
+    if len(lines) != 1 or not (match := re.fullmatch(pattern, lines[0])):
+        raise ValueError("invalid raw gap pause summary")
+    retained = sum("pause" in packet["reasons"] for packet in returning_packets(text, name, gaps))
+    total = int(match[1])
+    if not 0 <= total-retained <= omitted:
+        raise ValueError("pause total disagrees with retained returns")
+    return dict(total=total, retained=retained, omitted=total-retained)
+
+
 def raw_wait_coverage(text, name, gaps, omitted):
     """Subtract the retained edges without assigning omitted gaps to windows."""
     prefix = f"{name} raw gap runnable wait"
     lines = [line for line in text.splitlines() if line.startswith(prefix)]
     peaks = [line for line in text.splitlines() if line.startswith(f"{name} raw gap peak relative wait")]
     delays = [line for line in text.splitlines() if line.startswith(f"{name} raw gap short wait dispatch")]
+    pauses = [line for line in text.splitlines() if line.startswith(f"{name} raw gap stream pauses")]
+    if pauses and not lines:
+        raise ValueError("unpaired raw gap pause summary")
     if delays and not lines:
         raise ValueError("unpaired short wait dispatch summary")
     if len(peaks) > 1 or peaks and not lines:
@@ -161,6 +193,8 @@ def raw_wait_coverage(text, name, gaps, omitted):
     if sum(r["gaps"] for r in pending.values()) != omitted:
         raise ValueError("unaccounted raw gaps")
     result = dict(total=total, omitted=pending)
+    if pauses:
+        result["stream_pauses"] = pause_totals(text, name, pauses, gaps, omitted)
     remaining = pending.copy()
     if delays:
         delayed = result["delayed"] = delayed_coverage(text, name, delays, gaps, timings)
