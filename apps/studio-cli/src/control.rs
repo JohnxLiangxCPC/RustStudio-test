@@ -292,6 +292,9 @@ pub struct PreviewLoss {
     pub complete: [PreviewRun; 2],
     /// Blocks with both inputs available simultaneously, before gain.
     pub joint: PreviewRun,
+    /// First longest pre-gain gap per input, as (start, exclusive end)
+    /// relative to the preview mix. Frozen with the corresponding totals.
+    pub longest_input: [Option<(u64, u64)>; 2],
     pub longest_shared: Option<PreviewSharedGap>,
     /// Frozen at the end of the first 300 blocks, independent of UI polling.
     pub first_three_seconds: Option<PreviewGapCounts>,
@@ -1275,6 +1278,9 @@ impl Control {
                 recent: self.recent_audio_loss(),
                 complete,
                 joint,
+                longest_input: self
+                    .longest_audio_gaps()
+                    .map(|gap| gap.map(|range| (range.start, range.end))),
                 longest_shared: self.longest_shared_gap().map(|gap| PreviewSharedGap {
                     start: gap.start,
                     end: gap.end,
@@ -1485,6 +1491,9 @@ impl Control {
     pub(crate) fn reset_audio(&self) {
         if let Ok(mut diagnostics) = self.0.diagnostics.lock() {
             *diagnostics = None;
+        }
+        if let Ok(mut snapshot) = self.0.preview_loss.lock() {
+            *snapshot = PreviewLoss::default();
         }
         self.0.both_missing.store(0, Ordering::Relaxed);
         self.0.longest_shared_gap.store(0, Ordering::Relaxed);

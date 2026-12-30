@@ -1776,6 +1776,39 @@ impl Levels {
 }
 
 #[test]
+fn preview_longest_input_gaps_are_independent_frozen_and_relative() {
+    use studio_core::audio::{ClockedInput, FRAMES};
+
+    let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+    let mut levels = Levels {
+        control: crate::Control::with_preview(),
+        ..Default::default()
+    };
+    levels.control.set_volume([0, 0]);
+    let mut mix = |i: u64, present: [bool; 2]| {
+        let start = 500_000 + i * FRAMES as u64;
+        for (input, available) in inputs.iter_mut().zip(present) {
+            if available {
+                input.push(start, &[[0.; 2]; FRAMES], true).unwrap();
+            }
+        }
+        levels.add(&mut inputs, start).unwrap();
+        levels.control.preview_loss().unwrap()
+    };
+    let first = mix(0, [false, true]);
+    assert_eq!(first.longest_input, [Some((0, 480)), None]);
+    mix(1, [true, false]);
+    let tied = mix(2, [false, false]);
+    assert_eq!(tied.longest_input, [Some((0, 480)), Some((480, 1440))]);
+    let final_block = mix(3, [false, true]);
+    assert_eq!(final_block.longest_input, [Some((960, 1920)), Some((480, 1440))]);
+    assert_eq!(final_block.both, 480);
+    assert_eq!(first.longest_input, [Some((0, 480)), None]);
+    levels.control.reset_audio();
+    assert_eq!(levels.control.preview_loss().unwrap().longest_input, [None; 2]);
+}
+
+#[test]
 fn aligned_probe_counts_real_samples_and_limits_the_mix() {
     use studio_core::audio::ClockedInput;
     let mut buffers = [ClockedInput::default(), ClockedInput::default()];

@@ -1,7 +1,7 @@
-name: Reject a same-name microphone hotplug during Lite preview
+name: Check per-input longest preview gaps before and after failure
 on:
   push:
-    branches: [probe/lite-replace-active-preview-20261230]
+    branches: [probe/lite-preview-longest-input-20261230]
 permissions:
   contents: read
 env:
@@ -69,3 +69,6 @@ jobs:
             tail -10 "$RUNNER_TEMP/errors" | cut -c1-190 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
+      - name: Check frozen gap positions in the mixer
+        if: success() || failure()
+        run: python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- preview_longest_input_gaps_are_independent_frozen_and_relative

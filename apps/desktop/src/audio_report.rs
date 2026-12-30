@@ -207,6 +207,20 @@ impl Desktop {
                 )
                 .unwrap();
             }
+            if let Some((start, end)) = snapshot.longest_input[i]
+                && start < end
+                && end <= snapshot.through
+                && end - start <= frames
+                && frames <= snapshot.through
+            {
+                write!(
+                    report,
+                    "\n{name}  ·  Longest gap  ·  {} ms at {}  ·  Frames [{start}..{end})",
+                    (end - start).div_ceil(48),
+                    audio_time(start)
+                )
+                .unwrap();
+            }
             let run = snapshot.complete[i];
             write!(
                 report,
@@ -862,6 +876,7 @@ mod tests {
             ],
             missing: [2048, 49],
             both: 1,
+            longest_input: [Some((480, 992)), Some((48, 97))],
             longest_shared: None,
             recent: [
                 studio_core::audio::RecentLoss {
@@ -877,6 +892,8 @@ mod tests {
         assert!(text.starts_with("Preview input gaps"));
         assert!(text.contains("System audio  ·  Missing frames  ·  2048 (43 ms)"));
         assert!(text.contains("Microphone  ·  Missing frames  ·  49 (2 ms)"));
+        assert!(text.contains("System audio  ·  Longest gap  ·  11 ms at 00:00:00.010  ·  Frames [480..992)"));
+        assert!(text.contains("Microphone  ·  Longest gap  ·  2 ms at 00:00:00.001  ·  Frames [48..97)"));
         assert!(text.contains("Preview audio through 00:00:01.500"));
         assert!(text.contains(
             "Both inputs complete (10 ms blocks)  ·  Current 00:00:00.000  ·  Longest 00:00:00.300"
@@ -974,6 +991,29 @@ mod tests {
         }));
         snapshot.longest_shared.as_mut().unwrap().inputs[1].expired = u64::MAX;
         assert!(omitted(snapshot));
+    }
+
+    #[test]
+    fn preview_longest_input_gap_uses_only_valid_frozen_ranges() {
+        use studio_recorder::Outcome;
+        let signal = studio_recorder::Control::with_preview();
+        let mut snapshot = studio_recorder::PreviewLoss {
+            through: 68_160,
+            missing: [512, 0],
+            longest_input: [Some((66_858, 67_370)), Some((1, 2))],
+            ..Default::default()
+        };
+        for result in [Ok(Outcome::Cancelled), Err(std::io::Error::other("lost"))] {
+            let text = Desktop::last_preview_report(snapshot, &signal, &result).unwrap();
+            assert!(text.contains("System audio  ·  Longest gap  ·  11 ms at 00:00:01.392  ·  Frames [66858..67370)"));
+            assert!(!text.contains("Microphone  ·  Longest gap"));
+            assert!(!text.contains("Longest gap in both inputs"));
+        }
+        for gap in [(1, 1), (1, 0), (0, 513), (68_160, 68_161), (0, u64::MAX)] {
+            snapshot.longest_input[0] = Some(gap);
+            let text = Desktop::preview_gap_report(snapshot, &signal, PreviewState::Live);
+            assert!(!text.contains("Longest gap"));
+        }
     }
 
     #[test]

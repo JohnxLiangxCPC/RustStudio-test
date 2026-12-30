@@ -190,6 +190,22 @@ fn check_failed_preview_copy(
         .parse::<u64>()
         .unwrap();
     assert!(total >= observed && observed >= before + 480);
+    let name = ["System audio", "Microphone"][input];
+    let marker = format!("{name}  ·  Longest gap  ·  ");
+    let mut ranges = report.lines().filter(|line| line.starts_with(&marker));
+    let (start, end) = ranges
+        .next()
+        .unwrap()
+        .split_once("Frames [")
+        .unwrap()
+        .1
+        .strip_suffix(')')
+        .unwrap()
+        .split_once("..")
+        .unwrap();
+    assert!(ranges.next().is_none());
+    let (start, end) = (start.parse::<u64>().unwrap(), end.parse::<u64>().unwrap());
+    assert!(start < end && end - start <= total);
     assert_eq!(desktop.recorder.missing, [0; 2]);
     assert!(desktop.recorder.control().is_none());
     assert!(desktop.recorder.interrupted_audio.is_none());
