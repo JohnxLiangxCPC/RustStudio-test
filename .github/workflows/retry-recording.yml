@@ -1,7 +1,7 @@
-name: Isolate system onset leakage before and after AAC
+name: Measure phase dependence of playback onsets before and after AAC
 on:
   push:
-    branches: [probe/lite-microphone-marker-onset-20261230]
+    branches: [probe/lite-microphone-marker-onset-phase-20261230]
 permissions:
   contents: read
 jobs:

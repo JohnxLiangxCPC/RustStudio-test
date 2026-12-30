@@ -14,13 +14,13 @@ START = 10*SHORT
 LENGTH = 24*SHORT
 
 
-def generate(hz, boundary, injected):
+def generate(hz, boundary, injected, phase_step=0):
     pcm = array("f")
     for i in range(LENGTH):
         phase = math.tau*i/48_000
         value = .125*math.sin(ALTERNATE_MIC*phase)
         if i >= START+boundary:
-            value += .125*math.sin(hz*phase)
+            value += .125*math.sin(hz*phase + phase_step*math.tau/12)
         if injected:
             value += .05*math.sin(ORIGINAL_MIC*phase)
         pcm.extend((value, value))
@@ -58,13 +58,16 @@ def main():
         for hz in (660, 2640):
             for injected in (False, True):
                 rows = []
-                for i, pos in enumerate((0, 120, 240, 360, 480)):
-                    pcm = generate(hz, pos, injected)
+                cases = [(pos, 0) for pos in (0, 120, 240, 360, 480)]
+                if not injected:
+                    cases.extend((240, step) for step in range(1, 12))
+                for i, (pos, step) in enumerate(cases):
+                    pcm = generate(hz, pos, injected, step)
                     decoded = roundtrip(pcm, Path(folder)/f"{hz}-{int(injected)}-{i}.m4a")
                     raw, aac = measure(pcm, hz), measure(decoded, hz)
-                    if injected and min(raw[0], aac[0], raw[2], aac[2]) < MARKER_LIMIT:
+                    if injected and min(*raw, *aac) < MARKER_LIMIT:
                         raise ValueError("missing positive control")
-                    rows.append(dict(onset=pos, pcm=raw, aac=aac))
+                    rows.append(dict(onset=pos, degrees=step*30, pcm=raw, aac=aac))
                 print(json.dumps(dict(hz=hz, injected=injected, limit=MARKER_LIMIT, rows=rows),
                                  separators=(",", ":")), flush=True)
 
