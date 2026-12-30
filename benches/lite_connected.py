@@ -5,6 +5,7 @@ import time
 from audio_gaps import interrupted_coverage
 from lite_gap_callbacks import gap_callbacks
 from lite_loss_split import loss_ranges
+from lite_route import RouteTrace
 from probe_drivers import verify
 from worker_trace_pair import NODES, sample
 
@@ -155,7 +156,8 @@ def attach_windows(attempts, text, records, observations, readings):
         data = windows(samples, cycles["system"], mix_origin(part), limit, ranges)
         # Dropped windows would renumber the scheduler samples.
         if not data["skipped"]:
-            data["callbacks"] = {name: gap_callbacks(part, samples, name, spans)
+            route = RouteTrace(records, graph, cycles["system"])
+            data["callbacks"] = {name: gap_callbacks(part, samples, name, spans, route=route)
                                  for name, spans in data["loss_spans"].items()}
             for window, left in zip(data["windows"], samples[:-1], strict=True):
                 window["offset_ns"] = left[1] - first[1]

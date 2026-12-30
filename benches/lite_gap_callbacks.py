@@ -31,7 +31,7 @@ def mix_margin(index, position, read, late):
     return dict(result, block=first, due_ns=due, read_ns=observed)
 
 
-def gap_callbacks(part, samples, name, spans):
+def gap_callbacks(part, samples, name, spans, *, route=None):
     """Keep raw input gaps separate from what was missing at the mixer."""
     _, report = part.split("Interrupted deliveries: ")
 
@@ -67,6 +67,8 @@ def gap_callbacks(part, samples, name, spans):
         stop = start + length
         overlap = sum(max(0, min(b, stop)-max(a, start)) for a, b in spans)
         item = dict(start=start, frames=length, overlap=overlap, callback=None, delivery=None)
+        if route is not None:
+            item["route"] = route.gap(name, int(cycle[1]), int(cycle[2]))
         if reads:
             item["mix"] = mix_margin(i, stop, reads[i], late[i])
         result.append(item)
