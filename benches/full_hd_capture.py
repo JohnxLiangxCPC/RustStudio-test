@@ -229,11 +229,21 @@ def observe(records, graph, first, last, quantum):
                 cpu_us=schedule["cpu_ns"]//1000, wait_us=schedule["wait_ns"]//1000, slices=schedule["slices"])
 
 
+def checkpoints(reference_pause, advance_ms):
+    """Move only the 55 ms test pause. The two schedstat samples stay fixed."""
+    if type(advance_ms) is not int or not 0 <= advance_ms <= 55:
+        raise ValueError("pause advance must be between 0 and 55 ms")
+    if advance_ms and not reference_pause:
+        raise ValueError("pause advance requires --reference-pause")
+    return (1, 30-advance_ms/1000, SECONDS-2) if reference_pause else (1, SECONDS-2)
+
+
 def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False,
           reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None,
-          trace_wakeups=False, decode_audio_gaps=False):
+          trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0):
     from cut_pressure import Load
     from native_priority import recorder_error
+    schedule = checkpoints(reference_pause, pause_advance_ms)
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         video_dir = root / "video"
@@ -352,19 +362,19 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 epoch = time.monotonic()
                 pause = None
                 activity_rows = None
-                checkpoints = (1, 30, SECONDS-2) if reference_pause else (1, SECONDS-2)
-                for second in checkpoints:
+                for index, second in enumerate(schedule):
                     if trace_encoder and points:
                         from encoder_activity import observe as observe_encoder
                         activity_rows = observe_encoder(load.encoder, epoch+second)
                     try:
                         proc.wait(timeout=max(0, epoch+second-time.monotonic()))
                     except sp.TimeoutExpired:
-                        if second == 30:
+                        if reference_pause and index == 1:
                             from pipewire_retry_recording import pause_recorder
                             begin = time.monotonic_ns()
                             evidence = pause_recorder(task, proc, portal, cli, 55)
                             pause = (begin, time.monotonic_ns(), evidence)
+                            evidence["advance_ms"] = pause_advance_ms
                             continue
                         if not points:
                             load.begin(recorder, task.parent)
@@ -597,8 +607,14 @@ if __name__ == "__main__":
                         help="sample the auxiliary FFmpeg CPU clock around final SPA waits")
     parser.add_argument("--reference-pause", action="store_true",
                         help="pause only the verified recorder child for 55 ms and trace the affected cycles")
+    parser.add_argument("--pause-advance-ms", type=int, default=0,
+                        help="start the reference pause up to 55 ms earlier to study recovery at a segment cut")
     parser.add_argument("--require-complete-audio", action="store_true")
     args = parser.parse_args()
+    try:
+        checkpoints(args.reference_pause, args.pause_advance_ms)
+    except ValueError as error:
+        parser.error(str(error))
     if args.player_frames is not None and args.quantum is not None:
         parser.error("--player-frames requires --negotiated-quantum")
     enabled = args.encoder_fps is not None
@@ -617,7 +633,7 @@ if __name__ == "__main__":
               args.quantum, result, extra_encoder=enabled, encoder_fps=args.encoder_fps, trace_cycles=args.trace_cycles,
               reference_pause=args.reference_pause, player_frames=args.player_frames, trace_encoder=args.trace_encoder,
               encoder_nice=args.extra_encoder_nice, trace_wakeups=args.trace_wakeups,
-              decode_audio_gaps=args.decode_audio_gaps)
+              decode_audio_gaps=args.decode_audio_gaps, pause_advance_ms=args.pause_advance_ms)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

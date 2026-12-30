@@ -1,7 +1,7 @@
-name: Verify Full HD AAC at shared mixer losses and decoder restarts
+name: Compare returning audio inside the first AAC packet of a new segment
 on:
   push:
-    branches: [probe/hd-aac-mix-loss-20261230]
+    branches: [probe/hd-aac-restart-20261230]
 permissions:
   contents: read
 env:
@@ -59,8 +59,8 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               failed=0
               dpkg-query -W pipewire-bin
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --trace-wakeups --quantum 256 --reference-pause --decode-audio-gaps || failed=1
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --trace-wakeups --quantum 128 --reference-pause --decode-audio-gaps || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --trace-wakeups --quantum 256 --reference-pause --pause-advance-ms 35 --decode-audio-gaps || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --trace-wakeups --quantum 128 --reference-pause --pause-advance-ms 35 --decode-audio-gaps || failed=1
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           python3 - "$RUNNER_TEMP/results" <<'PYTHON'

@@ -14,6 +14,22 @@ class DecodedLosses(unittest.TestCase):
     def setUp(self):
         self.pcm = array("f", [0.0]) * (5*2048)
 
+    def test_shift_only_verified_pause_and_keep_worker_interval(self):
+        from full_hd_capture import checkpoints
+        self.assertEqual(checkpoints(False, 0), (1, 58))
+        self.assertEqual(checkpoints(True, 0), (1, 30, 58))
+        self.assertEqual(checkpoints(True, 35), (1, 29.965, 58))
+        self.assertEqual(checkpoints(True, 55), (1, 29.945, 58))
+        for enabled, advance in [(False, 1), (True, -1), (True, 56), (True, True), (True, 1.5)]:
+            with self.assertRaises(ValueError):
+                checkpoints(enabled, advance)
+
+    def test_recovery_can_straddle_end_of_restart_packet(self):
+        # At frame 2256, 240 frames remain in the restarted decoder's first packet.
+        row, = measure(self.pcm, self.pcm, [3, 2], 3400, [loss(2000, 256)])
+        self.assertEqual(row["missing"]["restart_frames"], 256)
+        self.assertEqual(row["after"]["restart_frames"], 240)
+
     def test_cut_inside_shared_loss_uses_one_lead_and_two_channels(self):
         # Three packets put the restart at mix frame 1472.
         for i in range(1344, 1600):
