@@ -1,6 +1,6 @@
 //! Runnable wait around all raw forward gaps, including those beyond the trace limit.
 //! Raw positions can repeat after a reset. These counts do not measure mixer loss.
-use super::DispatchTiming;
+use super::{DispatchTiming, NativePollTiming};
 use std::io::{self, Write};
 
 #[derive(Default)]
@@ -26,23 +26,100 @@ struct Pause {
     latest_after: Option<(u64, Option<DispatchTiming>)>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct FinalEvent {
+    wait: u32,
+    after: u128,
+    // Earlier waits grouped by poll class, other time in those polls,
+    // time between polls, and final poll setup. No partial attribution.
+    before: Option<[u128; 6]>,
+}
+
+impl FinalEvent {
+    pub(super) fn read(poll: &NativePollTiming) -> Option<Self> {
+        let (wait, after) = super::recording_wait::final_event_ns(poll)?;
+        Some(Self {
+            wait,
+            after,
+            before: Self::before(poll),
+        })
+    }
+
+    fn before(poll: &NativePollTiming) -> Option<[u128; 6]> {
+        let earlier = poll.intervening_time?.as_nanos();
+        let between = poll.before_final_poll.as_nanos().checked_sub(earlier)?;
+        let setup = u128::from(poll.phases?.wall_ns[0]);
+        if poll.intervening_polls == 0 {
+            return (earlier == 0).then_some([0, 0, 0, 0, between, setup]);
+        }
+        let work = poll.intervening_work?;
+        let callback = u128::from(work.callback_poll_ns);
+        let timeout = u128::from(work.timeout_ns);
+        let other = earlier.checked_sub(callback + timeout)?;
+        let phases = work.spa_wall_ns()?;
+        for ([before, wait], wall) in phases.into_iter().zip([callback, timeout, other]) {
+            if u128::from(before) + u128::from(wait) > wall {
+                return None;
+            }
+        }
+        let [a, b, c] = phases.map(|[_, wait]| u128::from(wait));
+        Some([a, b, c, earlier - a - b - c, between, setup])
+    }
+}
+
+#[derive(Default)]
+struct BeforeWait {
+    measured: u64,
+    ns: [u128; 7],
+    reached: [u64; 7],
+}
+
+impl BeforeWait {
+    fn observe(&mut self, prior: u64, before: u128, parts: [u128; 6]) {
+        // The preceding packet was dequeued before its dispatch. Account
+        // for it by subtracting every interval from dispatch to wait entry.
+        let Some(previous) = parts.iter().try_fold(before, |n, &v| n.checked_sub(v)) else {
+            return;
+        };
+        self.measured += 1;
+        for (i, ns) in std::iter::once(previous).chain(parts).enumerate() {
+            self.ns[i] += ns;
+            self.reached[i] += u64::from(
+                ns * u128::from(studio_media::SAMPLE_RATE) >= u128::from(prior) * 1_000_000_000,
+            );
+        }
+    }
+
+    fn write(&self, out: &mut impl Write, name: &str, eligible: u64) -> io::Result<()> {
+        let [p, c, t, o, r, b, s] = self.ns;
+        let [pc, cc, tc, oc, rc, bc, sc] = self.reached;
+        writeln!(
+            out,
+            "{name} late dequeue before final wait: measured {} of {eligible}, prior packet {p} ns, intervening waits callback/timeout/other {c}/{t}/{o} ns, other poll work {r} ns, between polls {b} ns, setup {s} ns, at least prior duration {pc}/{cc}/{tc}/{oc}/{rc}/{bc}/{sc}",
+            self.measured
+        )
+    }
+}
+
 // Split a late dequeue interval at entry to and return from the final
 // native wait. The worker's runnable wait can overlap all three phases.
 #[derive(Default)]
 struct DequeuePhases {
+    prefix: BeforeWait,
     measured: u64,
     ns: [u128; 3],
     reached: [u64; 3],
 }
 
 impl DequeuePhases {
-    fn observe(&mut self, prior: u64, interval: u128, event: Option<(u32, u128)>) {
-        let Some((wait, after)) = event else { return };
+    fn observe(&mut self, prior: u64, interval: u128, event: Option<FinalEvent>) {
+        let Some(event) = event else { return };
         // A u64 bound on one interval keeps sums exact for up to u64::MAX gaps.
         let Ok(elapsed) = u64::try_from(interval) else {
             return;
         };
-        let wait = u128::from(wait);
+        let wait = u128::from(event.wait);
+        let after = event.after;
         let Some(before) = u128::from(elapsed)
             .checked_sub(wait)
             .and_then(|n| n.checked_sub(after))
@@ -50,6 +127,9 @@ impl DequeuePhases {
             return;
         };
         self.measured += 1;
+        if let Some(parts) = event.before {
+            self.prefix.observe(prior, before, parts);
+        }
         for (i, ns) in [before, wait, after].into_iter().enumerate() {
             self.ns[i] += ns;
             self.reached[i] += u64::from(
@@ -67,6 +147,7 @@ impl DequeuePhases {
                 "{name} late dequeue at raw gaps with short runnable wait: measured {} of {count}, before/in/after final event wait {before}/{wait}/{after} ns total, at least prior duration {a}/{b}/{c}",
                 self.measured
             )?;
+            self.prefix.write(out, name, self.measured)?;
         }
         Ok(())
     }
@@ -108,7 +189,10 @@ impl Summary {
             width,
             timing,
             paused_return,
-            final_wait_ns.map(|ns| (ns, 0)),
+            final_wait_ns.map(|wait| FinalEvent {
+                wait,
+                ..Default::default()
+            }),
             [0; 2],
         );
     }
@@ -119,7 +203,7 @@ impl Summary {
         width: u64,
         timing: Option<DispatchTiming>,
         paused_return: Option<u64>,
-        final_event: Option<(u32, u128)>,
+        final_event: Option<FinalEvent>,
         [dequeue_ns, delivery_ns]: [u128; 2],
     ) {
         if let Some(end) = paused_return {
@@ -153,7 +237,7 @@ impl Summary {
             if u128::from(ns) * rate >= duration {
                 (&mut self.reached, 1)
             } else {
-                let event = match final_event.map(|(ns, _)| ns) {
+                let event = match final_event.map(|event| event.wait) {
                     Some(ns) if u128::from(ns) * rate >= duration => &mut self.event_reached,
                     Some(_) => &mut self.event_below,
                     None => &mut self.event_unknown,
@@ -344,12 +428,79 @@ fn sample(wait: u64, elapsed: u64) -> Option<DispatchTiming> {
     })
 }
 
+#[cfg(test)]
+fn event(wait: u32, after: u128) -> Option<FinalEvent> {
+    Some(FinalEvent {
+        wait,
+        after,
+        before: None,
+    })
+}
+
+#[test]
+fn before_wait_preserves_class_totals_after_the_detail_limit() {
+    let mut summary = Summary::default();
+    let short = sample(0, 10_000_000);
+    for _ in 0..64 {
+        summary.record(128, 256, short, None, event(0, 0), [5_000_000, 0]);
+    }
+    let complete = FinalEvent {
+        wait: 500_000,
+        after: 100_000,
+        before: Some([2_666_666, 2_666_667, 17, 31, 18, 1]),
+    };
+    summary.record(128, 256, short, None, Some(complete), [9_000_000, 0]);
+    // Impossible prefix must not invalidate the independently timed final wait.
+    summary.record(128, 256, short, None, Some(complete), [5_000_000, 0]);
+    let mut out = Vec::new();
+    summary.write(&mut out, "system", 66).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("short runnable wait: measured 66 of 66,"));
+    assert!(text.contains(
+        "system late dequeue before final wait: measured 1 of 66, prior packet 3066600 ns, intervening waits callback/timeout/other 2666666/2666667/17 ns, other poll work 31 ns, between polls 18 ns, setup 1 ns, at least prior duration 1/0/1/0/0/0/0\n"
+    ));
+}
+
+#[test]
+fn before_wait_distinguishes_no_intervening_poll_from_missing_work() {
+    use std::time::Duration;
+    let ns = Duration::from_nanos;
+    let mut poll = NativePollTiming {
+        poll_request_ms: 10,
+        intervening_polls: 0,
+        intervening_time: Some(Duration::ZERO),
+        intervening_work: None,
+        previous_publication: None,
+        before_final_poll: ns(15),
+        until_dequeue: ns(24),
+        until_first_process: Some(ns(20)),
+        first_process_cpu: None,
+        input_after_first: None,
+        phases: Some(studio_platform::linux::audio::NativePollPhases {
+            wall_ns: [3, 10, 7],
+            cpu_ns: None,
+            wait_cpu_ns: None,
+        }),
+    };
+    let observed = FinalEvent::read(&poll).unwrap();
+    assert_eq!((observed.wait, observed.after), (10, 11));
+    assert_eq!(observed.before, Some([0, 0, 0, 0, 15, 3]));
+    poll.intervening_time = Some(ns(1));
+    assert!(FinalEvent::read(&poll).unwrap().before.is_none());
+    poll.intervening_polls = 1;
+    assert!(FinalEvent::read(&poll).unwrap().before.is_none());
+    poll.intervening_time = None;
+    assert!(FinalEvent::read(&poll).unwrap().before.is_none());
+    poll.phases = None;
+    assert!(FinalEvent::read(&poll).is_none());
+}
+
 #[test]
 fn late_dequeue_phases_include_only_short_waits_with_late_retrieval() {
     let mut s = Summary::default();
     let short = sample(2_666_666, 6_000_000);
     for _ in 0..64 {
-        s.record(128, 128, short, None, Some((0, 0)), [4_666_667, 5_000_000]);
+        s.record(128, 128, short, None, event(0, 0), [4_666_667, 5_000_000]);
     }
     let mut out = Vec::new();
     s.write(&mut out, "mic", 64).unwrap();
@@ -359,18 +510,18 @@ fn late_dequeue_phases_include_only_short_waits_with_late_retrieval() {
             .contains("late dequeue at raw gaps")
     );
     let late = [6_000_000, 0];
-    for event in [Some((2_666_667, 2_666_666)), Some((0, 3_000_000)), None] {
-        s.record(128, 128, short, None, event, late);
+    for observation in [event(2_666_667, 2_666_666), event(0, 3_000_000), None] {
+        s.record(128, 128, short, None, observation, late);
     }
     s.record(
         128,
         128,
         sample(2_666_667, 6_000_000),
         None,
-        Some((0, 0)),
+        event(0, 0),
         late,
     );
-    s.record(128, 128, None, None, Some((0, 0)), late);
+    s.record(128, 128, None, None, event(0, 0), late);
     let mut out = Vec::new();
     s.write(&mut out, "mic", 69).unwrap();
     assert!(String::from_utf8(out).unwrap().contains(
@@ -381,13 +532,13 @@ fn late_dequeue_phases_include_only_short_waits_with_late_retrieval() {
 #[test]
 fn late_dequeue_phases_reject_invalid_spans_and_sum_wide_totals() {
     let mut phases = DequeuePhases::default();
-    phases.observe(128, 10, Some((7, 4)));
-    phases.observe(128, 10, Some((11, 0)));
-    phases.observe(128, 10, Some((1, u128::MAX)));
-    phases.observe(128, u128::MAX, Some((0, 0)));
+    phases.observe(128, 10, event(7, 4));
+    phases.observe(128, 10, event(11, 0));
+    phases.observe(128, 10, event(1, u128::MAX));
+    phases.observe(128, u128::MAX, event(0, 0));
     assert_eq!(phases.measured, 0);
     for _ in 0..2 {
-        phases.observe(128, u128::from(u64::MAX), Some((0, 0)));
+        phases.observe(128, u128::from(u64::MAX), event(0, 0));
     }
     assert_eq!(phases.ns, [2 * u128::from(u64::MAX), 0, 0]);
     assert_eq!(phases.reached, [2, 0, 0]);
