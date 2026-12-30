@@ -12,6 +12,20 @@ POINTS = [(0, 1, (0, 0, 1)), (20, 22, (1, 0, 4)), (40, 42, (3, 8, 5))]
 
 
 class Steady(unittest.TestCase):
+    def test_only_shared_encoder_trials_in_mirrored_order(self):
+        from lite_steady import pressure_case, run
+        from worker_trace_pair import placement
+        cases = [pressure_case(i) for i in range(3, 7)]
+        self.assertEqual([r["worker_nice"] for r in cases], [0, 19, 19, 0])
+        self.assertEqual([placement({5, 6}, r["mode"], r["attempt"]) for r in cases],
+                         [(5, 5), (5, 5), (6, 6), (6, 6)])
+        for attempt in (1, 2, 3.0, 7, 8):
+            with self.assertRaises(ValueError):
+                pressure_case(attempt)
+        for period, trace, replay in [(128, True, False), (512, False, False), (512, True, True)]:
+            with self.assertRaises(ValueError):
+                run(None, None, period, pressure=4, trace=trace, restart=replay)
+
     def test_keep_repeated_clock_and_partition_crossing_and_skipped_edges(self):
         rows = [tick(1, 1, 0, 1), tick(1, 2, 1, 2), tick(20, 3, 1, 3),
                 tick(22, 4, 2, 3), tick(32, 6, 5, 4)]

@@ -1686,9 +1686,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             try:
                 graph = connect()
                 row["stage"] = "sample-steady"
-                take, points = measure(folder, wait, graph, lambda: json.loads(run(audio, "pw-dump")))
+                take, points = measure(folder, wait, graph, lambda: json.loads(run(audio, "pw-dump")),
+                                       pressure=(row, load) if pressure else None)
                 row["stage"] = "stop-steady"
-                if proc.wait(timeout=12):
+                if proc.wait(timeout=34 if pressure else 12):
                     raise ValueError("Lite did not save the steady recording")
             except Exception:
                 log.seek(0)

@@ -11,16 +11,34 @@ INPUTS = ("system", "microphone")
 UPSTREAM = ("pw-play", "test-output", "tone-mic")
 
 
-def measure(folder, wait, graph, dump):
+def measure(folder, wait, graph, dump, *, pressure=None):
     from lite_pause_retry import first_partial
     from pipewire_retry_recording import capture_links, capture_task
 
     take = first_partial(folder, wait)
+    if pressure is not None:
+        wait(lambda: (take/"00001.mp4").is_file())
     objects = dump()
     links = capture_links(objects, graph)
     task = capture_task(objects, graph)
+    if pressure is not None:
+        row, load = pressure
+        from pipewire_retry_recording import capture_priority, pressure_placement
+        from worker_trace_pair import frame_count, stop
+        _, progress, encoder = load
+        capture_priority(task, row["worker_nice"], apply=True)
+        pressure_placement(task, load, apply=True)
+        first = frame_count(progress)
     with task.open("rb", buffering=0) as handle:
-        points = [sample(handle), *sample_connected(handle, 22_000), sample(handle)]
+        window_ms = 2000 if pressure is not None else 22_000
+        points = [sample(handle), *sample_connected(handle, window_ms), sample(handle)]
+    if pressure is not None:
+        row["encoder_frames"] = frame_count(progress) - first
+        capture_priority(task, row["worker_nice"])
+        pressure_placement(task, load)
+        stop(encoder)
+        if row["encoder_frames"] <= 0:
+            raise ValueError("no external encoding progress during connected sampling")
     objects = dump()
     if task != capture_task(objects, graph) or links != capture_links(objects, graph):
         raise ValueError("capture thread or links changed in the steady window")
@@ -137,9 +155,20 @@ def review_steady(row, take, text, records, graph, points):
         row["decoded"] = inspect(take, 30, int(count))
 
 
-def run(lite, portal, period, *, trace=False, restart=False):
+def pressure_case(attempt):
+    from pipewire_retry_recording import recording_pressure
+    if type(attempt) is not int or attempt not in (3, 4, 5, 6):
+        raise ValueError("expected one of the shared CPU trials")
+    return recording_pressure(attempt)
+
+
+def run(lite, portal, period, *, trace=False, restart=False, pressure=None):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
+    if pressure is not None:
+        row.update(pressure_case(pressure))
+        if not trace or restart or period != 512:
+            raise ValueError("expected traced 512-frame steady pressure case")
     try:
         trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row, profile=True)
     except Exception as error:
