@@ -1644,6 +1644,23 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             run(video, "pw-link", source, target)
             return graph
 
+        if "lite_pauses" in row:
+            from lite_pause_report import CASES, capture
+
+            if fps != 30 or profile or row["lite_pauses"] not in CASES:
+                raise ValueError("expected a standard Lite pause trial")
+            folder.mkdir()
+            audio.pop("RUSTSTUDIO_PRIVATE_TRACE_GAPS", None)
+            log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            proc = launch(5, ["lite-gap", folder], log)
+            graph = connect()
+            capture(row, folder, proc, log, wait, graph, lambda: json.loads(run(audio, "pw-dump")),
+                    link, inspect)
+            if player.poll() is not None or set(NODES).intersection(nodes(audio)):
+                raise ValueError("unexpected playback or capture state after Lite recording")
+            row["stage"] = "complete"
+            return
+
         if "pause_series" in row:
             from linux_pause_series import capture, review
 
