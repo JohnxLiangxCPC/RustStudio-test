@@ -1,4 +1,5 @@
 """Replay two Lite saves on an isolated graph and check the copied per-minute counts."""
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -22,15 +23,16 @@ def check(text, folders, inspect, *, expected_cpus=None):
         raise ValueError("saved CPU count differs from the native mask")
     if cpus and (len(cpus) != 2 or min(cpus) < 1):
         raise ValueError("incomplete CPU comparison")
-    if len(counts) != 2 or len(inputs) != 2 or len(lines) != 12+len(cpus) or len(packets) != 4:
+    if len(counts) != 2 or len(inputs) != 2 or len(lines) != 13+len(cpus) or len(packets) != 4:
         raise ValueError("incomplete saved comparison")
     if "Buffer gaps per minute" not in lines[0] or "Shared frames" not in lines[-1]:
         raise ValueError("missing gap comparison context")
     outputs = []
+    combined = []
     for index, label in enumerate(("Previous", "Latest")):
         decoded = inspect(folders[index], 30, counts[index])
         frames = decoded["pictures"] * 1600
-        offset = 1 + (6 if cpus else 5) * index
+        offset = 2 + (6 if cpus else 5) * index
         if lines[offset] != f"{label}  ·  720p30  ·  {frames/48000:.3f} s  ·  960 frames requested":
             raise ValueError("wrong saved duration, mode or latency request")
         holes = list(map(int, inputs[index]))
@@ -54,6 +56,7 @@ def check(text, folders, inspect, *, expected_cpus=None):
             rate = n*60000/frames
             return "<0.01" if 0 < rate < 0.01 else f"{rate:.2f}"
 
+        combined.append(Fraction((sum(holes[:2])-holes[2])*60000, frames))
         if single:
             system, mic, shared = holes
             expected = (f"Saved buffer gaps  ·  720p30  ·  {frames/48000:.3f} s  ·  ms/min"
@@ -72,6 +75,20 @@ def check(text, folders, inspect, *, expected_cpus=None):
             outputs[-1]["rates"] = single[index]
         if cpus:
             outputs[-1]["worker_cpus_at_stop"] = cpus[index]
+    previous, latest = combined
+
+    def display(amount):
+        return "<0.01" if 0 < amount < Fraction(1, 100) else f"{float(amount):.2f}"
+
+    change = "unchanged"
+    if previous != latest:
+        direction = "up" if latest > previous else "down"
+        change = f"{direction} {display(abs(latest-previous))} ms/min"
+    expected = (f"Either input (overlap counted once)  ·  {display(previous)} → "
+                f"{display(latest)} ms/min  ·  {change}")
+    if lines[1] != expected:
+        raise ValueError("comparison disagrees with the union of saved buffer gaps")
+    outputs[1]["change"] = expected
     if not any(outputs[0]["holes"]):
         raise ValueError("first take did not exercise the buffer gap comparison")
     return outputs

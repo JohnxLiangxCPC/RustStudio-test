@@ -12,6 +12,7 @@ Lite saved holes 0 0 0
 Lite saved packets 1024 1024
 Lite saved packets 256 512
 Lite comparison Buffer gaps per minute of saved video (48 kHz, before volume)
+Lite comparison Either input (overlap counted once)  ·  150.00 → 0.00 ms/min  ·  down 150.00 ms/min
 Lite comparison Previous  ·  720p30  ·  1.000 s  ·  960 frames requested
 Lite comparison Raw packet sizes (frames)  ·  System 128–512  ·  Mic 512
 Lite comparison System audio  ·  48 frames  ·  60.00 ms/min
@@ -54,6 +55,17 @@ class CompareSaved(unittest.TestCase):
     def test_overlap_is_in_both_and_the_second_take_can_be_clear(self):
         result = check(REPORT, ["a", "b"], self.inspect)
         self.assertEqual([r["holes"] for r in result], [[48, 96, 24], [0, 0, 0]])
+
+    def test_combined_change_uses_each_saved_duration_and_deduplicates_shared_gaps(self):
+        text = REPORT.replace("holes 0 0 0", "holes 144 144 144").replace(
+            "0 frames  ·  0.00 ms/min", "144 frames  ·  90.00 ms/min").replace(
+            "→ 0.00 ms/min  ·  down 150.00", "→ 90.00 ms/min  ·  down 60.00")
+        result = check(text, ["a", "b"], self.inspect)
+        self.assertTrue(result[1]["change"].endswith("down 60.00 ms/min"))
+        for before, after in [("down", "up"), ("down 60.00", "down 30.00"),
+                              ("→ 90.00", "→ 180.00"), ("150.00 →", "180.00 →")]:
+            with self.assertRaises(ValueError):
+                check(text.replace(before, after), ["a", "b"], self.inspect)
 
     def test_mismatched_totals_durations_and_swapped_takes_fail(self):
         for before, after in [("48 96 24", "48 96 49"), ("48 96 24", "47 96 24"),

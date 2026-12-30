@@ -190,8 +190,36 @@ impl Comparison {
     }
 }
 
+fn combined_change(previous: Saved, current: Saved) -> Option<String> {
+    let before = previous.distinct()?;
+    let after = current.distinct()?;
+    // Compare fractions before display rounding. Each product fits in u128.
+    let a = u128::from(before) * u128::from(current.frames);
+    let b = u128::from(after) * u128::from(previous.frames);
+    let change = if a == b {
+        String::from("unchanged")
+    } else {
+        let direction = if b > a { "up" } else { "down" };
+        let denominator = u128::from(previous.frames) * u128::from(current.frames);
+        let ms = a.abs_diff(b) as f64 * 60_000.0 / denominator as f64;
+        if ms < 0.01 {
+            format!("{direction} <0.01 ms/min")
+        } else {
+            format!("{direction} {ms:.2} ms/min")
+        }
+    };
+    Some(format!(
+        "Either input (overlap counted once)  ·  {} → {} ms/min  ·  {change}",
+        previous.rate(before),
+        current.rate(after)
+    ))
+}
+
 fn report(previous: Saved, current: Saved) -> String {
     let mut text = String::from("Buffer gaps per minute of saved video (48 kHz, before volume)");
+    if let Some(change) = combined_change(previous, current) {
+        write!(text, "\n{change}").unwrap();
+    }
     previous.append(&mut text, "Previous");
     current.append(&mut text, "Latest");
     text.push_str("\nShared frames count toward both inputs. Expired frames and waits for input are excluded. Check that the sources and load were similar.");
@@ -356,6 +384,29 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn compare_union_rates_before_rounding_and_account_for_different_lengths() {
+        let a = take(48_000, [48, 96], 24);
+        let b = take(96_000, [144, 144], 144);
+        assert!(report(a, b).contains("150.00 → 90.00 ms/min  ·  down 60.00 ms/min"));
+        assert!(report(b, a).contains("90.00 → 150.00 ms/min  ·  up 60.00 ms/min"));
+        let same = take(96_000, [240, 0], 0);
+        assert!(report(a, same).contains("150.00 → 150.00 ms/min  ·  unchanged"));
+        let clear = take(96_000, [0, 0], 0);
+        assert!(report(clear, a).contains("0.00 → 150.00 ms/min  ·  up 150.00 ms/min"));
+        assert!(combined_change(a, take(96_000, [1, 0], 1)).is_none());
+        assert!(combined_change(take(0, [0, 0], 0), b).is_none());
+    }
+
+    #[test]
+    fn sub_display_changes_keep_their_direction_at_large_counts() {
+        let a = take(u64::MAX, [u64::MAX, 0], 0);
+        let b = take(u64::MAX, [u64::MAX - 1, 0], 0);
+        assert!(report(a, b).contains("60000.00 → 60000.00 ms/min  ·  down <0.01 ms/min"));
+        assert!(report(b, a).contains("up <0.01 ms/min"));
+        assert!(report(a, a).contains("unchanged"));
     }
 
     #[test]
