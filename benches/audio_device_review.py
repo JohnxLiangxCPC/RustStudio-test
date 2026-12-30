@@ -101,9 +101,10 @@ def capture(report, *, baseline):
 def stopped(report):
     """Keep only the measured prefix. It cannot identify what stopped the device."""
     seconds, frames = bounds(report)
-    rows = report["seconds"]
+    rows = report.get("seconds")
     if (report.get("interrupted") is not True or report.get("report_type") is not None
-            or seconds < 3 or frames >= seconds*RATE or len(rows) != (frames+RATE-1)//RATE):
+            or not isinstance(rows, list) or seconds < 3 or frames >= seconds*RATE
+            or len(rows) != (frames+RATE-1)//RATE):
         raise ValueError("invalid interruption prefix")
     ending = None
     if "ending_frames" in report:

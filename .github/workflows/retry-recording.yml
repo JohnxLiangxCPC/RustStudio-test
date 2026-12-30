@@ -1,7 +1,7 @@
 name: Separate stopped and fresh audio probe evidence
 on:
   push:
-    branches: [probe/audio-recovery-evidence-20261230]
+    branches: [probe/audio-check-interruption-kind-20261230]
 permissions:
   contents: read
 jobs:
@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Compare known drift with paired marker fits
+      - name: Reject completed or truncated interruption input before reading buckets
         working-directory: benches
         shell: bash
         run: |
