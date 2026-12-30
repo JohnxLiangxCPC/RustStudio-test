@@ -34,7 +34,33 @@ fn longer_zero_run(
     Some(end - length..end)
 }
 
+pub fn incomplete_frames([system, mic]: [u64; 2], both: u64) -> Option<u64> {
+    if both > mic {
+        return None;
+    }
+    system.checked_sub(both)?.checked_add(mic)
+}
+
 impl Control {
+    fn saved_counts(&self) -> Option<([u64; 2], u64)> {
+        let mixed = self.0.mixed_frames.load(Ordering::Relaxed);
+        let saved = self.published_mix_range()?;
+        let step = self.mode().ticks_per_frame();
+        let [system, mic, both] = self
+            .0
+            .diagnostics
+            .lock()
+            .ok()?
+            .as_ref()?
+            .intervals
+            .outside(mixed, saved.clone(), step)?;
+        let [a, b] = self.missing_audio_frames();
+        let inputs = [a.checked_sub(system)?, b.checked_sub(mic)?];
+        let shared = self.both_missing_frames().checked_sub(both)?;
+        (incomplete_frames(inputs, shared)? <= saved.end).then_some((inputs, shared))
+    }
+
+
     /// The host mixer can start before the first usable screen image.
     #[cfg(any(test, all(target_os = "macos", feature = "macos-capture")))]
     pub(crate) fn set_mix_preroll(&self, frames: u64) {
@@ -161,6 +187,17 @@ impl Control {
                     && let Some(publication) = self.gap_publication(start..mixed)
                 {
                     append_publication(&mut message, label, range, publication);
+                }
+            }
+        }
+        if let Some((inputs, shared)) = self.saved_counts() {
+            for (label, total, saved) in [
+                ("System input loss", system, inputs[0]),
+                ("Microphone input loss", mic, inputs[1]),
+                ("Simultaneous input loss", both, shared),
+            ] {
+                if total != 0 {
+                    write!(message, "\n{label} (stereo frames): {saved} in published MP4s, {} outside", total-saved).unwrap();
                 }
             }
         }

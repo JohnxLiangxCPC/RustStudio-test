@@ -1053,6 +1053,7 @@ impl Drop for Inputs {
                 &self.buffers,
                 Some(self.stats.each_ref().map(EndpointStats::timing)),
                 self.levels.activity,
+                self.levels.intervals,
                 &self.levels.shared,
             );
         }
@@ -1084,6 +1085,7 @@ impl Inputs {
             &self.buffers,
             Some(self.stats.each_ref().map(EndpointStats::timing)),
             self.levels.activity,
+            self.levels.intervals,
             &self.levels.shared,
         );
         Ok(AudioReport {
@@ -1557,6 +1559,7 @@ struct Levels {
     silent_blocks: [u16; 2],
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     input_masks: Option<[studio_core::audio::SharedGaps; 2]>,
+    intervals: crate::control::IntervalLoss,
     shared: studio_core::audio::SharedGaps,
     windows: [studio_core::audio::LossWindow; 2],
     received: [u64; 2],
@@ -1639,6 +1642,12 @@ impl Levels {
                     .shared
                     .observe(system, &coverage)
                     .expect("same mix block");
+                self.intervals.observe(
+                    first.checked_sub(origin),
+                    self.control.mode().ticks_per_frame(),
+                    [(FRAMES - system.received()) as u16, (FRAMES - count) as u16, shared as u16],
+                    |n| system.prefix_losses(&coverage, n).expect("same mix block"),
+                );
                 self.control.record_incomplete(origin, end, &self.shared);
                 if shared != 0 {
                     self.control.add_both_missing(
@@ -1659,7 +1668,10 @@ impl Levels {
             let gain = self.control.gain(i);
             let meter = self.sources[i]
                 .add(block, gain, &mut mix)
-                .map_err(|err| std::io::Error::other(format!("input {i}: {err:?}")))?;
+                .map_err(|err| {
+                    self.intervals.invalidate();
+                    std::io::Error::other(format!("input {i}: {err:?}"))
+                })?;
             // Missing samples are zero-filled, so check coverage as well as
             // signal before suggesting changes to an enabled input.
             let silent = count == FRAMES && gain > 0.0 && meter.levels.peak == 0.0;
@@ -2131,7 +2143,7 @@ fn silence_requires_three_seconds_of_valid_enabled_pcm_and_clears_on_signal() {
     }
     assert_eq!(signal.missing_audio_frames(), [1, 0]);
     assert_eq!(signal.silent_inputs(), [false, true]);
-    levels.control.finish_audio(&inputs, None, levels.activity, &levels.shared);
+    levels.control.finish_audio(&inputs, None, levels.activity, levels.intervals, &levels.shared);
     let [system, mic] = signal
         .input_diagnostics()
         .unwrap()
@@ -2355,7 +2367,7 @@ fn snapshot_only_finished_inputs_and_clear_old_timeline_before_recording() {
     levels.add(&mut inputs, 0).unwrap();
     inputs[1].push(400, &[[0.; 2]; 480], false).unwrap();
     assert!(watcher.input_diagnostics().is_none());
-    levels.control.finish_audio(&inputs, None, levels.activity, &levels.shared);
+    levels.control.finish_audio(&inputs, None, levels.activity, levels.intervals, &levels.shared);
     let [system, mic] = watcher.input_diagnostics().unwrap();
     assert_eq!(system.timing, None);
     assert_eq!(system.gaps, Default::default());
@@ -2393,6 +2405,7 @@ fn finalized_mix_returns_survive_a_worker_exit_but_not_a_retry() {
         &inputs,
         None,
         levels.activity,
+        levels.intervals,
         &levels.shared,
     );
     assert!(control.mix_interruption_report().is_none());
@@ -2431,6 +2444,7 @@ fn raw_jumps_do_not_change_mixed_coverage_or_carry_across_attempts() {
     control.finish_audio(
         &buffers,
         Some(endpoints.each_ref().map(EndpointStats::timing)),
+        Default::default(),
         Default::default(),
         &Default::default(),
     );

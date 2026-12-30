@@ -223,7 +223,7 @@ impl HostMix {
         let timing = self.tracks.each_ref().map(|track| track.timing);
         self.levels
             .control
-            .finish_audio(&self.inputs, Some(timing), self.levels.activity, &self.levels.shared);
+            .finish_audio(&self.inputs, Some(timing), self.levels.activity, self.levels.intervals, &self.levels.shared);
         timing
     }
 

@@ -8,6 +8,8 @@ mod aac_restart;
 mod backlog;
 pub use backlog::EncoderBacklog;
 mod interrupted_mix;
+mod interval_loss;
+pub(crate) use interval_loss::IntervalLoss;
 mod mix_returns;
 pub use interrupted_mix::InputGapPublication;
 mod pictures;
@@ -304,7 +306,17 @@ struct Shared {
     diagnostics: Mutex<Option<FinishedAudio>>,
 }
 
+/// Missing 48 kHz stereo frames before gain during the first captured
+/// video interval. Both counts include the simultaneous losses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpeningLoss {
+    pub frames: u32,
+    pub missing: [u32; 2],
+    pub both: u32,
+}
+
 struct FinishedAudio {
+    intervals: IntervalLoss,
     inputs: [InputDiagnostics; 2],
     interruptions: studio_core::audio::InterruptionStats,
 }
@@ -755,6 +767,12 @@ impl Control {
 
     /// Read after the recorder exits, before replacing this attempt on retry.
     /// Pending files and submitted frames do not establish a saved duration.
+    pub fn published_mix_range(&self) -> Option<std::ops::Range<u64>> {
+        let frames = self.published_submission_frames()?;
+        let start = self.0.mix_preroll.load(Ordering::Relaxed);
+        Some(start..start.checked_add(frames)?)
+    }
+
     pub fn published_video_report(&self) -> Option<String> {
         let segments = self.completed_segments();
         (segments > 0).then(|| {
@@ -1288,6 +1306,7 @@ impl Control {
         inputs: &[studio_core::audio::ClockedInput; 2],
         timing: Option<[InputTiming; 2]>,
         activity: [InputActivity; 2],
+        intervals: IntervalLoss,
         gaps: &studio_core::audio::SharedGaps,
     ) {
         let snapshot = std::array::from_fn(|i| {
@@ -1308,6 +1327,7 @@ impl Control {
         });
         if let Ok(mut diagnostics) = self.0.diagnostics.lock() {
             *diagnostics = Some(FinishedAudio {
+                intervals,
                 inputs: snapshot,
                 interruptions: gaps.interruptions(),
             });
