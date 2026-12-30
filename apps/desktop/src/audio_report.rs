@@ -520,10 +520,30 @@ fn playback_guidance(
             && let Some(packets) = short_packets(&inputs[i], request)
             && packets.compare_playback
         {
-            ui.label(format!(
-                "{name}  ·  Up to {} frames per packet ({} requested).",
-                packets.maximum, request as u32
-            ));
+            if !compare {
+                ui.label(format!(
+                    "Requested per input  ·  {} frames ({:.2} ms)",
+                    request as u32,
+                    f64::from(request as u32) / 48.0
+                ));
+            }
+            let mut line = format!(
+                "{name}  ·  Up to {} frames ({:.2} ms) per packet.",
+                packets.maximum,
+                packets.maximum as f64 / 48.0
+            );
+            if let Some(saved) = published_holes.map(|pair| pair[i])
+                && saved <= inputs[i].gaps.holes
+                && inputs[i].gaps.holes <= missing[i]
+            {
+                write!(
+                    line,
+                    " Buffer gaps within saved video total {:.2} ms.",
+                    saved as f64 / 48.0
+                )
+                .unwrap();
+            }
+            ui.label(line);
             compare = true;
         }
     }
@@ -1202,18 +1222,30 @@ mod tests {
         let labels = hover_input_gaps(&mut app, egui::vec2(730.0, 500.0));
         let hints = |app: &mut Desktop, time| labels(app, time).join("\n");
         let both = hints(&mut app, 1.1);
-        assert!(both.contains("System audio  ·  Up to 960 frames per packet (1024 requested)."));
-        assert!(both.contains("Microphone  ·  Up to 512 frames per packet (1024 requested)."));
+        assert_eq!(
+            both.matches("Requested per input  ·  1024 frames (21.33 ms)")
+                .count(),
+            1
+        );
+        assert!(both.contains("System audio  ·  Up to 960 frames (20.00 ms) per packet."));
+        assert!(both.contains("Microphone  ·  Up to 512 frames (10.67 ms) per packet."));
+        assert!(!both.contains("Buffer gaps within saved video total"));
         assert_eq!(both.matches("low-latency playback").count(), 1);
         assert!(both.contains("Check the playback routing."));
         app.recorder.published_input_holes = Some([0, 1]);
         let one = hints(&mut app, 1.12);
         assert!(one.contains("Check the playback routing."));
         assert!(!one.contains("System audio  ·  Up to"));
-        assert!(one.contains("Microphone  ·  Up to"));
+        assert!(one.contains("Microphone  ·  Up to 512 frames (10.67 ms) per packet. Buffer gaps within saved video total 0.02 ms."));
+        app.recorder.published_input_holes = Some([0, 481]);
+        assert!(!hints(&mut app, 1.13).contains("Buffer gaps within saved video total"));
+        app.recorder.saved_inputs = Some([input(960, 1), input(128, 0)]);
+        app.recorder.published_input_holes = Some([0, 480]);
+        assert!(hints(&mut app, 1.14).contains("Microphone  ·  Up to 128 frames (2.67 ms) per packet. Buffer gaps within saved video total 10.00 ms."));
         assert_eq!(one.matches("low-latency playback").count(), 1);
         app.recorder.published_input_holes = Some([0, 0]);
         let excluded = hints(&mut app, 1.15);
+        assert!(!excluded.contains("Requested per input"));
         assert!(!excluded.contains("low-latency playback"));
         assert!(excluded.contains("Check the playback routing."));
         app.recorder.published_input_holes = None;
