@@ -366,13 +366,23 @@ pub(super) fn write(
                 )?;
             }
         }
-        if gap.holes > 0
-            && !suggested
-            && let Some(larger) = next
+        let buffered_jump = gap.holes > 0
             && input.stamps.gaps > 0
             && input.stamps.packets >= 2
             && input.shortest > 0
-            && input.shortest <= input.longest
+            && input.shortest <= input.longest;
+        // A larger request cannot force other clients to use a longer period.
+        // Keep the measured maximum visible even at the highest setting.
+        if buffered_jump && input.longest < request as u64 {
+            writeln!(
+                out,
+                "{name}: longest packet was {} frames with a {}-frame request. Other PipeWire clients can affect packet size. Compare with low-latency playback paused.",
+                input.longest, request as u32
+            )?;
+        }
+        if buffered_jump
+            && !suggested
+            && let Some(larger) = next
             && input.longest < larger as u64
         {
             writeln!(
@@ -569,6 +579,48 @@ mod tests {
     }
 
     const HOLE: u64 = 512;
+
+    #[test]
+    fn report_short_packets_on_the_affected_input_even_at_maximum_latency() {
+        let clean = GapStats::default();
+        let hole = GapStats {
+            holes: HOLE,
+            ..clean
+        };
+        let tracks = [input(128, 128), input(512, HOLE)];
+        let text = report(Frames960, &tracks, [clean, hole]);
+        let message = "Microphone: longest packet was 512 frames with a 960-frame request.";
+        assert!(text.contains(message));
+        assert_eq!(text.matches("low-latency playback").count(), 1);
+        assert!(!text.contains("System audio: longest packet"));
+        let text = report(Frames2048, &tracks, [hole; 2]);
+        assert_eq!(text.matches("with a 2048-frame request").count(), 2);
+        assert!(!text.contains("Try a"));
+    }
+
+    #[test]
+    fn playback_hint_requires_the_whole_range_below_the_current_request() {
+        let hole = GapStats {
+            holes: HOLE,
+            ..Default::default()
+        };
+        let mut tracks = [input(128, HOLE), input(128, 0)];
+        for (low, high, hint) in [
+            (128, 512, true),
+            (128, 960, false),
+            (128, 1024, false),
+            (0, 128, false),
+            (512, 128, false),
+        ] {
+            tracks[0].shortest = low;
+            tracks[0].longest = high;
+            let text = report(Frames960, &tracks, [hole; 2]);
+            assert_eq!(text.contains("low-latency playback"), hint);
+            if hint {
+                assert!(text.contains("System audio: longest packet was 512 frames"));
+            }
+        }
+    }
 
     #[test]
     fn advice_requires_loss_and_short_packets_on_the_same_route() {
