@@ -40,9 +40,29 @@ impl EventWait {
     }
 }
 
+// SPA durations are accumulated by class. Only one intervening poll
+// identifies an individual wait without relying on those totals as a peak.
+fn peer_wait_ns(poll: &NativePollTiming) -> Option<u32> {
+    let work = poll.intervening_work?;
+    let [route] = work.callback_skips()? else {
+        return None;
+    };
+    if poll.intervening_polls != 1 || !route.peer_pcm_only() {
+        return None;
+    }
+    let [before, wait] = work.spa_wall_ns()?[0];
+    let wall = poll.intervening_time?;
+    (wall <= poll.before_final_poll
+        && wall.as_nanos() == u128::from(work.callback_poll_ns)
+        && work.before_callback_ns <= work.callback_poll_ns
+        && u64::from(before) + u64::from(wait) <= work.before_callback_ns)
+        .then_some(wait)
+}
+
 struct Jump {
     empty: EmptySpan,
     intervening: Option<Duration>,
+    peer_wait_ns: Option<u32>,
     event: Option<EventWait>,
     range: Range<u64>,
     prior: u64,
@@ -108,6 +128,9 @@ struct Counts {
     // elapsed event wait, never by CPU time or number of affected frames.
     event_frames: u64,
     event_peak: Option<(usize, EventWait)>,
+    // Short final waits paired with a single measured peer-only poll.
+    peer_frames: u64,
+    peer_period: u64,
     // Nested subsets of event_frames, counted in missing mixer frames.
     after_period: u64,
     after_measured: u64,
@@ -186,6 +209,14 @@ impl Counts {
                 }
                 if let Some(event) = jump.event {
                     self.event_frames += frames;
+                    if let Some(wait) = jump.peer_wait_ns
+                        && u128::from(event.wall_ns) * rate < period
+                    {
+                        self.peer_frames += frames;
+                        if u128::from(wait) * rate >= period {
+                            self.peer_period += frames;
+                        }
+                    }
                     if u128::from(event.after_ns) * rate >= period {
                         self.after_period += frames;
                         if let Some(cpu) = event.after_cpu_ns {
@@ -251,6 +282,13 @@ impl Counts {
                     out,
                     "{name} intervening polls measured for {} of {} {kind} missing frames with short runnable wait. Combined poll time reached one packet period in {} of them.",
                     self.intervening_frames, self.shorter, self.intervening_period
+                )?;
+            }
+            if self.peer_frames > 0 {
+                writeln!(
+                    out,
+                    "{name} had one intervening poll with PCM only on the other input for {} {kind} missing frames with short runnable and final event waits. The earlier event wait reached one packet period for {} of them.",
+                    self.peer_frames, self.peer_period
                 )?;
             }
             if let Some((index, event)) = self.event_peak {
@@ -353,6 +391,7 @@ fn input(report: &AudioReport, index: usize, missing: u64, both: u64) -> Option<
             timing: gap.scheduler,
             worker_cpu: gap.worker_cpu,
             intervening: gap.native_poll.as_ref().and_then(|p| p.intervening_time),
+            peer_wait_ns: gap.native_poll.as_ref().and_then(peer_wait_ns),
             event: gap.native_poll.as_ref().and_then(EventWait::read),
         });
     }
@@ -425,6 +464,7 @@ mod tests {
             worker_cpu: None,
             event: None,
             intervening: None,
+            peer_wait_ns: None,
             timing: wait.map(|runnable_wait_ns| DispatchTiming {
                 elapsed: std::time::Duration::from_millis(10),
                 runtime_ns: 1000,
@@ -650,6 +690,44 @@ mod tests {
         let mut j = jump(range, Some(wait));
         j.timing.as_mut().unwrap().elapsed = std::time::Duration::from_nanos(elapsed);
         j
+    }
+
+    #[test]
+    fn peer_wait_counts_only_unique_loss_with_both_short_waits() {
+        let mut jumps = [
+            jump(0..8, Some(2_613_226)),
+            jump(8..10, Some(0)),
+            jump(10..12, Some(2_666_667)),
+            jump(12..14, Some(0)),
+            jump(14..16, Some(0)),
+            jump(16..18, Some(0)),
+            jump(6..8, Some(0)),
+        ];
+        for jump in &mut jumps {
+            jump.prior = 128;
+            jump.peer_wait_ns = Some(2_666_667);
+            jump.event = Some(EventWait {
+                wall_ns: 2_966,
+                cpu_ns: None,
+                after_ns: 0,
+                after_cpu_ns: None,
+            });
+        }
+        jumps[1].peer_wait_ns = Some(2_666_666);
+        jumps[1].event.as_mut().unwrap().wall_ns = 0;
+        jumps[3].event.as_mut().unwrap().wall_ns = 2_666_667;
+        jumps[4].event = None;
+        jumps[5].peer_wait_ns = None;
+        let [only, both] = classify(&[0..18], &[4..6], &jumps, 0..18, [16, 2]).unwrap();
+        assert_eq!((only.peer_frames, only.peer_period), (6, 4));
+        assert_eq!((both.peer_frames, both.peer_period), (2, 2));
+        let mut out = Vec::new();
+        only.write(&mut out, "System audio", "single-input")
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(
+            "6 single-input missing frames with short runnable and final event waits. The earlier event wait reached one packet period for 4 of them."
+        ));
     }
 
     #[test]

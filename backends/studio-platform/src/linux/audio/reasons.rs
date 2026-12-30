@@ -23,6 +23,11 @@ impl CallbackSkips {
     pub(super) const BEFORE_RESET: Self = Self(128);
     const PEER_PCM: Self = Self(256);
 
+    /// The other input delivered PCM and this input recorded no local skip.
+    pub fn peer_pcm_only(self) -> bool {
+        self == Self::PEER_PCM
+    }
+
     pub(super) fn with_peer_pcm(self, has_data: bool) -> Self {
         if has_data {
             Self(self.0 | Self::PEER_PCM.0)
@@ -187,6 +192,14 @@ impl fmt::Display for GapReasons {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_pcm_alone_excludes_empty_polls_and_local_skips() {
+        let peer = CallbackSkips::default();
+        assert!(!peer.peer_pcm_only());
+        assert!(peer.with_peer_pcm(true).peer_pcm_only());
+        assert!(!CallbackSkips::NO_BUFFER.with_peer_pcm(true).peer_pcm_only());
+    }
 
     #[test]
     fn pending_reasons_never_reject_the_next_valid_chunk() {
