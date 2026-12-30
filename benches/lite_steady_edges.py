@@ -204,6 +204,8 @@ def track_returns(inputs, text, clocks, records):
                 edge["xrun_delta"] = row.get("xruns")
             waits = raw_wait_coverage(text, name, edges, omitted)
             result[name]["late"] = late_by_wait(inputs[name], rows, edges, spans, omitted)
+            if "late" in waits:
+                result[name]["late"]["tail"] = {key: v["omitted"] for key, v in waits["late"].items()}
             if "ready_pairs" in waits:
                 result[name]["ready_pairs"] = waits["ready_pairs"]
             result[name]["short_total"] = waits["total"]["below"]

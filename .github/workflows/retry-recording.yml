@@ -1,7 +1,7 @@
-name: Compare packet retrieval and delivery around short runnable waits
+name: Validate raw gap timing after reaching the trace limit
 on:
   push:
-    branches: [probe/lite-mixer-delivery-fixture-20261230]
+    branches: [probe/lite-whole-gap-intervals-20261230]
 permissions:
   contents: read
 env:
@@ -44,8 +44,8 @@ jobs:
           test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
       - name: Check gap runs and raw pause totals with and without tracing
         run: |
-          cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- audio_handoff_is_distinct missing_attribution_reports_only_checked_input_totals pair_runnable_wait_counts_every single_ready_wait_uses_one final_event_wait_partitions_short shared_holes_are_split interval_loss::tests:: unmarked_gap_widths speaker_masks_survive_interval_edges pause_markers_ consecutive_gap_runs_ raw_jumps_do_not_change_ 2>&1 | tee "$RUNNER_TEMP/raw" || { tail -15 "$RUNNER_TEMP/raw" | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 16 passed' "$RUNNER_TEMP/raw" | sed 's/^/::notice::Raw /'
+          cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- raw_gap_intervals_include_delivery_only late_intervals_separate_worker_wait audio_handoff_is_distinct missing_attribution_reports_only_checked_input_totals pair_runnable_wait_counts_every single_ready_wait_uses_one final_event_wait_partitions_short shared_holes_are_split interval_loss::tests:: unmarked_gap_widths speaker_masks_survive_interval_edges pause_markers_ consecutive_gap_runs_ raw_jumps_do_not_change_ 2>&1 | tee "$RUNNER_TEMP/raw" || { tail -15 "$RUNNER_TEMP/raw" | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 18 passed' "$RUNNER_TEMP/raw" | sed 's/^/::notice::Raw /'
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
@@ -69,12 +69,12 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from lite_steady_encoder import priority_pair
+          from lite_steady import run
           errors = 0
           for index,attempt in enumerate((3,6,6,3)):
               try:
-                  pair=priority_pair(Path("/lite"),Path("/portal"),attempt,wide=True,
-                                second_driver="system" if index in (0,2) else "microphone")
+                  pair=[run(Path("/lite"),Path("/portal"),512,pressure=attempt,trace=True,tones=True,encoder_nice=0,second_period=128,wide=True,
+                                second_driver="system" if index in (0,2) else "microphone")]
                   for i,row in enumerate(pair):
                       row["inputs"]={k:{n:v[n] for n in ("missing","gaps","retrieval","delivery")} for k,v in row["inputs"].items()}
                       for name,v in row["returns"].items():
@@ -82,7 +82,7 @@ jobs:
                               raise ValueError("missing raw wait totals")
                           if v.get("short_total",{}).get("gaps") and "final_events" not in v:
                               raise ValueError("missing final wait totals")
-                          if row["inputs"][name]["gaps"] and "late" not in v:
+                          if row["inputs"][name]["gaps"] and "tail" not in v.get("late",{}):
                               raise ValueError("missing delivery intervals")
                           v.pop("ready_pairs")
                           v.pop("dispatch_rises")
@@ -95,7 +95,7 @@ jobs:
                       dec=row["decoded"]
                       row["decoded"]=dict(pictures=dec["pictures"],segments=dec["segments"],
                               tone_path={k:{"aac":v["aac"]} for k,v in dec["tone_path"].items()})
-                      row.update(trial_index=index*2+i)
+                      row.update(trial_index=index)
                       output=json.dumps(row,separators=(",",":"))
                       if len(output)>4050:
                           raise ValueError("oversized summary")
@@ -111,7 +111,7 @@ jobs:
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -145,8 +145,8 @@ jobs:
       - name: Check recorded scheduler intervals and raw counts
         run: |
           set -o pipefail
-          cargo test --locked -p studio-cli --lib --all-features -- audio_handoff_is_distinct pair_runnable_wait_counts_every missing_attribution_reports_only_checked_input_totals single_ready_wait_uses_one 2>&1 | tee "$RUNNER_TEMP/cuts"
-          grep '^test result: ok. 4 passed' "$RUNNER_TEMP/cuts" | sed 's/^/::notice::Cut /'
+          cargo test --locked -p studio-cli --lib --all-features -- raw_gap_intervals_include_delivery_only late_intervals_separate_worker_wait audio_handoff_is_distinct pair_runnable_wait_counts_every missing_attribution_reports_only_checked_input_totals single_ready_wait_uses_one 2>&1 | tee "$RUNNER_TEMP/cuts"
+          grep '^test result: ok. 6 passed' "$RUNNER_TEMP/cuts" | sed 's/^/::notice::Cut /'
       - name: Check late intervals on affected inputs and reject invalid counts
         run: |
           set -o pipefail

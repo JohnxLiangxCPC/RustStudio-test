@@ -246,6 +246,33 @@ def event_coverage(name, lines, gaps, timings, polls, ready, short, widest):
     return dict(total=total, omitted=pending, retained_earlier=earlier)
 
 
+def late_coverage(text, name, lines, total, retained):
+    """Subtract actual timing categories without inferring any omitted clock positions."""
+    result = {}
+    observed = [0, 0]
+    labels = {"below": "short", "reached": "long", "unavailable": "unavailable"}
+    keys = [k for k in labels if total[k]["gaps"]]
+    for key, line in zip(keys, lines, strict=True):
+        match = re.fullmatch(
+            rf"{name} raw gap late intervals with {labels[key]} runnable wait: "
+            r"dequeue only (\d{1,20}), delivery only (\d{1,20}), both (\d{1,20}), neither (\d{1,20})", line)
+        if not match:
+            raise ValueError("invalid late interval group")
+        counts = list(map(int, match.groups()))
+        rest = [n-r for n, r in zip(counts, retained[key], strict=True)]
+        if sum(counts) != total[key]["gaps"] or min(rest) < 0:
+            raise ValueError("late intervals disagree with retained packets or wait totals")
+        result[key] = dict(total=counts, omitted=rest)
+        observed[0] += counts[0]+counts[2]
+        observed[1] += counts[1]+counts[2]
+    for stage, expected in zip(("dequeue", "delivery"), observed, strict=True):
+        row, = re.findall(rf"^{name} {stage}: (\d+) late intervals, (\d+) with timestamp gaps,", text, re.M)
+        late, during = map(int, row)
+        if during != expected or during > late:
+            raise ValueError("late intervals disagree with input totals")
+    return result
+
+
 def raw_wait_coverage(text, name, gaps, omitted):
     """Subtract the retained edges without assigning omitted gaps to windows."""
     prefix = f"{name} raw gap runnable wait"
@@ -254,6 +281,9 @@ def raw_wait_coverage(text, name, gaps, omitted):
     delays = [line for line in text.splitlines() if line.startswith(f"{name} raw gap short wait dispatch")]
     pauses = [line for line in text.splitlines() if line.startswith(f"{name} raw gap stream pauses")]
     events = [line for line in text.splitlines() if line.startswith(f"{name} raw gap final event wait")]
+    late = [line for line in text.splitlines() if line.startswith(f"{name} raw gap late intervals")]
+    if late and not lines:
+        raise ValueError("unpaired late interval summary")
     if events and not lines:
         raise ValueError("unpaired final event wait summary")
     if pauses and not lines:
@@ -271,9 +301,10 @@ def raw_wait_coverage(text, name, gaps, omitted):
     widest = int(widest)
     if not 96 < widest < 2**64 or not 0 <= omitted < 2**64-len(gaps):
         raise ValueError("invalid raw gap range")
-    from probe_relink import trace_timing
+    from probe_relink import late_bucket, trace_timing
     _, timings, elapsed = trace_timing(text, name, len(gaps))
-    for edge, (prior, _, _) in zip(gaps, timings, strict=True):
+    retained = {key: [0]*4 for key in total}
+    for edge, (prior, dequeue, delivery) in zip(gaps, timings, strict=True):
         wait = edge["wait_ns"]
         if (not 0 < prior < 2**64 or not 96 < edge["frames"] <= widest
                 or wait is not None and not 0 <= wait < 2**64):
@@ -281,11 +312,14 @@ def raw_wait_coverage(text, name, gaps, omitted):
         key = "unavailable"
         if wait is not None:
             key = "reached" if wait * RATE >= prior * 10**9 else "below"
+        retained[key][late_bucket(prior, dequeue, delivery)] += 1
         pending[key]["gaps"] -= 1
         pending[key]["frames"] -= edge["frames"]
     if sum(r["gaps"] for r in pending.values()) != omitted:
         raise ValueError("unaccounted raw gaps")
     result = dict(total=total, omitted=pending)
+    if late:
+        result["late"] = late_coverage(text, name, late, total, retained)
     if events or f"{name} ready pairs:" in text:
         polls, ready, groups = poll_observations(text, name, elapsed, omitted, timings=timings)
         if groups is not None:

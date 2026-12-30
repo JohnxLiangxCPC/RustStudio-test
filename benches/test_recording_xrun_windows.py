@@ -246,6 +246,30 @@ class WindowReports(unittest.TestCase):
             with self.assertRaises(ValueError):
                 events(bad)
 
+    def test_raw_lateness_groups_cross_check_retained_packets_and_omitted_remainder(self):
+        base = self.bounded_wait_log()
+        counts = ("\nsystem dequeue: 3 late intervals, 2 with timestamp gaps, max excess 9000 us"
+                  "\nsystem delivery: 2 late intervals, 2 with timestamp gaps, max excess 9000 us")
+        rows = ("\nsystem raw gap late intervals with short runnable wait: dequeue only 1, delivery only 0, both 0, neither 1"
+                "\nsystem raw gap late intervals with long runnable wait: dequeue only 0, delivery only 1, both 0, neither 1"
+                "\nsystem raw gap late intervals with unavailable runnable wait: dequeue only 0, delivery only 0, both 1, neither 62")
+        source = windows.report(base+counts+rows, self.rows)["system"]
+        groups = source["raw_gap_waits"]["late"]
+        self.assertEqual(groups["below"], dict(total=[1, 0, 0, 1], omitted=[1, 0, 0, 0]))
+        self.assertEqual(groups["reached"]["omitted"], [0, 1, 0, 0])
+        self.assertEqual(groups["unavailable"]["omitted"], [0, 0, 1, 0])
+        self.assertNotIn("late", source["windows"][0])
+        self.assertNotIn("late", windows.report(base+counts, self.rows)["system"]["raw_gap_waits"])
+        for bad in (self.bounded_log()+rows, base+rows, base+counts+rows*2,
+                    base+counts+rows.replace("long runnable", "short runnable"),
+                    base+counts+rows.replace("neither 62", "neither 61"),
+                    base+counts+rows.replace("both 1, neither 62", "both 2, neither 61"),
+                    base+counts.replace("3 late", "1 late")+rows, base+counts.replace("2 with", "1 with")+rows,
+                    base+counts+rows.split("\nsystem raw gap late intervals with long")[0],
+                    base.replace("held 200 ns", "held 6000000 ns")+counts+rows):
+            with self.assertRaises(ValueError):
+                windows.report(bad, self.rows)
+
     def test_pause_totals_subtract_only_the_retained_returning_markers(self):
         text = self.bounded_wait_log()
         for i in range(64):

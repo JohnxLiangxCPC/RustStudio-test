@@ -28,6 +28,9 @@ struct Pause {
 
 #[derive(Default)]
 pub(super) struct Summary {
+    // Rows follow the runnable wait groups below, reached and unknown.
+    // Columns count dequeue only, mixer delivery only, both and neither.
+    late: [[u64; 4]; 3],
     below: Bucket,
     // Subset of below. A worker may spend most of the interval off the run queue.
     delayed: Bucket,
@@ -44,6 +47,7 @@ pub(super) struct Summary {
 }
 
 impl Summary {
+    #[cfg(test)]
     pub(super) fn observe(
         &mut self,
         prior: u64,
@@ -51,6 +55,18 @@ impl Summary {
         timing: Option<DispatchTiming>,
         paused_return: Option<u64>,
         final_wait_ns: Option<u32>,
+    ) {
+        self.record(prior, width, timing, paused_return, final_wait_ns, [0; 2]);
+    }
+
+    pub(super) fn record(
+        &mut self,
+        prior: u64,
+        width: u64,
+        timing: Option<DispatchTiming>,
+        paused_return: Option<u64>,
+        final_wait_ns: Option<u32>,
+        [dequeue_ns, delivery_ns]: [u128; 2],
     ) {
         if let Some(end) = paused_return {
             self.stream_pauses += 1;
@@ -65,7 +81,7 @@ impl Summary {
         }
         let duration = u128::from(prior) * 1_000_000_000;
         let rate = u128::from(studio_media::SAMPLE_RATE);
-        let bucket = if let Some(sample) = timing.filter(|_| prior != 0) {
+        let (bucket, group) = if let Some(sample) = timing.filter(|_| prior != 0) {
             let ns = sample.runnable_wait_ns;
             // Compare packet periods exactly. Keep the earliest tie, even
             // when the winning gap is beyond the retained trace prefix.
@@ -81,7 +97,7 @@ impl Summary {
                 });
             }
             if u128::from(ns) * rate >= duration {
-                &mut self.reached
+                (&mut self.reached, 1)
             } else {
                 let event = match final_wait_ns {
                     Some(ns) if u128::from(ns) * rate >= duration => &mut self.event_reached,
@@ -94,11 +110,21 @@ impl Summary {
                     self.delayed.gaps += 1;
                     self.delayed.frames += u128::from(width);
                 }
-                &mut self.below
+                (&mut self.below, 0)
             }
         } else {
-            &mut self.unknown
+            (&mut self.unknown, 2)
         };
+        // Match InputStamps on each clock. Count before the optional detail cap.
+        let tolerance = u128::from(super::TIMESTAMP_TOLERANCE) * 1_000_000_000;
+        let limit = duration.div_ceil(rate) + tolerance.div_ceil(rate);
+        let column = match (dequeue_ns > limit, delivery_ns > limit) {
+            (true, false) => 0,
+            (false, true) => 1,
+            (true, true) => 2,
+            (false, false) => 3,
+        };
+        self.late[group][column] += 1;
         bucket.gaps += 1;
         bucket.frames += u128::from(width);
     }
@@ -202,6 +228,18 @@ impl Summary {
                 "{name} raw gap runnable wait: below prior duration {} gaps {} frames, at least prior duration {} gaps {} frames, unavailable {} gaps {} frames",
                 a.gaps, a.frames, b.gaps, b.frames, c.gaps, c.frames
             )?;
+            for ((kind, count), [dequeue, delivery, both, neither]) in
+                [("short", a.gaps), ("long", b.gaps), ("unavailable", c.gaps)]
+                    .into_iter()
+                    .zip(self.late)
+            {
+                if count > 0 {
+                    writeln!(
+                        out,
+                        "{name} raw gap late intervals with {kind} runnable wait: dequeue only {dequeue}, delivery only {delivery}, both {both}, neither {neither}"
+                    )?;
+                }
+            }
             writeln!(
                 out,
                 "{name} raw gap short wait dispatch: at least two prior durations {} gaps {} frames",
@@ -245,6 +283,34 @@ fn sample(wait: u64, elapsed: u64) -> Option<DispatchTiming> {
         runnable_wait_ns: wait,
         timeslices: 1,
     })
+}
+
+#[test]
+fn late_intervals_separate_worker_wait_from_the_two_packet_clocks() {
+    let mut summary = Summary::default();
+    let limit = 4_666_667;
+    for (wait, intervals) in [
+        (Some(2_666_666), [limit + 1, limit]),
+        (Some(0), [limit, limit + 1]),
+        (Some(2_666_667), [limit + 1, limit + 1]),
+        (None, [limit, limit]),
+    ] {
+        summary.record(
+            128,
+            256,
+            wait.and_then(|n| sample(n, 6_000_000)),
+            None,
+            None,
+            intervals,
+        );
+    }
+    assert_eq!(summary.late, [[1, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]);
+    let mut out = Vec::new();
+    summary.write(&mut out, "mic", 4).unwrap();
+    let report = String::from_utf8(out).unwrap();
+    assert!(report.contains("mic raw gap late intervals with short runnable wait: dequeue only 1, delivery only 1, both 0, neither 0\n"));
+    assert!(report.contains("mic raw gap late intervals with long runnable wait: dequeue only 0, delivery only 0, both 1, neither 0\n"));
+    assert!(report.contains("mic raw gap late intervals with unavailable runnable wait: dequeue only 0, delivery only 0, both 0, neither 1\n"));
 }
 
 #[test]
@@ -306,6 +372,9 @@ fn raw_wait_keeps_fractional_thresholds_and_missing_samples_distinct() {
         String::from_utf8(out).unwrap(),
         concat!(
             "system raw gap runnable wait: below prior duration 2 gaps 768 frames, at least prior duration 2 gaps 1088 frames, unavailable 2 gaps 384 frames\n",
+            "system raw gap late intervals with short runnable wait: dequeue only 0, delivery only 0, both 0, neither 2\n",
+            "system raw gap late intervals with long runnable wait: dequeue only 0, delivery only 0, both 0, neither 2\n",
+            "system raw gap late intervals with unavailable runnable wait: dequeue only 0, delivery only 0, both 0, neither 2\n",
             "system raw gap short wait dispatch: at least two prior durations 0 gaps 0 frames\n",
             "system raw gap final event wait with short runnable wait: below prior duration 0 gaps 0 frames, at least prior duration 0 gaps 0 frames, unavailable 2 gaps 768 frames\n",
             "system raw gap stream pauses: 0 of 6 gaps\n",

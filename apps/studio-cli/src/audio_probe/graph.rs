@@ -1000,12 +1000,16 @@ impl Stats {
         // forward gap, including those beyond the optional interval trace.
         self.gap_packets.observe(length, timestamp - length);
         if self.trace.is_some() {
-            self.raw_wait.observe(
+            self.raw_wait.record(
                 length,
                 timestamp - length,
                 scheduler,
                 current.native.reasons.stream_paused().then_some(first),
                 poll.as_ref().and_then(recording_wait::final_event_wait_ns),
+                [
+                    current.dequeued.duration_since(prior.dequeued).as_nanos(),
+                    current.delivered.duration_since(prior.delivered).as_nanos(),
+                ],
             );
         }
         if !current.native.reasons.marked() {
@@ -2743,6 +2747,28 @@ mod tests {
         assert!(
             report.contains("microphone gap mix: 1 block 1440 due 8 ns, read 9 ns from delivery\n")
         );
+    }
+
+    #[test]
+    fn raw_gap_intervals_include_delivery_only_after_the_trace_fills() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        let start = Instant::now();
+        for i in 0..=65 {
+            let mut packet = Stats::test_boundary(time(i * 256, i * 256), i * 256, 128);
+            let at = start + Duration::from_nanos(i * 4_666_667);
+            packet.dequeued = at;
+            packet.requeued = at;
+            packet.dispatch = at;
+            packet.delivered = at + Duration::from_nanos(u64::from(i == 65));
+            stats.observe_boundary(packet);
+        }
+        assert_eq!(stats.trace.as_ref().unwrap().len(), MAX_GAPS);
+        let mut out = Vec::new();
+        stats.write_report(&mut out, "system", 65, 0).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains(
+            "system raw gap late intervals with unavailable runnable wait: dequeue only 0, delivery only 1, both 0, neither 64\n"
+        ));
     }
 
     #[test]
