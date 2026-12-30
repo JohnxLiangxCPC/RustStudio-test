@@ -1,6 +1,7 @@
 """AAC coverage checks for precisely located Full HD mixer losses."""
 from array import array
 import math
+from types import SimpleNamespace
 import unittest
 
 from full_hd_audio import LEAD_IN, SHORT, measure
@@ -13,6 +14,44 @@ def loss(start, frames):
 class DecodedLosses(unittest.TestCase):
     def setUp(self):
         self.pcm = array("f", [0.0]) * (5*2048)
+
+    def test_compare_every_cut_even_without_mixer_loss(self):
+        separate = self.pcm[:]
+        separate[2*3072+1] = .25
+        cuts = []
+        self.assertEqual(measure(separate, self.pcm, [3, 2], 3400, [], cut_report=cuts), [])
+        row, = cuts
+        self.assertEqual((row["file"], row["start"], row["missing"]), (2, 1472, 0))
+        self.assertEqual(row["before"]["max_difference"], 0)
+        self.assertEqual(row["after"]["max_difference"], .25)
+        self.assertEqual(row["first_1024"]["max_difference"], .25)
+
+    def test_edited_cut_uses_presentation_excludes_tail_and_counts_shared_once(self):
+        cuts = []
+        separate = self.pcm[:10000]
+        self.pcm[-1] = .5
+        separate[2*2800] = .125
+        losses = measure(separate, self.pcm, [3, 2], 3400, [loss(1100, 150), loss(2200, 80)],
+                         presented=[2800, 2200], cut_report=cuts)
+        row, = cuts
+        self.assertEqual(row["start"], 1200)
+        self.assertEqual(row["missing"], 150+24)
+        self.assertEqual(row["after"]["max_difference"], .125)
+        self.assertEqual(losses[0]["missing"]["restart_frames"], 50)
+        self.assertEqual(losses[1]["missing"]["restart_frames"], 24)
+
+    def test_edit_requires_correct_packet_history_and_coverage(self):
+        from windows_segments import check_edit
+        previous = SimpleNamespace(leading=0, padding=272, suffix=("a", "b", "c"))
+        part = SimpleNamespace(leading=2800, packets=5, prefix=previous.suffix)
+        self.assertEqual(check_edit(part, previous, linux_edits=True), 2)
+        for field, value in [("prefix", ("a", "c", "b")), ("leading", 2801)]:
+            bad = SimpleNamespace(**{**vars(part), field: value})
+            with self.assertRaises(ValueError):
+                check_edit(bad, previous, linux_edits=True)
+        for lengths in ([5000], [2800, 2201], [3073, 1927], [2048, 2952]):
+            with self.assertRaises(ValueError):
+                measure(self.pcm[:10000], self.pcm, [3, 2], 3400, [], presented=lengths)
 
     def test_shift_only_verified_pause_and_keep_worker_interval(self):
         from full_hd_capture import checkpoints

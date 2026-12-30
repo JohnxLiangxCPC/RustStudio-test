@@ -9,13 +9,21 @@ from recording_content import LEAD_IN, SHORT, joined_aac, stereo_windows
 from recording_xruns import mixer_report
 
 
-def measure(separate, joined, counts, frames, ranges):
+def measure(separate, joined, counts, frames, ranges, *, presented=None, cut_report=None):
     """Use one lead-in across the whole recording, including cuts inside a loss."""
     if (frames <= 0 or any(type(n) is not int or n <= 0 for n in counts)
             or sum(counts) != (frames + LEAD_IN + 1023)//1024
-            or len(separate) != len(joined) or len(joined) != sum(counts)*2048):
+            or len(joined) != sum(counts)*2048):
         raise ValueError("incorrect Full HD AAC coverage")
-    cuts = [n*1024 - LEAD_IN for n in accumulate(counts[:-1])]
+    lengths = [n*1024 for n in counts] if presented is None else presented
+    if (len(lengths) != len(counts) or any(type(n) is not int or n <= 0 for n in lengths)
+            or len(separate) != 2*sum(lengths)
+            or presented is not None and sum(lengths) != frames + LEAD_IN):
+        raise ValueError("incorrect Full HD presentation length")
+    for packets, end in zip(accumulate(counts), accumulate(lengths), strict=True):
+        if not 0 <= packets*1024 - end < 1024:
+            raise ValueError("incorrect Full HD AAC packet boundary")
+    cuts = [end - LEAD_IN for end in accumulate(lengths[:-1])]
 
     def window(start, end, *, tones=False):
         left, right = 2*(LEAD_IN+start), 2*(LEAD_IN+end)
@@ -45,18 +53,37 @@ def measure(separate, joined, counts, frames, ranges):
                            before=window(start-SHORT, start, tones=True) if start-previous >= SHORT else None,
                            after=window(end, end+SHORT, tones=True) if following-end >= SHORT else None))
         previous = end
+    if cut_report is not None:
+        for index, cut in enumerate(cuts, 2):
+            if not SHORT <= cut <= frames-1024:
+                raise ValueError("incomplete AAC cut window")
+            # Compare identical mix positions within each recording. A restart
+            # can attenuate tones even when the mixer received every sample.
+            missing = sum(max(0, min(cut+1024, r["start"]+r["frames"]) - max(cut-SHORT, r["start"]))
+                          for r in ranges)
+            cut_report.append(dict(file=index, start=cut, missing=missing,
+                                   before=window(cut-SHORT, cut, tones=True),
+                                   after=window(cut, cut+SHORT, tones=True),
+                                   first_1024=window(cut, cut+1024)))
     return result
 
 
-def decode_losses(folder, segments, separate, text, tracks, frames):
+def decode_losses(folder, segments, separate, text, tracks, frames, *, edited=False):
     total, mix = mixer_report(text, tracks)
     if total != frames or not mix or mix["ranges"] is None:
         raise ValueError("need complete mixer coverage for AAC comparison")
     counts = [s["audio_packets"] for s in segments]
-    with joined_aac(folder, segments) as source:
+    with joined_aac(folder, segments, edited=edited) as source:
         joined = array("f", subprocess.check_output(
             ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-f", "aac", "-i", "pipe:0",
              "-map", "0:a:0", "-f", "f32le", "pipe:1"], stdin=source, timeout=30))
     if sys.byteorder != "little":
         joined.byteswap()
-    return measure(separate, joined, counts, frames, mix["ranges"])
+    presented = [s["presented"] for s in segments] if edited else None
+    report = dict(edited=edited, cuts=[])
+    losses = measure(separate, joined, counts, frames, mix["ranges"], presented=presented,
+                     cut_report=report["cuts"])
+    if edited:
+        from retry_edits import compare_segments
+        report["segments"] = compare_segments(separate, joined, presented)
+    return losses, report

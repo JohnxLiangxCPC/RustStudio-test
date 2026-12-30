@@ -1,7 +1,7 @@
-name: Compare returning audio inside the first AAC packet of a new segment
+name: Verify presented AAC and decoder history at all six Full HD cuts
 on:
   push:
-    branches: [probe/hd-aac-restart-20261230]
+    branches: [probe/hd-aac-presented-20261230]
 permissions:
   contents: read
 env:
@@ -59,8 +59,8 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               failed=0
               dpkg-query -W pipewire-bin
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --trace-wakeups --quantum 256 --reference-pause --pause-advance-ms 35 --decode-audio-gaps || failed=1
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --trace-wakeups --quantum 128 --reference-pause --pause-advance-ms 35 --decode-audio-gaps || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --quantum 512 --decode-audio-gaps || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --quantum 512 --decode-audio-gaps --aac-edits || failed=1
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           python3 - "$RUNNER_TEMP/results" <<'PYTHON'
@@ -74,7 +74,7 @@ jobs:
                       continue
                   index += 1
                   row = json.loads(line)
-                  report = {k:row[k] for k in ("aac_losses","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
+                  report = {k:row[k] for k in ("aac_cuts","aac_losses","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
                   parts = [body[i:i+3600] for i in range(0,len(body),3600)]
