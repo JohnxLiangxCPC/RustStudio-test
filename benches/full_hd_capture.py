@@ -84,6 +84,17 @@ def recording(text):
                                                 "audio_ms", "mux_ms")})
 
 
+def capture_schedule(first, last):
+    """Bound the schedstat sample interval without any profiler timestamps."""
+    for start, end, counters_at_read in (first, last):
+        if any(type(x) is not int or not 0 <= x < 2**64 for x in (start, end, *counters_at_read)):
+            raise ValueError("invalid capture worker sample")
+    (span, cpu, wait, slices), = worker_intervals([first, last])
+    if span < (SECONDS-5)*10**9 or not slices:
+        raise ValueError("insufficient capture worker coverage")
+    return dict(inner_ns=span, outer_ns=last[1]-first[0], cpu_ns=cpu, wait_ns=wait, slices=slices)
+
+
 def observe(records, graph, first, last, quantum):
     # Profile actual driver periods, independent of the requested node latency.
     periods = {}
@@ -104,15 +115,15 @@ def observe(records, graph, first, last, quantum):
             if row["id"] != graph[row["name"]][0]:
                 raise ValueError("changed capture follower")
     ticks = counters(records, first[1], last[0])
-    (span, cpu, wait, slices), = worker_intervals([first, last])
-    if ticks["span_ns"] < (SECONDS-5)*10**9 or not slices:
+    schedule = capture_schedule(first, last)
+    if ticks["span_ns"] < (SECONDS-5)*10**9:
         raise ValueError("insufficient profiler coverage")
     if sum(periods.values()) != ticks["cycles"]:
         raise ValueError("driver period coverage disagrees with worker interval")
     return dict(periods=[dict(frames=n, cycles=count) for n, count in sorted(periods.items())],
                 period_changes=changes, cycles=ticks["cycles"], xruns=[ticks["system"], ticks["microphone"]],
-                span_us=span//1000, graph_us=ticks["span_ns"]//1000,
-                cpu_us=cpu//1000, wait_us=wait//1000, slices=slices)
+                span_us=schedule["inner_ns"]//1000, graph_us=ticks["span_ns"]//1000,
+                cpu_us=schedule["cpu_ns"]//1000, wait_us=schedule["wait_ns"]//1000, slices=schedule["slices"])
 
 
 def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False,
@@ -327,6 +338,12 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         report["discontinuity"] = dict(offset_ns=error.before - points[0][1],
                                        clock_step_ns=error.after - error.before,
                                        sequence_step=error.step)
+        # The same capture thread was sampled through one open schedstat
+        # handle. Its cumulative deltas cannot be assigned to a driver cycle.
+        try:
+            report["discontinuity"]["schedule"] = capture_schedule(*points)
+        except ValueError:
+            pass
         context = clock_context(records, points[0][1], points[1][0], error)
         if context is not None:
             report["discontinuity"]["steps"] = context

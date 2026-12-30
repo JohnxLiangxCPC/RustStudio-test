@@ -95,6 +95,8 @@ class InterruptedProfile(unittest.TestCase):
             report = dict(capture=dict(missing=128))
             with self.assertRaises(hd.ProfileBreak):
                 hd.finish(report, "folder", io.StringIO(json.dumps(rows)), graph, points, 128, "", True, None)
+            self.assertEqual(report["discontinuity"].pop("schedule"), dict(
+                inner_ns=60_000_000_000, outer_ns=60_000_000_040, cpu_ns=1, wait_ns=1, slices=1))
             steps = report["discontinuity"].pop("steps")
             self.assertEqual(steps, dict(previous=None, following=None, failed=dict(
                 sequence=step, clock_ns=delta, position=None, cycle=None, driver_signal_ns=None)))
@@ -120,6 +122,8 @@ class InterruptedProfile(unittest.TestCase):
             self.assertEqual(report["stage"], "profile")
             self.assertNotIn("worker", report)
             self.assertNotIn("cycles", report)
+            self.assertEqual(report["discontinuity"]["schedule"], dict(
+                inner_ns=58_000_000_000, outer_ns=58_000_000_030, cpu_ns=20, wait_ns=5, slices=3))
             return report["discontinuity"].get("unaligned")
 
         self.assertEqual(partial(rows), dict(observations=6, repeated_edges=2, span_ns=57_000_000_000,
@@ -131,6 +135,25 @@ class InterruptedProfile(unittest.TestCase):
             with self.subTest(index=i, key=key, value=value):
                 self.assertIsNone(partial(bad))
         self.assertIsNone(partial(rows[:22]+rows[23:]))
+
+    @patch("full_hd_capture.verify_files", return_value=[])
+    def test_broken_schedule_never_hides_or_clears_the_profile_failure(self, verify):
+        first = (1, 20, (10, 15, 2))
+        stop = 55_000_000_020
+        values = (11, 15, 3)
+        self.assertEqual(hd.capture_schedule(first, (stop, stop+5, values)),
+                         dict(inner_ns=55_000_000_000, outer_ns=55_000_000_024, cpu_ns=1, wait_ns=0, slices=1))
+        for last in [(stop-1, stop, values), (stop, stop-1, values), (stop, stop, (9, 15, 3)),
+                     (stop, stop, (11, 14, 3)), (stop, stop, (11, 15, 2)), (stop, stop, (11, 15)),
+                     (stop, stop, (True, 15, 3)), (stop, stop, (2**64, 15, 3))]:
+            report = {}
+            with self.subTest(sample=last), patch("full_hd_capture.observe", side_effect=hd.ProfileBreak(60, 60, 1)):
+                with self.assertRaises(hd.ProfileBreak):
+                    hd.finish(report, "folder", io.StringIO("[]"), {}, [first, last], 128, "", True, None)
+                self.assertNotIn("schedule", report["discontinuity"])
+                self.assertNotIn("worker", report)
+                self.assertEqual(report["stage"], "profile")
+                self.assertEqual(report["files"], [])
 
     def test_repeated_clock_keeps_relative_driver_steps_without_reordering(self):
         records = []

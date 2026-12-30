@@ -1,45 +1,23 @@
-name: Check changed lines and compare formatting issues against the unchanged snapshot
+name: Preserve independently validated capture scheduling when the profiler clock breaks
 on:
   push:
-    branches: [probe/hd-gap-widths-format-20261230]
+    branches: [probe/hd-independent-schedule-20261230]
 permissions:
   contents: read
 jobs:
-  formatting:
+  checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          fetch-depth: 4
-      - name: Check every changed Rust line against rustfmt
+      - name: Check strict and repeated clock traces
+        shell: bash
         run: |
-          python3 - <<'PY'
-          from collections import Counter
-          import difflib, subprocess as sp
-          def git(*args):
-              return sp.check_output(['git', *args], text=True)
-          def compare(src, dst):
-              return [(a,b,c,d) for op,a,b,c,d in difflib.SequenceMatcher(None, src, dst, autojunk=False).get_opcodes() if op != 'equal']
-          def fmt(src):
-              out = sp.run(['rustfmt','--edition','2024','--config','skip_children=true','--emit','stdout'],
-                           input=''.join(src), text=True, stdout=sp.PIPE, check=True).stdout.splitlines(True)
-              return [(a,b,''.join(src[a:b]),''.join(out[c:d])) for a,b,c,d in compare(src,out)]
-          base = '02a03364a9733fa1181884b79be197ae0a47bea5'
-          paths = git('diff','--name-only',base,'HEAD','--','*.rs').splitlines()
-          assert len(paths)==5
-          bad = False
-          for path in paths:
-              before, after = (git('show', rev+':'+path).splitlines(True) for rev in (base,'HEAD'))
-              changed = [(c,d) for a,b,c,d in compare(before,after)]
-              prior = Counter((x,y) for _,_,x,y in fmt(before))
-              issues = fmt(after)
-              print(f'::notice::{path} format changes before {sum(prior.values())}, after {len(issues)}')
-              for a,b,x,y in issues:
-                  if not prior[x,y] or any(a<d and b>c or a==b and c<=a<=d for c,d in changed):
-                      print(f'::error::{path} line {a+1} {x!r} -> {y!r}')
-                      bad = True
-                  prior[x,y]-=1
-          assert not bad
-          PY
+          cd benches
+          python3 -B -m unittest test_full_hd_capture test_full_hd_cycles test_native_dispatch test_full_hd_pairs test_worker_trace_pair 2>&1 | tee "$RUNNER_TEMP/checks" || {
+            tail -15 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
