@@ -370,7 +370,8 @@ fn preview_cpu_hint_only_appears_before_start_for_one_cpu() {
     let ctx = egui::Context::default();
     for action in [None, Some(Start), Some(Stop)] {
         for cpus in [None, Some(1), Some(4)] {
-            let frame = ctx.run_ui(egui::RawInput::default(), |ui| preview_cpu_hint(ui, action, cpus));
+            let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| preview_cpu_hint(ui, action, cpus));
+            frame.textures_delta.clear();
             let visible = frame.shapes.iter().any(|s| matches!(&s.shape,
                 egui::Shape::Text(t) if t.galley.text().contains("one logical CPU")));
             assert_eq!(visible, action == Some(Start) && cpus == Some(1));
