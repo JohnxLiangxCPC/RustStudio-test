@@ -1,7 +1,7 @@
 name: Check saved input gap guidance with default and Linux recording features
 on:
   push:
-    branches: [probe/lite-playback-hover-20261230]
+    branches: [probe/lite-playback-hover-textures-20261230]
 permissions:
   contents: read
 env:
