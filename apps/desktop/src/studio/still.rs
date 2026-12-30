@@ -108,7 +108,9 @@ mod tests {
         let signal = studio_recorder::Control::with_preview();
         let mut input = egui::RawInput::default();
         input.dropped_files.push(Arc::new(File(path.clone())));
-        let _ = ctx.run_ui(input, |ui| draft.show(ui, Some(&signal)));
+        ctx.run_ui(input, |ui| draft.show(ui, Some(&signal)))
+            .textures_delta
+            .clear();
         if let Some(load) = draft.loading.take() {
             draft.finish_image(load).unwrap();
         }
@@ -133,7 +135,10 @@ mod tests {
             dropped_files: vec![Arc::new(File(PathBuf::new())) as egui::DroppedFileHandle; 2],
             ..Default::default()
         };
-        let _ = egui::Context::default().run_ui(input, |ui| draft.show(ui, None));
+        egui::Context::default()
+            .run_ui(input, |ui| draft.show(ui, None))
+            .textures_delta
+            .clear();
         assert!(draft.error.is_some());
         assert!(draft.loading.is_none());
         assert!(Arc::ptr_eq(&plan, &draft.editor.snapshot()));
