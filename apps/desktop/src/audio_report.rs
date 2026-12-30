@@ -42,6 +42,13 @@ fn shared_buffer_gaps(take: &crate::Recorder) -> Option<String> {
     let mut text = format!(
         "Simultaneous buffer gaps  ·  {frames} stereo {unit} before mixing, included in both totals."
     );
+    if let Some(saved) = take.published_shared_holes {
+        if saved > frames {
+            return None;
+        }
+        write!(text, " Within saved video  ·  {saved} of {frames}.").unwrap();
+        compare &= saved > 0;
+    }
     if compare {
         text.push_str(" Try a separate take with other video encoders paused. Compare this count.");
     }
@@ -1164,6 +1171,19 @@ mod tests {
         assert!(text.contains("other video encoders paused"));
         assert!(labels(&mut app, 1.1).contains(&text));
         assert_eq!(app.audio_report().matches(&text).count(), 1);
+        assert!(!text.contains("Within saved video"));
+        app.recorder.published_shared_holes = Some(160);
+        let partial = shared_buffer_gaps(&app.recorder).unwrap();
+        assert!(partial.contains("Within saved video  ·  160 of 240."));
+        assert!(labels(&mut app, 1.2).contains(&partial));
+        assert!(app.audio_report().contains(&partial));
+        app.recorder.published_shared_holes = Some(0);
+        let excluded = shared_buffer_gaps(&app.recorder).unwrap();
+        assert!(excluded.contains("Within saved video  ·  0 of 240."));
+        assert!(!excluded.contains("video encoders"));
+        app.recorder.published_shared_holes = Some(241);
+        assert!(shared_buffer_gaps(&app.recorder).is_none());
+        app.recorder.published_shared_holes = Some(240);
         app.recorder.saved_inputs = Some([input(1), input(2)]);
         let text = shared_buffer_gaps(&app.recorder).unwrap();
         assert!(text.contains("240 stereo frames"));
@@ -1178,6 +1198,7 @@ mod tests {
         assert!(shared_buffer_gaps(&app.recorder).is_none());
         app.recorder.select("", true, 1, 1, [100; 2]);
         assert_eq!(app.recorder.saved_shared_holes, None);
+        assert_eq!(app.recorder.published_shared_holes, None);
     }
 
     #[test]

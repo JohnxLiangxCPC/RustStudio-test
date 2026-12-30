@@ -185,6 +185,9 @@ def shared_buffer_gaps(text, inputs, frames):
 
     both, = re.findall(r"^Lite both missing (\d+) frames$", text, re.M)
     both = int(both)
+    lengths = re.findall(r"^(?:system|microphone): \d+/(\d+) aligned frames,", text, re.M)
+    if len(lengths) != 2 or any(int(n) != frames for n in lengths):
+        raise ValueError("steady recording has an unverified mix tail")
     longest = shared_gap(text, both, frames)
     counts = shared_loss_totals(text, both, longest, missing={k: v["missing"] for k, v in inputs.items()})
     if both and counts is None:
@@ -195,7 +198,7 @@ def shared_buffer_gaps(text, inputs, frames):
     if holes:
         unit = "frame" if holes == 1 else "frames"
         line = (f"Lite copied Simultaneous buffer gaps  ·  {holes} stereo {unit} before mixing, "
-                "included in both totals.")
+                f"included in both totals. Within saved video  ·  {holes} of {holes}.")
         if all(v["gaps"] and v["unmarked"][0] == v["gaps"] for v in inputs.values()):
             line += " Try a separate take with other video encoders paused. Compare this count."
         expected.append(line)
