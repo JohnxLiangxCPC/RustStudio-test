@@ -1,5 +1,6 @@
 """Relate weak decoded tones to the corresponding mixer reads and packet clocks."""
 from collections import Counter
+import re
 
 from lite_input_marker import read_trace
 from recording_content import SHORT
@@ -25,6 +26,10 @@ def _gap_windows(rows, count):
         label = row["scope"]
         if label == "matched":
             label = "rise" if row["xruns"] else "flat"
+        elif label in ("irregular", "outside", "skipped", "nonforward", "unobserved"):
+            # An endpoint outside the observation range still belongs to a
+            # known gap. Keep it distinct from audio outside every gap.
+            label = "driver_"+label
         elif label != "ambiguous":
             label = "unmatched"
         start = max(0, row["start"])
@@ -37,12 +42,45 @@ def _gap_windows(rows, count):
     return labels, rises
 
 
+def _native_codes(text, count):
+    lines = [line for line in text.splitlines() if line.startswith("Private native tones:")]
+    if not lines:
+        return None
+    pattern = rf"Private native tones: {count} windows, system and microphone LR ([ZPHWUX]{{{count*4}}})"
+    if len(lines) != 1 or not (match := re.fullmatch(pattern, lines[0])):
+        raise ValueError("invalid native tone coverage")
+    return match[1]
+
+
+def _native_summary(codes, route, masks, labels, outside, joined, totals):
+    """Count every native speaker independently at the matching mixer read."""
+    groups = Counter()
+    weak = Counter()
+    decoded = {}
+    for i, channels in enumerate(joined):
+        source = int(masks[2*i], 16) >> (2*route)
+        for side in range(2):
+            code = codes[4*i+2*route+side]
+            groups[code] += 1
+            if source & (1 << side):
+                weak[code] += 1
+            if channels & (1 << side):
+                label = labels.get(i, outside)
+                decoded.setdefault(label, Counter())[code] += 1
+    if (sum(groups.values()) != 2*len(joined) or sum(weak.values()) != totals["input"]
+            or {k: sum(v.values()) for k, v in decoded.items()}
+            != {k: v["channels"] for k, v in totals["aac_by_gap"].items()}):
+        raise ValueError("inconsistent native tone totals")
+    return dict(all=dict(groups), weak_input=dict(weak), weak_aac={k: dict(v) for k, v in decoded.items()})
+
+
 def tone_path(text, returns, audio, frames):
     """One bit per speaker, one time bin per source. Exclude any partial final bin."""
     count = frames//SHORT
     if not 0 < count <= 6000 or audio["windows"] != count:
         raise ValueError("wrong number of steady tone windows")
     masks, activity = read_trace(text, frames)
+    native = _native_codes(text, count)
     result = {}
     for route, name in enumerate(("system", "microphone")):
         separate = _weak(audio["independent"][name], count)
@@ -85,4 +123,6 @@ def tone_path(text, returns, audio, frames):
             if sum(group[key] for group in by_gap.values()) != totals[total]:
                 raise ValueError("inconsistent weak window classification")
         result[name] = dict(totals, aac_by_gap={k: dict(v) for k, v in by_gap.items()})
+        if native is not None:
+            result[name]["native"] = _native_summary(native, route, masks, labels, outside, joined, result[name])
     return result

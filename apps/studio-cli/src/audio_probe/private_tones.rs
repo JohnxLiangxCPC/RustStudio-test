@@ -4,6 +4,8 @@ use std::{f64::consts::TAU, io};
 use studio_core::audio::{FRAMES, MixBlock};
 use studio_media::{SAMPLE_RATE, Stereo};
 
+mod native;
+
 const WINDOWS: usize = 60 * SAMPLE_RATE as usize / FRAMES;
 const HZ: [f64; 2] = [660.0, 440.0];
 
@@ -57,6 +59,7 @@ impl Activity {
 }
 
 pub(super) struct Trace {
+    native: Option<native::Native>,
     hann: [f64; FRAMES],
     coefficients: [f64; 2],
     system: (u8, Activity),
@@ -72,11 +75,18 @@ impl Trace {
         let enabled = std::env::var_os("RUSTSTUDIO_PRIVATE_TONES").as_deref() == Some("1".as_ref())
             && std::env::var_os("PIPEWIRE_REMOTE").as_deref()
                 == Some("ruststudio-audio-test".as_ref());
-        enabled.then(|| Box::new(Self::new()))
+        enabled.then(|| {
+            let mut trace = Box::new(Self::new());
+            if std::env::var_os("RUSTSTUDIO_PRIVATE_NATIVE_TONES").as_deref() == Some("1".as_ref()) {
+                trace.native = Some(native::Native::new());
+            }
+            trace
+        })
     }
 
     pub(super) fn new() -> Self {
         Self {
+            native: None,
             hann: std::array::from_fn(|i| 1.0 - (TAU * i as f64 / FRAMES as f64).cos()),
             coefficients: HZ.map(|hz| 2.0 * (TAU * hz / f64::from(SAMPLE_RATE)).cos()),
             system: (0, Activity::Gap),
@@ -85,6 +95,18 @@ impl Trace {
             limited: Vec::with_capacity(WINDOWS),
             pending: Default::default(),
             offset: 0,
+        }
+    }
+
+    pub(super) fn packet(&mut self, route: usize, first: u64, samples: &[Stereo], accepted: bool) {
+        if let Some(native) = &mut self.native {
+            native.packet(route, first, samples, accepted, &self.hann, self.coefficients[route]);
+        }
+    }
+
+    pub(super) fn freeze_native(&mut self, first: u64) {
+        if let Some(native) = &mut self.native {
+            native.freeze(first, self.coefficients);
         }
     }
 
@@ -144,6 +166,9 @@ impl Trace {
             || count > self.activity.len()
         {
             return Ok(());
+        }
+        if let Some(native) = &self.native {
+            native.write(&mut out, count)?;
         }
         let mut masks = String::with_capacity(2 * count);
         for i in 0..count {

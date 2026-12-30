@@ -1,7 +1,7 @@
-name: Check copied CPU counts across saves and interrupted microphone retry
+name: Compare native packet spectra and weak continuous AAC windows
 on:
   push:
-    branches: [probe/lite-saved-worker-count-20261230]
+    branches: [probe/lite-native-weak-bins-20261230]
 permissions:
   contents: read
 env:
@@ -21,13 +21,18 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_lite_compare 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_driver_steps test_lite_steady_tones test_lite_steady_order test_lite_steady_load test_lite_steady_placement test_lite_steady_encoder test_lite_steady test_lite_steady_window test_lite_steady_edges test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Check native spectra at the mixer boundary
+        run: |
+          set -o pipefail
+          python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- private_tones:: 2>&1 | tee "$RUNNER_TEMP/tone" || { grep -A6 -E '^error|panicked at|^ *(left|right):' "$RUNNER_TEMP/tone" | cut -c1-200 | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 3 passed' "$RUNNER_TEMP/tone" | sed 's/^/::notice::/'
       - name: Build the release Lite session fixture
         run: |
           cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
@@ -64,34 +69,65 @@ jobs:
               python3 -B - <<PYTEST
           from pathlib import Path
           import json
+          import os
+          os.environ["RUSTSTUDIO_PRIVATE_NATIVE_TONES"]="1"
           import traceback
-          from lite_compare import run
-          from lite_retry_visibility import measure
-          args=Path("/lite"),Path("/portal")
-          errors=0
-          for period in (128,512,0):
+          from lite_steady_placement import inherited_pair
+          errors = 0
+          for index,attempt in enumerate((3,6,6,3)):
               try:
-                  if period:
-                      row=run(*args,period)
-                      out=dict(period=period,stage=row["stage"],takes=[dict(holes=t["holes"],packets=t["packets"],
-                          cpus=t["worker_cpus_at_stop"],pictures=t["decoded"]["pictures"],segments=t["decoded"]["segments"]) for t in row["takes"]])
-                  else:
-                      row=measure(*args,2)
-                      out=dict(stage=row["stage"],cuts=len(row["attempts"]),mode=row["mode"])
-                  print(json.dumps(out),flush=True)
+                  args=(Path("/lite"),Path("/portal"),attempt,"system" if index in (0,2) else "microphone")
+                  pair=inherited_pair(*args,sustained=True)
+                  for i,row in enumerate(pair):
+                      row["inputs"]={k:{n:v[n] for n in ("missing","gaps","retrieval","delivery")} for k,v in row["inputs"].items()}
+                      for name,v in row["returns"].items():
+                          report={k:v[k] for k in ("load","wide","steps","omitted")}
+                          amb=report["steps"]["ambiguous"]
+                          if sum(amb["capture"].values())!=report["steps"]["gaps"].get("ambiguous",0):
+                              raise ValueError("lost ambiguous endpoints")
+                          report["tones"]=row["decoded"]["tone_path"][name]
+                          native=report["tones"]["native"]
+                          if sum(native["all"].values())!=4840 or native["all"].get("U",0)>484:
+                              raise ValueError("incomplete native spectrum coverage")
+                          row["returns"][name]=report
+                      dec=row["decoded"]
+                      row["decoded"]=dict(pictures=dec["pictures"],segments=dec["segments"],
+                              tone_path={k:{"aac":v["aac"]} for k,v in dec["tone_path"].items()})
+                      row.update(trial_index=index*2+i)
+                      results=row.pop("returns")
+                      for part in (row, *[dict(trial_index=row["trial_index"],source=k,stats=v) for k,v in results.items()]):
+                          output=json.dumps(part,separators=(",",":"))
+                          if len(output)>4050 and "stats" in part:
+                              steps=part["stats"]["steps"]
+                              steps["omitted"]+=len(steps["examples"])
+                              steps["examples"]=[]
+                              output=json.dumps(part,separators=(",",":"))
+                          if len(output)>4050:
+                              raise ValueError("oversized summary")
+                          print(output,flush=True)
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,period=period,
-                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
-                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
+                  row=dict(failure=type(error).__name__,stage=getattr(error,"__notes__",[]),attempt=attempt,
+                           where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]])
+                  if isinstance(error,ValueError):
+                      row["reason"]=str(error)[:200]
+                  print(json.dumps(row),flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
+          grep '^{' "$RUNNER_TEMP/results" > "$RUNNER_TEMP/summary" || true
+          sed -n '1,8s/^/::notice::/p' "$RUNNER_TEMP/summary"
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 24 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-      - name: Lint saved and interrupted reports
-        run: python3 .github/cargo-check.py clippy --locked -p desktop --bin desktop --features linux-recording -- -D warnings
+
+      - name: Preserve middle observations within the annotation limit
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/summary"; then sed -n '9,16s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi
+      - name: Preserve final observations within the annotation limit
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/summary"; then sed -n '17,24s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi

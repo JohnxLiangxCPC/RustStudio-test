@@ -1450,6 +1450,14 @@ impl Inputs {
                 delivered,
                 packet.dequeued,
             );
+            if let Some(trace) = &mut self.levels.tones {
+                trace.packet(
+                    i,
+                    packet.first_sample,
+                    packet.samples,
+                    self.stats[i].rejected == rejected,
+                );
+            }
             if let Some(trace) = &mut self.levels.test_clock {
                 trace.packet(i, &packet, delivered, self.stats[i].rejected == rejected);
             }
@@ -1692,6 +1700,10 @@ impl Levels {
             ticks_per_second: rate,
         };
         let origin = *self.origin.get_or_insert(first);
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        if let Some(trace) = &mut self.tones {
+            trace.freeze_native(first);
+        }
         let end = first.saturating_sub(origin).saturating_add(FRAMES as u64);
         let mut mix = [[0.0; 2]; FRAMES];
         let mut system: Option<studio_core::audio::BlockCoverage> = None;
