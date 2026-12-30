@@ -41,3 +41,18 @@ class Placement(unittest.TestCase):
         for route in ("both", "shared", False):
             with self.assertRaises(ValueError):
                 run(None, None, 512, trace=True, pressure=4, second_driver=route)
+
+    def test_quanta_and_modal_steps_must_match_the_assigned_source(self):
+        from lite_steady import check_periods
+
+        row = dict(lite_steady=512, second_driver="system", second_period=128)
+        primary = dict(quanta=[512], step_frames=512, other_steps=1, cycles=8)
+        secondary = dict(quanta=[128], step_frames=128, other_steps=2, cycles=7)
+        check_periods(row, dict(system=secondary, microphone=primary))
+        for bad in (primary, dict(secondary, quanta=[128, 512]), dict(secondary, step_frames=512),
+                    dict(secondary, other_steps=3)):
+            with self.assertRaises(ValueError):
+                check_periods(row, dict(system=bad, microphone=primary))
+        for driver, period in [(None, 128), ("system", 256), ("microphone", 128.0)]:
+            with self.assertRaises(ValueError):
+                run(None, None, 512, trace=True, pressure=3, second_driver=driver, second_period=period)

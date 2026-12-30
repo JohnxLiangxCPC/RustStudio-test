@@ -5,9 +5,20 @@ from pathlib import Path
 import subprocess
 
 from audio_gaps import mix_losses
+from native_capture import period_for
 
 
 TRACKS = ("system", "microphone")
+
+
+def set_periods(template, row):
+    """Use identical per-node controls on the equal and mixed pairs."""
+    for name, node in zip(TRACKS, ("test-output", "tone-mic"), strict=True):
+        marker = f"node.name = {node} "
+        if template.count(marker) != 1:
+            raise ValueError("ambiguous audio fixture")
+        template = template.replace(marker, marker + f"node.force-quantum = {period_for(row, name)} ")
+    return template
 
 
 def recorder_error(status, text):

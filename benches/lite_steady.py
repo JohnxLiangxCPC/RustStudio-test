@@ -253,6 +253,18 @@ def shared_buffer_gaps(text, inputs, frames):
     return dict(both=both, holes=holes, distinct=distinct, compare=bool(rows and "video encoders" in rows[0]))
 
 
+def check_periods(row, drivers):
+    """Verify the live quantum and dominant scheduled step on the intended source."""
+    for name in INPUTS:
+        expected = row.get("second_period", row["lite_steady"]) if name == row.get("second_driver") else row["lite_steady"]
+        driver = drivers[name]
+        if driver["quanta"] != [expected]:
+            raise ValueError(f"unexpected {name} capture quantum")
+        if "second_period" in row and (driver["step_frames"] != expected
+                                       or 2*driver["other_steps"] >= driver["cycles"]-1):
+            raise ValueError(f"unexpected {name} scheduled step")
+
+
 def review_steady(row, take, text, records, graph, points):
     from pipewire_retry_recording import inspect
 
@@ -268,8 +280,9 @@ def review_steady(row, take, text, records, graph, points):
     profile = dict(separate=row.get("second_driver", "shared"))
     cycles = verify(records, points[0][1], points[-1][0], graph, profile,
                     sequence=True, upstream=UPSTREAM, repeated=True)
-    if any({t["duration"] for t in ticks} != {row["lite_steady"]} for ticks in cycles.values()):
-        raise ValueError("unexpected capture quantum")
+    check_periods(row, profile["drivers"])
+    if "second_period" in row:
+        row["periods"] = {k: [v["step_frames"], v["other_steps"]] for k, v in profile["drivers"].items()}
     if "second_driver" in row:
         if profile["drivers"]["system"]["driver"] == profile["drivers"]["microphone"]["driver"]:
             raise ValueError("expected independent capture drivers")
@@ -324,7 +337,7 @@ def pressure_case(attempt):
 
 def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False,
         separate_encoder=False, pause_encoder=None, phases=False, defer_exit=False,
-        second_driver=None):
+        second_driver=None, second_period=None):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
     if tones:
@@ -335,6 +348,10 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
         if second_driver not in INPUTS or phases or pressure is None:
             raise ValueError("second driver requires a steady pressure trial without exit phases")
         row["second_driver"] = second_driver
+    if second_period is not None:
+        if second_driver is None or type(second_period) is not int or second_period not in (128, 512):
+            raise ValueError("expected a separate 128 or 512 frame driver")
+        row["second_period"] = second_period
     if phases:
         if pause_encoder is None:
             raise ValueError("capture phases require an encoder comparison")

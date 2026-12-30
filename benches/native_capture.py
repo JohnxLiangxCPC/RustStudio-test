@@ -3,6 +3,12 @@
 TRACKS = ("system", "microphone")
 
 
+def period_for(row, name):
+    if "secondary_period" in row and row["driver_mode"] == name:
+        return row["secondary_period"]
+    return row["period"]
+
+
 def describe(traces, edges):
     from probe_pressure import locate_gap
 

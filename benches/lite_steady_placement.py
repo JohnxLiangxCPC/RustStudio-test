@@ -23,7 +23,7 @@ def compare(attempt, takes):
     plan = pressure_case(attempt)
     if len(takes) != 2 or takes[0]["capture_cpu"] != takes[1]["capture_cpu"]:
         raise ValueError("expected two runs on the same capture CPU")
-    if takes[0].get("second_driver") != takes[1].get("second_driver"):
+    if any(takes[0].get(key) != takes[1].get(key) for key in ("second_driver", "second_period")):
         raise ValueError("driver assignment changed between takes")
     samples = {}
     for mode, row in zip(order(attempt), takes, strict=True):
@@ -41,8 +41,8 @@ def compare(attempt, takes):
     return delta
 
 
-def run_pair(lite, portal, attempt, *, second_driver=None):
+def run_pair(lite, portal, attempt, *, second_driver=None, second_period=None):
     takes = [run(lite, portal, 512, trace=True, pressure=attempt, tones=True, second_driver=second_driver,
-                 separate_encoder=mode == "separate")
+                 second_period=second_period, separate_encoder=mode == "separate")
              for mode in order(attempt)]
     return dict(takes=takes, shared_minus_separate=compare(attempt, takes))

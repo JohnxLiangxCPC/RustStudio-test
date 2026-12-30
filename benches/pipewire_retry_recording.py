@@ -1499,6 +1499,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             marker = "{ name = libpipewire-module-metadata }"
             from probe_drivers import configure
             template = configure(config.read_text(), row.get("second_driver", "shared"))
+            if "second_period" in row:
+                from native_priority import set_periods
+                template = set_periods(template, dict(period=row["lite_steady"], driver_mode=row["second_driver"],
+                                                      secondary_period=row["second_period"]))
             config = root / "profile.conf"
             config.write_text(template.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
 
@@ -1675,8 +1679,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             period = row["lite_steady"]
             if fps != 30 or not profile or period not in (128, 512):
                 raise ValueError("expected a steady 720p30 capture on the isolated audio server")
-            run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum",
-                str(period))
+            if "second_period" not in row:
+                run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum",
+                    str(period))
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_STEADY"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_TONES", None)
