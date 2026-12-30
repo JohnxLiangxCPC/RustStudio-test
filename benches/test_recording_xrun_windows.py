@@ -119,6 +119,40 @@ class WindowReports(unittest.TestCase):
         self.assertEqual(ranges[1]["microphone"], dict(packet="unseen", gaps=[0]))
         self.assertTrue(all(r["system"]["gaps"] is None for r in ranges if "system" in r))
 
+    def test_wait_totals_preserve_unknown_gaps_beyond_the_retained_prefix(self):
+        zero = "elapsed 10000000 ns, CPU 100 ns, runnable wait 0 ns, timeslices 1"
+        full = zero.replace("wait 0 ns", "wait 2666667 ns")
+        text = self.bounded_log().replace("dispatch: 0 unavailable", "dispatch: 0 "+zero)
+        text = text.replace("dispatch: 1 unavailable", "dispatch: 1 "+full)
+        text += "".join(f"\nsystem gap buffer: {i} prior 128 frames held 200 ns, next dequeue 10 ns after return"
+                        for i in range(64))
+        text += ("\nsystem raw gap runnable wait: below prior duration 2 gaps 608 frames, "
+                 "at least prior duration 2 gaps 736 frames, unavailable 63 gaps 30240 frames"
+                 "\nsystem raw gap frames: 31584 total, 0 matching both driver and cycle, gap count 0")
+        result = windows.report(text, self.rows)
+        summary = result["system"]["raw_gap_waits"]
+        self.assertEqual(summary["omitted"], dict(below=dict(gaps=1, frames=128),
+                                                  reached=dict(gaps=1, frames=256),
+                                                  unavailable=dict(gaps=1, frames=480)))
+        self.assertEqual(summary["total"]["unavailable"], dict(gaps=63, frames=30240))
+        self.assertNotIn("raw_gap_waits", result["microphone"])
+        self.assertNotIn("raw_gap_waits", result["system"]["windows"][0])
+        for old, new in [("608 frames", "576 frames"), ("736 frames", "961 frames"),
+                         ("31584", "31585"), ("63 gaps", "62 gaps"), ("widest 480", "widest 512"),
+                         ("2666667", "2666666"), ("buffer: 2 ", "buffer: 1 "), ("prior 128", "prior 0")]:
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                windows.report(text.replace(old, new), self.rows)
+
+    def test_complete_trace_must_leave_zero_unlocated_frames(self):
+        text = self.text + ("\nsystem input: 3 packets, forward gaps 1, widest 480 frames, overlaps 0"
+                            "\nsystem gap buffer: 0 prior 480 frames held 10 ns, next dequeue 50 ns after return"
+                            "\nsystem raw gap runnable wait: below prior duration 1 gaps 480 frames, "
+                            "at least prior duration 0 gaps 0 frames, unavailable 0 gaps 0 frames")
+        coverage = windows.report(text, self.rows)["system"]["raw_gap_waits"]
+        self.assertTrue(all(row == dict(gaps=0, frames=0) for row in coverage["omitted"].values()))
+        with self.assertRaises(ValueError):
+            windows.report(text.replace("1 gaps 480", "1 gaps 481"), self.rows)
+
     def test_retained_prefix_needs_independent_totals_and_all_rows(self):
         text = self.bounded_log()
         for invalid in (text.split("\n", 1)[1], text.replace("67,", "64,"),

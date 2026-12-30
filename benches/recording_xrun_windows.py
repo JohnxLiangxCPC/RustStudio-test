@@ -58,6 +58,58 @@ def records(stream, chunk=65536):
         offset += 1
 
 
+def raw_wait_coverage(text, name, gaps, omitted):
+    """Subtract the retained edges without assigning omitted gaps to windows."""
+    prefix = f"{name} raw gap runnable wait"
+    lines = [line for line in text.splitlines() if line.startswith(prefix)]
+    if not lines:
+        return None  # Legacy traces and inputs without gaps.
+    bucket = r"(\d{1,20}) gaps (\d{1,39}) frames"
+    pattern = f"{prefix}: below prior duration {bucket}, at least prior duration {bucket}, unavailable {bucket}"
+    if not gaps or len(lines) != 1 or not (match := re.fullmatch(pattern, lines[0])):
+        raise ValueError("invalid raw gap wait summary")
+    keys = ("below", "reached", "unavailable")
+    values = list(map(int, match.groups()))
+    total = {key: dict(gaps=values[2*i], frames=values[2*i+1]) for i, key in enumerate(keys)}
+    pending = {key: row.copy() for key, row in total.items()}
+    widest, = re.findall(rf"^{name} input: \d+ packets, forward gaps \d+, widest (\d{{1,20}}) frames,", text, re.M)
+    widest = int(widest)
+    if not 96 < widest < 2**64 or not 0 <= omitted < 2**64-len(gaps):
+        raise ValueError("invalid raw gap range")
+    buffers = [line for line in text.splitlines() if line.startswith(f"{name} gap buffer:")]
+    for i, (edge, line) in enumerate(zip(gaps, buffers, strict=True)):
+        row = re.fullmatch(rf"{name} gap buffer: {i} prior (\d{{1,20}}) frames held \d+ ns, "
+                           r"next dequeue \d+ ns after return", line)
+        wait = edge["wait_ns"]
+        if (not row or not 0 < int(row[1]) < 2**64 or not 96 < edge["frames"] <= widest
+                or wait is not None and not 0 <= wait < 2**64):
+            raise ValueError("invalid retained raw gap timing")
+        key = "unavailable"
+        if wait is not None:
+            key = "reached" if wait * RATE >= int(row[1]) * 10**9 else "below"
+        pending[key]["gaps"] -= 1
+        pending[key]["frames"] -= edge["frames"]
+    if sum(r["gaps"] for r in pending.values()) != omitted:
+        raise ValueError("unaccounted raw gaps")
+    # Every forward jump exceeds the 96-frame tolerance. At least one
+    # retained or omitted gap must actually reach the reported maximum.
+    maximum_seen = any(edge["frames"] == widest for edge in gaps)
+    for row in pending.values():
+        count, frames = row["gaps"], row["frames"]
+        if count < 0 or not 97*count <= frames <= widest*count:
+            raise ValueError("impossible omitted raw gap lengths")
+        if count and frames >= widest + 97*(count-1):
+            maximum_seen = True
+    if not maximum_seen:
+        raise ValueError("unaccounted widest gap")
+    sums = [line for line in text.splitlines() if line.startswith(f"{name} raw gap frames:")]
+    if sums:
+        frames = sum(r["frames"] for r in total.values())
+        if len(sums) != 1 or not sums[0].startswith(f"{name} raw gap frames: {frames} total,"):
+            raise ValueError("inconsistent raw gap frame total")
+    return dict(total=total, omitted=pending)
+
+
 class Track:
     """Keep two adjacent driver snapshots and one window of measured wakes."""
 
@@ -147,8 +199,12 @@ class Track:
             raise ValueError("insufficient capture samples")
         cycles = visible + sum(w["absent_before"] for w in self.windows)
         counts = {t: n for t, n in self.counts.items() if t <= self.last_frame}
-        return dict(cycles=cycles, visible=visible, xruns=self.last-self.baseline,
-                    omitted_gaps=self.omitted, gaps=gap_edges(text, self.name, counts, self.pairs), windows=self.windows)
+        gaps = gap_edges(text, self.name, counts, self.pairs)
+        result = dict(cycles=cycles, visible=visible, xruns=self.last-self.baseline,
+                      omitted_gaps=self.omitted, gaps=gaps, windows=self.windows)
+        if coverage := raw_wait_coverage(text, self.name, gaps, self.omitted):
+            result["raw_gap_waits"] = coverage
+        return result
 
 
 def gap_evidence(text, name, track):
