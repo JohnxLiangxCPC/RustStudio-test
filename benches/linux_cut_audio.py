@@ -1,6 +1,6 @@
 """Join independently decoded tone windows to mixer positions during a short stop."""
 from audio_gaps import file_ranges
-from recording_content import LEAD_IN, SHORT
+from recording_content import LEAD_IN, SHORT, decoded_recovery
 from recording_xruns import report
 
 INPUTS = ("system", "microphone")
@@ -61,12 +61,64 @@ def window_map(row, losses):
     return dict(restart=restart, ranges=losses["ranges"], windows=windows)
 
 
-def correlate(row, text, records):
+def counter_groups(source):
+    """Count each rise once. Edges own transitions (before, after] on the driver clock."""
+    timeline = source["counter_timeline"]
+    spans = timeline["spans"]
+    groups = dict(inside=0, following=0, elsewhere=0, unresolved=0)
+    following = {span[1] + 1 for span in spans if span is not None}
+    for item in timeline["changes"]:
+        if item["gaps"] is None:
+            key = "unresolved"
+        elif item["gaps"]:
+            key = "inside"
+        elif None in spans:
+            key = "unresolved"
+        elif item["end"] in following:
+            key = "following"
+        else:
+            key = "elsewhere"
+        groups[key] += item["delta"]
+    if sum(groups.values()) != source["xruns"]:
+        raise ValueError("unaccounted counter changes")
+    return groups
+
+
+def recovery_windows(row, audio, pcm):
+    """Check five intact 10 ms bins from each union gap end, stopping at the next loss."""
+    frames = row["captured_frames"] * 1600
+    runs = []
+    for span in audio["ranges"]:
+        start = span["start"]
+        if runs and runs[-1][1] == start:
+            runs[-1][1] += span["frames"]
+        else:
+            runs.append([start, start + span["frames"]])
+    result = []
+    for i, (start, end) in enumerate(runs):
+        limit = runs[i + 1][0] if i + 1 < len(runs) else frames
+        window = dict(start=start, end=end, available=limit - end, from_restart=end - audio["restart"])
+        for mode in ("independent", "continuous"):
+            window[mode] = decoded_recovery(pcm[mode], end, limit, row["audio_packets_by_file"])
+        if limit - end >= SHORT:
+            left = 2 * (LEAD_IN + end)
+            window["peak_difference"] = [
+                max(abs(pcm["independent"][j] - pcm["continuous"][j])
+                    for j in range(left + side, left + 2 * SHORT, 2))
+                for side in (0, 1)]
+        result.append(window)
+    return result
+
+
+def correlate(row, text, records, pcm):
     # Counter changes retain their own driver clock. A window may overlap
     # several ranges belonging to the same gap. Never sum counters per window.
     traces = report(text, records)
     result = window_map(row, traces["mix_loss"])
+    result["recovery"] = recovery_windows(row, result, pcm)
     for name in INPUTS:
         source = traces[name]
-        result[name] = {key: source[key] for key in ("cycles", "xruns", "gaps", "wake_stats")}
+        result[name] = {key: source[key] for key in ("cycles", "xruns", "gaps", "wake_stats",
+                                                     "counter_timeline")}
+        result[name]["counter_groups"] = counter_groups(source)
     return result

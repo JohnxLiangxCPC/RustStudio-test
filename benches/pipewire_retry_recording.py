@@ -1642,7 +1642,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             check_request(row, fps)
             scenario = "stop"
             if stop_audio is not None:
-                if not profile or stop_audio not in ("observe", "pause"):
+                if not profile or stop_audio not in ("observe", "pause", "near-cut"):
                     raise ValueError("expected profiled audio stop")
                 scenario = "trace-stop"
                 raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
@@ -1660,10 +1660,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     task = capture_task(json.loads(run(audio, "pw-dump")), graph)
                     verify_recorder(task, proc, portal, cli)
                     wait(lambda: (folder / "00001.partial.mp4").is_file())
-                    time.sleep(.60)
-                    if stop_audio == "pause":
+                    time.sleep(.82 if stop_audio == "near-cut" else .60)
+                    if stop_audio in ("pause", "near-cut"):
                         row["pause"] = pause_recorder(task, proc, portal, cli, 55)
-                stop_and_verify(row, folder, proc, log, wait, inspect)
+                pcm = stop_and_verify(row, folder, proc, log, wait, inspect)
                 if stop_audio is not None:
                     from linux_cut_audio import correlate
 
@@ -1673,7 +1673,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         raise RuntimeError("stop profiler exit")
                     raw.seek(0)
                     log.seek(0)
-                    row["audio_trace"] = correlate(row, log.read(), json.load(raw))
+                    row["audio_trace"] = correlate(row, log.read(), json.load(raw), pcm)
                 if stop_pattern is not None:
                     row["stage"] = "markers"
                     verify_pattern(row, folder, producer, report, stop_pattern[1])

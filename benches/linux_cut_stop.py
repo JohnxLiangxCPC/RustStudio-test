@@ -135,6 +135,7 @@ def stop_and_verify(row, folder, proc, log, wait, inspect):
     row.update(result, verified_seeks=tracks["verified_seeks"],
                prefix_sha256=saved, weak_windows=review["weak"], windows=review["windows"],
                observed_to_request_us=(sent - observed) // 1000, request_to_exit_us=(elapsed + 999) // 1000)
+    return pcm
 
 
 def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None):
@@ -143,7 +144,7 @@ def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None
     if (omit not in (None, "pair", "boundary") or (omit and not pattern)
             or (pattern and (profile != "720p30" or cut != 1))):
         raise ValueError("controlled omissions require a marked 720p30 source and first cut")
-    if audio is not None and (audio not in ("observe", "pause") or profile != "720p30" or cut != 1):
+    if audio is not None and (audio not in ("observe", "pause", "near-cut") or profile != "720p30" or cut != 1):
         raise ValueError("audio observation requires the first 720p30 cut")
     option = (pattern.resolve(strict=True), omit) if pattern else None
     trial(cli.resolve(strict=True), portal.resolve(strict=True), MODES[profile].fps, row,
@@ -163,8 +164,8 @@ if __name__ == "__main__":
     parser.add_argument("--pattern", type=Path, help="test-only pipewire_pattern binary for 720p30 cut 1")
     parser.add_argument("--omit", nargs="?", const="pair", choices=("pair", "boundary"),
                         help="withhold marked source slots 14 and 29 (pair) or 29 through 31 (boundary)")
-    parser.add_argument("--audio", choices=("observe", "pause"),
-                        help="join mix loss and weak tones to pw-profiler, optionally pausing the recorder for 55 ms")
+    parser.add_argument("--audio", choices=("observe", "pause", "near-cut"),
+                        help="trace audio, optionally pausing the recorder for 55 ms after 600 or 820 ms")
     args = parser.parse_args()
     print(json.dumps(run(args.cli, args.portal, args.profile, args.cut, args.delay_ms,
                          pattern=args.pattern, omit=args.omit, audio=args.audio)))

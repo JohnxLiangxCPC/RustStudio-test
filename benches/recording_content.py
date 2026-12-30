@@ -122,8 +122,8 @@ def stereo_windows(pcm, offsets, *, microphone_marker=None):
     return channels
 
 
-def stable_tones(channels):
-    """First five consecutive strong windows on both speakers for each input and together."""
+def tone_recovery(channels):
+    """First five strong windows per source and together, or None before confirmation."""
     signals = [channels[channel][name] for channel in ("left", "right") for name in ("system", "microphone")]
     if len(set(map(len, signals))) != 1 or any(set(bits) - {"0", "1"} for bits in signals):
         raise ValueError("inconsistent decoded tone windows")
@@ -131,11 +131,33 @@ def stable_tones(channels):
     def first(inputs):
         flags = "".join("1" if all(bit == "1" for bit in window) else "0" for window in zip(*inputs, strict=True))
         position = flags.find("11111")
-        if position < 0:
-            raise ValueError("missing 50 ms of simultaneous tones on left and right")
-        return position * SHORT
+        return None if position < 0 else position * SHORT
 
     return dict(system=first(signals[::2]), microphone=first(signals[1::2]), both=first(signals))
+
+
+def stable_tones(channels):
+    recovery = tone_recovery(channels)
+    if recovery["both"] is None:
+        raise ValueError("missing 50 ms of simultaneous tones on left and right")
+    return recovery
+
+
+def decoded_recovery(pcm, start, frames, counts, *, microphone_marker=None):
+    """Check whole 10 ms windows beginning exactly at the end of a mixer gap."""
+    from audio_gaps import file_ranges
+
+    if not 0 <= start <= frames:
+        raise ValueError("gap end outside presented audio")
+    flags = stereo_windows(pcm, range(start, frames - SHORT + 1, SHORT), microphone_marker=microphone_marker)
+    delays = tone_recovery(flags)
+    both = delays["both"]
+    # Keep only the observations needed for replay, excluding AAC padding.
+    checked = (frames - start) // SHORT if both is None else both // SHORT + 5
+    evidence = {side: {name: row[name][:checked] for name in ("system", "microphone")}
+                for side, row in flags.items()}
+    files = None if both is None else file_ranges((n * 1024 for n in counts), LEAD_IN + start + both, 5 * SHORT)
+    return dict(delay=delays, flags=evidence, files=files)
 
 
 class ShortTone:

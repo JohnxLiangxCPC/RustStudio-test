@@ -1,7 +1,7 @@
 import unittest
 
 from audio_gaps import file_ranges
-from linux_cut_audio import window_map
+from linux_cut_audio import counter_groups, recovery_windows, window_map
 
 
 def cut(*starts, system=0, mic=0, both=0):
@@ -50,3 +50,37 @@ class WindowMap(unittest.TestCase):
         for bad in (row, cut(1), cut(67200), dict(cut(), windows=141)):
             with self.assertRaises(ValueError):
                 window_map(bad, dict(ranges=[]))
+
+    def test_rise_ownership_and_multiple_counts(self):
+        events = [dict(end=i, delta=d, gaps=g) for i, d, g in
+                  [(1, 1, []), (2, 2, [0]), (3, 1, [0, 1]), (4, 1, [1]), (5, 4, []), (7, 3, None)]]
+        trace = dict(xruns=12, counter_timeline=dict(spans=[[1, 3], [2, 4]], changes=events))
+        self.assertEqual(counter_groups(trace), dict(inside=4, following=4, elsewhere=1, unresolved=3))
+        trace["counter_timeline"]["spans"].append(None)
+        self.assertEqual(counter_groups(trace), dict(inside=4, following=0, elsewhere=0, unresolved=8))
+        trace["xruns"] = 11
+        with self.assertRaises(ValueError):
+            counter_groups(trace)
+
+    def test_recovery_stops_at_next_loss_and_restarts_on_local_aac_clock(self):
+        import math
+        from recording_content import LEAD_IN
+        # The first recovery lasts only 479 frames, then an adjacent
+        # source change extends the next outage to the AAC restart.
+        data = dict(restart=46528, ranges=[dict(start=45500, frames=21),
+                    dict(start=46000, frames=28), dict(start=46028, frames=500)])
+        samples = [0.0] * (2 * (LEAD_IN + 46528))
+        for n in range(67200 - 46528):
+            sample = sum(0.1 * math.sin(2 * math.pi * f * n / 48000) for f in (440, 660))
+            samples.extend([sample, sample])
+        separate = samples.copy()
+        separate[(LEAD_IN + 46528) * 2 + 1] = 0.25
+        a, b = recovery_windows(cut(), data, dict(independent=separate, continuous=samples))
+        self.assertEqual(a["available"], 479)
+        self.assertIsNone(a["continuous"]["delay"]["both"])
+        self.assertNotIn("peak_difference", a)
+        self.assertEqual(b["from_restart"], 0)
+        self.assertEqual(b["peak_difference"], [0, 0.25])
+        for mode in ("independent", "continuous"):
+            self.assertEqual(b[mode]["delay"], dict(system=0, microphone=0, both=0))
+            self.assertEqual(b[mode]["files"], [dict(file="00002.mp4", start=0, frames=2400)])

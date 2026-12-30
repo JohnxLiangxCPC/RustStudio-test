@@ -1,7 +1,7 @@
-name: Match Linux mix loss and capture counters to weak decoded audio
+name: Locate Linux xrun changes and check both tones after mixer recovery
 on:
   push:
-    branches: [probe/lite-cut-audio-summary-20261230]
+    branches: [probe/lite-cut-recovery-20261230]
 permissions:
   contents: read
 jobs:
@@ -64,7 +64,7 @@ jobs:
           from linux_cut_stop import run, Path
           out=Path("/project/target/release")
           failures=0
-          for index,case in enumerate(("observe","pause","pause","observe")*2,1):
+          for index,case in enumerate(("observe","pause","near-cut","near-cut","near-cut","near-cut","pause","observe"),1):
               try:
                   row=run(out/"studio-cli",out/"examples/test_portal","720p30",1,360,
                           pattern=Path("/tmp/pattern"),audio=case)
