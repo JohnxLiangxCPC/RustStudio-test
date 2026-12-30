@@ -1,95 +1,49 @@
-name: Check exact Windows font notices in source, package and installed files
+name: Measure extracted Apple Silicon Lite after signature and archive checks
 on:
   push:
-    branches: [probe/lite-font-notice-lf-20261230]
+    branches: [probe/lite-mac-bundle-size-20261230]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_STRIP: symbols
-  PYTHONUTF8: '1'
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
 jobs:
-  notice:
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Rebuild the Windows notice bytes from locked normal dependencies only
-        shell: bash
-        run: |
-          rustup target add x86_64-pc-windows-gnu
-          cargo fetch --locked
-          python -B - <<'PY' > notice.log 2>&1 || { head -4 notice.log | sed 's/^/::error::/'; tail -4 notice.log | sed 's/^/::error::/'; exit 1; }
-          import sys, hashlib
-          from pathlib import Path
-          sys.path.insert(0, 'packaging')
-          import cargo_notices as n
-          graphs, checksums, _ = n.locked_graphs(profile='Windows')
-          normal, full = graphs['Windows']
-          evidence = n.load_evidence({'Windows': (normal, normal)}, checksums, n.archives())
-          body = n.notices('Windows', normal, evidence, n.reconcile(evidence, complete=False))
-          digest = hashlib.sha256(body).hexdigest()
-          print(len(normal), len(full)-len(normal), len(body), digest)
-          assert len(body) == 391168 and digest == '96d5bcfe6dcb55888b5df78852082ec2c2a2f86e4b1a7fd678c8342ea9b9a5a1'
-          Path('windows-notice.txt').write_bytes(body)
-          PY
-          tail -1 notice.log | sed 's/^/::notice::/'
-      - name: Check cleanup failure paths
-        shell: bash
-        working-directory: packaging/windows
-        run: |
-          python -B -m unittest test_native_install > checks.log 2>&1 || { tail -12 checks.log | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' checks.log | sed 's/^/::notice::/'
-      - name: Build the release binary and check font bytes
-        shell: bash
-        run: |
-          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p desktop --test version
-          python -B packaging/font_notices.py target/x86_64-pc-windows-gnu/release/desktop.exe --target x86_64-pc-windows-gnu --check packaging/FONT-NOTICES.txt 2>&1 | tee fonts.log || { tail -6 fonts.log | sed 's/^/::error::/'; exit 1; }
-      - name: Verify installed payload and three removals with no artifact publication
-        shell: pwsh
-        run: |
-          $program = "target/x86_64-pc-windows-gnu/release/desktop.exe"
-          $version = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages.Where({$_.name -eq "desktop"})[0].version
-          $lines = @(python -B packaging/windows/native_install.py $program windows-notice.txt $version 2>&1)
-          if ($LASTEXITCODE -ne 0) {
-            $lines | Select-Object -Last 8 | ForEach-Object { Write-Output "::error::$_" }
-            exit 1
-          }
-          $report = $lines[-1] | ConvertFrom-Json
-          if ($report.notices_sha256 -ne (Get-FileHash windows-notice.txt).Hash -or $report.msi_bytes -ge 50000000) { throw 'Check notice bytes and size' }
-          if ($report.installed_bytes.Count -ne 3 -or -not $report.cache_removed) { throw 'Missing install measurements' }
-          $index = 0
-          foreach ($cycle in $report.installed_bytes) {
-            $index += 1
-            if ($cycle.files.'RustStudio.exe'.logical -ne $report.program_bytes -or $cycle.files.'CARGO-NOTICES.txt'.logical -ne $report.notices_bytes) { throw 'Installed file lengths differ' }
-            Write-Output "::notice::Cycle $index $($cycle | ConvertTo-Json -Compress -Depth 5)"
-          }
-          $report.PSObject.Properties.Remove('installed_bytes')
-          Write-Output "::notice::Installer $($report | ConvertTo-Json -Compress)"
-  reviewed:
+  package:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [ubuntu-24.04, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify raw checkout against Git and check rejection of CRLF
-        working-directory: packaging
+      - name: Check ZIP and restored app accounting
         shell: bash
         run: |
-          python -B -m unittest test_font_notices > check.log 2>&1 || { tail -9 check.log | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' check.log | sed 's/^/::notice::/'
-          python -B - <<'PY'
-          import hashlib, subprocess
+          python3 -B -m unittest discover -s packaging/macos > "$RUNNER_TEMP/tests" 2>&1 || { tail -10 "$RUNNER_TEMP/tests" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Require ARM64 and build a local ad hoc ZIP
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          cargo fetch --locked --target aarch64-apple-darwin
+          python3 -B packaging/macos/build.py Lite.zip > report.json 2> "$RUNNER_TEMP/err" || { tail -9 "$RUNNER_TEMP/err" | sed 's/^/::error::/'; exit 1; }
+          ditto -x -k Lite.zip extracted
+          codesign --verify --strict "extracted/RustStudio Lite.app"
+          python3 -B - <<'PY'
+          import json, hashlib, platform
           from pathlib import Path
-          body = Path("FONT-NOTICES.txt").read_bytes()
-          expected = subprocess.check_output(['git', 'cat-file', 'blob', 'HEAD:packaging/FONT-NOTICES.txt'])
-          assert body == expected and len(body) == 9653 and b'\r' not in body
-          print("::notice::Font",len(body),hashlib.sha256(body).hexdigest())
+          report=json.loads(Path('report.json').read_bytes())
+          root=Path('extracted/RustStudio Lite.app')
+          files={p.relative_to(root).as_posix():dict(logical=p.stat().st_size, allocated=p.stat().st_blocks*512,sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in root.rglob('*') if p.is_file()}
+          assert len(files)==5 and files==report['app_files']
+          assert sum(r['logical'] for r in files.values())==report['app_file_bytes']
+          assert sum(r['allocated'] for r in files.values())==report['app_allocated_bytes']
+          assert report['zip_bytes']==Path('Lite.zip').stat().st_size < 50000000
+          print('::notice::Bundle',json.dumps(dict(os=platform.mac_ver()[0],**{k:report[k] for k in ('version','sdk','deployment','signature','zip_bytes','app_file_bytes','app_allocated_bytes','sha256')})))
+          for name, row in files.items():
+              print('::notice::File',json.dumps([name,row]))
           PY
