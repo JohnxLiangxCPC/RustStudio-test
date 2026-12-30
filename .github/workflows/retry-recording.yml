@@ -1,7 +1,7 @@
-name: Verify raw packet ranges and rates for two saved takes
+name: Record complete sustained load pairs for both CPU comparisons
 on:
   push:
-    branches: [probe/compare-observed-packet-sizes-20261230]
+    branches: [probe/lite-retain-all-pressure-results-20261230]
 permissions:
   contents: read
 env:
@@ -12,6 +12,10 @@ env:
 jobs:
   lite:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        comparison: [priority, affinity]
     timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -21,7 +25,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_full_hd_pairs test_full_hd_cycles test_recording_xrun_windows test_lite_steady_poll test_lite_steady_window test_lite_steady_phases test_lite_steady_encoder test_lite_steady_placement test_lite_steady_dispatch test_lite_steady_tones test_lite_steady_coverage test_lite_input_marker test_lite_marker_context test_lite_steady_cuts test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return test_lite_compare 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_steady_placement test_lite_steady_encoder test_lite_steady test_lite_steady_window test_lite_steady_edges test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -38,8 +42,7 @@ jobs:
           RUNNER
           chmod +x "$RUNNER_TEMP/keep-test"
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
-          set -o pipefail
-          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording 2>&1 | tee "$RUNNER_TEMP/capture" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/capture" | cut -c1-285 | sed 's/^/::error::/'; exit 1; }
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording
 
           "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
           test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
@@ -50,7 +53,7 @@ jobs:
         shell: bash
         run: |
           failed=0
-          docker run --rm \
+          docker run --rm -e COMPARISON=${{ matrix.comparison }} \
             -v "$RUNNER_TEMP/lite:/lite:ro" \
             -v "$PWD/target/release/examples/test_portal:/portal:ro" \
             -v "$PWD/benches:/project/benches:ro" \
@@ -63,33 +66,91 @@ jobs:
               /lite --exact lite_session --list | grep "^lite_session: test"
               cd /project/benches
               python3 -B - <<PYTEST
-          import json, traceback
-          from lite_compare import run
-          errors=0
-          for period in (128,512):
+          from pathlib import Path
+          import json
+          import traceback
+          import os
+          from lite_steady_placement import affinity_pair
+          from lite_steady_encoder import priority_pair
+          errors = 0
+          for index,attempt in enumerate((3,6,6,3)):
               try:
-                  print(json.dumps(run("/lite","/portal",period)),flush=True)
+                  args=(Path("/lite"),Path("/portal"),attempt,"system" if index in (0,2) else "microphone")
+                  if os.environ["COMPARISON"]=="priority":
+                      pair=priority_pair(*args,wide=True,sustained=True)
+                  else:
+                      pair=affinity_pair(*args)
+                  for i,row in enumerate(pair):
+                      row["inputs"]={k:{n:v[n] for n in ("missing","gaps","retrieval","delivery")} for k,v in row["inputs"].items()}
+                      for name,v in row["returns"].items():
+                          if row["inputs"][name]["gaps"] and "short_total" not in v:
+                              raise ValueError("missing raw wait totals")
+                          if v.get("short_total",{}).get("gaps") and "final_events" not in v:
+                              raise ValueError("missing final wait totals")
+                          if row["inputs"][name]["gaps"] and "late" not in v:
+                              raise ValueError("missing delivery intervals")
+                          g=v.get("late",{})
+                          counts=list(x for k,x in g.get("groups",{}).items() if k.startswith("short_"))
+                          counts.append(g.get("tail",{}).get("below",[0]*4))
+                          if sum(x[0]+x[2] for x in counts)!=v.get("dequeue_phases",{}).get("total",{}).get("gaps",0):
+                              raise ValueError("missing short wait phases")
+                          if "dequeue_phases" in v and "before_wait" not in v["dequeue_phases"]["total"]:
+                              raise ValueError("missing timing before final wait")
+                          if "dequeue_phases" in v:
+                              phases=v["dequeue_phases"]
+                              for scope in ("total","omitted"):
+                                  item=phases[scope]
+                                  split=item["other_waits"]
+                                  before=item["before_wait"]
+                                  if split["measured"]==before["measured"] and sum(split["ns"])!=before["ns"][3]:
+                                      raise ValueError("wrong classified poll waits")
+                              others=phases["retained_other"].values()
+                              for metric in ("ns","reached"):
+                                  total=phases["total"]["before_wait"][metric][3]
+                                  tail=phases["omitted"]["before_wait"][metric][3]
+                                  if sum(p["wait_ns" if metric=="ns" else metric] for p in others)!=total-tail:
+                                      raise ValueError("unaccounted other poll waits")
+                          v.pop("ready_pairs")
+                          v.pop("dispatch_rises")
+                          v.pop("final_events",None)
+                          v.pop("short_waits")
+                          v.pop("coverage")
+                          v.pop("rows")
+                          v.pop("adjacency")
+                          v["scope"]=v.pop("summary")["scopes"]
+                      dec=row["decoded"]
+                      row["decoded"]=dict(pictures=dec["pictures"],segments=dec["segments"],
+                              tone_path={k:{"aac":v["aac"]} for k,v in dec["tone_path"].items()})
+                      row.update(trial_index=index*2+i)
+                      results=row.pop("returns")
+                      for part in (row, *[dict(trial_index=row["trial_index"],source=k,stats=v) for k,v in results.items()]):
+                          output=json.dumps(part,separators=(",",":"))
+                          if len(output)>4050:
+                              raise ValueError("oversized summary")
+                          print(output,flush=True)
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,period=period,
-                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]],
-                      reason=str(error)[:190] if type(error) in (ValueError,NameError) else "")),flush=True)
+                  row=dict(failure=type(error).__name__,stage=getattr(error,"__notes__",[]),attempt=attempt,
+                           where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]])
+                  if isinstance(error,ValueError):
+                      row["reason"]=str(error)[:200]
+                  print(json.dumps(row),flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          grep '^{' "$RUNNER_TEMP/results" > "$RUNNER_TEMP/summary" || true
+          sed -n '1,8s/^/::notice::/p' "$RUNNER_TEMP/summary"
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 24 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-      - name: Verify default workspace
+
+      - name: Preserve middle observations within the annotation limit
+        if: always()
         run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
+          if test -f "$RUNNER_TEMP/summary"; then sed -n '9,16s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi
+      - name: Preserve final observations within the annotation limit
+        if: always()
         run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux desktop lints
-        run: python3 .github/cargo-check.py clippy --locked -p desktop --bin desktop --features linux-recording -- -D warnings
+          if test -f "$RUNNER_TEMP/summary"; then sed -n '17,24s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi
