@@ -1,0 +1,48 @@
+import unittest
+
+from lite_steady import accounting, reports
+from worker_trace_pair import NODES
+
+
+def tick(stamp, sequence, system, microphone):
+    return dict(stamp=stamp, sequence=sequence, inputs=dict(zip(NODES, (system, microphone))))
+
+
+POINTS = [(0, 1, (0, 0, 1)), (20, 22, (1, 0, 4)), (40, 42, (3, 8, 5))]
+
+
+class Steady(unittest.TestCase):
+    def test_keep_repeated_clock_and_partition_crossing_and_skipped_edges(self):
+        rows = [tick(1, 1, 0, 1), tick(1, 2, 1, 2), tick(20, 3, 1, 3),
+                tick(22, 4, 2, 3), tick(32, 6, 5, 4)]
+        info = accounting(rows, POINTS)
+        self.assertEqual(info["xruns"], dict(within=[1, 1], across=[1, 1], skipped=[3, 1]))
+        self.assertEqual((info["repeated"], info["breaks"]), (1, 1))
+        self.assertEqual(info["worker"]["both_windows"], 1)
+        self.assertEqual(info["worker"]["peak_rise_wait_ns"], 0)
+        self.assertEqual(info["worker"]["peak_wait_ns"], 8)
+
+    def test_missing_wait_and_reversed_observations(self):
+        first = tick(3, 5, 1, 1)
+        row = accounting([first, tick(7, 6, 1, 1)], POINTS)
+        self.assertIsNone(row["worker"]["peak_rise_wait_ns"])
+        for last in (tick(4, 5, 1, 1), tick(2, 6, 1, 1), tick(5, 6, 0, 1)):
+            with self.assertRaises(ValueError):
+                accounting([first, last], POINTS)
+
+    def test_saved_report_validates_clock_gaps_and_missing_classes_independently(self):
+        text = ""
+        for key, label in [("system", "System audio"), ("microphone", "Microphone")]:
+            text += f"""Lite copied Input timestamp gaps  ·  {label}  ·  1 before mixing, widest 128 frames  ·  0 matched
+Lite {key} missing 64 frames
+Lite {key} longest 64 frames from 1024
+{key} input: 25 packets, forward gaps 1, widest 128 frames, overlaps 0, repeated timestamps 0, backwards 0
+{key} missing frames: expired 0, holes 32, underrun 32
+Lite saved clock Clock estimate  ·  {label}  ·  +0.00 ppm  ·  2900 of 3200 accepted input frames measured (200 interrupted, 100 pending)
+{key} clock coverage: 3200 accepted frames, 2900 measured, 200 interrupted, 100 pending
+"""
+        row = reports(text, traced=False)
+        self.assertEqual(row["system"]["missing"], 64)
+        for bad in ("holes 32", "2900 measured", "widest 128", "forward gaps 1"):
+            with self.assertRaises(ValueError):
+                reports(text.replace(bad, bad.replace(" ", " 1", 1), 1), traced=False)

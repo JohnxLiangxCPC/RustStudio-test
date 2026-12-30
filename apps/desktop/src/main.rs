@@ -1701,7 +1701,12 @@ fn lite_session() {
         desktop.select_source();
         None
     };
-    let (timeout, max_seconds) = if shorter_split {
+    let steady = parent.is_some()
+        && scenario == "lite-paced"
+        && env::var_os("RUSTSTUDIO_PRIVATE_STEADY").as_deref() == Some("1".as_ref());
+    let (timeout, max_seconds) = if steady {
+        (38, 27)
+    } else if shorter_split {
         (40, 32)
     } else if activity.is_some() {
         (18, 16)
@@ -1718,7 +1723,9 @@ fn lite_session() {
     let (mut passes, mut adjusted) = (0u32, 0u32);
     let mut longest = Duration::ZERO;
     let fps = desktop.recorder.mode().fps();
-    let target = if shorter_split {
+    let target = if steady {
+        24 * fps
+    } else if shorter_split {
         31 * fps
     } else if cadence || paced {
         120
@@ -2523,6 +2530,26 @@ fn lite_session() {
             );
         }
         println!("Lite saved {} frames", desktop.recorder.frames);
+        if steady {
+            let output = retry::click_text(&ctx, &mut desktop, "Copy audio report");
+            let [egui::OutputCommand::CopyText(report)] =
+                output.platform_output.commands.as_slice()
+            else {
+                panic!("expected the saved audio report");
+            };
+            assert_eq!(report, &desktop.audio_report());
+            assert!(!report.contains(&desktop.folder));
+            for row in report.lines() {
+                if row.starts_with("Clock estimate  ·") {
+                    println!("Lite saved clock {row}");
+                } else if row.starts_with("Input timestamp gaps  ·")
+                    || row.starts_with("PipeWire stream pause  ·")
+                    || row.starts_with("Short PipeWire packets  ·")
+                {
+                    println!("Lite copied {row}");
+                }
+            }
+        }
         if refused_pin.is_some() || env::var_os("RUSTSTUDIO_PRIVATE_SWITCH_MIC").is_some() {
             assert!(desktop.recorder.fixed_microphone().is_none());
             assert!(desktop.preview_notice().contains("the default microphone"));

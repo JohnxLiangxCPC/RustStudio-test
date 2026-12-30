@@ -1,0 +1,138 @@
+"""Continuous Lite recordings on the private graph, without deliberate interruptions."""
+import re
+
+from lite_connected import sample_connected
+from lite_pause_access import read_clock, routing_hint
+from lite_pause_report import copied
+from probe_drivers import verify
+from worker_trace_pair import NODES, sample
+
+INPUTS = ("system", "microphone")
+UPSTREAM = ("pw-play", "test-output", "tone-mic")
+
+
+def measure(folder, wait, graph, dump):
+    from lite_pause_retry import first_partial
+    from pipewire_retry_recording import capture_links, capture_task
+
+    take = first_partial(folder, wait)
+    objects = dump()
+    links = capture_links(objects, graph)
+    task = capture_task(objects, graph)
+    with task.open("rb", buffering=0) as handle:
+        points = [sample(handle), *sample_connected(handle, 22_000), sample(handle)]
+    objects = dump()
+    if task != capture_task(objects, graph) or links != capture_links(objects, graph):
+        raise ValueError("capture thread or links changed in the steady window")
+    return take, points
+
+
+def accounting(ticks, points):
+    """Only two samples within the same read-free window can bound a local rise."""
+    from pipewire_retry_recording import worker_intervals
+
+    spans = worker_intervals(points)
+    if not spans or len(ticks) < 2:
+        raise ValueError("incomplete steady measurements")
+    waits = [s[2] for s in spans]
+    windows = [set() for _ in spans]
+    within = [0, 0]
+    across = [0, 0]
+    skipped = [0, 0]
+    repeated = breaks = 0
+    owners = []
+    i = 0
+    for tick in ticks:
+        stamp = tick["stamp"]
+        while i < len(spans) and stamp >= points[i+1][0]:
+            i += 1
+        owners.append(i if i < len(spans) and points[i][1] <= stamp else None)
+    for j, (a, b) in enumerate(zip(ticks, ticks[1:])):
+        step = b["sequence"]-a["sequence"]
+        if step <= 0 or b["stamp"] < a["stamp"]:
+            raise ValueError("steady driver moved backwards")
+        repeated += int(a["stamp"] == b["stamp"])
+        breaks += int(step != 1)
+        left, right = owners[j:j+2]
+        for k, node in enumerate(NODES):
+            delta = b["inputs"][node]-a["inputs"][node]
+            if delta < 0:
+                raise ValueError("capture xrun counter reset")
+            if step != 1:
+                skipped[k] += delta
+            elif left is None or left != right:
+                across[k] += delta
+            elif delta:
+                within[k] += delta
+                windows[left].add(k)
+    return dict(observations=len(ticks), repeated=repeated, breaks=breaks,
+                xruns=dict(within=within, across=across, skipped=skipped),
+                worker=dict(samples=len(points), elapsed_ns=points[-1][0]-points[0][1],
+                            cpu_ns=sum(s[1] for s in spans), wait_ns=sum(waits),
+                            slices=sum(s[3] for s in spans), peak_wait_ns=max(waits),
+                            rise_windows=sum(map(bool, windows)),
+                            both_windows=sum(len(w)==2 for w in windows),
+                            peak_rise_wait_ns=max((d for w, d in zip(windows, waits) if w), default=None)))
+
+
+def reports(text, *, traced):
+    """Check the normal copy action against the recording worker's final counters."""
+    rows = copied(text, [], traced=traced)
+    for name, row in rows.items():
+        packets, = re.findall(rf"^{name} input: (\d+) packets, forward gaps (\d+), widest (\d+) frames, "
+                              r"overlaps (\d+), repeated timestamps (\d+), backwards (\d+)$", text, re.M)
+        count, total, widest, overlap, repeated, backwards = map(int, packets)
+        if not count > total or [total, widest] != [row["gaps"], row["widest"]]:
+            raise ValueError("copied input counters disagree with raw packets")
+        classes, = re.findall(rf"^{name} missing frames: expired (\d+), holes (\d+), underrun (\d+)$", text, re.M)
+        row["loss"] = list(map(int, classes))
+        if sum(row["loss"]) != row["missing"]:
+            raise ValueError("mixed frame totals do not match the saved report")
+        clock = read_clock(text, "saved", name)
+        coverage, = re.findall(rf"^{name} clock coverage: (\d+) accepted frames, (\d+) measured, "
+                               r"(\d+) interrupted, (\d+) pending$", text, re.M)
+        if list(map(int, coverage)) != [clock[k] for k in ("accepted", "measured", "interrupted", "pending")]:
+            raise ValueError("copied clock totals differ")
+        row.update(packets=count, overlaps=overlap, repeats=repeated, backwards=backwards,
+                   clock=clock, hint=routing_hint(text, name, row, "copied"))
+    return rows
+
+
+def review_steady(row, take, text, records, graph, points):
+    from pipewire_retry_recording import inspect
+
+    row["stage"] = "steady-reports"
+    count, = re.findall(r"^Lite saved (\d+) frames$", text, re.M)
+    if not 720 <= int(count) < 810:
+        raise ValueError("unexpected steady duration")
+    row["inputs"] = reports(text, traced=False)
+    row["stage"] = "steady-driver"
+    profile = dict(separate="shared")
+    cycles = verify(records, points[0][1], points[-1][0], graph, profile,
+                    sequence=True, upstream=UPSTREAM, repeated=True)
+    ticks = cycles["system"]
+    if ticks != cycles["microphone"] or {t["duration"] for t in ticks} != {row["lite_steady"]}:
+        raise ValueError("unexpected capture clock or quantum")
+    row["schedule"] = summary = accounting(ticks, points)
+    for k, name in enumerate(INPUTS):
+        if sum(v[k] for v in summary["xruns"].values()) != profile["drivers"][name]["xruns"]:
+            raise ValueError("unaccounted capture counter changes")
+    row["upstream"] = {}
+    for name in UPSTREAM:
+        counts = [tick["inputs"][name] for tick in ticks if name in tick["inputs"]]
+        if len(counts) != len(ticks) or any(x > y for x, y in zip(counts, counts[1:])):
+            raise ValueError("incomplete steady upstream counters")
+        row["upstream"][name] = counts[-1]-counts[0]
+    row["stage"] = "steady-decode"
+    row["decoded"] = inspect(take, 30, int(count))
+
+
+def run(lite, portal, period):
+    from pipewire_retry_recording import trial
+    row = dict(lite_steady=period)
+    try:
+        trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row, profile=True)
+    except Exception as error:
+        error.add_note(row.get("stage", "setup"))
+        raise
+    return row

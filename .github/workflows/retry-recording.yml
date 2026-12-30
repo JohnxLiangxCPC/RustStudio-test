@@ -1,7 +1,7 @@
-name: Check Lite routing advice across archived and saved reports without tracing
+name: Match Lite steady recordings with both capture and upstream counters
 on:
   push:
-    branches: [probe/lite-routing-advice-20261230]
+    branches: [probe/steady-lite-quantum-20261230]
 permissions:
   contents: read
 env:
@@ -11,7 +11,7 @@ jobs:
 
   lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -19,7 +19,7 @@ jobs:
       - name: Reject inconsistent copies and incomplete stereo recovery
         working-directory: benches
         run: |
-          python3 -B -m unittest test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
@@ -66,23 +66,18 @@ jobs:
               python3 -B - <<PYTEST
           from pathlib import Path
           import json
-          from lite_pause_retry import run, CASES
+          from lite_steady import run
           import traceback
           errors = 0
-          for index, case in enumerate(("access-clean","access-mic","access-system","switch-clean","switch-system","switch-mic")):
+          for index, case in enumerate((512,128,128,512)):
               try:
-                  row = run(Path("/lite"), Path("/portal"), case, packet_edges=False)
+                  row = run(Path("/lite"), Path("/portal"), case)
               except Exception as error:
                   errors += 1
                   row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
                              where=[(frame.name,frame.lineno) for frame in traceback.extract_tb(error.__traceback__)[-5:]])
                   if isinstance(error,ValueError):
                       row["reason"] = str(error)[:220]
-              if row.get("stage") == "complete":
-                  for label in ("archived","saved"):
-                      item=row[label]
-                      row[label]={k:item[k] for k in ("files","pictures","mp4","aac")}
-                      row[label]["inputs"]={key:{k:source[k] for k in ("marked","gaps","missing","pause_frames","hint")} for key,source in item["inputs"].items()}
               row["trial_index"] = index
               if len(json.dumps(row,separators=(",",":"))) > 4050:
                   raise ValueError("observation too large for the check annotation")
@@ -91,7 +86,7 @@ jobs:
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 6 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

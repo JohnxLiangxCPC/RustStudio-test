@@ -1665,6 +1665,47 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             mic_port = replacement_port(run(audio, "pw-link", "-o"))
             return mic
 
+        if "lite_steady" in row:
+            from lite_steady import measure, review_steady
+
+            period = row["lite_steady"]
+            if fps != 30 or not profile or period not in (128, 512):
+                raise ValueError("expected a steady 720p30 capture on the isolated audio server")
+            run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum",
+                str(period))
+            folder.mkdir()
+            audio["RUSTSTUDIO_PRIVATE_STEADY"] = "1"
+            audio.pop("RUSTSTUDIO_PRIVATE_TRACE_GAPS", None)
+            log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, raw)
+            row["stage"] = "start-steady"
+            proc = launch(24, ["lite-paced", folder], log)
+            try:
+                graph = connect()
+                row["stage"] = "sample-steady"
+                take, points = measure(folder, wait, graph, lambda: json.loads(run(audio, "pw-dump")))
+                row["stage"] = "stop-steady"
+                if proc.wait(timeout=12):
+                    raise ValueError("Lite did not save the steady recording")
+            except Exception:
+                log.seek(0)
+                panic = re.search(r"panicked at ([a-zA-Z0-9/_.:-]+)", log.read())
+                if panic:
+                    raise ValueError(f"steady capture failed at {panic[1]}") from None
+                raise
+            if (set(folder.iterdir()) != {take} or player.poll() is not None
+                    or set(NODES).intersection(nodes(audio))):
+                raise ValueError("unexpected steady output, player exit or incomplete teardown")
+            profiler.send_signal(signal.SIGINT)
+            if profiler.wait(timeout=4):
+                raise RuntimeError("steady profiler failed")
+            log.seek(0)
+            raw.seek(0)
+            review_steady(row, take, log.read(), json.load(raw), graph, points)
+            row["stage"] = "complete"
+            return
+
         if "lite_pause_retry" in row:
             from lite_pause_retry import CASES, fail_first, save_retry, review
 

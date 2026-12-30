@@ -74,7 +74,7 @@ def unsigned(item, key):
     return value
 
 
-def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=()):
+def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=(), repeated=False):
     upstream_ids = {nodes[name][0]: name for name in upstream}
     if len(upstream_ids) != len(upstream) or set(upstream).intersection(NODES):
         raise ValueError("ambiguous upstream selection")
@@ -135,6 +135,12 @@ def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=()):
         # A follower can disappear during switching, so its sample index
         # need not be the clock cycle index. Never publish absolute stamps.
         for index, (before, after) in enumerate(zip(stamps, stamps[1:]), 1):
+            if after == before and repeated and sequence:
+                # A repeated scheduled time can have a different counter.
+                # Keep both observations and require distinct sequence numbers.
+                if ticks[index]["sequence"] <= ticks[index-1]["sequence"]:
+                    raise ValueError("repeated timestamp without advancing profiler sequence")
+                continue
             if after <= before:
                 kind = "duplicate" if after == before else "backward"
                 # A repeated scheduled time alone cannot distinguish a repeated
