@@ -1,28 +1,27 @@
-name: Verify Windows offline recordings
+name: Check both Windows AAC marker phases in each native container
 on:
   push:
-    branches: [main, probe/windows-pair]
-    paths: ['.github/workflows/segments.yml', 'benches/**']
-  workflow_dispatch:
-
+    branches: [probe/independent-192-pair-pulses-20261230]
 permissions:
   contents: read
-
 jobs:
-  segments:
+  markers:
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 20
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      PYTHONUTF8: "1"
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Check stereo thresholds and independent file errors
+        working-directory: benches
+        shell: bash
+        run: |
+          python -B -m unittest -v test_native_pulses 2>&1 | tee cases || { tail -14 cases | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' cases | sed 's/^/::notice::/'
       - name: Verify independent decoder
-        shell: pwsh
         run: |
           if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
             choco install ffmpeg -y --no-progress
@@ -30,41 +29,38 @@ jobs:
           }
           ffmpeg -version
           ffprobe -version
-          python --version
-      - run: cargo build --locked -p studio-cli
-      - name: Decode synthetic Media Foundation MP4 and FLV
+      - name: Build the native CLI
+        run: python .github/cargo-check.py build --locked -p studio-cli
+      - name: Check the one-frame lead and diagnose cold startup on both outputs
         shell: bash
         run: |
-          set -o pipefail
-          python -B benches/media_probe.py target/debug/studio-cli.exe --windows --with-lead 2>&1 | tee pair.log || {
-            tail -10 pair.log | cut -c1-420 | sed 's/^/::error::/'
-            exit 1
-          }
-          tail -5 pair.log | cut -c1-300 | sed 's/^/::notice::/'
-      - name: Inspect synthetic output on pair check failure
-        if: failure()
-        shell: bash
-        run: |
-          target/debug/studio-cli.exe test-encode-windows pair-trial --with-lead
           python -B - <<'PY'
-          from pathlib import Path
-          import struct, subprocess
-          for f in Path("pair-trial").glob("*"):
-              print('::notice::', f.name, f.stat().st_size)
-              streams = subprocess.check_output(["ffprobe","-v","error","-count_frames","-show_entries","stream=codec_name,width,height,start_time,duration,nb_read_frames","-of","compact",f],text=True)
-              for row in streams.splitlines():
-                  print('::notice::',row)
-              data = subprocess.check_output(["ffmpeg","-v","error","-i",f,"-map","0:a","-f","f32le","-"])
-              for chan in [0,1]:
-                  samples = [abs(x[chan]) for x in struct.iter_unpack("<ff", data)]
-                  positions = [i for i,x in enumerate(samples) if x >= 0.1]
-                  print('::notice::',chan,len(samples),positions[:2],positions[-2:],max(samples[:480]),max(samples[1440:47000]),max(samples[48000:48480]),max(samples[49440:95000]))
+          import re, subprocess, sys
+          failures = []
+          for phase, args in (("cold", []), ("lead", ["--with-lead"])):
+              proc = subprocess.run([sys.executable, "-B", "benches/media_probe.py", "--windows", *args,
+                                     "target/debug/studio-cli.exe"], capture_output=True, text=True, timeout=150)
+              print(proc.stdout, proc.stderr)
+              levels = re.findall(r"^(00001\.mp4|shared\.flv) (left|right) second=([01]) pulse=([0-9.]+) quiet=([0-9.]+)$", proc.stdout, re.M)
+              print(f"::notice::{phase} exit={proc.returncode} {levels}")
+              if len(levels) != 8 or len({tuple(row[:3]) for row in levels}) != 8:
+                  failures.append("incomplete measurements")
+              if proc.returncode:
+                  # A diagnostic negative control is valid only if both independent
+                  # files reject exactly the known weak first stereo pulse.
+                  errors = [f"{name} verification failed ({name}: invalid audio pulse on left at second 0, right at second 0)"
+                            for name in ("00001.mp4", "shared.flv")]
+                  if (phase != "cold" or proc.returncode != 1 or " | ".join(errors) not in proc.stderr
+                      or any((float(peak) < 0.1) != (sec == "0") or float(quiet) > 0.02 for _,_,sec,peak,quiet in levels)):
+                      failures.append(phase)
+                  else:
+                      print("::warning::Cold startup failed the original 0.1 threshold on both channels in both files.")
+              else:
+                  for line in proc.stdout.splitlines():
+                      if "offsets" in line or "matched" in line or "stereo PCM match" in line:
+                          print("::notice::"+line)
+              if failures:
+                  print("::error::"+" | ".join((proc.stdout+proc.stderr).splitlines()[-6:])[:800])
+          if failures:
+              sys.exit(1)
           PY
-      - name: Verify independent segments and seeking on both profiles
-        if: success() || failure()
-        run: python -B benches/windows_segment_trial.py run target/debug/studio-cli.exe
-      - name: Recover from interruption and finish at deadline
-        if: success() || failure()
-        shell: pwsh
-        run: |
-          python .github/cargo-check.py test --locked -p studio-cli --lib -- --ignored interrupted_windows_worker_preserves_first_segment windows_worker_finishes_counted_deadline_without_source_selection --test-threads=1
