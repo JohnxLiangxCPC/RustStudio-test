@@ -1,13 +1,13 @@
-name: Attribute boundary steps on decoded pulse pairs
+name: Verify measured audio duration and declared source
 on:
   push:
-    branches: [probe/pulse-decoded-boundary-20261230]
+    branches: [probe/audio-hour-evidence-20261230]
 permissions:
   contents: read
 jobs:
   pulse-trend:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -16,30 +16,24 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_pulse_trend test_pulse_age 2>&1 | tee "$RUNNER_TEMP/log" || {
+          python3 -B -m unittest test_pulse_trend test_pulse_age test_audio_device_review 2>&1 | tee "$RUNNER_TEMP/log" || {
             tail -18 "$RUNNER_TEMP/log" | sed 's/^/::error::/'
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/log" | sed 's/^/::notice::/'
-      - name: Install tools for AAC encoding and independent decoding
-        run: |
-          sudo apt-get -o Acquire::Retries=1 update -qq
-          sudo apt-get install -y --no-install-recommends ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-plugins-good
-          gst-inspect-1.0 voaacenc | grep Version | sed 's/^/::notice::/'
-      - name: Measure relative pulse and codec trends
-        working-directory: benches
-        shell: bash
-        run: |
-          python3 -B pulse_codec_replay.py --boundary-steps > "$RUNNER_TEMP/codec.json" 2> "$RUNNER_TEMP/log" || {
-            tail -16 "$RUNNER_TEMP/log" | cut -c1-240 | sed 's/^/::error::/'
-            exit 1
-          }
-          python3 - "$RUNNER_TEMP/codec.json" <<'PY'
-          import json, sys
-          with open(sys.argv[1]) as f:
-              data=json.load(f)
-          rows=data.pop("windows")
-          steps=[r["peak_decoded_step"] for r in rows]
-          assert len(steps)==12 and sum(r["steps"] for r in steps)==3599
-          print("::notice::"+json.dumps(dict(data,steps=steps)))
+          python3 -B - <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          from test_audio_device_review import fixture
+          from test_pulse_trend import report
+          row=fixture()
+          row["pulses"], row["pulse_windows"] = report([6*min(i,3599-i)-1000 for i in range(3600)])
+          Path("generated.json").write_text(json.dumps(row))
+          p=subprocess.run([sys.executable,"-B","audio_device_review.py","generated.json","--origin","synthetic"],capture_output=True,text=True)
+          assert p.returncode==1
+          summary = json.loads(p.stdout)
+          assert not summary["physical_hour_for_review"]
+          pulse=summary["baseline"]["pulses"]
+          assert pulse["change_frames"]==0 and pulse["peak_change_frames"]==10794
+          print("::notice::"+json.dumps(summary))
           PY
