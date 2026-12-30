@@ -102,9 +102,14 @@ impl Overlay {
                 match layout {
                     Yuv420Layout::Nv12 => {
                         let start = row * width + x;
-                        for pair in chroma[start..start + len].as_chunks_mut::<2>().0 {
-                            pair[0] = mix(pair[0], u, span.alpha);
-                            pair[1] = mix(pair[1], v, span.alpha);
+                        let pairs = chroma[start..start + len].as_chunks_mut::<2>().0;
+                        if span.alpha == 255 {
+                            pairs.fill([u, v]);
+                        } else {
+                            for pair in pairs {
+                                pair[0] = mix(pair[0], u, span.alpha);
+                                pair[1] = mix(pair[1], v, span.alpha);
+                            }
                         }
                     }
                     Yuv420Layout::I420 => {
@@ -167,6 +172,39 @@ mod tests {
             }
             assert!(black[..area].iter().all(|v| *v == 16));
             assert!(black[area..].iter().all(|v| *v == 128));
+        }
+    }
+
+    #[test]
+    fn opaque_run_fill_preserves_uv_order_at_alpha_boundaries() {
+        let mut pixels = vec![[0; 4]; WIDTH * HEIGHT];
+        for row in pixels.as_chunks_mut::<WIDTH>().0 {
+            row[1..135].fill([255, 0, 0, 255]);
+            row[135..160].fill([0, 0, 255, 128]);
+            row[160..WIDTH].fill([0, 0, 255, 255]);
+        }
+        let overlay = Overlay::new(&pixels).unwrap();
+        for mode in [RecordingMode::Hd30, RecordingMode::FullHd30] {
+            let area = mode.width() * mode.height();
+            let mut original = vec![64; mode.nv12_bytes()];
+            for pair in original[area..].as_chunks_mut::<2>().0 {
+                *pair = [100, 180];
+            }
+            let result = overlay
+                .compose(mode, Yuv420Layout::Nv12, &original)
+                .unwrap();
+            let scale = mode.width() / WIDTH;
+            for line in result[area..].chunks_exact(mode.width()) {
+                for (i, pair) in line.as_chunks::<2>().0.iter().enumerate() {
+                    let expected = match 2 * i / scale {
+                        0 => [100, 180],
+                        1..135 => [102, 240],
+                        135..160 => [170, 149],
+                        _ => [240, 118],
+                    };
+                    assert_eq!(*pair, expected);
+                }
+            }
         }
     }
 
