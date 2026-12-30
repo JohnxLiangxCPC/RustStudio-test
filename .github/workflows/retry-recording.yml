@@ -1,7 +1,7 @@
-name: Compare capture scheduling waits by longest overlapping loss
+name: Test callback offsets relative to actual mixer recovery
 on:
   push:
-    branches: [probe/lite-compare-wait-20261230]
+    branches: [probe/lite-mix-callback-delay-20261230]
 permissions:
   contents: read
   checks: read
@@ -14,6 +14,8 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            benches/lite_callback_windows.py
+            benches/test_lite_callback_windows.py
             benches/lite_xrun_context.py
             benches/lite_loss_lead.py
             benches/lite_loss_onsets.py
@@ -23,72 +25,5 @@ jobs:
       - name: Test per-input transition and exact edge accounting
         working-directory: benches
         run: |
-          python3 -B -m unittest -v test_lite_loss_lead test_lite_loss_onsets 2> "$RUNNER_TEMP/test" || { tail -20 "$RUNNER_TEMP/test" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
+          python3 -B -m unittest -v test_lite_loss_lead test_lite_loss_onsets test_lite_callback_windows 2> "$RUNNER_TEMP/test" || { tail -20 "$RUNNER_TEMP/test" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
           grep "Ran .* tests" "$RUNNER_TEMP/test" | sed "s/^/::notice::/"
-      - name: Read connected observations
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/check-runs/163048277755/annotations?per_page=100" > "$RUNNER_TEMP/results"
-      - name: Reconcile all mix windows and visible driver events
-        working-directory: benches
-        run: |
-          python3 -B - <<'PY' 2> "$RUNNER_TEMP/errors" || { tail -12 "$RUNNER_TEMP/errors" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
-          import base64, json, os, subprocess, sys, zlib
-          from pathlib import Path
-          chunks = {}
-          for annotation in json.loads((Path(os.environ["RUNNER_TEMP"])/"results").read_text()):
-              text = annotation["message"]
-              if text.startswith('{"chunk":'):
-                  item = json.loads(text)
-                  chunks.setdefault((item["low"], item["pair"]), []).append(item)
-          assert set(chunks) == {(n,p) for n in (1,2) for p in range(2,6)}
-          with open("takes.jsonl", "w") as out:
-              for key,pieces in sorted(chunks.items()):
-                  packed = ""
-                  for piece in sorted(pieces, key=lambda p:p["offset"]):
-                      assert len(packed) == piece["offset"]
-                      packed += piece["chunk"]
-                  assert len(packed) == pieces[0]["size"]
-                  row, = json.loads(zlib.decompress(base64.b64decode(packed, validate=True)))
-                  assert key == (row["low_priority"], row["pair"]) and len(row["attempts"]) == 2
-                  assert row["stage"] == "complete"
-                  print(json.dumps(row), file=out)
-          def execute(tool, *args):
-              output = subprocess.check_output([sys.executable,"-B",tool,"takes.jsonl",*args],text=True)
-              return list(map(json.loads,output.splitlines()))
-          grouped = execute("lite_loss_onsets.py","--waits")
-          details = execute("lite_loss_onsets.py","--waits","--details")
-          starts = execute("lite_loss_onsets.py","--details")
-          takes = [json.loads(line)["attempts"] for line in Path("takes.jsonl").read_text().splitlines()]
-          lookup = {(w["row"],w["take"],w["source"],w["window"]):w for w in details}
-          assert len(lookup)==len(details)==720
-          for row, attempts in enumerate(takes,1):
-              for take, attempt in enumerate(attempts,1):
-                  mix = attempt["connected_mix"]
-                  for i,source in enumerate(("system","microphone")):
-                      losses=[d for d in starts if (d["row"],d["take"],d["source"])==(row,take,source)]
-                      for j,w in enumerate(mix["windows"]):
-                          record=lookup[row,take,source,j]
-                          assert record["missing"]==w["missing"][i]
-                          assert all(record[k]==w[k] for k in ("elapsed_ns","wait_ns","frames","start"))
-                          affected=[d for d in losses if d["start"]<w["start"]+w["frames"] and d["start"]+d["observed_frames"]>w["start"]]
-                          assert record["longest"]==(None if any(d["recovered_at"] is None for d in affected) else max((d["observed_frames"] for d in affected),default=0))
-                          if record["longest"]==3072 and i==0:
-                              print("::notice::"+json.dumps(record))
-          assert sum(r["windows"] for r in grouped)==720
-          report=[]
-          for r in grouped:
-              members=[d for d in details if all(d[k]==r[k] for k in ("nice","mode","source","longest"))]
-              assert len(members)==r["windows"]
-              for key in ("elapsed_ns","wait_ns","missing"):
-                  assert sum(d[key] for d in members)==r[key]
-              if r["nice"]==19 and r["mode"]=="shared":
-                  report.append([r[k] for k in ("source","longest","windows","missing","wait_ns","elapsed_ns","wait_ms_per_s")])
-          for source in ("system","microphone"):
-              rows=[r for r in report if r[0]==source]
-              assert sum(r[2] for r in rows)==90
-              assert {r[1] for r in rows}=={0,512,1024,3072,None}
-              print("::notice::"+json.dumps(rows))
-              extreme, = (d for d in starts if d["source"]==source and d["observed_frames"]==3072)
-              print("::notice::"+json.dumps(extreme))
-          PY
