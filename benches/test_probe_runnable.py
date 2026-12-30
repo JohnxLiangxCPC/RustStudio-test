@@ -58,6 +58,33 @@ system raw gap final event wait with short runnable wait: below prior duration 0
         self.assertEqual(data["gap_lateness"]["reached"]["both"], 60)
         self.assertEqual(data["dequeue_phases"]["after"]["mean_us"], 123.456)
         self.assertEqual(data["dequeue_phases"]["wait"]["reached"], 1)
+        prefix = ("system late dequeue before final wait: measured 1 of 1, prior packet 300000 ns, "
+                  "intervening waits callback/timeout/other 1100000/100000/100000 ns, "
+                  "other poll work 100000 ns, between polls 200000 ns, setup 100000 ns, "
+                  "at least prior duration 0/0/0/0/0/0/0\n")
+        self.assertNotIn("before_wait", data["dequeue_phases"])
+        track.update(timing(text+line+prefix))
+        phases = track["dequeue_phases"]
+        phases["before_wait"]["device"] = "hidden"
+        detail = track_summary(track, 48000)["dequeue_phases"]["before_wait"]
+        self.assertNotIn("device", detail)
+        self.assertEqual(detail["previous"]["total_ns"], 300000)
+        self.assertEqual(detail["callback_wait"]["mean_us"], 1100)
+        self.assertEqual(detail["unavailable"], 0)
+        for bad in (text+prefix, text+line+prefix*2, text+line+prefix.replace("300000 ns", "300001 ns"),
+                    text+line+prefix.replace("0/0/0/0/0/0/0", "1/0/0/0/0/0/0")):
+            with self.assertRaises(ValueError):
+                timing(bad)
+        for bad in (dict(measured=False), dict(ns=[0]*6), dict(reached=[True]*7), dict(measured=0)):
+            track.update(timing(text+line+prefix))
+            track["dequeue_phases"]["before_wait"].update(bad)
+            with self.assertRaises(ValueError):
+                track_summary(track, 48000)
+        track["dequeue_phases"]["before_wait"] = dict(measured=0, ns=[0]*7, reached=[0]*7)
+        partial = track_summary(track, 48000)["dequeue_phases"]
+        self.assertEqual(partial["before"]["mean_us"], 2000)
+        self.assertIsNone(partial["before_wait"]["setup"]["mean_us"])
+        self.assertEqual(partial["before_wait"]["unavailable"], 1)
         for bad in (report()+line, text+line*2, text.replace("61 with", "60 with")+line,
                     text.replace("system raw gap late", "microphone raw gap late"),
                     text.replace("neither 5", "neither 6"), text+line.replace("0/1/0", "0/0/1")):

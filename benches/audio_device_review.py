@@ -81,6 +81,16 @@ def gap_timing_summary(track, result):
     for key, elapsed, n in zip(("before", "wait", "after"), ns, reached, strict=True):
         result["dequeue_phases"][key] = dict(total_ns=elapsed, reached=n,
                                               mean_us=elapsed/1000/measured if measured else None)
+    if "before_wait" in phases:
+        from recording_xrun_windows import BEFORE_FIELDS, check_before_wait
+
+        parts = phases["before_wait"]
+        check_before_wait(phases, parts)
+        complete = parts["measured"]
+        detail = dict(measured=complete, unavailable=measured-complete)
+        for key, elapsed, n in zip(BEFORE_FIELDS, parts["ns"], parts["reached"], strict=True):
+            detail[key] = dict(total_ns=elapsed, reached=n, mean_us=elapsed/1000/complete if complete else None)
+        result["dequeue_phases"]["before_wait"] = detail
 
 
 def track_summary(track, mixed):

@@ -19,6 +19,9 @@ def gap_timing_totals(text, name, timing):
 
     lines = rows("raw gap late intervals")
     phases = rows("late dequeue at raw gaps")
+    before = rows("late dequeue before final wait")
+    if before and (len(before) != 1 or not phases):
+        raise ValueError("unpaired or duplicate pre-wait summary")
     if not timing["timestamp_gaps"]:
         if lines or phases:
             raise ValueError("gap timing without timestamp gaps")
@@ -34,7 +37,8 @@ def gap_timing_totals(text, name, timing):
         events = event_coverage(name, rows("raw gap final event wait"), [], [], [], [],
                                 total["below"], timing["widest_jump"])
         coverage = dict(late=groups, final_events=events)
-        timing["dequeue_phases"] = dequeue_phases(name, line, [], [], [], coverage)["total"]
+        timing["dequeue_phases"] = dequeue_phases(
+            name, line, [], [], [], coverage, before_line=before[0] if before else None)["total"]
 
 
 def device_row(text, name, mixed, *, recovery):
@@ -67,7 +71,7 @@ def device_row(text, name, mixed, *, recovery):
             raise ValueError(f"missing {name} runnable waits")
         timing["runnable_waits"] = dict(
             packets=packets, **{kind: group["runnable"] for kind, group in groups.items()})
-    if " raw gap late intervals" in text or " late dequeue at raw gaps" in text:
+    if " raw gap late intervals" in text or " late dequeue at raw gaps" in text or " late dequeue before final wait" in text:
         gap_timing_totals(text, name, timing)
     if recovery:
         _, start = gap_offsets(text, name, jumps, runs, longest, mixed)
