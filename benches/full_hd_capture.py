@@ -84,6 +84,37 @@ def recording(text):
                                                 "audio_ms", "mux_ms")})
 
 
+def capture_requests(objects):
+    """Verify both published requests independently of the driver period."""
+    requests = {}
+    for obj in objects:
+        if obj["type"] != "PipeWire:Interface:Node":
+            continue
+        props = obj["info"]["props"]
+        name = props["node.name"]
+        if name in NODES:
+            if name in requests or props.get("node.latency") != f"960/{RATE}":
+                raise ValueError("unexpected Full HD capture latency")
+            requests[name] = props["node.latency"]
+    if set(requests) != set(NODES):
+        raise ValueError("missing Full HD capture node")
+    return requests
+
+
+def input_sizes(text):
+    """Include all raw packets, even those outside the profiler window."""
+    from probe_drivers import INPUTS, packet_sizes
+    tracks = {}
+    for name in INPUTS:
+        count, = re.findall(rf"^{name} input: (\d+) packets, forward gaps ", text, re.M)
+        (raw, rejected), = re.findall(rf"^{name} packet sizes: (\d+) raw frames, (\d+) rejected frames,", text, re.M)
+        if not 0 < int(count) < 2**64 or not 0 <= int(rejected) <= int(raw) < 2**64:
+            raise ValueError("invalid Full HD packet totals")
+        tracks[name] = dict(packets=int(count), raw=int(raw), rejected_frames=int(rejected))
+    packet_sizes(text, tracks)
+    return tracks
+
+
 def capture_schedule(first, last):
     """Bound the schedstat sample interval without any profiler timestamps."""
     for start, end, counters_at_read in (first, last):
@@ -193,8 +224,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         folder = root / "segments"
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         report["stage"] = "links"
+        client = audio.copy()
+        client.pop("PIPEWIRE_LATENCY", None)
+        client.pop("PIPEWIRE_QUANTUM", None)
         proc = start(["dbus-run-session", "--", portal, cli, str(node), str(SECONDS),
-                      "trace-segments", folder, str(SEGMENT), "1080p30"], audio, stdout=log, stderr=log)
+                      "trace-segments", folder, str(SEGMENT), "1080p30"], client, stdout=log, stderr=log)
         try:
             def ready():
                 available = nodes(audio)
@@ -214,7 +248,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             origin, = ports("-o", "studio-mock")
             run(video, "pw-link", origin, target)
             report["stage"] = "recording"
-            task = capture_task(json.loads(run(audio, "pw-dump")), graph)
+            objects = json.loads(run(audio, "pw-dump"))
+            task = capture_task(objects, graph)
+            report["requests"] = capture_requests(objects)
             # The child handle belongs to dbus-run-session. Use the recorder
             # PID from the server's client credentials for placement checks.
             recorder = SimpleNamespace(pid=int(task.parents[2].name), poll=proc.poll)
@@ -256,6 +292,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         log.seek(0)
         text = log.read()
         report["capture"] = recording(text)
+        report["input_sizes"] = input_sizes(text)
         output, _ = source.communicate(timeout=4)
         match = re.fullmatch(r"slots=(\d+) frames=(\d+) busy=(\d+)\s*", output)
         if source.returncode or not match:

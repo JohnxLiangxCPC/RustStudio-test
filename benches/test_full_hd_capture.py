@@ -9,6 +9,33 @@ import full_hd_capture as hd
 
 
 class MinuteTests(unittest.TestCase):
+    def test_latency_requests_require_both_distinct_nodes(self):
+        def node(name, latency="960/48000"):
+            return dict(type="PipeWire:Interface:Node", info=dict(props={"node.name": name, "node.latency": latency}))
+
+        system, mic = map(node, hd.NODES)
+        self.assertEqual(hd.capture_requests([dict(type="PipeWire:Interface:Client"),
+                                              node("pw-play", None), mic, system]),
+                         dict.fromkeys(hd.NODES, "960/48000"))
+        for nodes in ([system], [system, system, mic], [system, node(hd.NODES[1], None)],
+                      [node(hd.NODES[0], "512/48000"), mic]):
+            with self.assertRaises(ValueError):
+                hd.capture_requests(nodes)
+
+    def test_observed_input_lengths_are_independent_of_requested_latency(self):
+        text = ("system input: 3 packets, forward gaps 0,\n"
+                "system packet sizes: 1536 raw frames, 0 rejected frames, min 512, max 512, 0 changes\n"
+                "microphone input: 2 packets, forward gaps 0,\n"
+                "microphone packet sizes: 384 raw frames, 128 rejected frames, min 128, max 256, 1 changes\n")
+        sizes = hd.input_sizes(text)
+        self.assertEqual(sizes["system"]["min_frames"], 512)
+        self.assertEqual(sizes["microphone"], dict(packets=2, raw=384, rejected_frames=128,
+                                                   min_frames=128, max_frames=256, size_changes=1))
+        for bad in (text+text, text.replace("1536", "1535"), text.replace("128 rejected", "385 rejected"),
+                    text.replace("1 changes", "0 changes"), text.replace("2 packets", "0 packets")):
+            with self.assertRaises(ValueError):
+                hd.input_sizes(bad)
+
     def test_segment_starts_on_keyframe_at_native_size(self):
         info = dict(streams=[dict(codec_name="h264", width=1920, height=1080, time_base="1/48000"),
                              dict(codec_name="aac", channels=2, sample_rate="48000", nb_frames="1",
