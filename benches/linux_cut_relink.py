@@ -304,6 +304,8 @@ def interrupted_buffers(text, saved, *, check_reads=False):
 
 
 def input_buffer_split(lines, totals):
+    import re
+
     result = {}
     for name, total in zip(("System", "Microphone"), totals, strict=True):
         prefix = f"{name} buffer gaps"

@@ -1,7 +1,7 @@
 name: Verify both interrupted input reports against individual mixer reads
 on:
   push:
-    branches: [probe/lite-interrupted-input-holes-20261230]
+    branches: [probe/lite-interrupted-input-split-20261230]
 permissions:
   contents: read
 env:
