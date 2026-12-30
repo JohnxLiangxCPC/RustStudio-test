@@ -281,6 +281,8 @@ struct Shared {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     trace_preview: bool,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    audio_cpus_at_open: OnceLock<u32>,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     audio_cpus_at_stop: OnceLock<u32>,
     mode: crate::RecordingMode,
     #[cfg(all(
@@ -404,6 +406,19 @@ impl Control {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub fn audio_latency(&self) -> AudioLatency {
         self.0.commands.audio_latency
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn opened_audio_cpus(&self, count: Option<u32>) {
+        if let Some(n) = count.filter(|&n| n > 0) {
+            let _ = self.0.audio_cpus_at_open.set(n);
+        }
+    }
+
+    /// Logical CPUs available to this attempt's audio thread when it opened.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn audio_cpus_at_open(&self) -> Option<u32> {
+        self.0.audio_cpus_at_open.get().copied()
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
@@ -2544,12 +2559,22 @@ fn linux_preview_preserves_sixty_fps_across_start_and_reselection() {
 #[test]
 fn audio_cpu_count_is_optional_and_local_to_the_attempt() {
     let control = Control::with_preview();
+    control.opened_audio_cpus(None);
+    control.opened_audio_cpus(Some(0));
+    assert_eq!(control.audio_cpus_at_open(), None);
+    control.opened_audio_cpus(Some(4));
+    control.opened_audio_cpus(Some(1));
+    assert_eq!(control.clone().audio_cpus_at_open(), Some(4));
     control.finish_audio_cpus(None);
     control.finish_audio_cpus(Some(0));
     assert_eq!(control.audio_cpus_at_stop(), None);
     control.finish_audio_cpus(Some(1));
     control.finish_audio_cpus(Some(8));
     let retry = control.next_attempt();
+    assert_eq!(retry.audio_cpus_at_open(), None);
+    retry.opened_audio_cpus(Some(2));
+    assert_eq!(retry.audio_cpus_at_open(), Some(2));
+    assert_eq!(control.audio_cpus_at_open(), Some(4));
     assert_eq!(retry.audio_cpus_at_stop(), None);
     retry.finish_audio_cpus(Some(4));
     assert_eq!(control.audio_cpus_at_stop(), Some(1));

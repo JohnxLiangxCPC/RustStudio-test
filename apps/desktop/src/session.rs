@@ -142,6 +142,8 @@ pub struct Recorder {
     pub saved_inputs: Option<[studio_recorder::InputDiagnostics; 2]>,
     pub(super) saved_mix_returns: Option<String>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) saved_audio_cpus_at_open: Option<u32>,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_audio_cpus: Option<u32>,
     pub saved_dropouts: [Option<studio_recorder::DropoutWindow>; 2],
     pub saved_gaps: [Option<std::ops::Range<u64>>; 2],
@@ -157,6 +159,7 @@ impl Recorder {
         self.saved_mix_returns = None;
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         {
+            self.saved_audio_cpus_at_open = None;
             self.saved_audio_cpus = None;
         }
         self.saved_dropouts = Default::default();
@@ -557,6 +560,7 @@ impl Recorder {
             self.saved_mix_returns = job.control.mix_interruption_report();
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             {
+                self.saved_audio_cpus_at_open = job.control.audio_cpus_at_open();
                 self.saved_audio_cpus = job.control.audio_cpus_at_stop();
             }
             self.saved_dropouts = job.control.peak_audio_dropouts();

@@ -1105,11 +1105,13 @@ impl Inputs {
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub fn open(control: &crate::Control) -> std::io::Result<Self> {
+        let devices = studio_platform::linux::audio::DualInput::open_with_latency(
+            control.microphone_pin().cloned(),
+            control.audio_latency(),
+        )?;
+        control.opened_audio_cpus(devices.worker_cpus_at_open());
         Ok(Self {
-            devices: studio_platform::linux::audio::DualInput::open_with_latency(
-                control.microphone_pin().cloned(),
-                control.audio_latency(),
-            )?,
+            devices,
             progress: Default::default(),
             buffers: Default::default(),
             #[cfg(feature = "linux-codecs")]

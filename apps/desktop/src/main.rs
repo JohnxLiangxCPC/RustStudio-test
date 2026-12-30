@@ -586,6 +586,12 @@ impl Desktop {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 section(ui, "Audio mixer");
+                #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+                audio_report::preview_cpu_hint(
+                    ui,
+                    self.recording_action(),
+                    self.recorder.control().and_then(|signal| signal.audio_cpus_at_open()),
+                );
                 let hints = [self.interruption_hint(0), self.interruption_hint(1)];
                 ui.add_space(5.0);
                 for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
@@ -2241,6 +2247,9 @@ fn lite_session() {
         let audio = desktop.recorder.interrupted_audio.clone().unwrap();
         audio_report::check_interrupted_tail(&signal, &audio);
         let cpus = signal.audio_cpus_at_stop().expect("interrupted worker mask");
+        let start = signal.audio_cpus_at_open().expect("initial worker mask");
+        let first = format!("Audio worker at open  ·  Allowed logical CPUs {start}");
+        assert_eq!(audio.lines().filter(|s| *s == first).count(), 1);
         let line = format!("Audio worker at stop  ·  Allowed logical CPUs {cpus}");
         assert_eq!(audio.lines().filter(|s| *s == line).count(), 1);
         if retry_visibility {
@@ -2353,6 +2362,11 @@ fn lite_session() {
         let signal = monitored.unwrap();
         let report = desktop.recorder.encoder_report.as_deref().unwrap();
         assert!(report.starts_with(&format!("Saved take  ·  {}", signal.mode().name())));
+        if let Some(n) = signal.audio_cpus_at_open() {
+            let first = format!("Audio worker at open  ·  Allowed logical CPUs {n}");
+            assert_eq!(desktop.audio_report().lines().filter(|s| *s == first).count(), 1);
+            println!("Lite audio worker CPUs at open {n}");
+        }
         if let Some(n) = signal.audio_cpus_at_stop() {
             println!("Lite audio worker CPUs at stop {n}");
         }

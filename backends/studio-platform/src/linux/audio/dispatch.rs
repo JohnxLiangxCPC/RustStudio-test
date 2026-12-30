@@ -1595,6 +1595,7 @@ struct Pending {
     ready: Condvar,
     stop: AtomicBool,
     trace_scheduler: AtomicBool,
+    cpus_at_open: std::sync::OnceLock<u32>,
     cpus_at_stop: std::sync::OnceLock<u32>,
 }
 
@@ -1636,6 +1637,7 @@ impl Pending {
             ready: Condvar::new(),
             stop: AtomicBool::new(false),
             trace_scheduler: AtomicBool::new(false),
+            cpus_at_open: Default::default(),
             cpus_at_stop: Default::default(),
         }
     }
@@ -1681,6 +1683,11 @@ impl Pending {
         let main = streams.main.clone();
         let _wake = interrupt.map(|reader| attach_stop(&main, reader));
         let _end = EndDispatch(self);
+        // Sample only this thread, before acknowledging readiness. A failed
+        // query leaves the field absent and must never prevent capture.
+        if let Ok(mask) = rustix::thread::sched_getaffinity(None) {
+            let _ = self.cpus_at_open.set(mask.count());
+        }
         if started.send(()).is_err() {
             return Ok(());
         }
@@ -2234,6 +2241,11 @@ impl DualInput {
     /// Discard both queued preview packets and any dispatch already in progress.
     pub fn reset_timeline(&mut self) {
         self.pending.reset_timeline();
+    }
+
+    /// Worker affinity width when the streams opened, before the first poll.
+    pub fn worker_cpus_at_open(&self) -> Option<u32> {
+        self.pending.cpus_at_open.get().copied().filter(|&n| n > 0)
     }
 
     /// Final worker affinity width, without inferring its history or CPU quota.

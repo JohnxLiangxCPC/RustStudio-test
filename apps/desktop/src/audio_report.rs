@@ -174,7 +174,7 @@ impl Desktop {
         let take = &self.recorder;
         if let Some(total) = take.saved_incomplete_frames() {
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-            append_audio_cpus(&mut report, take.saved_audio_cpus);
+            append_audio_cpus(&mut report, take.saved_audio_cpus_at_open, take.saved_audio_cpus);
             if let Some(rates) = take.gap_comparison.saved_rates(take) {
                 write!(report, "\n{rates}").unwrap();
             }
@@ -354,9 +354,52 @@ fn interrupted_header(
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-fn append_audio_cpus(report: &mut String, cpus: Option<u32>) {
+pub(super) fn preview_cpu_hint(ui: &mut Ui, action: Option<super::RecordingAction>, opened: Option<u32>) {
+    if action == Some(super::RecordingAction::Start) && opened == Some(1) {
+        let text = super::RichText::new("Audio opened with one logical CPU available.").color(super::AMBER);
+        ui.add(eframe::egui::Label::new(text).wrap())
+            .on_hover_text("If audio cuts out, check whether your launcher limits CPUs and try again with normal desktop settings. This count was measured when preview opened.");
+    }
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+#[test]
+fn preview_cpu_hint_only_appears_before_start_for_one_cpu() {
+    use super::RecordingAction::{Start, Stop};
+    use eframe::egui;
+    let ctx = egui::Context::default();
+    for action in [None, Some(Start), Some(Stop)] {
+        for cpus in [None, Some(1), Some(4)] {
+            let frame = ctx.run_ui(egui::RawInput::default(), |ui| preview_cpu_hint(ui, action, cpus));
+            let visible = frame.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text().contains("one logical CPU")));
+            assert_eq!(visible, action == Some(Start) && cpus == Some(1));
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn append_audio_cpus(report: &mut String, opened: Option<u32>, cpus: Option<u32>) {
+    if let Some(n) = opened {
+        write!(report, "\nAudio worker at open  ·  Allowed logical CPUs {n}").unwrap();
+    }
     if let Some(n) = cpus {
         write!(report, "\nAudio worker at stop  ·  Allowed logical CPUs {n}").unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+#[test]
+fn audio_worker_snapshots_are_independent() {
+    for opened in [None, Some(4)] {
+        for stopped in [None, Some(1)] {
+            let mut text = String::new();
+            append_audio_cpus(&mut text, opened, stopped);
+            assert_eq!(text.contains("at open  ·  Allowed logical CPUs 4"), opened.is_some());
+            assert_eq!(text.contains("at stop  ·  Allowed logical CPUs 1"), stopped.is_some());
+            assert_eq!(text.matches("Allowed logical CPUs").count(),
+                       usize::from(opened.is_some()) + usize::from(stopped.is_some()));
+        }
     }
 }
 
@@ -382,7 +425,7 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
         aac_tail.as_deref(),
     )?;
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-    append_audio_cpus(&mut report, control.audio_cpus_at_stop());
+    append_audio_cpus(&mut report, control.audio_cpus_at_open(), control.audio_cpus_at_stop());
     let Some(inputs) = inputs else {
         return Some(report);
     };

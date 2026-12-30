@@ -338,6 +338,11 @@ def review_steady(row, take, text, records, graph, points):
 
     row["stage"] = "steady-reports"
     if "allowed_cpus" in row or "capture_cpus" in row:
+        opened, = re.findall(r"^Lite audio worker CPUs at open (\d+)$", text, re.M)
+        initial = row.get("allowed_cpus", row.get("capture_cpus"))
+        if int(opened) != len(initial):
+            raise ValueError("initial audio affinity disagrees with the inherited CPU set")
+        row["worker_cpus_at_open"] = int(opened)
         cpus, = re.findall(r"^Lite audio worker CPUs at stop (\d+)$", text, re.M)
         expected = len(row["capture_cpus"]) if row.get("mode") == "inherited" else 1
         if int(cpus) != expected:
