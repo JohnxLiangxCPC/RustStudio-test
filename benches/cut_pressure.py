@@ -25,8 +25,14 @@ def cases():
                 yield rate, policy, edited, queued, shared, (i + edited) % 2
 
 
+def encoder_source(fps):
+    if type(fps) is not int or fps not in (25, 30):
+        raise ValueError("expected 25 or 30 fps for the extra encoder")
+    return f"testsrc2=size=1920x1080:rate={fps}"
+
+
 class Load:
-    def __init__(self, stack, index, shared, quantum, *, unpinned=False):
+    def __init__(self, stack, index, shared, quantum, *, unpinned=False, encoder_fps=30):
         self.quantum = quantum
         self.allowed = os.sched_getaffinity(0)
         cpus = sorted(self.allowed)
@@ -51,7 +57,7 @@ class Load:
         self.encoder = sp.Popen([
             *prefix, "ffmpeg", "-nostdin", "-loglevel", "error",
             "-nostats", "-stats_period", "0.1", "-progress", "pipe:1", "-re",
-            "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30",
+            "-f", "lavfi", "-i", encoder_source(encoder_fps),
             "-an", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2",
             "-bf", "0", "-g", "60", "-tune", "zerolatency", "-f", "null", "-",
         ], stdout=self.progress)

@@ -9,6 +9,15 @@ import full_hd_capture as hd
 
 
 class MinuteTests(unittest.TestCase):
+    def test_only_the_external_source_changes_cadence(self):
+        from cut_pressure import encoder_source
+        for fps in (25, 30):
+            self.assertEqual(encoder_source(fps), f"testsrc2=size=1920x1080:rate={fps}")
+        for bad in (0, False, 30.0, "25", 60):
+            with self.assertRaises(ValueError):
+                encoder_source(bad)
+        self.assertEqual(hd.FPS, 30)
+
     def test_recording_advice_checks_each_input_and_the_output_stream(self):
         sizes = dict(system=dict(packets=5, min_frames=128, max_frames=512),
                      microphone=dict(packets=5, min_frames=128, max_frames=1024))
