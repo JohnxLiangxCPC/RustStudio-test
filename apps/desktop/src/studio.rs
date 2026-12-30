@@ -6,6 +6,8 @@ use studio_core::scene::{
     SceneItemId, SolidColor, SourceId, SourceKind,
 };
 
+mod transform;
+
 const COLORS: [(&str, [u8; 4], u32, u32); 3] = [
     ("Navy", [25, 44, 76, 255], 320, 180),
     ("Mint", [88, 217, 186, 255], 160, 90),
@@ -82,30 +84,44 @@ impl Draft {
     fn show(&mut self, ui: &mut Ui) {
         ui.group(|ui| {
             ui.strong("Studio draft");
-            ui.label("Preview only. Record captures the selected screen or window. Drafts close with Lite.");
-            let before=self.editor.snapshot();
+            ui.label(
+                "Preview only. Record captures the selected screen or window. Drafts close with Lite.",
+            );
+            let before = self.editor.snapshot();
             self.scenes(ui);
             self.layers(ui);
-            let current=self.editor.snapshot();
-            if !std::sync::Arc::ptr_eq(&before,&current) {
-                self.texture=None;
-                self.error=None;
+            let current = self.editor.snapshot();
+            if !std::sync::Arc::ptr_eq(&before, &current) {
+                self.texture = None;
+                self.error = None;
             }
             if self.texture.is_none() && self.error.is_none() {
                 match current.render_reference() {
-                    Ok(frame)=>{
-                        let image=egui::ColorImage::from_rgba_unmultiplied([320,180],frame.pixels.as_flattened());
-                        self.texture=Some(ui.ctx().load_texture("studio-draft",image,egui::TextureOptions::NEAREST));
+                    Ok(frame) => {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [320, 180], frame.pixels.as_flattened(),
+                        );
+                        self.texture = Some(ui.ctx().load_texture(
+                            "studio-draft", image, egui::TextureOptions::NEAREST,
+                        ));
                     }
-                    Err(_)=>self.error=Some("Could not render the draft. Remove a layer and retry.".into()),
+                    Err(_) => {
+                        self.error = Some(
+                            "Could not render the draft. Remove a layer and retry.".into(),
+                        );
+                    }
                 }
             }
-            if let Some(message)=&self.error {ui.label(message);}
-            if let Some(texture)=&self.texture {
-                let width=ui.available_width().min(320.);
-                let (rect,_) = ui.allocate_exact_size(egui::vec2(width,width*9./16.),egui::Sense::hover());
-                ui.painter().rect_filled(rect,0,egui::Color32::from_gray(15));
-                egui::Image::new(texture).paint_at(ui,rect);
+            if let Some(message) = &self.error {
+                ui.label(message);
+            }
+            if let Some(texture) = &self.texture {
+                let width = ui.available_width().min(320.);
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(width, width * 9. / 16.), egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(rect, 0, egui::Color32::from_gray(15));
+                egui::Image::new(texture).paint_at(ui, rect);
             }
         });
     }
@@ -223,22 +239,17 @@ impl Draft {
             });
         });
         if !item.locked
-            && let LayerLayout::Placed(mut transform) = item.layout
+            && let LayerLayout::Placed(transform) = item.layout
+            && let Some(source) = item.source
+            && let SourceKind::Color(color) = &draft.sources[source.0].kind
         {
-            ui.horizontal_wrapped(|ui| {
-                for (i, (axis, limit)) in [("X ", 319.), ("Y ", 179.)].into_iter().enumerate() {
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut transform.position[i])
-                                .prefix(axis)
-                                .range(0.0..=limit),
-                        )
-                        .changed()
-                    {
-                        edit.transform = Some(transform);
-                    }
-                }
-            });
+            let changes = ui
+                .push_id(id.0, |ui| {
+                    transform::controls(ui, color.size, transform, item.opacity)
+                })
+                .inner;
+            edit.transform = changes.transform;
+            edit.opacity = changes.opacity;
         }
         let result = if remove {
             self.editor
@@ -332,6 +343,14 @@ mod tests {
         click(&mut app, "New scene");
         assert!(current(&app).root().commands.is_empty());
         click(&mut app, "Coral");
+        click(&mut app, "Center");
+        assert_eq!(pixels(&app)[0], [0; 4]);
+        assert_eq!(pixels(&app)[90 * 320 + 128], COLORS[2].1);
+        click(&mut app, "Rotate 90°");
+        assert_eq!(pixels(&app)[90 * 320 + 128], [0; 4]);
+        assert_eq!(pixels(&app)[58 * 320 + 160], COLORS[2].1);
+        click(&mut app, "Reset layer");
+        assert_eq!(pixels(&app)[0], COLORS[2].1);
         click(&mut app, "Remove");
         assert!(current(&app).root().commands.is_empty());
         assert!(app.recorder.control().is_none());
