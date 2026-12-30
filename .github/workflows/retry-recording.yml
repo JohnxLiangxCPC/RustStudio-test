@@ -1,7 +1,7 @@
-name: Measure installed Windows GNU Lite, Start Menu shortcut and MSI cache
+name: Check exact Windows font notices in source, package and installed files
 on:
   push:
-    branches: [probe/lite-gnu-installed-size-20261230]
+    branches: [probe/lite-font-notice-lf-20261230]
 permissions:
   contents: read
 env:
@@ -68,3 +68,28 @@ jobs:
           }
           $report.PSObject.Properties.Remove('installed_bytes')
           Write-Output "::notice::Installer $($report | ConvertTo-Json -Compress)"
+  reviewed:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify raw checkout against Git and check rejection of CRLF
+        working-directory: packaging
+        shell: bash
+        run: |
+          python -B -m unittest test_font_notices > check.log 2>&1 || { tail -9 check.log | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' check.log | sed 's/^/::notice::/'
+          python -B - <<'PY'
+          import hashlib, subprocess
+          from pathlib import Path
+          body = Path("FONT-NOTICES.txt").read_bytes()
+          expected = subprocess.check_output(['git', 'cat-file', 'blob', 'HEAD:packaging/FONT-NOTICES.txt'])
+          assert body == expected and len(body) == 9653 and b'\r' not in body
+          print("::notice::Font",len(body),hashlib.sha256(body).hexdigest())
+          PY

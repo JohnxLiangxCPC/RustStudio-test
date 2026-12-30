@@ -2,3 +2,6 @@
 tests/fixtures/obs-native/*.json -text
 
 packaging/upstream-licenses/** -text
+
+# Package the same reviewed font notice bytes on every platform.
+packaging/FONT-NOTICES.txt text eol=lf
