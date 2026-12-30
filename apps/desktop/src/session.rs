@@ -93,6 +93,8 @@ pub struct Recorder {
     take_mode: RecordingMode,
     #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
     pub(super) trace_recording_gaps: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) aac_preroll: bool,
     #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
     pub(super) trace_preview: bool,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -440,6 +442,8 @@ impl Recorder {
         };
         self.reset_attempt();
         let control = self.preview_control();
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        let control = super::aac_preroll::configure(control, self.aac_preroll);
         self.take_mode = control.mode();
         control.set_volume(volume);
         let signal = control.clone();
@@ -807,6 +811,28 @@ mod tests {
             assert_eq!(recorder.cancelled_repeat_folder(), None);
             assert_eq!(recorder.published_folder(), success.then_some("second"));
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn aac_preroll_survives_reselection_but_not_a_fresh_session() {
+        let mut recorder = Recorder::default();
+        assert!(!recorder.aac_preroll);
+        for enabled in [false, true] {
+            recorder.aac_preroll = enabled;
+            for _ in 0..2 {
+                recorder.launch("trial".into(), [100; 2], move |control| {
+                    assert_eq!(control.linux_aac_edits(), enabled);
+                    assert!(control.linux_aac_edit_report().is_none());
+                    assert!(control.waiting());
+                    Ok(Outcome::Cancelled)
+                });
+                finish(&mut recorder);
+                assert!(recorder.result.as_ref().unwrap().is_ok());
+                assert_eq!(recorder.aac_preroll, enabled);
+            }
+        }
+        assert!(!Recorder::default().aac_preroll);
     }
 
     #[test]

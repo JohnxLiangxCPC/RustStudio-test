@@ -158,6 +158,11 @@ pub(super) fn take_report(control: &studio_recorder::Control, interrupted: bool)
         report.push('\n');
         report.push_str(&studio_recorder::finalization_report(segment));
     }
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    if let Some(edits) = control.linux_aac_edit_report() {
+        report.push('\n');
+        report.push_str(&edits);
+    }
     report.push_str(&format!(
         "\nPreview updates skipped  ·  {} for encoder backlog ({} early), {} for deadlines",
         control.preview_skips(),

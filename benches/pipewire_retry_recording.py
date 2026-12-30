@@ -1700,6 +1700,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     str(period))
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_STEADY"] = "1"
+            audio.pop("RUSTSTUDIO_PRIVATE_AAC_PREROLL", None)
+            if edited:
+                if not row.get("loud_mix") or row.get("restart"):
+                    raise ValueError("expected the adjusted mix trial for edited AAC")
+                audio["RUSTSTUDIO_PRIVATE_AAC_PREROLL"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_LOUD_MIX", None)
             if row.get("loud_mix"):
                 audio["RUSTSTUDIO_PRIVATE_LOUD_MIX"] = "1"

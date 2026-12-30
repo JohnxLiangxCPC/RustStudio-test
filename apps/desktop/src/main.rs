@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+mod aac_preroll;
 mod audio_report;
 mod encoder;
 mod folder;
@@ -743,6 +745,8 @@ impl Desktop {
                         ui.ctx().request_repaint();
                     }
                 });
+                #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+                aac_preroll::choose(ui, &mut self.recorder, editable && !self.confirm && !self.picker.busy());
                 if self.shorter_split().is_some() {
                     ui.label(
                         RichText::new("A crash could lose the whole take until the first MP4 is saved.")
@@ -1507,6 +1511,10 @@ fn lite_session() {
         desktop.recorder.trace_preview = desktop.recorder.trace_recording_gaps;
     }
     let scenario = env::var("RUSTSTUDIO_PRIVATE_CASE").unwrap_or_default();
+    let preroll_trial = parent.is_some()
+        && scenario == "lite-paced"
+        && env::var_os("RUSTSTUDIO_PRIVATE_AAC_PREROLL").as_deref() == Some("1".as_ref());
+    desktop.recorder.aac_preroll = preroll_trial;
     if let Some(expected) = parent.as_deref()
         && matches!(
             scenario.as_str(),
@@ -2361,6 +2369,13 @@ fn lite_session() {
         }
         let report = desktop.recorder.encoder_report.as_deref().unwrap();
         assert!(report.starts_with(&format!("Saved take  ·  {}", signal.mode().name())));
+        if preroll_trial {
+            let edits = signal.linux_aac_edit_report().unwrap();
+            assert_eq!(report.lines().filter(|line| *line == edits).count(), 1);
+            println!("{edits}");
+        } else {
+            assert!(!report.contains("Linux AAC edits"));
+        }
         if let Some(n) = signal.audio_cpus_at_open() {
             let first = format!("Audio worker at open  ·  Allowed logical CPUs {n}");
             assert_eq!(desktop.audio_report().lines().filter(|s| *s == first).count(), 1);
