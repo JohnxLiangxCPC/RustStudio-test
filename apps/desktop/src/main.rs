@@ -2114,7 +2114,21 @@ fn lite_session() {
         assert_eq!(signal.completed_segments(), if long_retry { 2 } else { 1 });
         let audio = desktop.recorder.interrupted_audio.clone().unwrap();
         audio_report::check_interrupted_tail(&signal, &audio);
-        assert!(audio.contains(&signal.interrupted_mix().unwrap()));
+        if env::var_os("RUSTSTUDIO_PRIVATE_RETRY_VISIBILITY").is_some() {
+            // An unverifiable source can stop capture before any mix frame is missing.
+            let [system, mic] = signal.missing_audio_frames();
+            if let Some(mix) = signal.interrupted_mix() {
+                assert_ne!([system, mic], [0, 0]);
+                assert!(audio.contains(&mix));
+            } else {
+                assert_eq!([system, mic], [0, 0]);
+                assert!(audio.contains("No missing input frames in the measured mix."));
+            }
+            assert_eq!(signal.published_mix_range(), Some(0..94_400));
+            println!("Lite retry missing frames: {system} {mic}");
+        } else {
+            assert!(audio.contains(&signal.interrupted_mix().unwrap()));
+        }
         let copied = retry::click_text(&ctx, &mut desktop, "Copy interrupted audio report");
         assert!(matches!(copied.platform_output.commands.as_slice(),
             [egui::OutputCommand::CopyText(text)] if text == &audio));

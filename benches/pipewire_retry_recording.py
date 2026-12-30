@@ -1470,7 +1470,9 @@ def restore_links(routes, row, connect):
 
 
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
-          cut="microphone", observer=None, native_priority=None):
+          cut="microphone", observer=None, lite_delays=None, native_priority=None):
+    if lite_delays is not None:
+        row["lite_delays"] = lite_delays
     if native_priority is not None:
         level, period = native_priority
         if "reference_ms" in row and (level != 0 or period not in (128, 512)
@@ -1579,6 +1581,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         if "lite_delays" in row:
             audio["RUSTSTUDIO_PRIVATE_LONG_RETRY"] = "1"
             audio.update(RUSTSTUDIO_PRIVATE_TRACE_GAPS="1", RUSTSTUDIO_PRIVATE_TRACE_REPLACEMENT="1")
+            if row.get("retry_visibility"):
+                from lite_retry_visibility import hide_source, published, review_visibility
+                audio["RUSTSTUDIO_PRIVATE_RETRY_VISIBILITY"] = "1"
             scenario = "lite-retry-loss"
             folder.mkdir()
         options = [scenario, folder] if native_priority is None else ["trace-nice", folder, str(level)]
@@ -1685,12 +1690,28 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     with task.open("rb", buffering=0) as handle:
                         points = [sample(handle)]
                         first_count = frame_count(progress)
-                        from lite_connected import sample_connected
-                        readings.append(sample_connected(handle, delay))
+                        if row.get("retry_visibility"):
+                            time.sleep(delay/1000)
+                        else:
+                            from lite_connected import sample_connected
+                            readings.append(sample_connected(handle, delay))
                         frames = frame_count(progress) - first_count
                         if frames <= 0:
                             raise ValueError("no external encoder progress before Lite disconnect")
                         row.setdefault("connected_frames", []).append(frames)
+                        if attempt == 2 and row.get("retry_visibility"):
+                            # Access withdrawal can end capture immediately. Wait for
+                            # a confirmed second file and stop sampling before the hold.
+                            wait(lambda: (folder / "00002.mp4").is_file()
+                                 and (folder / "00003.partial.mp4").is_file())
+                            hashes = published(folder)
+                            capture_priority(task, nice)
+                            pressure_placement(task, load)
+                            points.append(sample(handle))
+                            observations.append((graph, points))
+                            row["stage"] = "hide"
+                            row["hold_ns"] = hide_source(audio, root, run, graph, task, proc, portal, cli)
+                            continue
                         points.append(sample(handle))
                         if attempt == 2 and row.get("retry_cut"):
                             from lite_mic_removal import cut_retry_mic
@@ -1727,6 +1748,13 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             text = log.read()
             row["trace_counts"] = [text.count("Interrupted deliveries: "), text.count("system mix ranges:"),
                                    text.count("Microphone input loss (stereo frames):")]
+            if row.get("retry_visibility"):
+                row["stage"] = "review"
+                if any(k in nodes(audio) for k in NODES):
+                    raise ValueError("capture did not close after permission withdrawal")
+                row["attempts"] = review_visibility(json.load(raw), observations, attempts, text, hashes)
+                row["stage"] = "complete"
+                return
             row["attempts"] = review_pair(attempts, text, trace_loss=True)
             row["stage"] = "schedule"
             records = json.load(raw)

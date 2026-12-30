@@ -1,7 +1,7 @@
-name: Compare isolated source removal with stereo unlink on the Lite retry
+name: Verify pinned microphone visibility loss after two published Lite segments
 on:
   push:
-    branches: [probe/lite-second-node-removal-20261230]
+    branches: [probe/lite-retry-source-visibility-20261230]
 permissions:
   contents: read
 env:
@@ -18,7 +18,7 @@ jobs:
       - name: Reject stale ranges and invalid cuts
         working-directory: benches
         run: |
-          python3 -B -m unittest test_lite_aac_tail test_lite_loss_split test_lite_connected test_lite_mic_removal 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_aac_tail test_lite_loss_split test_lite_connected test_lite_mic_removal test_lite_retry_visibility 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
@@ -59,42 +59,25 @@ jobs:
               cd /project/benches
               python3 -B - <<PYTEST
           from pathlib import Path
-          import base64,json,zlib
-          from pipewire_retry_recording import trial
-          from lite_retry_schedule import pressure_case, pressure_report
+          import json
+          from lite_retry_visibility import measure
           errors = 0
           for pair in (2,3,4,5):
-              for mode in (("unlink","remove") if pair<4 else ("remove","unlink")):
-                  row = dict(lite_delays=(550,1680),first_channel="FL",channel_gap_ms=0,
-                             retry_cut=mode,pair=pair,**pressure_case(pair))
-                  try:
-                      trial(Path("/lite"),Path("/portal"),30,row,profile=True)
-                      for index,attempt in enumerate(row["attempts"],1):
-                          pressure_report(row,index)
-                          schedule = attempt["schedule"]
-                          phases = schedule["microphone"]["phases"]
-                          disconnected = phases["disconnected"]
-                          assert disconnected["absent"]>0
-                          data={k:attempt[k] for k in ("saved","mixed","gap_start","loss_split","zero_frames","aac_tail")}
-                          data["worker"]=schedule["worker"]
-                          data["microphone"]=phases
-                          data["system"]=schedule["system"]["phases"]
-                          attempt.clear()
-                          attempt.update(data)
-                  except Exception as error:
-                      import traceback
-                      traceback.print_exc()
-                      row.pop("attempts",None)
-                      errors += 1
-                      row["failure"] = type(error).__name__
-                      if isinstance(error,ValueError):
-                          row["reason"] = str(error)[:120]
-                  print(json.dumps(row,separators=(",",":")))
+              try:
+                  row = measure(Path("/lite"), Path("/portal"), pair)
+              except Exception as error:
+                  import traceback
+                  traceback.print_exc()
+                  errors += 1
+                  row = dict(pair=pair,failure=type(error).__name__)
+                  if isinstance(error,ValueError):
+                      row["reason"] = str(error)[:120]
+              print(json.dumps(row,separators=(",",":")))
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/'
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -10 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
