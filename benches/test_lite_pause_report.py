@@ -46,6 +46,26 @@ Lite microphone longest 9600 frames from 4800"""
         with self.assertRaisesRegex(ValueError, "longest"):
             decoded(self.weak, 115, self.order, self.report)
 
+    def test_recovery_distinguishes_short_tail_from_weak_audio(self):
+        with self.assertRaises(ValueError) as failure:
+            decoded(self.weak, 114, self.order, self.report)
+        self.assertIn("[110,114) of 114 bins, longest 4/5", str(failure.exception))
+        self.assertIn("weak system L/R [0, 0], mic L/R [0, 0]", str(failure.exception))
+
+    def test_recovery_excludes_adjacent_drops_and_counts_one_sided_loss(self):
+        self.weak["microphone"]["left"].extend([34, 39, 44, 49, 49])
+        self.weak["system"]["right"].append(35)
+        with self.assertRaises(ValueError) as failure:
+            decoded(self.weak, 115, self.order, self.report)
+        self.assertIn("[30,50) of 115 bins, longest 4/5", str(failure.exception))
+        self.assertIn("weak system L/R [0, 1], mic L/R [4, 0]", str(failure.exception))
+
+    def test_recovery_reports_unstable_start(self):
+        self.weak["system"]["left"].extend([3, 7])
+        with self.assertRaises(ValueError) as failure:
+            decoded(self.weak, 115, self.order, self.report)
+        self.assertIn("[0,10) of 115 bins, longest 3/5", str(failure.exception))
+
     def test_both_channels_required_and_peer_must_continue(self):
         self.weak["system"]["right"].append(20)
         with self.assertRaisesRegex(ValueError, "other source"):

@@ -186,7 +186,11 @@ def review(row, text, first, saved, inspect):
                     result[label] = interrupted(weak, windows, source)
                 else:
                     order = first_order if failed else retry_order
-                    result[label] = decoded(weak, windows, order, report)
+                    try:
+                        result[label] = decoded(weak, windows, order, report)
+                    except ValueError as error:
+                        error.add_note(f"Decoded interruptions ({label})")
+                        raise
             if result["mp4"] != result["aac"]:
                 raise ValueError(f"inconsistent decoded interruptions, MP4 {result['mp4']}, AAC {result['aac']}")
 

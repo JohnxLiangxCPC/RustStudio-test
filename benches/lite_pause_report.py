@@ -89,7 +89,16 @@ def decoded(weak, windows, order, report):
     previous = 0
     for first, end, _ in events + [(windows, windows, None)]:
         if not any(unavailable.isdisjoint(range(i, i+5)) for i in range(previous, first-4)):
-            raise ValueError("no stable stereo recovery")
+            # Keep the same five-window requirement. Distinguish a short interval
+            # from an interval split by additional one-sided weak windows.
+            longest = current = 0
+            for i in range(previous, first):
+                current = 0 if i in unavailable else current+1
+                longest = max(current, longest)
+            counts = [sum(previous <= i < first for i in set(weak[name][side]))
+                      for name in ("system", "microphone") for side in ("left", "right")]
+            raise ValueError(f"no stable stereo recovery in [{previous},{first}) of {windows} bins, "
+                             f"longest {longest}/5, weak system L/R {counts[:2]}, mic L/R {counts[2:]}")
         previous = end
     return [[a, b] for a, b, _ in events]
 
