@@ -333,6 +333,13 @@ def cycle_reference_ns(cycle):
     return (cycle * 1_000_000_000 + 24_000) // 48_000
 
 
+def first_callback_bounds(end, poll):
+    """Monotonic bounds for the first input callback of this iteration."""
+    reference = cycle_reference_ns(end)
+    low, high = poll["callback_cycle_ns"]
+    return reference + low, reference + high
+
+
 def wait_position(first, last, wait, request):
     # Half-open hook interval. Keep clock uncertainty at both boundaries.
     phase = ("before" if last < 0 else "after" if first >= wait else

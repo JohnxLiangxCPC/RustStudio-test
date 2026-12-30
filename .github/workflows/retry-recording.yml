@@ -1,7 +1,7 @@
 name: Bound auxiliary CPU increments during capture waits
 on:
   push:
-    branches: [probe/hd-aux-clock-20261230]
+    branches: [probe/hd-aux-clock-reference-20261230]
 permissions:
   contents: read
 env:
