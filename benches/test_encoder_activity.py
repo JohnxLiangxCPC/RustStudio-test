@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from encoder_activity import Reading, activity, bounds, compare, process_clock, summary
+from encoder_activity import Reading, activity, bounds, compare, gap_ranges, process_clock, summary
 
 
 class ActivityTests(unittest.TestCase):
@@ -41,6 +41,29 @@ class ActivityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(self.rows, 0, d | dict(callback_cycle_ns=[4, 3]), 40)
 
+    def test_same_phase_control_excludes_contact_on_either_tick(self):
+        rows = [Reading(i*10**6, i*10**6+100, i*100) for i in range(900, 1101)]
+        data = dict(poll_ns=dict(wait=5_000_000, after=0), callback_cycle_ns=[0, 40])
+
+        def paired(spans):
+            return compare(rows, 48000, data, 20_000_000, phase=80_000_000, gaps=spans)
+
+        # The windows are [43920, 44160] and [51600, 51840] after rounding.
+        clean = paired([(43900, 43919), (44161, 44165), (47744, 48000)])
+        self.assertEqual(clean["prior_phase"]["inner_ns"], 300)
+        self.assertEqual(clean["next_phase"], clean["prior_phase"])
+        for overlap in ((43900, 43920), (44160, 44200), (44000, 44001), (43000, 45000)):
+            result = paired([overlap])
+            self.assertNotIn("prior_phase", result)
+            self.assertEqual(result["next_phase"], clean["next_phase"])
+            self.assertEqual(result["wait"], clean["wait"])
+        self.assertNotIn("next_phase", paired([(51500, 51600)]))
+        for pairs in [[(5, 5)], [(8, 7)], [(1, 5), (3, 6)], [(8, 10), (3, 6)]]:
+            spans = gap_ranges(pairs)
+            self.assertIsNone(spans)
+            self.assertNotIn("prior_phase", paired(spans))
+        self.assertEqual(gap_ranges([("1", "5"), ("5", "9")]), [(1, 5), (5, 9)])
+
     @patch("encoder_activity.gap_history", return_value=([("1", "48000")], 0))
     def test_track_order_and_no_host_timestamps(self, history):
         rows = [Reading(0, 1, 0), Reading(999_999_999, 10**9, 3), Reading(10**9+10, 10**9+12, 9),
@@ -49,6 +72,8 @@ class ActivityTests(unittest.TestCase):
         tracks = dict(system=dict(gaps=[gap]), microphone=dict(gaps=[dict(dispatch=dict(poll_ns=None))]))
         result = activity(rows, 25, "", tracks)
         self.assertEqual(result["shift_ns"], 20_000_000)
+        self.assertEqual(result["phase_ns"], 80_000_000)
+        self.assertEqual(activity(rows, 30, "", tracks)["phase_ns"], 66_666_667)
         self.assertEqual(result["system"][0]["wait"]["inner_ns"], 6)
         self.assertEqual(result["microphone"], [None])
         with self.assertRaises(ValueError):

@@ -4,7 +4,7 @@ import ctypes
 import time
 from typing import NamedTuple
 
-from pipewire_cycles import first_callback_bounds
+from pipewire_cycles import first_callback_bounds, ticks
 from recording_xruns import gap_history
 
 
@@ -65,8 +65,19 @@ def bounds(rows, start, stop):
                 extra_ns=start[0]-rows[before].start + rows[after].end-stop[1])
 
 
-def compare(rows, cycle, dispatch, shift):
-    """Project the final SPA wait and two equal windows half a frame away."""
+def gap_ranges(pairs):
+    """Keep a track's full raw timestamp gaps. Never reorder a reversed clock."""
+    spans = []
+    for left, right in pairs:
+        a, b = int(left), int(right)
+        if b <= a or spans and a < spans[-1][1]:
+            return None
+        spans.append((a, b))
+    return spans
+
+
+def compare(rows, cycle, dispatch, shift, *, phase=None, gaps=None):
+    """Project the final SPA wait and equal windows half or two frames away."""
     parts = dispatch["poll_ns"]
     anchor = dispatch.get("callback_cycle_ns")
     if not anchor or not parts or "wait" not in parts or not parts["wait"]:
@@ -83,6 +94,14 @@ def compare(rows, cycle, dispatch, shift):
         for name, offset in (("earlier", -shift), ("later", shift)):
             result[name] = bounds(rows, (start[0]+offset, start[1]+offset),
                                   (stop[0]+offset, stop[1]+offset))
+    if phase is not None and gaps is not None and wait + high-low <= phase:
+        for name, offset in (("prior_phase", -phase), ("next_phase", phase)):
+            left = (start[0]+offset, start[1]+offset)
+            right = (stop[0]+offset, stop[1]+offset)
+            # Reject contact at either rounded boundary as well as overlap.
+            first, last = ticks(left[0]), ticks(right[1])
+            if not any(a <= last and b >= first for a, b in gaps):
+                result[name] = bounds(rows, left, right)
     return result
 
 
@@ -91,8 +110,12 @@ def activity(rows, fps, text, tracks):
     if result["span_ns"] < 55 * 10**9 or not result["cpu_ns"] or fps not in (25, 30):
         raise ValueError("insufficient auxiliary CPU coverage")
     shift = result["shift_ns"] = round(500_000_000 / fps)
+    # At 128 frames per packet, two pictures are exactly 30 or 25 packets.
+    # Round once, independently of the half-frame controls.
+    phase = result["phase_ns"] = round(2_000_000_000 / fps)
     for name in ("system", "microphone"):
         pairs, _ = gap_history(text, name)
-        result[name] = [compare(rows, int(end), gap["dispatch"], shift)
+        spans = gap_ranges(pairs)
+        result[name] = [compare(rows, int(end), gap["dispatch"], shift, phase=phase, gaps=spans)
                         for (_, end), gap in zip(pairs, tracks[name]["gaps"], strict=True)]
     return result
