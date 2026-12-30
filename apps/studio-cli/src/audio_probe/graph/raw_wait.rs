@@ -61,9 +61,44 @@ impl Summary {
         bucket.frames += u128::from(width);
     }
 
+    fn complete(&self, gaps: u64) -> bool {
+        gaps > 0 && self.below.gaps + self.reached.gaps + self.unknown.gaps == gaps
+    }
+
+    /// Use only whole-input counts when mixer attribution is unavailable.
+    pub(super) fn write_fallback(
+        &self,
+        out: &mut impl Write,
+        name: &str,
+        gaps: u64,
+    ) -> io::Result<()> {
+        if !self.complete(gaps) {
+            return Ok(());
+        }
+        writeln!(
+            out,
+            "{name} had {gaps} raw timestamp gaps across the recording. Runnable wait reached one packet period at {}, was shorter at {}, and was unavailable at {}.",
+            self.reached.gaps, self.below.gaps, self.unknown.gaps
+        )?;
+        if self.reached.gaps > 0 {
+            writeln!(
+                out,
+                "{name} had extended runnable waits. Check CPU contention and compare with encoding paused."
+            )?;
+        }
+        if self.delayed.gaps > 0 {
+            writeln!(
+                out,
+                "{name} dispatch spanned at least two periods despite short runnable wait at {} of {gaps} raw timestamp gaps. Check for capture pauses and compare PipeWire xrun counters.",
+                self.delayed.gaps
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn write(&self, out: &mut impl Write, name: &str, gaps: u64) -> io::Result<()> {
         let (a, b, c) = (&self.below, &self.reached, &self.unknown);
-        if gaps > 0 && a.gaps + b.gaps + c.gaps == gaps {
+        if self.complete(gaps) {
             writeln!(
                 out,
                 "{name} raw gap runnable wait: below prior duration {} gaps {} frames, at least prior duration {} gaps {} frames, unavailable {} gaps {} frames",

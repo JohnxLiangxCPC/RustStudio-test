@@ -1,109 +1,29 @@
-name: Verify whole-run dispatch totals against pauses and encoder contention
+name: Check Linux recording diagnostics with incomplete trace histories
 on:
   push:
-    branches: [probe/dispatch-summary-20261230]
+    branches: [probe/dispatch-advice-20261230]
 permissions:
   contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
 jobs:
-  codecs:
+  diagnostics:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check stop and rotation invariants
+      - name: Check diagnostic formatting
+        run: rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/graph/raw_wait.rs apps/studio-cli/src/audio_probe/graph/recording_wait.rs 2>&1 | sed 's/^/::notice::/'
         shell: bash
-        working-directory: benches
+      - name: Install Linux recording dependencies
         run: |
-          python3 -B -m unittest test_linux_cut_stop test_linux_cut_load test_recording_xruns test_recording_xrun_windows test_linux_cut_dispatch test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst test_linux_cut_carried -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' /tmp/tests.log | sed 's/^/::notice::/'
-      - name: Build Linux CLI and verify both independent and continuous decoding
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Test Linux audio timing diagnostics
         shell: bash
         run: |
-          rustup show active-toolchain
-          cargo fetch --locked --target x86_64-unknown-linux-gnu
-          cat > test.sh <<'SH'
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-          sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
-          apt-get update -qq
-          apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad ffmpeg libclang-dev libpipewire-0.3-dev libspa-0.2-dev dbus-daemon dbus-bin passwd pipewire-bin libpipewire-0.3-modules libspa-0.2-modules util-linux gstreamer1.0-plugins-good
-          mkdir -p sources
-          cd sources
-          apt-get download gstreamer1.0-plugins-bad
-          v=$(dpkg-deb -f ./*.deb Version)
-          apt-get source --only-source "gst-plugins-bad1.0=$v"
-          cd ..
-          PYTHONPATH=/project/packaging/debian python3 -B - <<'PY'
-          import local_plugins, codec_trial, shutil, json
-          from pathlib import Path
-          src,=Path("sources").glob("gst-plugins-bad1.0-*/")
-          deb,=Path("sources").glob("*.deb")
-          plugins,notices=local_plugins.rebuild(deb,src,Path.cwd())
-          dest=Path("plugins")
-          dest.mkdir()
-          for name,path in plugins.items():
-              shutil.copyfile(path,dest/name)
-          r=codec_trial.trial(dest,coexist=True)
-          assert not r["video"]["openh264_drain_diagnostics"]
-          print("::notice::Plugins",json.dumps({s:r[s]["plugin_sha256"] for s in ("video","audio")}))
-          PY
-          cd /project
-          export PATH="/cargo/bin:$PATH" HOME=/tmp
-          as_runner() { setpriv --reuid="$UID_RUNNER" --regid="$GID_RUNNER" --clear-groups "$@"; }
-          getent passwd "$UID_RUNNER" >/dev/null || useradd --no-create-home --no-user-group --uid "$UID_RUNNER" --home-dir /tmp trial
-          dbus-uuidgen --ensure
-          as_runner dbus-run-session -- dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
-          as_runner rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/graph/raw_wait.rs
-          as_runner cargo build --locked --release -p studio-cli --bin studio-cli --features linux-pipewire,linux-codecs
-          as_runner cargo build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-          as_runner cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- audio_probe::graph::raw_wait:: 2>&1 | tee /tmp/rust.log || { tail -18 /tmp/rust.log | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 5 passed' /tmp/rust.log | sed 's/^/::notice::Rust /'
-          cd benches
-          as_runner cc -std=gnu11 -O2 -Wall -Wextra -Werror pipewire_pattern.c -o /tmp/pattern $(pkg-config --cflags --libs libpipewire-0.3)
-          export GST_PLUGIN_PATH_1_0=/tmp/plugins GST_REGISTRY_1_0=/tmp/registry-private.bin
-          as_runner python3 -B -u - <<'PY'
-          import json, traceback, base64, zlib, hashlib
-          from linux_cut_stop import run, Path
-          out=Path("/project/target/release")
-          failures=0
-          cases=[("observe",1,128),("near-cut",None,None),("observe",3,128),("observe",3,512),
-                 ("long-cut",None,None),("observe",4,512),("observe",4,128),("observe",6,128)]
-          batch=[]
-          for i,(mode,attempt,period) in enumerate(cases,1):
-              try:
-                  r=run(out/"studio-cli",out/"examples/test_portal","720p30",2,360,
-                      pattern=Path("/tmp/pattern"),audio=mode,edited=True,load_trial=attempt,period=period)
-                  a=r["audio_trace"]
-                  assert len(r["video_frames_by_file"])==3 and a["restarts"]==[46400,94400]
-                  assert all(p["peak"]<=.001 for p in r["aac_history"]["presentations"])
-                  item={k:r[k] for k in ("verified_seeks","reported_missing_frames","video_frames_by_file")}
-                  item.update(trial=i,case=mode,load=r.get("cut_load"),pause=r.get("pause"))
-                  for name in ("system","microphone"):
-                      s=a[name]
-                      summary=s.get("raw_gap_waits")
-                      if s["gaps"]:
-                          assert summary and "delayed" in summary
-                      if attempt is None:
-                          assert summary["delayed"]["total"]["gaps"]>0
-                      item[name]=dict(xruns=s["xruns"],retained=len(s["gaps"]),omitted=s.get("omitted_gaps",0),
-                                      waits=summary)
-                  batch.append(item)
-              except Exception as e:
-                  traceback.print_exc()
-                  failures+=1
-                  print("::error::Trial",i,mode,period,type(e).__name__,str(e).splitlines()[:1])
-          payload=json.dumps(batch,separators=(",",":")).encode()
-          digest=hashlib.sha256(payload).hexdigest()
-          packed=base64.b64encode(zlib.compress(payload,9)).decode()
-          print("::notice::Compressed",digest,packed[:3450])
-          for i in range(3450,len(packed),3450):
-              print("::warning::Continuation",digest,i,packed[i:i+3450])
-          raise SystemExit(bool(failures))
-          PY
-          SH
-          docker run --rm -v "$PWD:/project" -w /tmp -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" \
-            -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup -e SOURCE_DATE_EPOCH=1798618804 \
-            -e CARGO_INCREMENTAL=0 -e CARGO_NET_OFFLINE=true -e UID_RUNNER="$(id -u)" -e GID_RUNNER="$(id -g)" \
-            debian:trixie-slim bash /project/test.sh 2>&1 | tee output.log || { tail -9 output.log | tac | sed 's/^/::error::/'; exit 1; }
+          python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-codecs,linux-pipewire -- audio_probe::graph::recording_wait:: audio_probe::graph::raw_wait:: audio_probe::advice:: | tee "$RUNNER_TEMP/results"
+          grep 'missing_attribution_reports_only_checked_input_totals .* ok' "$RUNNER_TEMP/results" | sed 's/^/::notice::/'

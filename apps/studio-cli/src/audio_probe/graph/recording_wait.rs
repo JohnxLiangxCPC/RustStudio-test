@@ -436,6 +436,12 @@ pub(in crate::audio_probe) fn recording_waits(
                 out,
                 "{name} capture wait overlap unavailable (incomplete trace)."
             )?;
+            let source = &report.stats[i];
+            source
+                .dispatch
+                .graph
+                .raw_wait
+                .write_fallback(out, name, source.stamps.gaps)?;
             continue;
         };
         write_empty(out, name, &counts)?;
@@ -872,6 +878,52 @@ mod tests {
             counts.add(&[jump], 0, 4);
             assert_eq!(counts.delayed, None);
         }
+    }
+
+    #[test]
+    fn missing_attribution_reports_only_checked_input_totals() {
+        let mut report = AudioReport {
+            expected: 480,
+            rates: Default::default(),
+            levels: Default::default(),
+            stats: Default::default(),
+            skips: Default::default(),
+            gaps: Default::default(),
+            late: Default::default(),
+        };
+        report.levels.received = [352, 480];
+        report.levels.origin = Some(0);
+        report.levels.shared = studio_core::audio::SharedGaps::traced();
+        for source in &mut report.stats {
+            source.stamps.gaps = 66;
+            let graph = &mut source.dispatch.graph;
+            graph.enable_trace();
+            for _ in 0..64 {
+                graph.raw_wait.observe(128, 128, None);
+            }
+            for wait in [2_666_667, 0] {
+                let timing = timed(0..128, 6_000_000, wait).timing;
+                graph.raw_wait.observe(128, 128, timing);
+            }
+        }
+        let mut out = Vec::new();
+        recording_waits(&mut out, &report).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("System audio capture wait overlap unavailable"));
+        assert!(text.contains("had 66 raw timestamp gaps across the recording"));
+        assert!(text.contains("was shorter at 1, and was unavailable at 64"));
+        assert!(text.contains("Check CPU contention"));
+        assert!(text.contains("despite short runnable wait at 1 of 66"));
+        assert!(!text.contains("Microphone"));
+        assert!(!text.contains("missing frames"));
+
+        report.stats[0].stamps.gaps += 1;
+        let mut out = Vec::new();
+        recording_waits(&mut out, &report).unwrap();
+        assert_eq!(
+            out,
+            b"System audio capture wait overlap unavailable (incomplete trace).\n"
+        );
     }
 
     #[test]
