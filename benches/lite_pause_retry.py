@@ -9,7 +9,7 @@ import time
 from linux_cut_relink import check_detached, interrupt
 from lite_pause_report import LABELS, copied, decoded, marker_counts
 from probe_relink import ROUTES
-from recording_content import ALTERNATE_MIC, ORIGINAL_MIC, SHORT, weak_stereo_windows
+from recording_content import ALTERNATE_MIC, ORIGINAL_MIC, SHORT, marker_context, weak_stereo_windows
 
 
 CASES = {
@@ -117,6 +117,13 @@ def review(row, text, first, saved, inspect):
                     result["excluded_peak"][label] = [
                         max(weak[key][side]["level"] for key in ("excluded_peak", "excluded_tail") if key in weak)
                         for side in ("left", "right")]
+                    if not failed and label == "mp4":
+                        peak, channel = max(
+                            ((weak[key][side], i) for key in ("excluded_peak", "excluded_tail") if key in weak
+                             for i, side in enumerate(("left", "right"))), key=lambda item: item[0]["level"])
+                        result["marker_context"] = dict(
+                            frame=peak["frame"], channel=("left", "right")[channel],
+                            levels=marker_context(pcm, peak["frame"], channel, length))
                 if failed and not access:
                     result[label] = interrupted(weak, windows, source)
                 else:

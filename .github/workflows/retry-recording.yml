@@ -1,7 +1,7 @@
-name: Verify recorded pause widths in Linux capture and Lite audio reports
+name: Verify pause widths and inspect excluded tone context with repeated replacements
 on:
   push:
-    branches: [probe/lite-pause-widths-20261230]
+    branches: [probe/lite-pause-widths-marker-context-20261230]
 permissions:
   contents: read
 env:
@@ -69,7 +69,7 @@ jobs:
           from lite_pause_retry import run, CASES
           import traceback
           errors = 0
-          for case in ("access-clean", "access-mic", "access-system", "switch-clean", "switch-mic", "switch-system"):
+          for i, case in enumerate(("access-clean", "access-mic", "access-system", "switch-clean", "switch-mic", "switch-system", "switch-mic", "switch-mic", "switch-mic")):
               try:
                   row = run(Path("/lite"), Path("/portal"), case, profile=True)
               except Exception as error:
@@ -78,13 +78,23 @@ jobs:
                              where=[(frame.name,frame.lineno) for frame in traceback.extract_tb(error.__traceback__)[-5:]])
                   if isinstance(error,ValueError):
                       row["reason"] = str(error)[:160]
+              if i >= 6: row = dict(repeat=i-5, result=row)
               print(json.dumps(row,separators=(",",":")))
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 6 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 9 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
+
+      - name: Check an isolated system phase change without any original microphone
+        if: always()
+        working-directory: benches
+        shell: bash
+        run: |
+          python3 -B -c 'from test_lite_marker_context import example,marker_context; print("::notice::phase control",marker_context(example(True),480,0,1440))'
+          python3 -B -m unittest test_lite_marker_context 2>&1 | tee "$RUNNER_TEMP/extra" || { tail -14 "$RUNNER_TEMP/extra" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/extra" | sed 's/^/::notice::Marker /'
