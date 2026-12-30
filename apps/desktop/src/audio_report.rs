@@ -68,6 +68,8 @@ impl Desktop {
                     ui.label("Time missing one or both inputs before volume changes. Overlapping gaps count once.");
                     if let Some(inputs) = &take.saved_inputs {
                         pause_guidance(ui, take.missing, inputs);
+                        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+                        playback_guidance(ui, take.missing, inputs, take.take_latency);
                     }
                 });
             if let Some(gap) = &take.saved_incomplete_gap
@@ -395,6 +397,61 @@ fn append_input(
     append_timing(report, name, input);
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+struct ShortPackets {
+    maximum: u64,
+    compare_playback: bool,
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn short_packets(
+    input: &studio_recorder::InputDiagnostics,
+    request: studio_platform::linux::audio::AudioLatency,
+) -> Option<ShortPackets> {
+    let timing = input.timing.as_ref()?;
+    let sizes = timing.packet_sizes?;
+    if input.gaps.holes == 0
+        || timing.gaps == 0
+        || timing.gaps >= sizes.packets
+        || sizes.minimum == 0
+        || sizes.minimum > sizes.maximum
+        || sizes.maximum >= request as u64
+    {
+        return None;
+    }
+    Some(ShortPackets {
+        maximum: sizes.maximum,
+        compare_playback: stream_pauses(timing) != Some(timing.gaps),
+    })
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn playback_guidance(
+    ui: &mut Ui,
+    missing: [u64; 2],
+    inputs: &[studio_recorder::InputDiagnostics; 2],
+    request: studio_platform::linux::audio::AudioLatency,
+) {
+    let mut compare = false;
+    for (i, (name, _)) in PAUSE_ROUTES.into_iter().enumerate() {
+        if missing[i] > 0
+            && let Some(packets) = short_packets(&inputs[i], request)
+            && packets.compare_playback
+        {
+            ui.label(format!(
+                "{name}  ·  Up to {} frames per packet ({} requested).",
+                packets.maximum, request as u32
+            ));
+            compare = true;
+        }
+    }
+    if compare {
+        ui.label(
+            "Try another recording with other low-latency playback paused. Compare the input gaps.",
+        );
+    }
+}
+
 // Use the request frozen for this take. Changing the next preview's latency
 // must not change the interpretation of an earlier input gap.
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -417,21 +474,14 @@ fn append_playback_hint(
     {
         write!(report, "\nPipeWire stream pause  ·  {name}  ·  {action}").unwrap();
     }
-    if gaps.holes > 0
-        && let Some(sizes) = timing.packet_sizes
-        && timing.gaps > 0
-        && timing.gaps < sizes.packets
-        && sizes.minimum > 0
-        && sizes.minimum <= sizes.maximum
-        && sizes.maximum < request as u64
-    {
+    if let Some(packets) = short_packets(input, request) {
         write!(
             report,
             "\nShort PipeWire packets  ·  {name}  ·  Longest {} frames, requested {}.",
-            sizes.maximum, request as u32
+            packets.maximum, request as u32
         )
         .unwrap();
-        if pauses != Some(timing.gaps) {
+        if packets.compare_playback {
             report.push_str(" Compare input gaps with other low-latency playback paused.");
         }
     }
@@ -935,6 +985,94 @@ mod tests {
         assert!(!app.audio_report().contains("Input activity"));
     }
 
+    fn hover_input_gaps(
+        app: &mut Desktop,
+        size: egui::Vec2,
+    ) -> impl Fn(&mut Desktop, f64) -> Vec<String> + use<> {
+        let ctx = egui::Context::default();
+        let render = move |app: &mut Desktop, time, events| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw, |ui| app.offer_audio_report(ui));
+            assert!(output.platform_output.commands.is_empty());
+            output.shapes
+        };
+        let pos = render(app, 0.0, vec![])
+            .iter()
+            .find_map(|item| match &item.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Input gaps") => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap();
+        render(app, 0.1, vec![egui::Event::PointerMoved(pos)]);
+        render(app, 1.0, vec![]);
+        move |app: &mut Desktop, time| {
+            render(app, time, vec![])
+                .into_iter()
+                .filter_map(|item| match item.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn saved_gap_hover_uses_the_recorded_period_and_suggests_one_comparison() {
+        use studio_platform::linux::audio::AudioLatency::{Frames960, Frames1024};
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputPacketSizes, InputTiming};
+        let mut app = Desktop::new(false);
+        finish_take(&mut app.recorder, 1);
+        let input = |size, pauses| {
+            let mut data = InputDiagnostics {
+                timing: Some(InputTiming {
+                    gaps: 2,
+                    packet_sizes: Some(InputPacketSizes {
+                        packets: 10,
+                        minimum: size,
+                        maximum: size,
+                        raw_frames: size * 10,
+                        rejected_frames: 0,
+                        changes: 0,
+                    }),
+                    graph: Some(GraphGaps {
+                        pause_marked: pauses,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            data.gaps.holes = 480;
+            data
+        };
+        app.recorder.take_latency = Frames1024;
+        app.recorder.missing = [480, 480];
+        app.recorder.saved_inputs = Some([input(960, 1), input(512, 0)]);
+        let labels = hover_input_gaps(&mut app, egui::vec2(730.0, 500.0));
+        let hints = |app: &mut Desktop, time| labels(app, time).join("\n");
+        let both = hints(&mut app, 1.1);
+        assert!(both.contains("System audio  ·  Up to 960 frames per packet (1024 requested)."));
+        assert!(both.contains("Microphone  ·  Up to 512 frames per packet (1024 requested)."));
+        assert_eq!(both.matches("low-latency playback").count(), 1);
+        assert!(both.contains("Check the playback routing."));
+        app.recorder.take_latency = Frames960;
+        app.recorder.saved_inputs = Some([input(960, 0), input(512, 2)]);
+        let paused = hints(&mut app, 1.2);
+        assert!(paused.contains("Check the microphone connection and routing."));
+        assert!(!paused.contains("low-latency playback"));
+        app.recorder.missing = [480, 0];
+        app.recorder.saved_inputs = Some([input(960, 0), input(512, 0)]);
+        assert!(!hints(&mut app, 1.3).contains("low-latency playback"));
+    }
+
     #[test]
     fn saved_gap_hover_guides_only_inputs_with_loss_and_valid_stream_pauses() {
         use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
@@ -954,42 +1092,11 @@ mod tests {
         };
         app.recorder.missing = [0, 4800];
         app.recorder.saved_inputs = Some([input(1), input(2)]);
-        let ctx = egui::Context::default();
-        let render = |app: &mut Desktop, time, events| {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(900.0, 600.0),
-                )),
-                time: Some(time),
-                events,
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| app.offer_audio_report(ui));
-            output.textures_delta.clear();
-            assert!(output.platform_output.commands.is_empty());
-            output.shapes
-        };
-        let pos = render(&mut app, 0.0, vec![])
-            .iter()
-            .find_map(|item| match &item.shape {
-                egui::Shape::Text(t) if t.galley.text().starts_with("Input gaps") => {
-                    Some(t.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-            .unwrap();
-        render(&mut app, 0.1, vec![egui::Event::PointerMoved(pos)]);
-        render(&mut app, 1.0, vec![]);
+        let labels = hover_input_gaps(&mut app, egui::vec2(900.0, 600.0));
         let hints = |app: &mut Desktop, time| {
-            render(app, time, vec![])
+            labels(app, time)
                 .into_iter()
-                .filter_map(|item| match item.shape {
-                    egui::Shape::Text(t) if t.galley.text().contains("stream pause") => {
-                        Some(t.galley.text().to_owned())
-                    }
-                    _ => None,
-                })
+                .filter(|text| text.contains("stream pause"))
                 .collect::<Vec<_>>()
         };
         assert_eq!(
