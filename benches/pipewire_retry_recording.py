@@ -1627,6 +1627,20 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             run(video, "pw-link", source, target)
             return graph
 
+        if "stop_cut" in row:
+            from linux_cut_stop import check_request, stop_and_verify
+
+            check_request(row, fps)
+            log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            proc = start(["dbus-run-session", "--", portal, cli, str(pattern), "10",
+                          "stop", folder, "1", row["profile"]], audio, log, stdin=sp.PIPE)
+            connect()
+            stop_and_verify(row, folder, proc, log, wait, inspect)
+            if player.poll() is not None or set(NODES).intersection(nodes(audio)):
+                raise ValueError("playback stopped or capture nodes remained after stop")
+            row["stage"] = "complete"
+            return
+
         if row.get("manual_recovery"):
             from pipewire_manual_recovery import exercise, replacement_port
             if fps != 30 or set(row) != {"manual_recovery", "aac_edits", "stage"}:
