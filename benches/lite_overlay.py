@@ -1,5 +1,36 @@
 """Read two interior blocks of the Mint layer in decoded 720p30 MP4s."""
+import os
 import subprocess
+
+
+def image_trial(lite, portal, period):
+    """Use a private, generated still with a unique interior red patch."""
+    from pathlib import Path
+    import struct
+    import tempfile
+    import zlib
+    from unittest.mock import patch
+    from pipewire_retry_recording import trial
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data))+tag+data+struct.pack(">I", zlib.crc32(tag+data))
+
+    mint = bytes((88, 217, 186, 255))
+    red = bytes((255, 0, 0, 255))
+    normal = bytes(1)+mint*160
+    marked = bytes(1)+mint*8+red*16+mint*136
+    pixels = normal*60+marked*16+normal*14
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory)/"圖章.png"
+        path.write_bytes(bytes((137, 80, 78, 71, 13, 10, 26, 10))
+                         +chunk(b"IHDR", struct.pack(">IIBBBBB", 160, 90, 8, 6, 0, 0, 0))
+                         +chunk(b"IDAT", zlib.compress(pixels))+chunk(b"IEND", b""))
+        row = dict(lite_steady=period, trace=True, tones=True, restart=False, draft=True)
+        with patch.dict(os.environ, RUSTSTUDIO_PRIVATE_DRAFT_IMAGE=str(path)):
+            trial(lite, portal, 30, row, profile=True)
+        if row["overlay"][9] != [30, 30, 30]:
+            raise ValueError("missing PNG marker")
+        return row
 
 
 def check(folder):
@@ -13,7 +44,11 @@ def check(folder):
     for number, active in [(4, False), (9, True), (13, True), (18, False)]:
         path = folder/f"{number:05d}.mp4"
         counts = []
-        for x, y in [(400, 64), (512, 288)]:
+        probes = [(400, 64, target), (512, 288, target)]
+        if os.environ.get("RUSTSTUDIO_PRIVATE_DRAFT_IMAGE"):
+            # BT.709 limited-range red at draft (16, 64), outside the Coral layer.
+            probes.append((64, 256, (63, 102, 240)))
+        for x, y, expected in probes:
             raw = subprocess.check_output([
                 "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-i", path, "-map", "0:v:0",
                 "-vf", f"crop=8:8:{x}:{y},format=yuv420p", "-fps_mode", "passthrough",
@@ -24,9 +59,9 @@ def check(folder):
             for start in range(0, len(raw), 96):
                 block = raw[start:start+96]
                 values = sum(block[:64])/64, sum(block[64:80])/16, sum(block[80:])/16
-                hits += all(abs(v-t) <= 8 for v, t in zip(values, target, strict=True))
+                hits += all(abs(v-t) <= 8 for v, t in zip(values, expected, strict=True))
             counts.append(hits)
-        if counts != ([30, 30] if active else [0, 0]):
+        if counts != [30 if active else 0]*len(probes):
             raise ValueError(f"unexpected overlay in segment {number}: {counts}")
         observed[number] = counts
     observed["fade"] = decoded_fade(folder)

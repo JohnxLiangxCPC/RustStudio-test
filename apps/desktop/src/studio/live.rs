@@ -54,6 +54,34 @@ fn edit(ctx: &egui::Context, app: &mut Desktop, label: &str) {
     ]);
 }
 
+// The fixture has a small red patch that distinguishes it from the Mint swatch.
+fn drop_image(ctx: &egui::Context, app: &mut Desktop, path: std::path::PathBuf) {
+    #[derive(Debug)]
+    struct Drop(std::path::PathBuf);
+    impl egui::DroppedFile for Drop {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            panic!("unbounded image read")
+        }
+    }
+    let mut input = egui::RawInput::default();
+    input.dropped_files.push(std::sync::Arc::new(Drop(path)));
+    ctx.run_ui(input, |ui| app.view(ui)).textures_delta.clear();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while app.studio.draft.as_ref().unwrap().loading.is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        draw(ctx, app, None, false).0.textures_delta.clear();
+    }
+    let draft = app.studio.draft.as_ref().unwrap();
+    assert_eq!(draft.error, None);
+    let frame = draft.editor.snapshot().render_reference().unwrap();
+    assert_eq!(frame.pixels[64 * 320 + 16], [255, 0, 0, 255]);
+    assert_eq!(draft.editor.draft().images.pixel_count(), 160 * 90);
+}
+
 impl Trial {
     pub(crate) fn observe(&mut self, ctx: &egui::Context, app: &mut Desktop) {
         let Some(&second) = [2, 6, 10, 14].get(self.step) else {
@@ -73,7 +101,11 @@ impl Trial {
             }
             1 => {
                 edit(ctx, app, "Duplicate scene");
-                edit(ctx, app, "Mint");
+                if let Some(path) = std::env::var_os("RUSTSTUDIO_PRIVATE_DRAFT_IMAGE") {
+                    drop_image(ctx, app, path.into());
+                } else {
+                    edit(ctx, app, "Mint");
+                }
                 edit(ctx, app, "Center");
                 edit(ctx, app, "Rotate 90°");
                 let scene = app.studio.draft.as_ref().unwrap().editor.snapshot();
@@ -99,6 +131,17 @@ impl Trial {
                 edit(ctx, app, "Confirm delete");
                 assert!(signal.overlay_active());
                 assert!(!signal.overlay_fading());
+                assert_eq!(
+                    app.studio
+                        .draft
+                        .as_ref()
+                        .unwrap()
+                        .editor
+                        .draft()
+                        .images
+                        .pixel_count(),
+                    0
+                );
                 edit(ctx, app, "Fade out");
                 assert_eq!(
                     app.studio
