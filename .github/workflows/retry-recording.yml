@@ -1,7 +1,7 @@
-name: Verify Lite saved reports and sustained capture on alternating trace modes
+name: Locate weak stereo windows at AAC segment starts and replay decoder history
 on:
   push:
-    branches: [probe/steady-reports-and-returns-20261230]
+    branches: [probe/lite-weak-window-segment-alignment-20261230]
 permissions:
   contents: read
 env:
@@ -19,10 +19,10 @@ jobs:
       - name: Reject inconsistent copies and incomplete stereo recovery
         working-directory: benches
         run: |
-          python3 -B -m unittest test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_steady_cuts test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
-        timeout-minutes: 7
+        timeout-minutes: 12
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
@@ -69,35 +69,19 @@ jobs:
           from lite_steady import run
           import traceback
           errors = 0
-          for index, case in enumerate((512,512,128,128,128,128,512,512)):
-              trace=index%4 in (1,2)
+          for index, case in enumerate((512,128,128,512)):
+              trace=False
               try:
-                  row = run(Path("/lite"), Path("/portal"), case, trace=trace)
+                  row = run(Path("/lite"), Path("/portal"), case, trace=trace, restart=True)
               except Exception as error:
                   errors += 1
                   row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
                              where=[(frame.name,frame.lineno) for frame in traceback.extract_tb(error.__traceback__)[-5:]])
                   if isinstance(error,ValueError):
                       row["reason"] = str(error)[:220]
-              if trace and row["stage"] == "complete":
-                  for name, r in row["returns"].items():
-                      r["examples"] = []
-                      for event in r.pop("rows"):
-                          if event["scope"] != "matched":
-                              continue
-                          example = {k:v for k,v in event.items() if k not in ("signals","packet","scope")}
-                          example["callback_ns"] = event["packet"]["callback_ns"]
-                          example["delivery_ns"] = event["packet"]["delivery_ns"]
-                          example["states"] = [s["state"] for s in event["signals"]]
-                          example["wake"] = [[s["wake_ns"],s["finish_ns"]] if "wake_ns" in s else None for s in event["signals"]]
-                          r["examples"].append(example)
-                          break
-                  for name in ("system","microphone"):
-                      row["inputs"][name] = {k:row["inputs"][name][k] for k in ("missing","loss","packets","gaps","widest","repeats","overlaps","hint")}
               row["trial_index"] = index
               if len(json.dumps(row,separators=(",",":"))) > 4050:
-                  for r in row["returns"].values():
-                      r.pop("examples",None)
+                  raise ValueError("oversized result")
               print(json.dumps(row,separators=(",",":")),flush=True)
               if errors >= 3:
                   break
@@ -105,7 +89,7 @@ jobs:
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

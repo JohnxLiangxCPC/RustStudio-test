@@ -128,12 +128,18 @@ def review_steady(row, take, text, records, graph, points):
         row["stage"] = "steady-returns"
         row["returns"] = track_returns(row["inputs"], text, ticks, records)
     row["stage"] = "steady-decode"
-    row["decoded"] = inspect(take, 30, int(count))
+    if row.get("restart"):
+        from lite_steady_cuts import summarize
+        if int(count) % 3:
+            raise ValueError("expected a whole number of 10 ms windows for AAC replay")
+        row["decoded"] = summarize(inspect(take, 30, int(count), shared=set()))
+    else:
+        row["decoded"] = inspect(take, 30, int(count))
 
 
-def run(lite, portal, period, *, trace=False):
+def run(lite, portal, period, *, trace=False, restart=False):
     from pipewire_retry_recording import trial
-    row = dict(lite_steady=period, trace=trace)
+    row = dict(lite_steady=period, trace=trace, restart=restart)
     try:
         trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row, profile=True)
     except Exception as error:
