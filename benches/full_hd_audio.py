@@ -68,7 +68,7 @@ def measure(separate, joined, counts, frames, ranges, *, presented=None, cut_rep
     return result
 
 
-def decode_losses(folder, segments, separate, text, tracks, frames, *, edited=False):
+def decode_losses(folder, segments, separate, text, tracks, frames, *, edited=False, gst=False):
     total, mix = mixer_report(text, tracks)
     if total != frames or not mix or mix["ranges"] is None:
         raise ValueError("need complete mixer coverage for AAC comparison")
@@ -86,4 +86,8 @@ def decode_losses(folder, segments, separate, text, tracks, frames, *, edited=Fa
     if edited:
         from retry_edits import compare_segments
         report["segments"] = compare_segments(separate, joined, presented)
+    if gst:
+        from full_hd_gst import playback
+        lengths = presented if edited else [n*1024 for n in counts]
+        report["gstreamer"] = playback(folder, segments, lengths, separate, joined)
     return losses, report
