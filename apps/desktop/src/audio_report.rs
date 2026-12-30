@@ -460,7 +460,10 @@ mod tests {
             });
             let mut out = String::new();
             append_playback_hint(&mut out, "System audio", &input, Frames960);
-            assert_eq!(out.contains("Short PipeWire packets  ·  System audio"), show);
+            assert_eq!(
+                out.contains("Short PipeWire packets  ·  System audio"),
+                show
+            );
         }
     }
 

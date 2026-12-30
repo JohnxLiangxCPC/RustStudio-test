@@ -1,7 +1,7 @@
 name: Verify Lite saved and interrupted take playback hints
 on:
   push:
-    branches: [probe/lite-audio-short-20261230]
+    branches: [probe/lite-audio-short-check-20261230]
 permissions:
   contents: read
 env:
