@@ -1686,15 +1686,29 @@ impl Levels {
             self.control
                 .audio_coverage(i, count, origin, &buffer.gaps());
             if let Some(system) = &system {
+                let prior_holes = self.shared.totals().holes.holes;
                 let shared = self
                     .shared
                     .observe(system, &coverage)
                     .expect("same mix block");
+                let holes = (self.shared.totals().holes.holes - prior_holes) as u16;
                 self.intervals.observe(
                     first.checked_sub(origin),
                     self.control.mode().ticks_per_frame(),
-                    [(FRAMES - system.received()) as u16, (FRAMES - count) as u16, shared as u16],
-                    |n| system.prefix_losses(&coverage, n).expect("same mix block"),
+                    [(FRAMES - system.received()) as u16, (FRAMES - count) as u16, shared as u16, holes],
+                    |n| {
+                        let ([a, b], both) = system.prefix_losses(&coverage, n).expect("same mix block");
+                        // Only split the class masks when the block contains
+                        // both simultaneous holes and other shared losses.
+                        let part = if holes == 0 {
+                            0
+                        } else if usize::from(holes) == shared {
+                            both as u16
+                        } else {
+                            system.prefix_transitions(&coverage, n).expect("same mix block")[2][2]
+                        };
+                        [a as u16, b as u16, both as u16, part]
+                    },
                 );
                 self.control.record_incomplete(origin, end, &self.shared);
                 if shared != 0 {
@@ -2298,6 +2312,30 @@ fn audio_handoff_is_distinct_from_dequeue_lateness() {
             peak_buffers: 1,
         })
     );
+}
+
+#[test]
+fn shared_holes_are_split_at_a_video_cut_inside_a_mixed_loss_block() {
+    use studio_core::audio::ClockedInput;
+
+    let mut levels = Levels::default();
+    let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+    for input in &mut inputs {
+        input.push(0, &[[0.0; 2]; 1440], false).unwrap();
+        input.push(1700, &[[0.0; 2]; 100], true).unwrap();
+    }
+    for start in [0, 480, 960, 1440] {
+        levels.add(&mut inputs, start).unwrap();
+    }
+    // Of the 380 positions missing from both inputs, 260 are
+    // holes and 120 are waiting for input. The cut saves 160 holes.
+    assert_eq!(levels.shared.totals().holes.holes, 260);
+    let step = levels.control.mode().ticks_per_frame();
+    assert_eq!(
+        levels.intervals.outside(1920, 0..1600, step),
+        Some([220, 220, 220, 100])
+    );
+    assert_eq!(levels.intervals.outside(1920, 0..1599, step), None);
 }
 
 #[test]

@@ -43,10 +43,23 @@ pub fn incomplete_frames([system, mic]: [u64; 2], both: u64) -> Option<u64> {
 
 impl Control {
     fn saved_counts(&self) -> Option<([u64; 2], u64)> {
+        let (inputs, shared, _) = self.saved_counts_and_holes()?;
+        Some((inputs, shared))
+    }
+
+    /// Simultaneous buffered holes in the confirmed video prefix, before gain.
+    /// Unknown when preroll or an older cut prevents exact subtraction.
+    pub fn published_shared_buffer_holes(&self) -> Option<u64> {
+        let (_, shared, outside) = self.saved_counts_and_holes()?;
+        let holes = self.shared_buffer_holes()?.checked_sub(outside)?;
+        (holes <= shared).then_some(holes)
+    }
+
+    fn saved_counts_and_holes(&self) -> Option<([u64; 2], u64, u64)> {
         let mixed = self.0.mixed_frames.load(Ordering::Relaxed);
         let saved = self.published_mix_range()?;
         let step = self.mode().ticks_per_frame();
-        let [system, mic, both] = self
+        let [system, mic, both, holes] = self
             .0
             .diagnostics
             .lock()
@@ -57,7 +70,8 @@ impl Control {
         let [a, b] = self.missing_audio_frames();
         let inputs = [a.checked_sub(system)?, b.checked_sub(mic)?];
         let shared = self.both_missing_frames().checked_sub(both)?;
-        (incomplete_frames(inputs, shared)? <= saved.end).then_some((inputs, shared))
+        (holes <= both && incomplete_frames(inputs, shared)? <= saved.end)
+            .then_some((inputs, shared, holes))
     }
 
 
