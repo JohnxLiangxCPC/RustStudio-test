@@ -903,8 +903,14 @@ mod tests {
         let mut paused = jump(2..12, None);
         paused.stream_paused = true;
         let jumps = [paused, jump(4..7, Some(0)), jump(12..14, Some(0))];
-        let [only, both] =
-            classify(from_ref(&(0..14)), from_ref(&(6..10)), &jumps, 0..14, [10, 4]).unwrap();
+        let [only, both] = classify(
+            from_ref(&(0..14)),
+            from_ref(&(6..10)),
+            &jumps,
+            0..14,
+            [10, 4],
+        )
+        .unwrap();
         // Single input has 2..4 and 10..12. Shared has 7..10.
         assert_eq!((only.paused_frames, both.paused_frames), (4, 3));
         assert_eq!((only.ambiguous, both.ambiguous), (2, 1));

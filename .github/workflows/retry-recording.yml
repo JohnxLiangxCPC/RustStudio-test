@@ -1,7 +1,7 @@
 name: Verify stream pause diagnostics against second-cut link and process interruptions
 on:
   push:
-    branches: [probe/second-cut-stream-pause-20261230]
+    branches: [probe/second-cut-stream-pause-format-20261230]
 permissions:
   contents: read
 jobs:
