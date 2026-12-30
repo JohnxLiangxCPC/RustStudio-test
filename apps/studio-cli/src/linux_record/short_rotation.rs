@@ -172,3 +172,40 @@ fn decoded_loss_across_published_segments() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OpenH264, VisualOn AAC, Python, FFmpeg, mpv and GStreamer with avdec_aac"]
+fn recover_inside_carried_packet_tail() -> io::Result<()> {
+    let check = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benches/linux_cut_carried.py");
+    let carried = CUT.next_multiple_of(AAC_FRAMES) - CUT;
+    assert_eq!(carried, 128);
+    for mode in [
+        RecordingMode::Hd30,
+        RecordingMode::Hd60,
+        RecordingMode::FullHd30,
+        RecordingMode::FullHd60,
+    ] {
+        for offset in [0, carried / 2, carried - 1] {
+            let root = tempfile::tempdir()?;
+            let folder = root.path().join("edited");
+            let end = CUT - AAC_DELAY + offset;
+            let gap = end - 2048..end;
+            let frames = publish(&folder, mode, &gap, true)?;
+            let result = std::process::Command::new("python3")
+                .arg("-B")
+                .arg(&check)
+                .arg(&folder)
+                .arg(mode.name())
+                .arg(frames.to_string())
+                .arg(offset.to_string())
+                .output()?;
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            println!("Carried {}", String::from_utf8_lossy(&result.stdout).trim());
+        }
+    }
+    Ok(())
+}
