@@ -64,6 +64,24 @@ system raw gap final event wait with short runnable wait: below prior duration 0
                   "at least prior duration 0/0/0/0/0/0/0\n")
         self.assertNotIn("before_wait", data["dequeue_phases"])
         track.update(timing(text+line+prefix))
+        other = ("system late dequeue other waits: measured 1 of 1, ready/interrupted/mixed gaps 0/0/1, "
+                 "ready/interrupted polls 2/1, wait 85000/15000 ns, at least prior duration 0/0\n")
+        recorded = dict(track, **timing(text+line+prefix+other))
+        split = recorded["dequeue_phases"]["other_waits"]
+        split["device"] = "hidden"
+        data = track_summary(recorded, 48000)["dequeue_phases"]["other_waits"]
+        self.assertNotIn("device", data)
+        self.assertEqual(data["ready"]["total_ns"], 85000)
+        self.assertEqual(data["interrupted"]["polls"], 1)
+        self.assertEqual(data["mixed_gaps"], 1)
+        for bad in (dict(measured=True), dict(polls=[2, 0]), dict(groups=[1, 1, 0]),
+                    dict(ns=[85001, 15000]), dict(reached=[1, 0]), dict(groups=[False, 0, 1])):
+            recorded["dequeue_phases"]["other_waits"] = dict(split, **bad)
+            with self.assertRaises(ValueError):
+                track_summary(recorded, 48000)
+        for bad in (text+line+other, text+line+prefix+other*2, text+line+prefix+other.replace("1 of 1", "1 of 2")):
+            with self.assertRaises(ValueError):
+                timing(bad)
         phases = track["dequeue_phases"]
         phases["before_wait"]["device"] = "hidden"
         detail = track_summary(track, 48000)["dequeue_phases"]["before_wait"]

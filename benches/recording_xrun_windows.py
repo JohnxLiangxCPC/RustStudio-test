@@ -313,7 +313,50 @@ def check_before_wait(parent, detail):
         raise ValueError("invalid pre-wait totals")
 
 
-def other_poll_waits(retained, polls, ready, gaps):
+def check_other_totals(before, split):
+    """Only measured splits contribute. The same mixed gap can reach both thresholds."""
+    if not isinstance(split, dict):
+        raise ValueError("invalid other wait summary")
+    measured = split.get("measured")
+    if (type(measured) is not int or not 0 <= measured <= before["measured"]
+            or any(type(split.get(k)) is not list or len(split[k]) != size
+                   or any(type(n) is not int or n < 0 for n in split[k])
+                   for k, size in (("groups", 3), ("polls", 2), ("ns", 2), ("reached", 2)))):
+        raise ValueError("invalid other wait fields")
+    groups, polls, ns, reached = (split[k] for k in ("groups", "polls", "ns", "reached"))
+    missing = before["measured"]-measured
+    bound = 2**32-1
+    if (sum(groups) > measured or sum(polls) > sum(groups)*(2**64-1)
+            or sum(ns) > sum(groups)*bound or not 0 <= before["ns"][3]-sum(ns) <= missing*bound
+            or not max(reached) <= before["reached"][3] <= sum(groups)+missing
+            or sum(reached) > before["reached"][3]+groups[2]
+            or before["reached"][3] > sum(reached)+groups[2]+missing):
+        raise ValueError("other waits disagree with earlier phases")
+    for i in range(2):
+        count = groups[i]+groups[2]
+        if (polls[i] < count or polls[i] and not count or ns[i] > count*bound
+                or reached[i] > count or ns[i]*RATE < reached[i]*10**9):
+            raise ValueError("invalid ready or interrupted poll totals")
+
+
+def other_coverage(name, line, result, observed):
+    match = re.fullmatch(
+        rf"{name} late dequeue other waits: measured (\d{{1,20}}) of (\d{{1,20}}), "
+        r"ready/interrupted/mixed gaps (\d{1,20})/(\d{1,20})/(\d{1,20}), ready/interrupted polls "
+        r"(\d{1,39})/(\d{1,39}), wait (\d{1,39})/(\d{1,39}) ns, at least prior duration (\d{1,20})/(\d{1,20})", line)
+    if not match or int(match[2]) != result["total"]["before_wait"]["measured"]:
+        raise ValueError("invalid other wait summary")
+    measured, _, *values = map(int, match.groups())
+    total = dict(measured=measured, groups=values[:3], polls=values[3:5], ns=values[5:7], reached=values[7:])
+    rest = dict(measured=measured-observed["measured"])
+    for key in ("groups", "polls", "ns", "reached"):
+        rest[key] = [a-b for a, b in zip(total[key], observed[key], strict=True)]
+    for scope, split in (("total", total), ("omitted", rest)):
+        check_other_totals(result[scope]["before_wait"], split)
+        result[scope]["other_waits"] = split
+
+
+def other_poll_waits(retained, polls, ready, gaps, *, observed=None):
     """Split the measured non-callback, non-timeout waits on retained late gaps."""
     groups = {}
     for index, prior, parts in retained:
@@ -322,6 +365,8 @@ def other_poll_waits(retained, polls, ready, gaps):
         count = poll["intervening_polls"] - work.get("with_callback", 0) - work.get("timeouts", 0)
         wait = parts[3]
         event = ready[index]
+        if observed is not None:
+            observed["measured"] += 1
         if not count:
             if wait or event is not None:
                 raise ValueError("other wait without an intervening poll")
@@ -338,6 +383,15 @@ def other_poll_waits(retained, polls, ready, gaps):
         else:
             # Old traces may lack a ready line or an interrupt count.
             kind, positive = "unknown", None
+        if observed is not None:
+            if positive is None:
+                observed["measured"] -= 1
+            else:
+                observed["groups"][("ready", "interrupted", "mixed").index(kind)] += 1
+                for i, (n, duration) in enumerate(((count-interrupted, positive), (interrupted, wait-positive))):
+                    observed["polls"][i] += n
+                    observed["ns"][i] += duration
+                    observed["reached"][i] += int(duration * RATE >= prior * 10**9)
         group = groups.setdefault(kind, dict(gaps=0, polls=0, wait_ns=0, reached=0))
         group["gaps"] += 1
         group["polls"] += count
@@ -382,7 +436,7 @@ def before_coverage(name, line, result, retained):
     result["omitted"]["before_wait"] = rest
 
 
-def dequeue_phases(name, line, gaps, timings, polls, coverage, *, before_line=None, ready=None):
+def dequeue_phases(name, line, gaps, timings, polls, coverage, *, before_line=None, ready=None, other_line=None):
     """Check complete late dequeue totals and isolate only the unlocated remainder."""
     from probe_relink import late_bucket
 
@@ -430,8 +484,11 @@ def dequeue_phases(name, line, gaps, timings, polls, coverage, *, before_line=No
     result["omitted"] = dict(gaps=count, measured=measured, ns=rest[:3], reached=rest[3:])
     if before_line is not None:
         before_coverage(name, before_line, result, retained)
+        observed = dict(measured=0, groups=[0]*3, polls=[0]*2, ns=[0]*2, reached=[0]*2)
         if ready is not None:
-            result["retained_other"] = other_poll_waits(retained, polls, ready, gaps)
+            result["retained_other"] = other_poll_waits(retained, polls, ready, gaps, observed=observed)
+        if other_line is not None:
+            other_coverage(name, other_line, result, observed)
     return result
 
 
@@ -446,6 +503,9 @@ def raw_wait_coverage(text, name, gaps, omitted):
     late = [line for line in text.splitlines() if line.startswith(f"{name} raw gap late intervals")]
     phases = [line for line in text.splitlines() if line.startswith(f"{name} late dequeue at raw gaps")]
     before = [line for line in text.splitlines() if line.startswith(f"{name} late dequeue before final wait")]
+    other = [line for line in text.splitlines() if line.startswith(f"{name} late dequeue other waits")]
+    if other and (len(other) != 1 or not before):
+        raise ValueError("duplicate or unpaired other wait summary")
     if before and (len(before) != 1 or not phases):
         raise ValueError("duplicate or unpaired pre-wait summary")
     if phases and (len(phases) != 1 or not events or not late):
@@ -496,7 +556,8 @@ def raw_wait_coverage(text, name, gaps, omitted):
             result["final_events"] = event_coverage(name, events, gaps, timings, polls, ready, total["below"], widest)
             if phases:
                 result["dequeue_phases"] = dequeue_phases(
-                    name, phases[0], gaps, timings, polls, result, before_line=before[0] if before else None, ready=ready)
+                    name, phases[0], gaps, timings, polls, result, before_line=before[0] if before else None,
+                    ready=ready, other_line=other[0] if other else None)
     if pauses:
         result["stream_pauses"] = pause_totals(text, name, pauses, gaps, omitted)
     remaining = pending.copy()

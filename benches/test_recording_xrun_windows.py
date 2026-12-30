@@ -259,7 +259,10 @@ class WindowReports(unittest.TestCase):
         ready = [dict(wait_ns=2666667, count=1, max_result=2), None,
                  dict(wait_ns=2500000, count=2, max_result=3), None, None, None]
         gaps = [dict(xrun_delta=1, mix_overlap=128, frames=128), dict(xrun_delta=0), {}, {}, {}, {}]
-        groups = windows.other_poll_waits(retained, polls, ready, gaps)
+        totals = dict(measured=0, groups=[0]*3, polls=[0]*2, ns=[0]*2, reached=[0]*2)
+        groups = windows.other_poll_waits(retained, polls, ready, gaps, observed=totals)
+        self.assertEqual(totals, dict(measured=4, groups=[1, 1, 1], polls=[3, 2],
+                                      ns=[5166667, 4166666], reached=[1, 0]))
         self.assertEqual(groups["ready"], dict(gaps=1, polls=1, wait_ns=2666667, reached=1, ready_ns=2666667,
                                                interrupted_ns=0, interrupted_polls=0, max_result=2,
                                                rise=1, mix_known=1, mix_positive=1))
@@ -323,6 +326,17 @@ class WindowReports(unittest.TestCase):
         source = base.replace("until dequeue 6000000 ns,", "until dequeue 6000000 ns, intervening time 0 ns,")
         detail = result(source+line+prefix)["dequeue_phases"]
         self.assertEqual(detail["retained_other"], {})
+        other = ("\nsystem late dequeue other waits: measured 2 of 2, ready/interrupted/mixed gaps 1/0/0, "
+                 "ready/interrupted polls 1/0, wait 0/0 ns, at least prior duration 0/0")
+        parsed = result(source+line+prefix+other)["dequeue_phases"]
+        self.assertEqual(parsed["omitted"]["other_waits"],
+                         dict(measured=1, groups=[1, 0, 0], polls=[1, 0], ns=[0, 0], reached=[0, 0]))
+        for bad in (other*2, other.replace("2 of 2", "0 of 2"), other.replace("1/0/0", "2/0/0"),
+                    other.replace("polls 1/0", "polls 0/0"), other.replace("0/0 ns", "0/1 ns")):
+            with self.assertRaises(ValueError):
+                result(source+line+prefix+bad)
+        with self.assertRaises(ValueError):
+            result(source+line+other)
         self.assertEqual(detail["total"]["before_wait"]["ns"], [201, 0, 0, 0, 0, 0, 1000000])
         self.assertEqual(detail["omitted"]["before_wait"], dict(measured=1, ns=[0]*7, reached=[0]*7))
         for bad in (prefix*2, prefix.replace("201 ns", "202 ns"), prefix.replace("2 of 2", "2 of 3"),

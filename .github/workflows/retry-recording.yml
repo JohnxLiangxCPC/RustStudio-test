@@ -1,39 +1,20 @@
-name: Account for late poll outcomes beyond the trace limit
+name: Check retained and omitted waits against synthetic late input totals
 on:
   push:
-    branches: [probe/late-polls-after-limit-20261230]
+    branches: [probe/check-omitted-poll-counts-20261230]
 permissions:
   contents: read
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  linux:
+  reports:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 7
-        run: |
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
-          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Inspect measured and partial poll counts after 64 gaps
+      - name: Verify optional summary fields and missing reports
+        working-directory: benches
         run: |
           set -o pipefail
-          python3 .github/cargo-check.py test --locked -p studio-cli --lib --all-features -- other_waits_preserve_ before_wait_ late_dequeue_phases_ 2>&1 | tee "$RUNNER_TEMP/cli" || { grep -A3 -E 'panicked at|^error' "$RUNNER_TEMP/cli" | cut -c1-285 | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. ' "$RUNNER_TEMP/cli" | sed 's/^/::notice::Selected /'
-      - name: Check the complete CLI and workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Lint the CLI
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --all-features -- -D warnings
+          python3 -B -m unittest test_obs_collections test_lite_steady_window test_lite_steady_placement test_audio_device_review test_probe_runnable test_lite_steady test_lite_steady_edges test_lite_steady_poll test_lite_steady_encoder test_recording_xrun_windows test_full_hd_cycles test_full_hd_pairs 2>&1 | tee "$RUNNER_TEMP/out" || { tail -25 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'

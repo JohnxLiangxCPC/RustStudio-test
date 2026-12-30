@@ -81,6 +81,8 @@ def gap_timing_summary(track, result):
     for key, elapsed, n in zip(("before", "wait", "after"), ns, reached, strict=True):
         result["dequeue_phases"][key] = dict(total_ns=elapsed, reached=n,
                                               mean_us=elapsed/1000/measured if measured else None)
+    if "other_waits" in phases and "before_wait" not in phases:
+        raise ValueError("missing pre-wait totals")
     if "before_wait" in phases:
         from recording_xrun_windows import BEFORE_FIELDS, check_before_wait
 
@@ -91,6 +93,17 @@ def gap_timing_summary(track, result):
         for key, elapsed, n in zip(BEFORE_FIELDS, parts["ns"], parts["reached"], strict=True):
             detail[key] = dict(total_ns=elapsed, reached=n, mean_us=elapsed/1000/complete if complete else None)
         result["dequeue_phases"]["before_wait"] = detail
+        if "other_waits" in phases:
+            from recording_xrun_windows import check_other_totals
+
+            split = phases["other_waits"]
+            check_other_totals(parts, split)
+            row = dict(measured=split["measured"], unavailable=complete-split["measured"],
+                       mixed_gaps=split["groups"][2])
+            for i, key in enumerate(("ready", "interrupted")):
+                row[key] = dict(exclusive_gaps=split["groups"][i], polls=split["polls"][i],
+                                total_ns=split["ns"][i], reached=split["reached"][i])
+            result["dequeue_phases"]["other_waits"] = row
 
 
 def track_summary(track, mixed):
