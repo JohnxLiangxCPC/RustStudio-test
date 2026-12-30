@@ -112,6 +112,33 @@ impl Summary {
         }
     }
 
+    /// Compare raw input pairs only. The mixer can trim or reuse positions.
+    pub(super) fn write_comparison(
+        &self,
+        out: &mut impl Write,
+        name: &str,
+        packets: u64,
+        gaps: u64,
+    ) -> io::Result<()> {
+        let gap = &self.gap.runnable;
+        let contiguous = &self.contiguous.runnable;
+        let measured_gaps = gap.below + gap.reached;
+        let measured_contiguous = contiguous.below + contiguous.reached;
+        if measured_gaps == 0
+            || measured_contiguous == 0
+            || self.gap.pairs != gaps
+            || packets.checked_sub(1)
+                != Some(self.gap.pairs + self.contiguous.pairs + self.other.pairs)
+        {
+            return Ok(());
+        }
+        writeln!(
+            out,
+            "{name} runnable wait reached the prior packet duration at {} of {measured_gaps} measured raw gaps and {} of {measured_contiguous} measured contiguous pairs. Unmeasured gaps {}, contiguous pairs {}.",
+            gap.reached, contiguous.reached, gap.unknown, contiguous.unknown
+        )
+    }
+
     pub(super) fn write(&self, out: &mut impl Write, name: &str) -> io::Result<()> {
         for (kind, t) in [
             ("contiguous", &self.contiguous),

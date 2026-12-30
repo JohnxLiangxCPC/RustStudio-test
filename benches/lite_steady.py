@@ -160,6 +160,26 @@ def reports(text, *, traced):
     return rows
 
 
+def verify_runnable_comparison(text, inputs, returns):
+    """Check the traced report against measured pairs on each affected source."""
+    label = "runnable wait reached the prior packet duration at"
+    expected = []
+    for name, title in zip(INPUTS, ("System audio", "Microphone"), strict=True):
+        groups = returns[name].get("ready_pairs", {})
+        if not inputs[name]["missing"] or "runnable" not in groups.get("gap", {}):
+            continue
+        gap = groups["gap"]["runnable"]
+        normal = groups["contiguous"]["runnable"]
+        gaps = gap["below"] + gap["reached"]
+        contiguous = normal["below"] + normal["reached"]
+        if gaps and contiguous:
+            expected.append(f"{title} {label} {gap['reached']} of {gaps} measured raw gaps and "
+                            f"{normal['reached']} of {contiguous} measured contiguous pairs. "
+                            f"Unmeasured gaps {gap['unavailable']}, contiguous pairs {normal['unavailable']}.")
+    if [line for line in text.splitlines() if label in line] != expected:
+        raise ValueError("runnable wait comparison disagrees with raw packet pairs")
+
+
 def gap_runs(text, name, total, details, *, action="copied"):
     """Independently group raw packet indices, even outside the profiler window."""
     from itertools import groupby
@@ -312,6 +332,7 @@ def review_steady(row, take, text, records, graph, points):
             from lite_steady_phases import observe, partition
             clocks = observe(records, graph, phases, row["lite_steady"])
         row["returns"] = track_returns(row["inputs"], text, clocks, records)
+        verify_runnable_comparison(text, row["inputs"], row["returns"])
         if phases:
             row["phases"] = partition(clocks, phases, row["returns"], held=row.get("defer_exit", False))
     for name, data in row["inputs"].items():

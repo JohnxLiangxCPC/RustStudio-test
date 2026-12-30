@@ -472,14 +472,17 @@ pub(in crate::audio_probe) fn recording_waits(
         if missing == 0 {
             continue;
         }
+        let source = &report.stats[i];
+        let gaps = source.stamps.gaps;
+        if let Some(pairs) = &source.dispatch.graph.ready_pairs {
+            pairs.write_comparison(out, name, source.stamps.packets, gaps)?;
+        }
         let Some(counts) = input(report, i, missing, both) else {
             writeln!(
                 out,
                 "{name} capture wait overlap unavailable (incomplete trace)."
             )?;
-            let source = &report.stats[i];
             let raw = &source.dispatch.graph.raw_wait;
-            let gaps = source.stamps.gaps;
             raw.write_fallback(out, name, gaps)?;
             raw.write_last_pause(out, name, gaps, report.levels.origin, report.expected)?;
             continue;
@@ -996,12 +999,20 @@ mod tests {
         report.levels.shared = studio_core::audio::SharedGaps::traced();
         for source in &mut report.stats {
             source.stamps.gaps = 66;
+            source.stamps.packets = 71;
             let graph = &mut source.dispatch.graph;
             graph.enable_trace();
+            let pairs = graph.ready_pairs.as_mut().unwrap();
+            for wait in [None, Some(0), Some(2_666_666)] {
+                pairs.observe(0, 128, None, wait);
+            }
+            pairs.observe(-1, 128, None, Some(8_000_000));
             for _ in 0..64 {
+                pairs.observe(128, 128, None, None);
                 graph.raw_wait.observe(128, 128, None, None, None);
             }
             for wait in [2_666_667, 0] {
+                pairs.observe(128, 128, None, Some(wait));
                 let timing = timed(0..128, 6_000_000, wait).timing;
                 let end = (wait == 0).then_some(480);
                 graph.raw_wait.observe(128, 128, timing, end, None);
@@ -1010,6 +1021,9 @@ mod tests {
         let mut out = Vec::new();
         recording_waits(&mut out, &report).unwrap();
         let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(
+            "System audio runnable wait reached the prior packet duration at 1 of 2 measured raw gaps and 0 of 2 measured contiguous pairs. Unmeasured gaps 64, contiguous pairs 1."
+        ));
         assert!(text.contains("System audio capture wait overlap unavailable"));
         assert!(text.contains("had 66 raw timestamp gaps across the recording"));
         assert!(text.contains("was shorter at 1, and was unavailable at 64"));

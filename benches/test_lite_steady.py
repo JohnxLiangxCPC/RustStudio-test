@@ -12,6 +12,29 @@ POINTS = [(0, 1, (0, 0, 1)), (20, 22, (1, 0, 4)), (40, 42, (3, 8, 5))]
 
 
 class Steady(unittest.TestCase):
+    def test_wait_comparison_excludes_unknown_pairs_and_unaffected_inputs(self):
+        from lite_steady import verify_runnable_comparison
+
+        def group(short, long, unknown):
+            return dict(runnable=dict(below=short, reached=long, unavailable=unknown))
+
+        pairs = dict(gap=group(1, 2, 64), contiguous=group(99, 1, 1), other=group(0, 1, 0))
+        returns = {key: dict(ready_pairs=pairs) for key in ("system", "microphone")}
+        inputs = dict(system=dict(missing=0), microphone=dict(missing=128))
+        line = ("Microphone runnable wait reached the prior packet duration at 2 of 3 measured raw gaps and "
+                "1 of 100 measured contiguous pairs. Unmeasured gaps 64, contiguous pairs 1.")
+        verify_runnable_comparison(line, inputs, returns)
+        for bad in ("", line.replace("of 3", "of 67"), line.replace("Microphone", "System audio"),
+                    line.replace("of 100", "of 101"), line + "\n" + line):
+            with self.assertRaises(ValueError):
+                verify_runnable_comparison(bad, inputs, returns)
+        for kind in ("contiguous", "gap"):
+            original = pairs[kind]
+            pairs[kind] = group(0, 0, 1)
+            verify_runnable_comparison("", inputs, returns)
+            pairs[kind] = original
+
+
     def test_only_shared_encoder_trials_in_mirrored_order(self):
         from lite_steady import pressure_case, run
         from worker_trace_pair import placement
