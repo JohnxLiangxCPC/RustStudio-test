@@ -271,6 +271,19 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
     Some(report)
 }
 
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+pub(super) fn check_interrupted_tail(control: &studio_recorder::Control, audio: &str) {
+    let expected = control.linux_aac_tail_advice();
+    let mut lines = audio
+        .lines()
+        .filter(|line| line.starts_with("Published AAC extends "));
+    assert_eq!(lines.next(), expected.as_deref());
+    assert_eq!(lines.next(), None);
+    if let Some(tail) = expected {
+        println!("Lite copied {tail}");
+    }
+}
+
 pub(super) fn copy_interrupted(ui: &mut Ui, text: &str, previous: bool) {
     let label = if previous {
         "Copy previous audio report"
@@ -545,12 +558,16 @@ mod tests {
     fn interrupted_report_keeps_each_saved_mix_on_its_own_clock() {
         let first = "Published mix (48000 Hz, end excluded): 120..48120 of 63360 stereo frames, 15240 after the published range";
         let second = "Published mix (48000 Hz, end excluded): 360..48360 of 67680 stereo frames, 19320 after the published range";
-        let original =
-            interrupted_header("720p30", Some("Missing microphone"), Some(first), None, None)
-                .unwrap();
+        let original = interrupted_header(
+            "720p30",
+            Some("Missing microphone"),
+            Some(first),
+            None,
+            None,
+        )
+        .unwrap();
         let retry =
-            interrupted_header("720p30", Some("Missing system"), Some(second), None, None)
-                .unwrap();
+            interrupted_header("720p30", Some("Missing system"), Some(second), None, None).unwrap();
         for (text, expected, excluded) in [(&original, first, second), (&retry, second, first)] {
             assert_eq!(text.matches("Published mix").count(), 1);
             assert!(text.lines().any(|line| line == expected));

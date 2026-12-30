@@ -781,6 +781,7 @@ pub(super) fn retry_private(
     }
     let (mode, segments, duration) = (files.mode, files.count.get(), files.video_duration);
     let audio = desktop.recorder.interrupted_audio.clone().unwrap();
+    super::audio_report::check_interrupted_tail(&signal, &audio);
     assert!(audio.starts_with(&format!("Interrupted take audio  ·  {}", mode.name())));
     assert_eq!(audio.matches("Input timestamp gaps  ·").count(), 2);
     assert_eq!(audio.matches("Input activity  ·").count(), 2);

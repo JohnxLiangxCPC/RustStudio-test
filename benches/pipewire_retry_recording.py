@@ -1572,6 +1572,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         if cancel:
             scenario += "-cancel"
         seconds = 2 if standalone else SECONDS
+        if "lite_delays" in row:
+            scenario = "lite-retry-loss"
+            folder.mkdir()
         options = [scenario, folder] if native_priority is None else ["trace-nice", folder, str(level)]
 
         def launch(duration, args, output, stdin=sp.DEVNULL):
@@ -1648,6 +1651,39 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         proc = launch(seconds, options, log, sp.PIPE if early or cancel else sp.DEVNULL)
+        if "lite_delays" in row:
+            from lite_aac_tail import copied_tails
+            parent = folder
+            attempts = []
+            serial = None
+            try:
+                for delay in row["lite_delays"]:
+                    row["stage"] = "connect"
+                    graph = connect(serial)
+                    serial = graph[NODES[1]][1]
+                    row["stage"] = "record"
+                    partial, = wait(lambda: list(parent.glob("RustStudio-*/00001.partial.mp4")))
+                    folder = partial.parent
+                    attempts.append(folder)
+                    time.sleep(delay/1000)
+                    link("tone-mic:capture", "ruststudio-mic:input", "-d")
+                row["stage"] = "join"
+                if proc.wait(timeout=15) or snapshot(attempts[0]) != preserved:
+                    raise ValueError("Lite failed or original changed")
+            except Exception:
+                log.seek(0)
+                errors = [line.split(" panicked at ")[-1].strip() for line in log if " panicked at " in line]
+                if errors and re.fullmatch(r"[a-zA-Z0-9/_.:-]+", errors[0]):
+                    row["panic"] = errors[0]
+                raise
+            row["stage"] = "check"
+            for path in attempts:
+                inventory(path, True)
+            log.seek(0)
+            row["tails"] = copied_tails(attempts, log.read())
+            row["stage"] = "complete"
+            return
+
         try:
             row["stage"] = "first"
             serial = None
