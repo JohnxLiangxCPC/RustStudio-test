@@ -1,7 +1,7 @@
-name: Verify saved video scope for Linux Lite playback guidance
+name: Recheck interrupted microphone loss with preroll and Lite playback advice
 on:
   push:
-    branches: [probe/lite-short-packet-guidance-cut-20261230]
+    branches: [probe/lite-macos-buffer-hole-fixture-20261230]
 permissions:
   contents: read
 env:
@@ -35,6 +35,11 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --workspace --all-features
           python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check the simulated host interruption and file cut
+        run: |
+          set -o pipefail
+          cargo test --locked -p studio-cli --lib --all-features -- host_gap_straddles_the_five_second_cut interrupted_holes_only_count single_ready_wait_uses_one 2>&1 | tee "$RUNNER_TEMP/cuts"
+          grep '^test result: ok. 3 passed' "$RUNNER_TEMP/cuts" | sed 's/^/::notice::Cut /'
       - name: Confirm saved and excluded input advice in hover and copy
         run: |
           set -o pipefail

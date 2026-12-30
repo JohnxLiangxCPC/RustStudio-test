@@ -3,3 +3,4 @@ Interrupted mix (48 kHz, before volume). May include unsaved audio.
 Microphone missing 480 frames (10 ms), longest 10 ms at 00:00:05.000
 Microphone loss in frames: expired 0, holes 480, underrun 0 (0 arrived late)
 Interrupted input coverage: 280320 mixed, 120 preroll, 480 incomplete, longest 480 from 240000 at 48000 Hz
+Microphone buffer gaps (stereo frames): 480 measured, saved amount unknown
