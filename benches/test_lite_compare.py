@@ -68,3 +68,14 @@ class CompareSaved(unittest.TestCase):
     def test_decoded_pictures_are_the_denominator(self):
         with self.assertRaises(ValueError):
             check(REPORT, ["a", "b"], lambda _path, _fps, n: dict(pictures=n+1))
+
+    def test_individual_reports_keep_shared_frames_once_and_match_saved_lengths(self):
+        a = ("Lite rates Saved buffer gaps  ·  720p30  ·  1.000 s  ·  ms/min"
+             "  ·  System 60.00  ·  Mic 120.00  ·  Both 30.00  ·  Either input (overlap counted once) 150.00\n")
+        b = ("Lite rates Saved buffer gaps  ·  720p30  ·  2.000 s  ·  ms/min"
+             "  ·  System 0.00  ·  Mic 0.00  ·  Both 0.00  ·  Either input (overlap counted once) 0.00\n")
+        result = check(REPORT+a+b, ["a","b"], self.inspect)
+        self.assertTrue(result[0]["rates"].endswith("150.00"))
+        for extra in [a, b+a, a+b+b, a.replace("150.00","180.00")+b, a+b.replace("2.000","1.000")]:
+            with self.assertRaises(ValueError):
+                check(REPORT+extra, ["a","b"], self.inspect)

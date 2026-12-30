@@ -1,7 +1,7 @@
-name: Align compact overflow gaps with private weak tones and scheduler waits
+name: Verify single-take buffer rates against saved MP4 durations and the workspace
 on:
   push:
-    branches: [probe/lite-overflow-speakers-20261230]
+    branches: [probe/lite-single-buffer-rates-20261230]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_lite_driver_steps test_lite_steady_tones test_lite_steady_order test_lite_steady_load test_lite_steady_placement test_lite_steady_encoder test_lite_steady test_lite_steady_window test_lite_steady_edges test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_compare 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -64,39 +64,74 @@ jobs:
               python3 -B - <<PYTEST
           from pathlib import Path
           import json
-          import traceback, os
-          os.environ["RUSTSTUDIO_PRIVATE_NATIVE_TONES"]="1"
-          os.environ["RUSTSTUDIO_PRIVATE_GAP_TAIL"]="1"
-          from lite_steady_placement import affinity_pair
+          import traceback
+          from lite_compare import run
+          from lite_retry_visibility import measure
+          args=Path("/lite"),Path("/portal")
           errors=0
-          for attempt,route in [(3,"system"),(6,"microphone")]:
+          for period in (128,512,0):
               try:
-                  for r in affinity_pair(Path("/lite"),Path("/portal"),attempt,route):
-                      output=dict(route=route,mode=r["mode"],stage=r["stage"],allowed=len(r["allowed_cpus"]),
-                              final=r["worker_cpus_at_stop"],segments=r["decoded"]["segments"],
-                              frames=r["decoded"]["pictures"],worker=r["schedule"]["worker"],
-                              inputs={name:dict(missing=v["missing"],gaps=v["gaps"],
-                                  xrun=sum(r["returns"][name]["wide"]["xruns"]),tones=r["decoded"]["tone_path"][name],
-                                  omitted=r["returns"][name]["omitted"]) for name,v in r["inputs"].items()})
-                      assert all(sum(v["tones"]["native"]["all"].values())==4840 for v in output["inputs"].values())
-                      for v in output["inputs"].values():
-                          extra=v["tones"]["tail"]
-                          assert extra["edges"]==v["omitted"] and not extra["omitted"]
-                          assert extra["long"]+extra["short"]+extra["unknown"]<=v["tones"]["aac"]
-                      report=json.dumps(output,separators=(",",":"))
-                      assert len(report)<4050
-                      print(report,flush=True)
+                  if period:
+                      row=run(*args,period)
+                      out=dict(period=period,stage=row["stage"],takes=[dict(holes=t["holes"],packets=t["packets"],
+                          rates=t["rates"],cpus=t["worker_cpus_at_stop"],pictures=t["decoded"]["pictures"],segments=t["decoded"]["segments"]) for t in row["takes"]])
+                  else:
+                      row=measure(*args,2)
+                      out=dict(stage=row["stage"],cuts=len(row["attempts"]),mode=row["mode"])
+                  print(json.dumps(out),flush=True)
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,route=route,
+                  print(json.dumps(dict(failure=type(error).__name__,period=period,
                       where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
-                      reason=str(error)[:200] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
+                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 7
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Verify placement rollback and bounded decoding
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-core --test scene_editor
+          python3 .github/cargo-check.py test --locked -p studio-cli --lib -- still::
+      - name: Check the scene editor and clipboard in headless egui
+        run: |
+          set -o pipefail
+          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording -- studio:: audio_report::comparison:: 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 14 passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
+      - name: Exercise remaining Lite interactions
+        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording
+
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check mixer boundary classifications
+        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- 'private_tones::' 'graph::tail::'
+      - name: Check Linux desktop lints
+        run: python3 .github/cargo-check.py clippy --locked -p desktop --bin desktop --features linux-recording -- -D warnings
+      - name: Check Linux audio lints
+        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings

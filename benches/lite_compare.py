@@ -15,6 +15,9 @@ def check(text, folders, inspect, *, expected_cpus=None):
     packets = re.findall(r"^Lite saved packets (\d+) (\d+)$", text, re.M)
     lines = re.findall(r"^Lite comparison (.*)$", text, re.M)
     cpus = list(map(int, re.findall(r"^Lite saved worker CPUs (\d+)$", text, re.M)))
+    single = re.findall(r"^Lite rates (.*)$", text, re.M)
+    if (single or expected_cpus is not None) and len(single) != 2:
+        raise ValueError("incomplete single-take rate reports")
     if expected_cpus is not None and cpus != [expected_cpus]*2:
         raise ValueError("saved CPU count differs from the native mask")
     if cpus and (len(cpus) != 2 or min(cpus) < 1):
@@ -47,14 +50,26 @@ def check(text, folders, inspect, *, expected_cpus=None):
             raise ValueError("comparison disagrees with raw packet sizes")
         if min(holes[:2]) < holes[2] or sum(holes[:2])-holes[2] > frames:
             raise ValueError("impossible saved buffer overlap")
+        def per_minute(n):
+            rate = n*60000/frames
+            return "<0.01" if 0 < rate < 0.01 else f"{rate:.2f}"
+
+        if single:
+            system, mic, shared = holes
+            expected = (f"Saved buffer gaps  ·  720p30  ·  {frames/48000:.3f} s  ·  ms/min"
+                        f"  ·  System {per_minute(system)}  ·  Mic {per_minute(mic)}  ·  Both {per_minute(shared)}"
+                        f"  ·  Either input (overlap counted once) {per_minute(system+mic-shared)}")
+            if single[index] != expected:
+                raise ValueError("incorrect single-take saved rates")
         for i, name in enumerate(("System audio", "Microphone", "Both at once")):
             n = holes[i]
             unit = "frame" if n == 1 else "frames"
-            rate = n*60000/frames
-            amount = "<0.01" if 0 < rate < 0.01 else f"{rate:.2f}"
+            amount = per_minute(n)
             if lines[offset+2+i] != f"{name}  ·  {n} {unit}  ·  {amount} ms/min":
                 raise ValueError("comparison disagrees with saved holes or decoded duration")
         outputs.append(dict(holes=holes, packets=sizes, decoded=decoded))
+        if single:
+            outputs[-1]["rates"] = single[index]
         if cpus:
             outputs[-1]["worker_cpus_at_stop"] = cpus[index]
     if not any(outputs[0]["holes"]):

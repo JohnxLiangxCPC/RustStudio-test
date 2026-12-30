@@ -145,6 +145,9 @@ impl Desktop {
                     ui.label("Time missing one or both inputs before volume changes. Overlapping gaps count once.");
                     if let Some(inputs) = &take.saved_inputs {
                         pause_guidance(ui, take.missing, inputs);
+                        if let Some(rates) = take.gap_comparison.saved_rates(take) {
+                            ui.label(rates);
+                        }
                         if let Some(text) = buffer_gap_summary(take) {
                             ui.label(text);
                         }
@@ -172,6 +175,9 @@ impl Desktop {
         if let Some(total) = take.saved_incomplete_frames() {
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             append_audio_cpus(&mut report, take.saved_audio_cpus);
+            if let Some(rates) = take.gap_comparison.saved_rates(take) {
+                write!(report, "\n{rates}").unwrap();
+            }
             if let Some(returns) = &take.saved_mix_returns {
                 write!(report, "\n{returns}").unwrap();
             }

@@ -74,6 +74,15 @@ impl Saved {
         (self.frames > 0 && self.shared <= mic && count <= self.frames).then_some(count)
     }
 
+    fn rate(self, frames: u64) -> String {
+        let ms = frames as f64 * 60_000.0 / self.frames as f64;
+        if frames > 0 && ms < 0.01 {
+            "<0.01".into()
+        } else {
+            format!("{ms:.2}")
+        }
+    }
+
     fn append(self, text: &mut String, label: &str) {
         write!(
             text,
@@ -107,15 +116,8 @@ impl Saved {
             ("Microphone", self.holes[1]),
             ("Both at once", self.shared),
         ] {
-            let ms = n as f64 * 60_000.0 / self.frames as f64;
             let unit = if n == 1 { "frame" } else { "frames" };
-            write!(text, "\n{name}  ·  {n} {unit}  ·  ").unwrap();
-            if n > 0 && ms < 0.01 {
-                text.push_str("<0.01");
-            } else {
-                write!(text, "{ms:.2}").unwrap();
-            }
-            text.push_str(" ms/min");
+            write!(text, "\n{name}  ·  {n} {unit}  ·  {} ms/min", self.rate(n)).unwrap();
         }
     }
 }
@@ -137,6 +139,34 @@ impl Comparison {
     fn push(&mut self, next: Option<Saved>) {
         self.previous = self.current;
         self.current = next;
+    }
+
+    // A launcher change may require restarting Lite. Keep this one take
+    // self-contained so a user can compare copied reports across sessions.
+    pub(super) fn saved_rates(&self, take: &crate::Recorder) -> Option<String> {
+        let saved = self.current?;
+        let union = saved.distinct()?;
+        if take.published_input_holes? != saved.holes
+            || take.published_shared_holes? != saved.shared
+        {
+            return None;
+        }
+        let text = format!(
+            "Saved buffer gaps  ·  {}  ·  {:.3} s  ·  ms/min  ·  System {}  ·  Mic {}  ·  Both {}  ·  Either input (overlap counted once) {}",
+            saved.mode.name(),
+            saved.frames as f64 / 48_000.0,
+            saved.rate(saved.holes[0]),
+            saved.rate(saved.holes[1]),
+            saved.rate(saved.shared),
+            saved.rate(union),
+        );
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        if saved.worker_cpus == Some(1) && union > 0 {
+            return Some(format!(
+                "{text}\nOnly one logical CPU was allowed at stop. If your launcher restricts CPUs, save this report and compare another take with normal desktop settings."
+            ));
+        }
+        Some(text)
     }
 
     fn pair(&self) -> Option<(Saved, Saved)> {
@@ -366,6 +396,53 @@ mod tests {
             assert!(history.pair().is_some());
             history.push(Some(clear));
             assert!(history.pair().is_some());
+        }
+    }
+
+    #[test]
+    fn standalone_report_has_only_the_latest_saved_rates_and_counts_overlap_once() {
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        app.recorder.published_input_holes = Some([48, 96]);
+        app.recorder.published_shared_holes = Some(24);
+        app.recorder
+            .gap_comparison
+            .push(Some(take(48000, [48, 96], 24)));
+        let text = app.audio_report();
+        assert!(text.contains("Saved buffer gaps  ·  720p30  ·  1.000 s  ·  ms/min  ·  System 60.00  ·  Mic 120.00  ·  Both 30.00  ·  Either input (overlap counted once) 150.00"));
+        assert!(!text.contains("Previous"));
+        app.recorder.published_shared_holes = None;
+        assert!(!app.audio_report().contains("Saved buffer gaps"));
+        app.recorder.published_shared_holes = Some(0);
+        app.recorder.published_input_holes = Some([0, 0]);
+        app.recorder
+            .gap_comparison
+            .push(Some(take(96000, [0, 0], 0)));
+        let text = app.audio_report();
+        assert_eq!(text.matches("Saved buffer gaps").count(), 1);
+        assert!(text.contains("2.000 s  ·  ms/min  ·  System 0.00"));
+        assert!(!text.contains("150.00"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn standalone_cpu_advice_requires_buffer_gaps_in_saved_video() {
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        for (cpus, holes, expected) in [
+            (None, 1, false),
+            (Some(4), 1, false),
+            (Some(1), 1, true),
+            (Some(1), 0, false),
+        ] {
+            let mut sample = take(10_000_000, [0, holes], 0);
+            sample.worker_cpus = cpus;
+            app.recorder.published_input_holes = Some(sample.holes);
+            app.recorder.published_shared_holes = Some(0);
+            app.recorder.gap_comparison.push(Some(sample));
+            let report = app.audio_report();
+            assert_eq!(report.contains("save this report"), expected);
+            assert_eq!(report.contains("Mic <0.01"), holes > 0);
         }
     }
 

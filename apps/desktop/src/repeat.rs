@@ -107,6 +107,10 @@ pub(super) fn check(
         let line = format!("Audio worker at stop  ·  Allowed logical CPUs {cpus}");
         assert_eq!(app.audio_report().lines().filter(|s| *s == line).count(), 1);
         println!("Lite saved worker CPUs {cpus}");
+        let report = app.audio_report();
+        let mut rates = report.lines().filter(|s| s.starts_with("Saved buffer gaps  ·"));
+        println!("Lite rates {}", rates.next().expect("saved buffer rates"));
+        assert!(rates.next().is_none());
         for input in app.recorder.saved_inputs.as_ref().unwrap() {
             let sizes = input.timing.unwrap().packet_sizes.unwrap();
             println!("Lite saved packets {} {}", sizes.minimum, sizes.maximum);
