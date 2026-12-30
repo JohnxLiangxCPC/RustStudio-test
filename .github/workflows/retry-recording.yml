@@ -1,12 +1,12 @@
-name: Compare capture scheduling before missing input
+name: Compare exact loss starts with driver edges and scheduler reads
 on:
   push:
-    branches: [probe/lite-loss-lead-summary-20261230]
+    branches: [probe/lite-loss-onset-edges-20261230]
 permissions:
   contents: read
   checks: read
 jobs:
-  lead:
+  onsets:
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -16,54 +16,56 @@ jobs:
           sparse-checkout: |
             benches/lite_xrun_context.py
             benches/lite_loss_lead.py
+            benches/lite_loss_onsets.py
             benches/test_lite_loss_lead.py
+            benches/test_lite_loss_onsets.py
           sparse-checkout-cone-mode: false
-      - name: Test per-input window accounting
+      - name: Test per-input transition and exact edge accounting
         working-directory: benches
         run: |
-          python3 -B -m unittest -v test_lite_loss_lead 2> "$RUNNER_TEMP/test" || { tail -18 "$RUNNER_TEMP/test" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
+          python3 -B -m unittest -v test_lite_loss_lead test_lite_loss_onsets 2> "$RUNNER_TEMP/test" || { tail -20 "$RUNNER_TEMP/test" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
           grep "Ran .* tests" "$RUNNER_TEMP/test" | sed "s/^/::notice::/"
-      - name: Read two sets of connected observations
+      - name: Read connected observations
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          for job in 163026606113 163030178860; do
-            gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/$job"
-          done
-      - name: Compare clean windows on each input
+        run: gh api "repos/$GITHUB_REPOSITORY/check-runs/163048277755/annotations?per_page=100" > "$RUNNER_TEMP/results"
+      - name: Reconcile all mix windows and visible driver events
         working-directory: benches
         run: |
-          python3 -B - <<'PY'
+          python3 -B - <<'PY' 2> "$RUNNER_TEMP/errors" || { tail -12 "$RUNNER_TEMP/errors" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
           import base64, json, os, subprocess, sys, zlib
           from pathlib import Path
-          for job in (163026606113, 163030178860):
-              chunks, pairs = {}, {}
-              def add(packed):
-                  row, = json.loads(zlib.decompress(base64.b64decode(packed, validate=True)))
-                  key = row["low_priority"], row["pair"]
-                  assert key not in pairs and len(row["attempts"]) == 2 and row["stage"] == "complete"
-                  pairs[key] = row
-                  return key
-              for annotation in json.loads((Path(os.environ["RUNNER_TEMP"])/str(job)).read_text()):
-                  text = annotation["message"]
-                  if text.startswith('{"packed":'):
-                      add(json.loads(text)["packed"])
-                  if text.startswith('{"chunk":'):
-                      item = json.loads(text)
-                      chunks.setdefault((item["low"], item["pair"]), []).append(item)
-              for key,pieces in chunks.items():
+          chunks = {}
+          for annotation in json.loads((Path(os.environ["RUNNER_TEMP"])/"results").read_text()):
+              text = annotation["message"]
+              if text.startswith('{"chunk":'):
+                  item = json.loads(text)
+                  chunks.setdefault((item["low"], item["pair"]), []).append(item)
+          assert set(chunks) == {(n,p) for n in (1,2) for p in range(2,6)}
+          with open("takes.jsonl", "w") as out:
+              for key,pieces in sorted(chunks.items()):
                   packed = ""
                   for piece in sorted(pieces, key=lambda p:p["offset"]):
                       assert len(packed) == piece["offset"]
                       packed += piece["chunk"]
-                  assert len(packed) == pieces[0]["size"] and add(packed) == key
-              assert set(pairs) == {(n,p) for n in (1,2) for p in range(2,6)}
-              Path("takes.jsonl").write_text("".join(json.dumps(x)+"\n" for x in pairs.values()))
-              output = subprocess.check_output([sys.executable,"-B","lite_loss_lead.py","takes.jsonl"],text=True)
-              rows = list(map(json.loads,output.splitlines()))
-              assert len(rows)==8
-              for r in rows:
-                  assert r["takes"] == 4 and r["windows"] == 90
-                  assert sum(r.get(k,0) for k in ("lead","clear","last_clean","missing"))==r["windows"]
-              print("::notice::"+json.dumps([dict(job=job,**r) for r in rows],separators=(",",":")))
+                  assert len(packed) == pieces[0]["size"]
+                  row, = json.loads(zlib.decompress(base64.b64decode(packed, validate=True)))
+                  assert key == (row["low_priority"], row["pair"]) and len(row["attempts"]) == 2
+                  assert row["stage"] == "complete"
+                  print(json.dumps(row), file=out)
+          def execute(tool, *args):
+              output = subprocess.check_output([sys.executable,"-B",tool,"takes.jsonl",*args],text=True)
+              return list(map(json.loads,output.splitlines()))
+          totals = execute("lite_loss_onsets.py")
+          lead = execute("lite_loss_lead.py")
+          details = execute("lite_loss_onsets.py","--details")
+          assert len(totals)==len(lead)==8
+          assert sum(x.get("starts",0) for x in totals)==len(details)
+          for a,b in zip(totals,lead):
+              assert a["takes"] == b["takes"] == 4
+              assert all(a[k]==b[k] for k in ("source","nice","mode"))
+              assert a.get("transitions",0)==b.get("lead",0)
+              assert a.get("starts",0)==sum(a.get(k,0) for k in ("within","boundary","unobserved"))
+          print("::notice::"+json.dumps(totals,separators=(",",":")))
+          print("::notice::"+json.dumps(lead,separators=(",",":")))
           PY
