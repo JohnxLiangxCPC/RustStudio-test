@@ -1,7 +1,7 @@
 name: Locate post-gap callback and delivery on Lite scheduler samples
 on:
   push:
-    branches: [probe/lite-gap-callbacks-20261230]
+    branches: [probe/lite-callbacks-bounded-20261230]
 permissions:
   contents: read
 env:
@@ -101,8 +101,8 @@ jobs:
 
                   payload = json.dumps([row],separators=(",",":")).encode()
                   packed = base64.b64encode(zlib.compress(payload,9)).decode()
-                  for offset in range(0,len(packed),5000):
-                      print(json.dumps(dict(chunk=packed[offset:offset+5000],pair=pair,low=low,
+                  for offset in range(0,len(packed),3000):
+                      print(json.dumps(dict(chunk=packed[offset:offset+3000],pair=pair,low=low,
                                             offset=offset,size=len(packed))))
           raise SystemExit(int(errors>0))
           PYTEST
@@ -112,19 +112,35 @@ jobs:
             tail -10 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-      - name: Preserve relative observations for pair 2
+      - name: Keep pair 2 with lower priority on take 1
         if: always()
         run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2,' | sed 's/^/::notice::/'
-      - name: Preserve relative observations for pair 3
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2, "low": 1,' | sed 's/^/::notice::/'
+      - name: Keep pair 2 with lower priority on take 2
         if: always()
         run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3,' | sed 's/^/::notice::/'
-      - name: Preserve relative observations for pair 4
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2, "low": 2,' | sed 's/^/::notice::/'
+      - name: Keep pair 3 with lower priority on take 1
         if: always()
         run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4,' | sed 's/^/::notice::/'
-      - name: Preserve relative observations for pair 5
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3, "low": 1,' | sed 's/^/::notice::/'
+      - name: Keep pair 3 with lower priority on take 2
         if: always()
         run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5,' | sed 's/^/::notice::/'
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3, "low": 2,' | sed 's/^/::notice::/'
+      - name: Keep pair 4 with lower priority on take 1
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4, "low": 1,' | sed 's/^/::notice::/'
+      - name: Keep pair 4 with lower priority on take 2
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4, "low": 2,' | sed 's/^/::notice::/'
+      - name: Keep pair 5 with lower priority on take 1
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5, "low": 1,' | sed 's/^/::notice::/'
+      - name: Keep pair 5 with lower priority on take 2
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5, "low": 2,' | sed 's/^/::notice::/'
