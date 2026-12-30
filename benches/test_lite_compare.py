@@ -1,0 +1,44 @@
+"""Reconstruct per-minute rates using decoded duration and raw saved counts."""
+import unittest
+
+from lite_compare import check
+
+
+REPORT = """Lite saved 30 frames
+Lite saved holes 48 96 24
+Lite saved holes 0 0 0
+Lite comparison Buffer gaps per minute of saved video (48 kHz, before volume)
+Lite comparison Previous  ·  720p30  ·  1.000 s  ·  960 frames requested
+Lite comparison System audio  ·  48 frames  ·  60.00 ms/min
+Lite comparison Microphone  ·  96 frames  ·  120.00 ms/min
+Lite comparison Both at once  ·  24 frames  ·  30.00 ms/min
+Lite comparison Latest  ·  720p30  ·  2.000 s  ·  960 frames requested
+Lite comparison System audio  ·  0 frames  ·  0.00 ms/min
+Lite comparison Microphone  ·  0 frames  ·  0.00 ms/min
+Lite comparison Both at once  ·  0 frames  ·  0.00 ms/min
+Lite comparison Shared frames count toward both inputs. Expired frames and waits for input are excluded. Check that the sources and load were similar.
+Lite saved 60 frames
+"""
+
+
+class CompareSaved(unittest.TestCase):
+    def inspect(self, folder, fps, submitted):
+        self.assertEqual(fps, 30)
+        self.assertEqual(folder, {30: "a", 60: "b"}[submitted])
+        return dict(pictures=submitted)
+
+    def test_overlap_is_in_both_and_the_second_take_can_be_clear(self):
+        result = check(REPORT, ["a", "b"], self.inspect)
+        self.assertEqual([r["holes"] for r in result], [[48, 96, 24], [0, 0, 0]])
+
+    def test_mismatched_totals_durations_and_swapped_takes_fail(self):
+        for before, after in [("48 96 24", "48 96 49"), ("48 96 24", "47 96 24"),
+                              ("1.000 s", "1.033 s"), ("120.00", "60.00"),
+                              ("Previous", "Latest"), ("960 frames requested", "1024 frames requested"),
+                              ("Lite saved 30 frames", ""), ("Lite comparison Both at once", "Both at once")]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                check(REPORT.replace(before, after), ["a", "b"], self.inspect)
+
+    def test_decoded_pictures_are_the_denominator(self):
+        with self.assertRaises(ValueError):
+            check(REPORT, ["a", "b"], lambda _path, _fps, n: dict(pictures=n+1))
