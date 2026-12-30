@@ -1,9 +1,48 @@
 """Align Full HD recording losses with bounded packet and profiler evidence."""
 from full_hd_dispatch import attach
+from pipewire_cycles import ticks
 from probe_pressure import counter_timeline, pressure_edges, xrun_intervals
 from recording_xruns import NODES, follower_report, gap_history, mixer_report, profiles
 
 TRACKS = ("system", "microphone")
+
+
+def return_window(cycles, node, spans, gap_index, lower, upper):
+    """Read two distinct counter transitions without borrowing another gap's rise."""
+    def transition(i, expected):
+        if i >= len(cycles):
+            return None
+        owners = [k for k, span in enumerate(spans) if span and span[0] < i <= span[1]]
+        old, new = cycles[i-1], cycles[i]
+        if (owners != expected or node not in old["inputs"] or node not in new["inputs"]
+                or ticks(new["stamp"]) - ticks(old["stamp"]) != old["duration"]):
+            return None
+        return dict(delta=new["inputs"][node] - old["inputs"][node],
+                    in_worker=lower <= old["stamp"] and new["stamp"] <= upper)
+
+    right = spans[gap_index][1]
+    return dict(returning=transition(right, [gap_index]), following=transition(right+1, []))
+
+
+def return_pattern(part, tracks):
+    """Classify a disjoint mixer interval once across all affected inputs."""
+    returning = set()
+    pairs = []
+    for name in TRACKS:
+        if name not in part:
+            continue
+        owners = part[name]["gaps"]
+        if len(owners) != 1:
+            return "unknown"
+        gap = tracks[name]["gaps"][owners[0]]
+        window = gap.get("return_window")
+        if not window or None in window.values():
+            return "unknown"
+        returning.add(gap["returning"])
+        pairs.append((window["returning"]["delta"], window["following"]["delta"]))
+    if len(returning) != 1:
+        return "unknown"
+    return "two_rises" if all(a > 0 and b > 0 for a, b in pairs) else "other"
 
 
 def split_loss(part, name, gaps, spans, cycles, node, base):
@@ -68,13 +107,15 @@ def summarize(text, records, worker, lower, upper, expected_frames, driver, *, p
             if change["gaps"] is not None:
                 sample = samples[i]
                 event.update(gaps=change["gaps"], signal=sample["signal_state"],
-                             wake_ns=sample["wake_ns"])
+                             wake_ns=sample["wake_ns"], state=sample["state"], finished=sample["finished"])
             rises.append(event)
-        for gap, span in zip(gaps, timeline["spans"], strict=True):
+        for k, (gap, span) in enumerate(zip(gaps, timeline["spans"], strict=True)):
             if span:
                 gap["before"], gap["returning"] = (base+i for i in span)
+                if gap["aligned"]:
+                    gap["return_window"] = return_window(cycles, node, timeline["spans"], k, lower, upper)
         tracks[name] = dict(gaps=gaps, xruns=total, worker_xruns=bounds["worker"]["xruns"],
-                            rises=rises, flat_wake=stats["flat"], losses=[])
+                            xrun_intervals=bounds, rises=rises, flat_wake=stats["flat"], losses=[])
     match_mixer(text, tracks, expected_frames, clocks, intervals, shared)
     if pause is not None:
         window = pause_window(shared, pause, lower, upper)
@@ -151,6 +192,16 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
             raise ValueError("incomplete mixer attribution")
         data["empty_mix"] = empty_coverage(data["gaps"], data["losses"])
     attach(text, tracks, clocks, intervals, shared)
+    if clocks:
+        counts = {key: dict(two_rises=0, other=0, unknown=0)
+                  for key in ("system_only", "microphone_only", "shared")}
+        for part in mix["ranges"]:
+            names = [name for name in TRACKS if name in part]
+            key = "shared" if len(names) == 2 else names[0]+"_only"
+            counts[key][return_pattern(part, tracks)] += part["frames"]
+        if any(sum(row.values()) != mix[key] for key, row in counts.items()):
+            raise ValueError("incomplete mixer return coverage")
+        tracks["return_loss"] = counts
 
 
 def pause_window(stamps, pause, lower, upper):

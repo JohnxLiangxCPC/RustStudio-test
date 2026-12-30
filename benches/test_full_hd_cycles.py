@@ -21,7 +21,7 @@ microphone mix losses: 1 spans
 microphone mix loss: 200 for 520 frames, unseen"""
 
 
-def observe(log=LOG, *, absent=False, count=1, timed=False):
+def observe(log=LOG, *, absent=False, count=1, timed=False, rises=(3, 5), both=False):
     records = []
     for i in range(6):
         records.extend([dict(type="info"),
@@ -31,15 +31,65 @@ def observe(log=LOG, *, absent=False, count=1, timed=False):
             if j and (not i or (absent and i == 2)):
                 continue
             records.append(dict(type="follower", id=j+7, name=node,
-                                xrun_count=10 + j*((i >= 3)+(i >= 5))))
+                                xrun_count=10 + (j or both)*sum(i >= n for n in rises)))
             if timed and j:
                 signal = 10**9 + i*10**7 + 100
                 records[-1].update(status="finished", signal=signal, awake=signal+10, finish=signal+20)
-    return summarize(log, records, dict(xruns=[0, count], cycles=4),
-                     1_010_000_000, 1_040_000_000, 2000, 5)["microphone"]
+    tracks = summarize(log, records, dict(xruns=[count if both else 0, count], cycles=4),
+                       1_010_000_000, 1_040_000_000, 2000, 5)
+    return tracks if both else tracks["microphone"]
 
 
 class CycleLoss(unittest.TestCase):
+    def test_return_is_one_transition_and_following_can_cross_worker_boundary(self):
+        mic = observe(timed=True)
+        gap, = mic["gaps"]
+        self.assertEqual(gap["xrun_delta"], 1)
+        self.assertEqual(gap["return_window"], dict(returning=dict(delta=0, in_worker=True),
+                                                     following=dict(delta=1, in_worker=False)))
+        self.assertEqual(mic["xrun_intervals"]["exit"], dict(xruns=1, unpaired=0))
+        self.assertTrue(mic["rises"][1]["finished"])
+        self.assertEqual(mic["rises"][1]["state"], "ordered")
+
+    def test_return_needs_unique_adjacent_visible_readings(self):
+        from full_hd_cycles import return_window
+        rows = [dict(stamp=i*10**7, duration=480, inputs={"mic": i}) for i in range(4)]
+
+        def read(spans):
+            return return_window(rows, "mic", spans, 0, 0, 10**8)
+
+        self.assertIsNone(read([[0, 3]])["following"])
+        self.assertIsNone(read([[0, 2], [2, 3]])["following"])
+        self.assertIsNone(read([[0, 2], [1, 2]])["returning"])
+        rows[1]["inputs"].clear()
+        rows[3]["stamp"] += 10**7
+        self.assertEqual(read([[0, 2]]), dict(returning=None, following=None))
+
+    def test_shared_two_rises_count_mixer_frames_once(self):
+        from full_hd_cycles import packet_only, return_pattern
+        traces, mix = LOG.split("system: ", 1)
+        trace = traces.split("\n", 1)[1]
+        text = trace.replace("microphone", "system") + trace + "system: " + mix.replace(
+            "2000/2000 aligned frames, missing 0", "1960/2000 aligned frames, missing 40").replace(
+            "Both inputs missing: 0", "Both inputs missing: 40").replace(
+            "system mix losses: 0 spans", "system mix losses: 1 spans\nsystem mix loss: 500 for 40 frames, unseen")
+        tracks = observe(text, rises=(4, 5, 5), both=True)
+        counts = tracks["return_loss"]
+        self.assertEqual(counts["shared"], dict(two_rises=40, other=0, unknown=0))
+        self.assertEqual(counts["microphone_only"]["two_rises"], 480)
+        self.assertEqual(sum(sum(row.values()) for row in counts.values()), 520)
+        self.assertNotIn("return_loss", packet_only(text, 2000))
+        part = dict(system=dict(gaps=[0]), microphone=dict(gaps=[0]))
+        gap = tracks["microphone"]["gaps"][0]
+        self.assertEqual(gap["return_window"]["following"]["delta"], 2)
+        gap["return_window"]["following"]["delta"] = 0
+        self.assertEqual(return_pattern(part, tracks), "other")
+        gap["returning"] += 1
+        self.assertEqual(return_pattern(part, tracks), "unknown")
+        gap["returning"] -= 1
+        gap["return_window"]["following"] = None
+        self.assertEqual(return_pattern(part, tracks), "unknown")
+
     def test_common_indices_and_worker_boundary(self):
         mic = observe()
         self.assertEqual((mic["xruns"], mic["worker_xruns"]), (2, 1))
