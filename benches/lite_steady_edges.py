@@ -202,6 +202,7 @@ def track_returns(inputs, text, clocks, records):
             edges = gap_edges(text, name, {}, [(a, b) for a, b, _ in cycles])
             for edge, row in zip(edges, rows, strict=True):
                 edge["xrun_delta"] = row.get("xruns")
+                edge["mix_overlap"] = row.get("mix_overlap")
             waits = raw_wait_coverage(text, name, edges, omitted)
             result[name]["late"] = late_by_wait(inputs[name], rows, edges, spans, omitted)
             if "late" in waits:

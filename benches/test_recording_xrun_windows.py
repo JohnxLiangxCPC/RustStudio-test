@@ -246,6 +246,35 @@ class WindowReports(unittest.TestCase):
             with self.assertRaises(ValueError):
                 events(bad)
 
+    def test_other_waits_separate_ready_returns_from_interrupts_and_legacy_data(self):
+        def poll(n, interrupted):
+            work = dict(with_callback=1, timeouts=1)
+            if interrupted is not None:
+                work["interrupted"] = interrupted
+            return dict(intervening_polls=n+2, intervening_work=work)
+
+        polls = [poll(1, 0), poll(1, 1), poll(3, 1), poll(1, None), poll(1, 0), poll(0, 0)]
+        durations = [2666667, 2666666, 4000000, 0, 4, 0]
+        retained = [(i, 128, [1, 2, 3, n, 4, 5, 6]) for i, n in enumerate(durations)]
+        ready = [dict(wait_ns=2666667, count=1, max_result=2), None,
+                 dict(wait_ns=2500000, count=2, max_result=3), None, None, None]
+        gaps = [dict(xrun_delta=1, mix_overlap=128, frames=128), dict(xrun_delta=0), {}, {}, {}, {}]
+        groups = windows.other_poll_waits(retained, polls, ready, gaps)
+        self.assertEqual(groups["ready"], dict(gaps=1, polls=1, wait_ns=2666667, reached=1, ready_ns=2666667,
+                                               interrupted_ns=0, interrupted_polls=0, max_result=2,
+                                               rise=1, mix_known=1, mix_positive=1))
+        self.assertEqual(groups["interrupted"]["reached"], 0)
+        self.assertEqual(groups["interrupted"]["flat"], 1)
+        self.assertEqual(groups["mixed"]["ready_ns"], 2500000)
+        self.assertEqual(groups["mixed"]["interrupted_ns"], 1500000)
+        self.assertEqual(groups["mixed"]["unmatched"], 1)
+        self.assertEqual(groups["unknown"], dict(gaps=2, polls=2, wait_ns=4, reached=0, unmatched=2))
+        for bad in [dict(wait_ns=None), dict(wait_ns=2666666), dict(count=2)]:
+            with self.assertRaises(ValueError):
+                windows.other_poll_waits(retained, polls, [dict(ready[0], **bad)]+ready[1:], gaps)
+        with self.assertRaises(ValueError):
+            windows.other_poll_waits(retained, polls, ready, [dict(gaps[0], mix_overlap=129)]+gaps[1:])
+
     def test_before_wait_preserves_each_intervening_poll_class(self):
         poll = dict(intervening_ns=50, intervening_polls=3, before_final_poll_ns=58,
                     spa_phases=dict(before=dict(wall_ns=2)))
@@ -293,6 +322,7 @@ class WindowReports(unittest.TestCase):
                   "setup 1000000 ns, at least prior duration 0/0/0/0/0/0/0")
         source = base.replace("until dequeue 6000000 ns,", "until dequeue 6000000 ns, intervening time 0 ns,")
         detail = result(source+line+prefix)["dequeue_phases"]
+        self.assertEqual(detail["retained_other"], {})
         self.assertEqual(detail["total"]["before_wait"]["ns"], [201, 0, 0, 0, 0, 0, 1000000])
         self.assertEqual(detail["omitted"]["before_wait"], dict(measured=1, ns=[0]*7, reached=[0]*7))
         for bad in (prefix*2, prefix.replace("201 ns", "202 ns"), prefix.replace("2 of 2", "2 of 3"),
