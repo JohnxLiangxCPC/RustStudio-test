@@ -411,8 +411,9 @@ def review_steady(row, take, text, records, graph, points):
         data["runs"] = gap_runs(text, name, data["gaps"], row.get("returns", {}).get(name))
     row["stage"] = "steady-decode"
     if row.get("draft"):
-        from lite_overlay import check
+        from lite_overlay import check, costs
         row["overlay"] = check(take)
+        row["program_cost"] = costs(text, int(count))
     if row.get("tones"):
         from lite_steady_tones import tone_path
         row["decoded"] = inspect(take, 30, int(count), on_audio=lambda audio, frames:

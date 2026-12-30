@@ -30,3 +30,24 @@ def check(folder):
             raise ValueError(f"unexpected overlay in segment {number}: {counts}")
         observed[number] = counts
     return observed
+
+
+def costs(text, frames):
+    """Validate the whole successful take. Include no preview-only slots."""
+    import re
+    rows = re.findall(r"^program cost (\w+) slots=(\d+) total_ns=(\d+) peak_ns=(\d+) ge_ms=(\d+)/(\d+)/(\d+)$",
+                      text, re.M)
+    if [row[0] for row in rows] != ["direct", "overlay"]:
+        raise ValueError("missing or repeated program cost group")
+    groups = {}
+    for kind, *values in rows:
+        count, total, peak, one, two, four = map(int, values)
+        if (not 0 < count < frames or not 0 < peak <= total <= peak*count
+                or not count >= one >= two >= four or total < (one+two+2*four)*1_000_000
+                or any(bool(hits) != (peak >= limit*1_000_000)
+                       for limit, hits in zip((1, 2, 4), (one, two, four)))):
+            raise ValueError("inconsistent program cost measurements")
+        groups[kind] = dict(slots=count, total_ns=total, peak_ns=peak, ge_ms=[one, two, four])
+    if sum(item["slots"] for item in groups.values()) != frames:
+        raise ValueError("program sample count does not match saved frames")
+    return groups

@@ -3,6 +3,7 @@ mod lag;
 #[cfg(all(test, feature = "linux-codecs"))]
 mod queue_history;
 mod timing;
+mod overlay_cost;
 use crate::{
     audio_probe::{AudioReport, Inputs, InterruptedDispatch},
     playout::{Audio, Pictures},
@@ -502,6 +503,7 @@ fn play_active(
     let mut waiting = control.waiting();
     // Direct CLI recordings do not go through the preview timeline reset.
     let tracing = control.trace_recording_gaps();
+    let mut program = [overlay_cost::Cost::default(), overlay_cost::Cost::default()];
     let meter = trace_playout(control).then(studio_platform::linux::ThreadMeter::current);
     if !waiting && meter.is_some() {
         devices.trace_waits();
@@ -635,11 +637,15 @@ fn play_active(
             devices.sum_for_playout(first)
         })?;
         let mixed = Instant::now();
+        let program_start = (tracing && !waiting).then(Instant::now);
         // Snapshot once for both preview and submission. Never write into
         // the source pool, since a held frame can outlive a scene change.
         let composed = control.overlay()
             .map(|overlay| picture.with_overlay(mode, &overlay).map(Arc::new))
             .transpose()?;
+        if let Some(start) = program_start {
+            program[usize::from(composed.is_some())].sample(start.elapsed());
+        }
         let picture = composed.as_ref().unwrap_or(&picture);
         let mut submitted = mixed;
         let submit = || {
@@ -670,6 +676,10 @@ fn play_active(
     }
     if waiting || slot == 0 {
         return Ok(None);
+    }
+    if program[1].slots > 0 {
+        program[0].report("direct");
+        program[1].report("overlay");
     }
     Ok(Some((slot, selection, sync)))
 }
