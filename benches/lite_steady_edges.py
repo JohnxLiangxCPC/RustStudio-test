@@ -143,6 +143,45 @@ def late_by_wait(source, rows, edges, spans, omitted):
     return dict(groups=groups, omitted=missing)
 
 
+def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame):
+    """Match compact overflow edges only for the opt-in private tone analysis."""
+    if "Private gap tail " not in text and "Private edge " not in text:
+        return None
+    headers = [line for line in text.splitlines() if line.startswith(f"Private gap tail {name}")]
+    if len(headers) != 1 or not (m := re.fullmatch(
+            rf"Private gap tail {name}: (\d+) intervals, (\d+) omitted", headers[0])):
+        raise ValueError("missing or invalid private gap tail")
+    count, remaining = map(int, m.groups())
+    lines = [line for line in text.splitlines() if line.startswith(f"Private edge {name}")]
+    if (count != len(lines) or count != min(4096, omitted) or count+remaining != omitted
+            or len(rows)+omitted != source["gaps"] or (omitted and len(rows) != 64)):
+        raise ValueError("incomplete private gap tail")
+    last = rows[-1]["packet_index"] if rows else 0
+    edges = []
+    for index, line in enumerate(lines, 64):
+        m = re.fullmatch(rf"Private edge {name}: (\d+) (\d+) (-?\d+) (\d+) (\d+) (\d+) ([LSU])", line)
+        if not m:
+            raise ValueError("invalid private edge")
+        seq, packet, start, width, before, after = map(int, m.groups()[:-1])
+        if (seq != index or not last < packet < source["packets"]
+                or packet+source["gaps"]-index-1 >= source["packets"]
+                or not 96 < width <= source["widest"]):
+            raise ValueError("invalid private gap order or width")
+        last = packet
+        edge = dict(start=start, frames=width, wait_class=m[7])
+        match = scope(ticks, by_frame, before, after)
+        if isinstance(match, str):
+            edge["scope"] = match
+        else:
+            a, b = match
+            delta = ticks[b]["inputs"][node]-ticks[a]["inputs"][node]
+            if delta < 0:
+                raise ValueError("decreasing private xrun counter")
+            edge.update(scope="matched", xruns=delta)
+        edges.append(edge)
+    return dict(rows=edges, omitted=remaining)
+
+
 def track_returns(inputs, text, clocks, records, *, load_bounds=None):
     both, = re.findall(r"^Lite both missing (\d+) frames$", text, re.M)
     lengths = re.findall(r"^(?:system|microphone): \d+/(\d+) aligned frames,", text, re.M)
@@ -196,6 +235,9 @@ def track_returns(inputs, text, clocks, records, *, load_bounds=None):
         result[name] = dict(omitted=omitted, summary=summarize(rows), adjacency=adjacency, rows=rows,
                             coverage=coverage, dispatch_rises=dispatch_rises(rows, ticks))
         result[name]["short_waits"] = short_waits(rows, ticks)
+        tail = tone_tail(text, name, inputs[name], rows, omitted, ticks, node, by_frame)
+        if tail is not None:
+            result[name]["tone_tail"] = tail
         if load_bounds is not None:
             from lite_driver_steps import summarize as summarize_steps
             from lite_steady_load import partition

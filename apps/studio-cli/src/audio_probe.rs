@@ -1174,8 +1174,13 @@ impl Inputs {
         self.levels.input_masks = Some(std::array::from_fn(|_| {
             studio_core::audio::SharedGaps::traced_input()
         }));
+        let tone_tail = self.levels.tones.is_some()
+            && std::env::var_os("RUSTSTUDIO_PRIVATE_GAP_TAIL").as_deref() == Some("1".as_ref());
         for stats in &mut self.stats {
             stats.dispatch.graph.enable_trace();
+            if tone_tail {
+                stats.dispatch.graph.enable_tone_tail();
+            }
         }
     }
 

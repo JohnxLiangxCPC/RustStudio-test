@@ -21,7 +21,7 @@ def _weak(channels, count):
 def _gap_windows(rows, count):
     """Classify each touched bin once, retaining the original rise indicator."""
     labels = {}
-    rises = set()
+    rises = {}
     for row in rows:
         label = row["scope"]
         if label == "matched":
@@ -32,13 +32,21 @@ def _gap_windows(rows, count):
             label = "driver_"+label
         elif label != "ambiguous":
             label = "unmatched"
+        if label == "rise":
+            wait = row.get("wait_ns")
+            wait_class = row.get("wait_class")
+            if wait_class is None:
+                wait_class = ("U" if wait is None else
+                              "L" if wait*48000 >= row["prior_frames"]*10**9 else "S")
         start = max(0, row["start"])
         end = min(count*SHORT, row["start"]+row["frames"])
         if start < end:
             for i in range(start//SHORT, (end-1)//SHORT+1):
                 labels[i] = "multiple" if i in labels else label
                 if label == "rise":
-                    rises.add(i)
+                    # A shared bin counts once. A confirmed long wait takes
+                    # priority. A missing wait rules out a short-only claim.
+                    rises.setdefault(i, set()).add(wait_class)
     return labels, rises
 
 
@@ -74,6 +82,26 @@ def _native_summary(codes, route, masks, labels, outside, joined, totals):
     return dict(all=dict(groups), weak_input=dict(weak), weak_aac={k: dict(v) for k, v in decoded.items()})
 
 
+def _correlation(rows, tail, count, joined, labels, rises):
+    """Never add overlapping xrun deltas or double-count a speaker in a bin."""
+    prefix, prefix_rises = _gap_windows(rows, count)
+    counts = Counter()
+    for i, mask in enumerate(joined):
+        if not mask:
+            continue
+        channels = mask.bit_count()
+        if i not in prefix and i in labels:
+            counts["located"] += channels
+        if i in rises:
+            if i not in prefix_rises:
+                counts["new_rise"] += channels
+            waits = rises[i]
+            key = "long" if "L" in waits else "unknown" if "U" in waits else "short"
+            counts[key] += channels
+    return dict(edges=len(tail["rows"]), omitted=tail["omitted"],
+                **{key: counts[key] for key in ("located", "new_rise", "long", "short", "unknown")})
+
+
 def tone_path(text, returns, audio, frames):
     """One bit per speaker, one time bin per source. Exclude any partial final bin."""
     count = frames//SHORT
@@ -85,8 +113,15 @@ def tone_path(text, returns, audio, frames):
     for route, name in enumerate(("system", "microphone")):
         separate = _weak(audio["independent"][name], count)
         joined = _weak(audio["continuous"][name], count)
-        labels, rises = _gap_windows(returns[name]["rows"], count)
-        outside = "unresolved" if returns[name].get("omitted") else "outside"
+        source = returns[name]
+        tail = source.get("tone_tail")
+        rows = source["rows"]
+        if tail is not None:
+            if len(tail["rows"])+tail["omitted"] != source["omitted"]:
+                raise ValueError("private gap tail disagrees with omitted count")
+            rows = rows+tail["rows"]
+        labels, rises = _gap_windows(rows, count)
+        outside = "unresolved" if (source if tail is None else tail).get("omitted") else "outside"
         by_gap = {}
         totals = Counter(partial_input=0, rise_window=0, aac_partial_input=0, aac_partial_rise=0)
         for i in range(count):
@@ -123,6 +158,8 @@ def tone_path(text, returns, audio, frames):
             if sum(group[key] for group in by_gap.values()) != totals[total]:
                 raise ValueError("inconsistent weak window classification")
         result[name] = dict(totals, aac_by_gap={k: dict(v) for k, v in by_gap.items()})
+        if tail is not None:
+            result[name]["tail"] = _correlation(source["rows"], tail, count, joined, labels, rises)
         if native is not None:
             result[name]["native"] = _native_summary(native, route, masks, labels, outside, joined, result[name])
     return result

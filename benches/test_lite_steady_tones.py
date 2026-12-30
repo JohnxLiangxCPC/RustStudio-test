@@ -79,3 +79,39 @@ class SteadyTones(unittest.TestCase):
             self.audio["continuous"]["system"]["left"] = values
             with self.assertRaises(ValueError):
                 tone_path(self.text, self.returns, self.audio, 1440)
+
+
+class TailOverlap(unittest.TestCase):
+    def test_multiple_edges_deduplicate_and_keep_only_waits_on_rising_edges(self):
+        from lite_steady_tones import _correlation, _gap_windows
+
+        def edge(index, wait, rise=1):
+            return dict(start=index*480, frames=128, scope="matched", xruns=rise, wait_class=wait)
+        rows = [dict(start=0, frames=128, scope="matched", xruns=1,
+                     wait_ns=2666666, prior_frames=128)]
+        tail = dict(omitted=0, rows=[edge(0, "L", 0), edge(1, "U"), edge(1, "L"),
+                                     edge(2, "S"), edge(2, "U"), edge(3, "S")])
+        labels, rises = _gap_windows(rows+tail["rows"], 4)
+        self.assertEqual(_correlation(rows, tail, 4, [3, 1, 2, 3], labels, rises),
+                         dict(edges=6, omitted=0, located=4, new_rise=4, long=1, short=4, unknown=1))
+
+    def test_partial_tail_keeps_unresolved_and_complete_tail_certifies_outside(self):
+        setup = SteadyTones()
+        setup.setUp()
+        src = setup.returns["system"]
+        src.update(omitted=1, tone_tail=dict(rows=[], omitted=1))
+
+        def check():
+            return tone_path(setup.text, setup.returns, setup.audio, 1440)["system"]
+
+        self.assertIn("unresolved", check()["aac_by_gap"])
+        src["tone_tail"]["omitted"] = 0
+        with self.assertRaises(ValueError):
+            check()
+        src["tone_tail"]["rows"] = [dict(start=960, frames=128, scope="matched", xruns=0)]
+        self.assertIn("outside", check()["aac_by_gap"])
+        src["tone_tail"]["rows"] = [dict(start=0, frames=128, scope="matched", xruns=1, wait_class="L")]
+        result = check()
+        self.assertEqual(result["tail"]["located"], 1)
+        self.assertEqual(result["tail"]["long"], 1)
+        self.assertEqual(result["aac_by_gap"]["rise"]["channels"], 1)

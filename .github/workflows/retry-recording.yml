@@ -1,7 +1,7 @@
-name: Include missing and discontinuous windows in busy CPU comparisons
+name: Align compact overflow gaps with private weak tones and scheduler waits
 on:
   push:
-    branches: [probe/native-clip-workspace-20261230]
+    branches: [probe/lite-gap-tail-20261230]
 permissions:
   contents: read
 env:
@@ -66,6 +66,7 @@ jobs:
           import json
           import traceback, os
           os.environ["RUSTSTUDIO_PRIVATE_NATIVE_TONES"]="1"
+          os.environ["RUSTSTUDIO_PRIVATE_GAP_TAIL"]="1"
           from lite_steady_placement import affinity_pair
           errors=0
           for attempt,route in [(3,"system"),(6,"microphone")]:
@@ -76,8 +77,12 @@ jobs:
                               frames=r["decoded"]["pictures"],worker=r["schedule"]["worker"],
                               inputs={name:dict(missing=v["missing"],gaps=v["gaps"],
                                   xrun=sum(r["returns"][name]["wide"]["xruns"]),tones=r["decoded"]["tone_path"][name],
-                                  load=r["returns"][name]["load"],omitted=r["returns"][name]["omitted"]) for name,v in r["inputs"].items()})
+                                  omitted=r["returns"][name]["omitted"]) for name,v in r["inputs"].items()})
                       assert all(sum(v["tones"]["native"]["all"].values())==4840 for v in output["inputs"].values())
+                      for v in output["inputs"].values():
+                          extra=v["tones"]["tail"]
+                          assert extra["edges"]==v["omitted"] and not extra["omitted"]
+                          assert extra["long"]+extra["short"]+extra["unknown"]<=v["tones"]["aac"]
                       report=json.dumps(output,separators=(",",":"))
                       assert len(report)<4050
                       print(report,flush=True)
@@ -132,7 +137,7 @@ jobs:
           python3 .github/cargo-check.py build --locked --workspace --all-features
           python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
       - name: Check mixer boundary classifications
-        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- 'private_tones::'
+        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- 'private_tones::' 'graph::tail::'
       - name: Check Linux desktop lints
         run: python3 .github/cargo-check.py clippy --locked -p desktop --bin desktop --features linux-recording -- -D warnings
       - name: Check Linux audio lints

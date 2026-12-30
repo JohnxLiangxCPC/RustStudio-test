@@ -6,6 +6,7 @@ mod recording_wait;
 mod rejections;
 pub(super) use recording_wait::recording_waits;
 mod sizes;
+mod tail;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use studio_core::audio::{ClockedInput, LateFrames, TIMESTAMP_TOLERANCE};
@@ -493,6 +494,7 @@ pub(super) struct Stats {
     previous_nonzero: bool,
     zero_packets: ZeroTrace,
     trace: Option<Vec<Interval>>,
+    tone_tail: Option<tail::Tail>,
     ready_pairs: Option<Box<ready_pairs::Summary>>,
     size_trace: sizes::Trace,
     prior_late: Option<(u64, LatePacket)>,
@@ -762,6 +764,7 @@ impl Stats {
     }
 
     pub(super) fn enable_trace(&mut self) {
+        self.tone_tail = None;
         self.prior_late = None;
         self.trace = Some(Vec::with_capacity(MAX_GAPS));
         self.ready_pairs = Some(Box::default());
@@ -999,6 +1002,11 @@ impl Stats {
         // The flag on the following packet describes the break. Count every
         // forward gap, including those beyond the optional interval trace.
         self.gap_packets.observe(length, timestamp - length);
+        if let Some(tail) = &mut self.tone_tail
+            && self.trace.as_ref().is_some_and(|rows| rows.len() == MAX_GAPS)
+        {
+            tail.record(self.packets - 1, &prior, &current, wait_ns);
+        }
         if self.trace.is_some() {
             self.raw_wait.record(
                 length,
@@ -1236,6 +1244,9 @@ impl Stats {
                 gaps - trace.len() as u64
             )?;
             writeln!(out, "{name} gap positions: {} from mix start", trace.len())?;
+            if let Some(tail) = &self.tone_tail {
+                tail.write(out, name, origin, gaps)?;
+            }
             self.raw_wait.write(out, name, gaps)?;
             self.rejections.write(out, name, origin)?;
             let packets = self.gap_packets;

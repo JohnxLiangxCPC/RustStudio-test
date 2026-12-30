@@ -121,3 +121,29 @@ microphone mix losses: 0 spans"""
             adjacent_returns(rows[::-1], 0, 3, [1, 2, 2])
         with self.assertRaises(ValueError):
             adjacent_returns([dict(rows[1], packet_index=1), rows[1]], 0, 3, [1, 2, 2])
+
+
+class ToneTail(unittest.TestCase):
+    def test_late_edges_keep_order_and_do_not_interpolate_outside_observations(self):
+        from lite_steady_edges import tone_tail
+
+        rows = [dict(packet_index=i+1) for i in range(64)]
+        source = dict(gaps=66, packets=67, widest=128)
+        text = ("Private gap tail system: 2 intervals, 0 omitted\n"
+                "Private edge system: 64 65 -1 128 480 960 L\n"
+                "Private edge system: 65 66 480 128 960 1440 U")
+        by = {i*480: [i] for i in range(4)}
+
+        def read(value):
+            return tone_tail(value, "system", source, rows, 2, cycles(), NODES[0], by)
+
+        self.assertIsNone(read(""))
+        self.assertEqual(read(text), dict(omitted=0, rows=[
+            dict(start=-1, frames=128, wait_class="L", scope="matched", xruns=2),
+            dict(start=480, frames=128, wait_class="U", scope="outside")]))
+        for bad in (text+text, text[:-1], text.replace("64 65", "64 64"),
+                    text.replace("65 66", "65 67"), text.replace("65 66", "64 66"),
+                    text.replace("128", "96"), text.replace("0 omitted", "1 omitted"),
+                    text.replace(" L", " X"), text.split("\n", 1)[1]):
+            with self.assertRaises(ValueError):
+                read(bad)
