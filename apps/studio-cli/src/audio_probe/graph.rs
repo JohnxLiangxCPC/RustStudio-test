@@ -1340,6 +1340,12 @@ pub(super) fn interrupted_deliveries(
         .map(|stats| stats.dispatch.graph.previous)
     {
         last_batches(out, system, mic, origin)?;
+        // Preserve the actual mix epoch, independent of packet delay and queue depth.
+        writeln!(
+            out,
+            "Interrupted mix clock: {} frames from last system cycle",
+            i128::from(origin) - i128::from(system.graph.cycle)
+        )?;
         Some(system.dispatch.min(mic.dispatch))
     } else {
         None
@@ -1668,6 +1674,7 @@ mod tests {
         assert_eq!(anchor, stats[0].dispatch.graph.previous.map(|p| p.dispatch));
         let result = String::from_utf8(out).unwrap();
         assert!(result.starts_with("Interrupted deliveries: 1 submitted pictures\n"));
+        assert!(result.contains("Interrupted mix clock: 58 frames from last system cycle\n"));
         for name in ["system", "microphone"] {
             assert!(result.contains(&format!(
                 "{name} interrupted input: 1 packets, 4 raw frames, min 4, max 4"
