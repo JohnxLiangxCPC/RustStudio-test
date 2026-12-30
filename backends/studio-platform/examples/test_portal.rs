@@ -259,6 +259,7 @@ fn main() -> std::process::ExitCode {
                 | "lite-rate-live-cancel"
                 | "lite-rate-early-cancel"
                 | "lite-retry-fixed-mic"
+                | "lite-retry-source-hidden"
                 | "lite-retry-audio-server"
                 | "lite-retry-server-fixed-mic"
                 | "lite-retry-missing-mic"

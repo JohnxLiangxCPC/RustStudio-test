@@ -16,6 +16,9 @@ CASES = {
     "clean": ("lite-retry-fixed-mic", "microphone", None),
     "mic": ("lite-retry-fixed-mic", "microphone", "system"),
     "system": ("lite-retry-system", "system", "microphone"),
+    "access-clean": ("lite-retry-source-hidden", None, None),
+    "access-mic": ("lite-retry-source-hidden", "microphone", "system"),
+    "access-system": ("lite-retry-source-hidden", "system", "microphone"),
 }
 
 
@@ -78,10 +81,14 @@ def interrupted(weak, windows, source):
 
 
 def review(row, text, first, saved, inspect):
-    _, source, retry = CASES[row["lite_pause_retry"]]
+    scenario, source, retry = CASES[row["lite_pause_retry"]]
+    access = scenario == "lite-retry-source-hidden"
     row["stage"] = "compare-reports"
-    before = marker_counts(text, [source], "archived")
+    before = marker_counts(text, [source] if source else [], "archived")
     after = copied(text, [retry] if retry else [])
+    if access:
+        from lite_pause_access import compare_reports
+        compare_reports(text, before, after)
     submitted, = re.findall(r"^Lite submitted audio: (\d+) stereo frames, 46400 published, \d+ outside$", text, re.M)
     pictures, = re.findall(r"^Lite saved (\d+) frames$", text, re.M)
     frames, rest = divmod(int(submitted), 1600)
@@ -97,8 +104,11 @@ def review(row, text, first, saved, inspect):
             windows = length//SHORT
             for label, pcm in (("mp4", separate), ("aac", continuous)):
                 weak = weak_stereo_windows(pcm, length)
-                result[label] = (interrupted(weak, windows, source) if failed else
-                                 decoded(weak, windows, [retry] if retry else [], report))
+                if failed and not access:
+                    result[label] = interrupted(weak, windows, source)
+                else:
+                    changed = source if failed else retry
+                    result[label] = decoded(weak, windows, [changed] if changed else [], report)
             if result["mp4"] != result["aac"]:
                 raise ValueError("inconsistent decoded interruptions")
 

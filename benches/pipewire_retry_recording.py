@@ -1662,12 +1662,20 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
             try:
                 graph = connect()
-                folder = fail_first(row, parent, wait, graph, current_links, link, failed)
+                access = scenario == "lite-retry-source-hidden"
+                if access:
+                    from lite_pause_access import revoke, verify_reopened
+                    folder, owner = revoke(row, parent, wait, graph, current_links, link, failed,
+                                           audio, root, run, proc, portal, cli)
+                else:
+                    folder = fail_first(row, parent, wait, graph, current_links, link, failed)
                 # connect checks the interrupted inventory and snapshots it before relinking.
                 retry = connect(graph[NODES[1]][1])
                 if any(retry[n][1] == graph[n][1] for n in NODES):
                     raise ValueError("retry reused a capture node")
                 saved = save_retry(row, parent, wait, retry, current_links, link, replacement)
+                if access:
+                    verify_reopened(owner, graph, retry, current_links(), audio)
                 if proc.wait(timeout=12) or snapshot(folder) != preserved:
                     raise ValueError("Lite retry failed or changed the first attempt")
             except Exception:

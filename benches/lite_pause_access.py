@@ -1,0 +1,90 @@
+"""Check the pinned Lite microphone through a per-client visibility change."""
+import re
+import time
+
+from audio_gaps import interrupted_coverage
+from linux_cut_relink import interrupt
+from lite_pause_report import LABELS
+from lite_retry_visibility import REASON, hide_source
+from pipewire_access import readable_graph
+from pipewire_manual_recovery import active_client
+from pipewire_retry_recording import capture_task
+from worker_trace_pair import NODES
+
+
+def owner(graph, objects, env):
+    client = active_client(objects, graph)
+    serial, = [obj["info"]["props"]["object.serial"] for obj in objects
+               if obj["type"] == "PipeWire:Interface:Client" and obj["id"] == client]
+    readable_graph(env, str(client))
+    task = capture_task(objects, graph)
+    return (serial, task.parents[2]), task
+
+
+def revoke(row, parent, wait, graph, dump, link, source, env, root, run, proc, portal, lite):
+    from lite_pause_retry import first_partial
+
+    row["stage"] = "record-before-access-loss"
+    folder = first_partial(parent, wait)
+    if source:
+        time.sleep(.20)
+        row["first_link"] = interrupt("relink-"+source, graph, dump, link)
+    wait(lambda: (folder/"00001.mp4").is_file() and (folder/"00002.partial.mp4").is_file())
+    row["stage"] = "revoke"
+    client, task = owner(graph, dump(), env)
+    row["hold_ns"] = hide_source(env, root, run, graph, task, proc, portal, lite)
+    row["stage"] = "wait-for-access-retry"
+    return folder, client
+
+
+def verify_session(original, replacement, before, after):
+    if (original[0] == replacement[0] or original[1] != replacement[1]
+            or any(before[k] != after[k] for k in ("tone-mic", "test-output", "pw-play"))
+            or any(before[k][1] == after[k][1] for k in NODES)):
+        raise ValueError("expected the same Lite process and sources with a new readable client and streams")
+
+
+def verify_reopened(original, before, after, objects, env):
+    replacement, _ = owner(after, objects, env)
+    verify_session(original, replacement, before, after)
+
+
+def read_clock(text, which, name):
+    prefix = f"Lite {which} clock Clock estimate  ·  {LABELS[name]}  ·  "
+    rows = [line[len(prefix):] for line in text.splitlines() if line.startswith(prefix)]
+    pattern = (r"(unavailable|[+-]\d+\.\d{2} ppm)  ·  (\d+) of (\d+) accepted input frames measured "
+               r"\((\d+) interrupted, (\d+) pending\)")
+    if len(rows) != 1 or not (match := re.fullmatch(pattern, rows[0])):
+        raise ValueError(f"missing or duplicate {which} {name} clock")
+    measured, accepted, lost, pending = map(int, match.groups()[1:])
+    if (accepted != measured+lost+pending or not 0 < accepted < 2**64
+            or (match[1] == "unavailable") != (measured == 0)):
+        raise ValueError(f"inconsistent {which} {name} clock coverage")
+    return dict(rate=match[1], measured=measured, accepted=accepted, interrupted=lost, pending=pending)
+
+
+def compare_reports(text, before, after):
+    first, retry = text.split("Lite finished first attempt.")
+    choice = "Lite retried with the fixed microphone after source access loss."
+    if (first.splitlines().count("Lite first failure: "+REASON) != 1
+            or retry.splitlines().count(choice) != 1 or choice in first or "Lite second failure:" in retry
+            or "requested the default input by explicit choice" in text):
+        raise ValueError("missing pinned microphone access failure or retry")
+    mix = interrupted_coverage(first)
+    for name in LABELS:
+        old = before[name]
+        old["clock"] = read_clock(retry, "prior", name)
+        fresh = after[name]["clock"] = read_clock(retry, "saved", name)
+        raw = re.findall(rf"^{name} clock coverage: (\d+) accepted frames, (\d+) measured, "
+                         r"(\d+) interrupted, (\d+) pending$", retry, re.M)
+        if len(raw) != 1 or list(map(int, raw[0])) != [fresh[k] for k in (
+                "accepted", "measured", "interrupted", "pending")]:
+            raise ValueError(f"retry clock disagrees with saved {name} coverage")
+        label = name.title()
+        old["missing"] = mix["missing"].get(label, 0) if mix else 0
+        if old["marked"]:
+            # The first copy gives the longest position rounded down and duration rounded up.
+            peak, = re.findall(rf"^{label} missing \d+ frames? \(\d+ ms\), longest (\d+) ms at "
+                               r"(\d+):(\d{2}):(\d{2})\.(\d{3})$", first, re.M)
+            width, h, m, s, ms = map(int, peak)
+            old.update(width=width*48, start=(((h*60+m)*60+s)*1000+ms)*48)

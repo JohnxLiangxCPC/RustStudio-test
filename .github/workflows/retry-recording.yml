@@ -1,7 +1,7 @@
-name: Reconcile graph pause summaries with the saved and interrupted Lite formats
+name: Compare pinned input clocks and MP4s across a private PipeWire permission change
 on:
   push:
-    branches: [probe/lite-graph-marker-check-20261230]
+    branches: [probe/lite-pinned-clock-retry-20261230]
 permissions:
   contents: read
 env:
@@ -19,7 +19,7 @@ jobs:
       - name: Reject inconsistent copies and incomplete stereo recovery
         working-directory: benches
         run: |
-          python3 -B -m unittest test_lite_pause_report test_lite_gap_markers test_lite_pause_retry 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
@@ -39,10 +39,6 @@ jobs:
           python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::tests::
           "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
           test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
-      - name: Check raw pause totals with and without tracing
-        run: |
-          cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- pause_markers_survive_trace_limits_and_do_not_need_tracing 2>&1 | tee "$RUNNER_TEMP/raw" || { tail -15 "$RUNNER_TEMP/raw" | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 1 passed' "$RUNNER_TEMP/raw" | sed 's/^/::notice::Raw /'
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
@@ -65,15 +61,15 @@ jobs:
               python3 -B - <<PYTEST
           from pathlib import Path
           import json
-          from lite_pause_report import run, CASES
+          from lite_pause_retry import run, CASES
           import traceback
           errors = 0
-          for case in CASES:
+          for case in ("access-clean", "access-mic", "access-system"):
               try:
                   row = run(Path("/lite"), Path("/portal"), case)
               except Exception as error:
                   errors += 1
-                  row = dict(case=case, failure=type(error).__name__,
+                  row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
                              where=[(frame.name,frame.lineno) for frame in traceback.extract_tb(error.__traceback__)[-5:]])
                   if isinstance(error,ValueError):
                       row["reason"] = str(error)[:160]

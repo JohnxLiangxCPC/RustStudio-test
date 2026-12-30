@@ -1532,6 +1532,7 @@ fn lite_session() {
     let retry_visibility = scenario == "lite-retry-loss"
         && env::var_os("RUSTSTUDIO_PRIVATE_RETRY_VISIBILITY").is_some();
     let fixed = retry_visibility
+        || scenario == "lite-retry-source-hidden"
         || refused_pin.is_some()
         || matches!(
             scenario.as_str(),
@@ -1568,6 +1569,7 @@ fn lite_session() {
         | "lite-retry-cancel"
         | "lite-retry-loss"
         | "lite-retry-overlap" => Some(Input("microphone")),
+        "lite-retry-source-hidden" => Some(retry::Interruption::Access),
         "lite-retry-video" => Some(Input("screen sharing")),
         "lite-retry-system" => Some(Input("playback device")),
         "lite-retry-audio-server" | "lite-retry-server-fixed-mic" => {
@@ -2181,8 +2183,12 @@ fn lite_session() {
         take.verify(&ctx, &mut desktop);
         if let Some(saved) = saved {
             assert_eq!(saved, copy_saved(&mut desktop));
-            for row in saved.lines().filter(|s| s.starts_with("Input timestamp gaps  ·")) {
-                println!("Lite copied {row}");
+            for row in saved.lines() {
+                if row.starts_with("Input timestamp gaps  ·") {
+                    println!("Lite copied {row}");
+                } else if row.starts_with("Clock estimate  ·") {
+                    println!("Lite saved clock {row}");
+                }
             }
         }
     }

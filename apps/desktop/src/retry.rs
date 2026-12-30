@@ -525,6 +525,7 @@ pub(super) fn hardware_private(ctx: &egui::Context, desktop: &mut Desktop) {
 
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 pub(super) enum Interruption {
+    Access,
     Input(&'static str),
     AudioServer,
     Playout { before_first_cut: bool },
@@ -620,6 +621,10 @@ impl PriorTake {
             if row.starts_with("Input timestamp gaps  ·") || row.starts_with("PipeWire dequeue  ·")
             {
                 println!("Lite archived {row}");
+            } else if row.starts_with("Clock estimate  ·")
+                && std::env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some()
+            {
+                println!("Lite prior clock {row}");
             } else if row.starts_with("Missing through end of mix  ·") {
                 println!("Lite trailing loss {row}");
             }
@@ -671,6 +676,13 @@ pub(super) fn retry_private(
         .clone();
     let deadline_phase = desktop.recorder.deadline;
     let button = match cause {
+        Interruption::Access => {
+            assert!(desktop.recorder.failed_microphone_pin);
+            assert!(desktop.recorder.fixed_microphone().unwrap().is_bound());
+            let hint = desktop.recorder.retry_hint.unwrap();
+            assert!(hint.contains("audio permissions") && message.contains(hint));
+            "Retry preview"
+        }
         Interruption::AudioServer => {
             let hint = desktop.recorder.retry_hint.unwrap_or_default();
             assert!(
@@ -758,7 +770,7 @@ pub(super) fn retry_private(
                 u128::from(pictures) * 1_000_000_000 / 60
             );
         }
-        Interruption::Input(_) | Interruption::AudioServer => {
+        Interruption::Input(_) | Interruption::AudioServer | Interruption::Access => {
             assert!(message.contains("Published MP4: 00001.mp4"), "{message}");
             assert!(message.contains("00002.partial.mp4"), "{message}");
             assert_eq!(files.count.get(), 1);
@@ -800,7 +812,7 @@ pub(super) fn retry_private(
     // instead leaves only the first one-second MP4 confirmed.
     let saved = match cause {
         Interruption::Playout { .. } => submitted,
-        Interruption::Input(_) | Interruption::AudioServer => 48_000 - 1_600,
+        Interruption::Input(_) | Interruption::AudioServer | Interruption::Access => 48_000 - 1_600,
     };
     let outside = submitted.checked_sub(saved).unwrap();
     assert!(audio.contains(&format!(
@@ -917,6 +929,11 @@ pub(super) fn retry_private(
     assert!(desktop.texture.is_none());
     assert!(desktop.recorder.retry_hint.is_none());
     assert!(desktop.recorder.saved_inputs.is_none());
+    if matches!(cause, Interruption::Access) {
+        assert!(desktop.recorder.fixed_microphone().unwrap().is_bound());
+        assert!(!desktop.recorder.failed_microphone_pin);
+        println!("Lite retried with the fixed microphone after source access loss.");
+    }
     let control = desktop.recorder.control().unwrap();
     assert!(control.waiting() && !desktop.recorder.repeat_pending());
     assert_eq!(control.mode(), Hd30);
