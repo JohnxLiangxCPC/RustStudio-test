@@ -1,7 +1,7 @@
-name: Check both Linux workspace builds with typed microphone restart advice
+name: Verify interrupted Lite AAC review ranges in both locked builds
 on:
   push:
-    branches: [probe/reselect-locked-20261230]
+    branches: [probe/lite-aac-tail-20261230]
 permissions:
   contents: read
 env:
@@ -32,3 +32,13 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --workspace --all-features
           python3 .github/cargo-check.py test --locked --workspace --all-features
+      - name: Check formatting of report changes
+        if: success() || failure()
+        run: |
+          file=apps/desktop/src/audio_report.rs
+          rustfmt --edition 2024 --emit stdout "$file" > "$RUNNER_TEMP/report.rs"
+          diff -u "$file" "$RUNNER_TEMP/report.rs" > "$RUNNER_TEMP/format" || true
+          if test -s "$RUNNER_TEMP/format"; then
+            head -70 "$RUNNER_TEMP/format" | split -l 7 - "$RUNNER_TEMP/frag"
+            for file in "$RUNNER_TEMP"/frag*; do paste -sd "|" "$file" | sed "s/^/::notice::/"; done
+          fi
