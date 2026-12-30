@@ -1,0 +1,206 @@
+use std::sync::Arc;
+use studio_core::scene::*;
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+fn placement() -> Transform {
+    Transform {
+        bounds: None,
+        position: [0., 0.],
+        scale: [1., 1.],
+        rotation_degrees: 0.,
+        anchor: [Alignment::Start; 2],
+        crop: Crop::default(),
+    }
+}
+
+fn item(id: usize, source: usize) -> SceneItem {
+    SceneItem {
+        id: SceneItemId(id),
+        source: Some(SourceId(source)),
+        visible: true,
+        locked: false,
+        layout: LayerLayout::Placed(placement()),
+        sampling: Sampling::Point,
+        blend: BlendMode::Normal,
+    }
+}
+
+fn project() -> ProjectDraft {
+    let size = Canvas::new(2, 1).unwrap();
+    let source = |kind| DraftSource { name: None, kind };
+    let scene = |i, items| SceneDraft {
+        source: SourceId(i),
+        name: String::new(),
+        custom_canvas: None,
+        items,
+    };
+    ProjectDraft {
+        canvas: Some(size),
+        sources: vec![
+            source(SourceKind::Scene(SceneId(0))),
+            source(SourceKind::Scene(SceneId(1))),
+            source(SourceKind::Color(SolidColor { size, rgba: RED })),
+            source(SourceKind::Color(SolidColor { size, rgba: BLUE })),
+        ],
+        scenes: vec![
+            scene(0, vec![item(10, 2)]),
+            scene(1, vec![item(20, 2), item(21, 3)]),
+        ],
+        order: vec![SceneId(1), SceneId(0)],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn stable_ids_keep_old_preview_and_shared_sources_intact_across_edits_and_cuts() {
+    let mut editor = SceneEditor::new(project(), 0).unwrap();
+    let preview = editor.snapshot();
+    assert!(Arc::ptr_eq(&preview, &editor.snapshot()));
+    let shifted = Transform {
+        position: [1., 0.],
+        ..placement()
+    };
+    editor
+        .edit(
+            SceneId(1),
+            SceneItemId(20),
+            LayerEdit {
+                position: Some(1),
+                transform: Some(shifted),
+                locked: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let program = editor.snapshot();
+    assert_eq!(preview.render_reference().unwrap().pixels, [BLUE, BLUE]);
+    assert_eq!(program.render_reference().unwrap().pixels, [BLUE, RED]);
+    let unlock_and_hide = LayerEdit {
+        visible: Some(false),
+        locked: Some(false),
+        ..Default::default()
+    };
+    assert_eq!(
+        editor.edit(SceneId(1), SceneItemId(20), unlock_and_hide),
+        Err(EditError::Locked(SceneItemId(20)))
+    );
+    assert!(Arc::ptr_eq(&program, &editor.snapshot()));
+    editor
+        .edit(
+            SceneId(1),
+            SceneItemId(20),
+            LayerEdit {
+                locked: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    editor
+        .edit(
+            SceneId(1),
+            SceneItemId(20),
+            LayerEdit {
+                visible: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        editor.snapshot().render_reference().unwrap().pixels,
+        [BLUE, BLUE]
+    );
+    editor.cut_to(1).unwrap();
+    assert_eq!(
+        editor.snapshot().render_reference().unwrap().pixels,
+        [RED, RED]
+    );
+    assert_eq!(
+        editor.edit(SceneId(1), SceneItemId(20), LayerEdit::default()),
+        Err(EditError::InactiveScene(SceneId(1)))
+    );
+    editor.cut_to(0).unwrap();
+    assert_eq!(editor.snapshot().root().commands.len(), 1);
+    assert_eq!(editor.draft().scenes[1].items[1].source, Some(SourceId(2)));
+    assert_eq!(program.render_reference().unwrap().pixels, [BLUE, RED]);
+}
+
+#[test]
+fn revealing_a_cycle_rolls_back_visibility_lock_and_order_together() {
+    let mut draft = project();
+    let mut child = item(31, 1);
+    child.visible = false;
+    draft.scenes[1].items.push(child);
+    let mut editor = SceneEditor::new(draft, 0).unwrap();
+    let before = editor.snapshot();
+    let edit = LayerEdit {
+        visible: Some(true),
+        locked: Some(true),
+        position: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(
+        editor.edit(SceneId(1), SceneItemId(31), edit),
+        Err(EditError::Plan(PlanError::Cycle(SceneId(1))))
+    );
+    let restored = &editor.draft().scenes[1].items[2];
+    assert_eq!(restored.id, SceneItemId(31));
+    assert!(!restored.visible && !restored.locked);
+    assert_eq!(editor.cut_to(2), Err(PlanError::InvalidPosition(2)));
+    assert!(Arc::ptr_eq(&before, &editor.snapshot()));
+}
+
+#[test]
+fn reject_ambiguous_ids_unresolved_sizes_and_invalid_transforms_before_publish() {
+    let mut draft = project();
+    draft.scenes[1].items.push(item(21, 2));
+    let mut unknown = item(25, 2);
+    unknown.visible = false;
+    unknown.source = None;
+    draft.scenes[1].items.push(unknown);
+    let mut editor = SceneEditor::new(draft, 0).unwrap();
+    let before = editor.snapshot();
+    let change = |t| LayerEdit {
+        visible: Some(false),
+        transform: Some(t),
+        ..Default::default()
+    };
+    let mut apply = |id, edit| editor.edit(SceneId(1), SceneItemId(id), edit);
+    assert_eq!(
+        apply(21, change(placement())),
+        Err(EditError::AmbiguousItem(SceneItemId(21)))
+    );
+    assert_eq!(
+        apply(25, change(placement())),
+        Err(EditError::UnknownDimensions(SceneItemId(25)))
+    );
+    assert_eq!(
+        apply(99, change(placement())),
+        Err(EditError::MissingItem(SceneItemId(99)))
+    );
+    assert_eq!(
+        apply(
+            20,
+            LayerEdit {
+                position: Some(4),
+                ..Default::default()
+            }
+        ),
+        Err(EditError::InvalidPosition(4))
+    );
+    let mut t = placement();
+    t.crop.left = 2;
+    assert_eq!(
+        apply(20, change(t)),
+        Err(EditError::Geometry(GeometryError::EmptyCrop))
+    );
+    t = placement();
+    t.rotation_degrees = f32::NAN;
+    assert_eq!(
+        apply(20, change(t)),
+        Err(EditError::Geometry(GeometryError::NonFinite))
+    );
+    apply(20, LayerEdit::default()).unwrap();
+    assert!(Arc::ptr_eq(&before, &editor.snapshot()));
+}

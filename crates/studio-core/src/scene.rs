@@ -178,7 +178,7 @@ pub enum BlendMode {
     Darken,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SceneItem {
     pub blend: BlendMode,
     pub sampling: Sampling,
@@ -266,6 +266,9 @@ impl ProjectDraft {
             })
     }
 }
+
+mod editor;
+pub use editor::{EditError, LayerEdit, SceneEditor};
 
 mod images;
 pub use images::{BindingError, ImageBindings, MAX_BOUND_PIXELS, StaticImage};
