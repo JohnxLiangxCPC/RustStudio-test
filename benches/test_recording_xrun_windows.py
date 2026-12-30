@@ -150,6 +150,42 @@ class WindowReports(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 windows.report(text.replace(old, new), self.rows)
 
+    def test_delayed_dispatch_keeps_omitted_and_retained_short_waits_separate(self):
+        text = self.bounded_wait_log()
+        line = "\nsystem raw gap short wait dispatch: at least two prior durations 2 gaps 608 frames"
+        summary = windows.report(text+line, self.rows)["system"]["raw_gap_waits"]
+        self.assertEqual(summary["delayed"], dict(total=dict(gaps=2, frames=608),
+                                                  omitted=dict(gaps=1, frames=128)))
+        self.assertEqual(summary["omitted"]["below"], dict(gaps=1, frames=128))
+        self.assertNotIn("delayed", windows.report(text, self.rows)["system"]["raw_gap_waits"])
+        for bad in (text+line*2, self.bounded_log()+line, text+line+" extra",
+                    text+line.replace("608", "607"), text+line.replace("2 gaps", "3 gaps"),
+                    text+line.replace("2 gaps 608", "0 gaps 0")):
+            with self.assertRaises(ValueError):
+                windows.report(bad, self.rows)
+
+    def test_dispatch_uses_exact_packet_duration_and_excludes_long_waits(self):
+        text = self.bounded_wait_log().replace("elapsed 10000000", "elapsed 5333334")
+        line = "\nsystem raw gap short wait dispatch: at least two prior durations 1 gaps 480 frames"
+        delays = windows.report(text+line, self.rows)["system"]["raw_gap_waits"]["delayed"]
+        self.assertEqual(delays["omitted"], dict(gaps=0, frames=0))
+        with self.assertRaises(ValueError):
+            windows.report(text.replace("5333334", "5333333")+line, self.rows)
+        short = text.replace("5333334", "5333333")+line.replace("1 gaps 480", "0 gaps 0")
+        self.assertEqual(windows.report(short, self.rows)["system"]["raw_gap_waits"]["delayed"]["total"]["gaps"], 0)
+
+    def test_hidden_short_wait_peak_must_fit_one_dispatch_group(self):
+        text = self.bounded_wait_log().replace("wait 2666667", "wait 10")
+        text = text.replace("2 gaps 608", "4 gaps 1344").replace("2 gaps 736", "0 gaps 0")
+        text += ("\nsystem raw gap short wait dispatch: at least two prior durations 3 gaps 1088 frames"
+                 "\nsystem raw gap peak relative wait: index 65, measured 4 gaps, "
+                 "100 ns, prior 128 frames, width 256 frames")
+        for width in (128, 256):
+            result = windows.report(text.replace("width 256", f"width {width}"), self.rows)
+            self.assertFalse(result["system"]["raw_gap_waits"]["relative_peak"]["retained"])
+        with self.assertRaises(ValueError):
+            windows.report(text.replace("width 256", "width 192"), self.rows)
+
     def test_omitted_peak_reserves_width_without_fabricating_a_timestamp(self):
         text = self.bounded_wait_log()
         line = ("\nsystem raw gap peak relative wait: index 65, measured 4 gaps, "

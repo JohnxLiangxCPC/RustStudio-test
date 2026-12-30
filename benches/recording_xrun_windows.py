@@ -82,11 +82,54 @@ def relative_peak(line, name, gaps, timings, total, omitted):
                 retained=index < len(gaps))
 
 
+def delayed_coverage(text, name, lines, gaps, timings):
+    """Count only gaps with short measured wait and at least two elapsed periods."""
+    pattern = (rf"{name} raw gap short wait dispatch: at least two prior durations "
+               r"(\d{1,20}) gaps (\d{1,39}) frames")
+    if len(lines) != 1 or not (match := re.fullmatch(pattern, lines[0])):
+        raise ValueError("invalid short wait dispatch summary")
+    count, width = map(int, match.groups())
+    total = dict(gaps=count, frames=width)
+    rows = re.findall(rf"^{name} gap dispatch: (.*)$", text, re.M)
+    for i, (row, gap, (prior, _, _)) in enumerate(zip(rows, gaps, timings, strict=True)):
+        wait = gap["wait_ns"]
+        if wait is None:
+            if row != f"{i} unavailable":
+                raise ValueError("inconsistent unmeasured dispatch")
+            continue
+        stamp = re.fullmatch(rf"{i} elapsed (\d{{1,29}}) ns, CPU \d+ ns, runnable wait {wait} ns, timeslices \d+", row)
+        if not stamp or int(stamp[1]) >= 2**64 * 10**9:
+            raise ValueError("invalid elapsed dispatch time")
+        period = prior * 10**9
+        if wait * RATE < period and int(stamp[1]) * RATE >= 2 * period:
+            count -= 1
+            width -= gap["frames"]
+    return dict(total=total, omitted=dict(gaps=count, frames=width))
+
+
+def possible_widths(rows, widest, maximum_seen, reserved=None):
+    """Check a partition of omitted gaps, reserving the peak in one bucket if needed."""
+    for key, row in rows.items():
+        count, frames = row["gaps"], row["frames"]
+        if reserved and key == reserved[0]:
+            count -= 1
+            frames -= reserved[1]
+            maximum_seen |= reserved[1] == widest
+        if count < 0 or not 97*count <= frames <= widest*count:
+            return False
+        if count and frames >= widest + 97*(count-1):
+            maximum_seen = True
+    return maximum_seen
+
+
 def raw_wait_coverage(text, name, gaps, omitted):
     """Subtract the retained edges without assigning omitted gaps to windows."""
     prefix = f"{name} raw gap runnable wait"
     lines = [line for line in text.splitlines() if line.startswith(prefix)]
     peaks = [line for line in text.splitlines() if line.startswith(f"{name} raw gap peak relative wait")]
+    delays = [line for line in text.splitlines() if line.startswith(f"{name} raw gap short wait dispatch")]
+    if delays and not lines:
+        raise ValueError("unpaired short wait dispatch summary")
     if len(peaks) > 1 or peaks and not lines:
         raise ValueError("duplicate or unpaired relative wait peak")
     if not lines:
@@ -118,29 +161,26 @@ def raw_wait_coverage(text, name, gaps, omitted):
     if sum(r["gaps"] for r in pending.values()) != omitted:
         raise ValueError("unaccounted raw gaps")
     result = dict(total=total, omitted=pending)
-    remaining = pending
-    # Every forward jump exceeds the 96-frame tolerance. At least one
-    # retained or omitted gap must actually reach the reported maximum.
+    remaining = pending.copy()
+    if delays:
+        delayed = result["delayed"] = delayed_coverage(text, name, delays, gaps, timings)
+        # Split the short-wait subset before testing the widest gap. The
+        # omitted peak's elapsed time is unknown, so try either partition.
+        remaining["delayed"] = delayed["omitted"]
+        remaining["below"] = {k: v-delayed["omitted"][k] for k, v in pending["below"].items()}
     maximum_seen = any(edge["frames"] == widest for edge in gaps)
+    candidates = [None]
     if peaks:
         peak = result["relative_peak"] = relative_peak(peaks[0], name, gaps, timings, total, omitted)
         if not peak["retained"]:
-            # Reserve its exact width before checking the other omitted gaps.
             if not 96 < peak["frames"] <= widest:
                 raise ValueError("invalid omitted peak width")
-            maximum_seen |= peak["frames"] == widest
-            remaining = {key: row.copy() for key, row in pending.items()}
-            row = remaining["reached" if total["reached"]["gaps"] else "below"]
-            row["gaps"] -= 1
-            row["frames"] -= peak["frames"]
-    for row in remaining.values():
-        count, frames = row["gaps"], row["frames"]
-        if count < 0 or not 97*count <= frames <= widest*count:
-            raise ValueError("impossible omitted raw gap lengths")
-        if count and frames >= widest + 97*(count-1):
-            maximum_seen = True
-    if not maximum_seen:
-        raise ValueError("unaccounted widest gap")
+            labels = ["reached"] if total["reached"]["gaps"] else ["below"]
+            if delays and labels == ["below"]:
+                labels.append("delayed")
+            candidates = [(label, peak["frames"]) for label in labels]
+    if not any(possible_widths(remaining, widest, maximum_seen, choice) for choice in candidates):
+        raise ValueError("impossible omitted raw gap lengths or unaccounted widest gap")
     sums = [line for line in text.splitlines() if line.startswith(f"{name} raw gap frames:")]
     if sums:
         frames = sum(r["frames"] for r in total.values())

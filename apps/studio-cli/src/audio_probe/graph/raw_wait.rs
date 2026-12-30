@@ -1,5 +1,6 @@
 //! Runnable wait around all raw forward gaps, including those beyond the trace limit.
 //! Raw positions can repeat after a reset. These counts do not measure mixer loss.
+use super::DispatchTiming;
 use std::io::{self, Write};
 
 #[derive(Default)]
@@ -18,16 +19,19 @@ struct Peak {
 #[derive(Default)]
 pub(super) struct Summary {
     below: Bucket,
+    // Subset of below. A worker may spend most of the interval off the run queue.
+    delayed: Bucket,
     reached: Bucket,
     unknown: Bucket,
     peak: Option<Peak>,
 }
 
 impl Summary {
-    pub(super) fn observe(&mut self, prior: u64, width: u64, wait_ns: Option<u64>) {
+    pub(super) fn observe(&mut self, prior: u64, width: u64, timing: Option<DispatchTiming>) {
         let duration = u128::from(prior) * 1_000_000_000;
         let rate = u128::from(studio_media::SAMPLE_RATE);
-        let bucket = if let Some(ns) = wait_ns.filter(|_| prior != 0) {
+        let bucket = if let Some(sample) = timing.filter(|_| prior != 0) {
+            let ns = sample.runnable_wait_ns;
             // Compare packet periods exactly. Keep the earliest tie, even
             // when the winning gap is beyond the retained trace prefix.
             if self.peak.as_ref().is_none_or(|best| {
@@ -44,6 +48,10 @@ impl Summary {
             if u128::from(ns) * rate >= duration {
                 &mut self.reached
             } else {
+                if sample.elapsed.as_nanos() * rate >= 2 * duration {
+                    self.delayed.gaps += 1;
+                    self.delayed.frames += u128::from(width);
+                }
                 &mut self.below
             }
         } else {
@@ -61,6 +69,11 @@ impl Summary {
                 "{name} raw gap runnable wait: below prior duration {} gaps {} frames, at least prior duration {} gaps {} frames, unavailable {} gaps {} frames",
                 a.gaps, a.frames, b.gaps, b.frames, c.gaps, c.frames
             )?;
+            writeln!(
+                out,
+                "{name} raw gap short wait dispatch: at least two prior durations {} gaps {} frames",
+                self.delayed.gaps, self.delayed.frames
+            )?;
             if let Some(peak) = &self.peak {
                 writeln!(
                     out,
@@ -77,15 +90,43 @@ impl Summary {
     }
 }
 
+#[cfg(test)]
+fn sample(wait: u64, elapsed: u64) -> Option<DispatchTiming> {
+    Some(DispatchTiming {
+        elapsed: std::time::Duration::from_nanos(elapsed),
+        runtime_ns: 0,
+        runnable_wait_ns: wait,
+        timeslices: 1,
+    })
+}
+
+#[test]
+fn delayed_dispatch_counts_only_short_measured_waits_after_the_trace_fills() {
+    let mut summary = Summary::default();
+    for _ in 0..64 {
+        summary.observe(128, 128, sample(0, 5_333_333));
+    }
+    summary.observe(128, 256, sample(2_666_666, 5_333_334));
+    summary.observe(128, 128, sample(2_666_667, 5_333_334));
+    summary.observe(480, 960, sample(0, 20_000_000));
+    summary.observe(480, 960, None);
+    summary.observe(0, 512, sample(0, u64::MAX));
+    let mut out = Vec::new();
+    summary.write(&mut out, "system", 69).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains(
+        "system raw gap short wait dispatch: at least two prior durations 2 gaps 1216 frames\n"
+    ));
+}
+
 #[test]
 fn raw_wait_keeps_fractional_thresholds_and_missing_samples_distinct() {
     let mut summary = Summary::default();
-    summary.observe(128, 256, Some(2_666_666));
-    summary.observe(128, 128, Some(2_666_667));
-    summary.observe(480, 960, Some(10_000_000));
-    summary.observe(128, 512, Some(0));
+    summary.observe(128, 256, sample(2_666_666, 2_666_666));
+    summary.observe(128, 128, sample(2_666_667, 2_666_667));
+    summary.observe(480, 960, sample(10_000_000, 10_000_000));
+    summary.observe(128, 512, sample(0, 0));
     summary.observe(480, 128, None);
-    summary.observe(0, 256, Some(u64::MAX));
+    summary.observe(0, 256, sample(u64::MAX, u64::MAX));
     let mut out = Vec::new();
     summary.write(&mut out, "system", 7).unwrap();
     assert!(out.is_empty());
@@ -94,6 +135,7 @@ fn raw_wait_keeps_fractional_thresholds_and_missing_samples_distinct() {
         String::from_utf8(out).unwrap(),
         concat!(
             "system raw gap runnable wait: below prior duration 2 gaps 768 frames, at least prior duration 2 gaps 1088 frames, unavailable 2 gaps 384 frames\n",
+            "system raw gap short wait dispatch: at least two prior durations 0 gaps 0 frames\n",
             "system raw gap peak relative wait: index 1, measured 4 gaps, 2666667 ns, prior 128 frames, width 128 frames\n"
         )
     );
@@ -103,11 +145,11 @@ fn raw_wait_keeps_fractional_thresholds_and_missing_samples_distinct() {
 fn relative_peak_preserves_the_raw_index_across_omissions_and_equal_ratios() {
     let mut summary = Summary::default();
     for _ in 0..64 {
-        summary.observe(512, 512, Some(10_000_000));
+        summary.observe(512, 512, sample(10_000_000, 10_000_000));
     }
     summary.observe(128, 128, None);
-    summary.observe(128, 256, Some(3_000_000));
-    summary.observe(256, 512, Some(6_000_000));
+    summary.observe(128, 256, sample(3_000_000, 3_000_000));
+    summary.observe(256, 512, sample(6_000_000, 6_000_000));
     let mut out = Vec::new();
     summary.write(&mut out, "microphone", 67).unwrap();
     assert!(String::from_utf8(out).unwrap().ends_with(
@@ -119,9 +161,9 @@ fn relative_peak_preserves_the_raw_index_across_omissions_and_equal_ratios() {
 fn relative_peak_distinguishes_a_measured_zero_from_unavailable() {
     let mut summary = Summary::default();
     summary.observe(128, 128, None);
-    summary.observe(0, 128, Some(1));
+    summary.observe(0, 128, sample(1, 1));
     assert!(summary.peak.is_none());
-    summary.observe(128, 128, Some(0));
+    summary.observe(128, 128, sample(0, 0));
     let peak = summary.peak.unwrap();
     assert_eq!((peak.index, peak.wait_ns), (2, 0));
 }
@@ -129,8 +171,8 @@ fn relative_peak_distinguishes_a_measured_zero_from_unavailable() {
 #[test]
 fn raw_wait_preserves_wide_totals_and_compares_without_overflow() {
     let mut summary = Summary::default();
-    summary.observe(u64::MAX, u64::MAX, Some(u64::MAX));
-    summary.observe(1, u64::MAX, Some(1));
+    summary.observe(u64::MAX, u64::MAX, sample(u64::MAX, u64::MAX));
+    summary.observe(1, u64::MAX, sample(1, 1));
     assert_eq!(summary.below.frames, 2 * u128::from(u64::MAX));
     assert_eq!(summary.below.gaps, 2);
 }

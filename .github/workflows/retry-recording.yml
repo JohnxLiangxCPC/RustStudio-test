@@ -1,7 +1,7 @@
-name: Compare 128 and 512 frame capture periods under encoder contention
+name: Verify whole-run dispatch totals against pauses and encoder contention
 on:
   push:
-    branches: [probe/second-cut-input-ranges-20261230]
+    branches: [probe/dispatch-summary-20261230]
 permissions:
   contents: read
 jobs:
@@ -55,8 +55,11 @@ jobs:
           getent passwd "$UID_RUNNER" >/dev/null || useradd --no-create-home --no-user-group --uid "$UID_RUNNER" --home-dir /tmp trial
           dbus-uuidgen --ensure
           as_runner dbus-run-session -- dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
+          as_runner rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/graph/raw_wait.rs
           as_runner cargo build --locked --release -p studio-cli --bin studio-cli --features linux-pipewire,linux-codecs
           as_runner cargo build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+          as_runner cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- audio_probe::graph::raw_wait:: 2>&1 | tee /tmp/rust.log || { tail -18 /tmp/rust.log | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 5 passed' /tmp/rust.log | sed 's/^/::notice::Rust /'
           cd benches
           as_runner cc -std=gnu11 -O2 -Wall -Wextra -Werror pipewire_pattern.c -o /tmp/pattern $(pkg-config --cflags --libs libpipewire-0.3)
           export GST_PLUGIN_PATH_1_0=/tmp/plugins GST_REGISTRY_1_0=/tmp/registry-private.bin
@@ -65,44 +68,38 @@ jobs:
           from linux_cut_stop import run, Path
           out=Path("/project/target/release")
           failures=0
-          for attempt in range(1,7):
-              batch=[]
-              for period in ((128,512) if attempt%2 else (512,128)):
-                  try:
-                      r=run(out/"studio-cli",out/"examples/test_portal","720p30",2,360,
-                          pattern=Path("/tmp/pattern"),audio="observe",edited=True,load_trial=attempt,period=period)
-                      assert len(r["video_frames_by_file"])==3 and r["audio_trace"]["restarts"]==[46400,94400]
-                      assert all(p["peak"]<=.001 for p in r["aac_history"]["presentations"])
-                      assert "pause" not in r
-                      a=r["audio_trace"]
-                      item={k:r[k] for k in ("cut_load","verified_seeks","video_frames_by_file","reported_missing_frames",
-                                            "request_to_exit_us","weak_windows","capture")}
-                      item["marker_pair"]=r["markers"]["decoded_ids"][58:60]
-                      item["peak"]=[p["peak"] for p in r["edits"]]
-                      item["losses"]=[[x["start"],x["frames"],"system" in x,"microphone" in x] for x in a["ranges"]]
-                      item["recovery"]=[[x["end"],x["independent"]["delay"]["both"],x["continuous"]["delay"]["both"]] for x in a["recovery"]]
-                      for name in ("system","microphone"):
-                          s=a[name]
-                          data=[]
-                          for g,d in zip(s["gaps"],s["deliveries"],strict=True):
-                              m=d["mix"]
-                              data.append([g["start"],g["frames"],g["xrun_delta"],g["wait_ns"],d["unique_frames"],
-                                  d["prior_frames"],m["accepted"],m.get("due_ns"),m.get("read_ns")])
-                          omitted=s.get("omitted_gaps",0)
-                          if omitted:
-                              assert s["counter_groups"] is None and len(data)==64 and all(x[4] is None for x in data)
-                          item[name]=dict(xruns=s["xruns"],groups=s["counter_groups"],gaps=data,omitted=omitted)
-                      batch.append(item)
-                  except Exception as e:
-                      traceback.print_exc()
-                      failures+=1
-                      print("::error::Trial",attempt,period,type(e).__name__,str(e).splitlines()[:1])
-              payload=json.dumps(batch,separators=(",",":")).encode()
-              digest=hashlib.sha256(payload).hexdigest()
-              packed=base64.b64encode(zlib.compress(payload,9)).decode()
-              print("::notice::Compressed",digest,packed[:3450])
-              for i in range(3450,len(packed),3450):
-                  print("::warning::Continuation",digest,i,packed[i:i+3450])
+          cases=[("observe",1,128),("near-cut",None,None),("observe",3,128),("observe",3,512),
+                 ("long-cut",None,None),("observe",4,512),("observe",4,128),("observe",6,128)]
+          batch=[]
+          for i,(mode,attempt,period) in enumerate(cases,1):
+              try:
+                  r=run(out/"studio-cli",out/"examples/test_portal","720p30",2,360,
+                      pattern=Path("/tmp/pattern"),audio=mode,edited=True,load_trial=attempt,period=period)
+                  a=r["audio_trace"]
+                  assert len(r["video_frames_by_file"])==3 and a["restarts"]==[46400,94400]
+                  assert all(p["peak"]<=.001 for p in r["aac_history"]["presentations"])
+                  item={k:r[k] for k in ("verified_seeks","reported_missing_frames","video_frames_by_file")}
+                  item.update(trial=i,case=mode,load=r.get("cut_load"),pause=r.get("pause"))
+                  for name in ("system","microphone"):
+                      s=a[name]
+                      summary=s.get("raw_gap_waits")
+                      if s["gaps"]:
+                          assert summary and "delayed" in summary
+                      if attempt is None:
+                          assert summary["delayed"]["total"]["gaps"]>0
+                      item[name]=dict(xruns=s["xruns"],retained=len(s["gaps"]),omitted=s.get("omitted_gaps",0),
+                                      waits=summary)
+                  batch.append(item)
+              except Exception as e:
+                  traceback.print_exc()
+                  failures+=1
+                  print("::error::Trial",i,mode,period,type(e).__name__,str(e).splitlines()[:1])
+          payload=json.dumps(batch,separators=(",",":")).encode()
+          digest=hashlib.sha256(payload).hexdigest()
+          packed=base64.b64encode(zlib.compress(payload,9)).decode()
+          print("::notice::Compressed",digest,packed[:3450])
+          for i in range(3450,len(packed),3450):
+              print("::warning::Continuation",digest,i,packed[i:i+3450])
           raise SystemExit(bool(failures))
           PY
           SH

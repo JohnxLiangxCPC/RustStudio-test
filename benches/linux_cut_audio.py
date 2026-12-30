@@ -124,6 +124,7 @@ def correlate(row, text, records, pcm, *, allow_prefix=False):
     # Counter changes retain their own driver clock. A window may overlap
     # several ranges belonging to the same gap. Never sum counters per window.
     from linux_cut_dispatch import delivery_details
+    from recording_xrun_windows import raw_wait_coverage
 
     traces = report(text, records, allow_prefix=allow_prefix)
     result = window_map(row, traces["mix_loss"])
@@ -137,6 +138,8 @@ def correlate(row, text, records, pcm, *, allow_prefix=False):
         omitted = source.get("omitted_gaps", 0)
         if omitted:
             result[name]["omitted_gaps"] = omitted
+        if coverage := raw_wait_coverage(text, name, source["gaps"], omitted):
+            result[name]["raw_gap_waits"] = coverage
         result[name]["counter_groups"] = None if omitted else counter_groups(source)
         ranges = None if omitted else result["ranges"]
         result[name]["deliveries"] = delivery_details(text, name, source["gaps"], ranges)

@@ -946,11 +946,7 @@ impl Stats {
         self.gap_packets.observe(length, timestamp - length);
         let scheduler = if self.trace.is_some() {
             let timing = current.scheduler_since(&prior);
-            self.raw_wait.observe(
-                length,
-                timestamp - length,
-                timing.map(|sample| sample.runnable_wait_ns),
-            );
+            self.raw_wait.observe(length, timestamp - length, timing);
             timing
         } else {
             None
