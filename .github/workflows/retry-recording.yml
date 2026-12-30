@@ -1,7 +1,7 @@
-name: Verify confirmed stereo frame ranges independently of recovery status
+name: Verify the confirmed portion of stereo recovery
 on:
   push:
-    branches: [probe/lite-activity-published-range-20261230]
+    branches: [probe/lite-stereo-return-cut-20261230]
 permissions:
   contents: read
 jobs:

@@ -135,25 +135,47 @@ fn append_activity(
                     saved,
                 );
             }
-            append_stereo_return(report, name, activity.stereo_return);
+            append_stereo_return(
+                report,
+                name,
+                activity.stereo_return.filter(|&start| start >= run.end),
+                published,
+            );
         }
     }
 }
 
-fn append_stereo_return(report: &mut String, name: &str, start: Option<u64>) {
+fn append_stereo_return(
+    report: &mut String,
+    name: &str,
+    start: Option<u64>,
+    published: Option<&std::ops::Range<u64>>,
+) {
     write!(
         report,
         "\nBoth channels after longest one-sided input  ·  {name}  ·  "
     )
     .unwrap();
-    if let Some(first) = start {
+    if let Some(first) = start
+        && let Some(end) = first.checked_add(2400)
+    {
         write!(
             report,
-            "50 ms from {} (mix frame range {first}..{})",
-            audio_time(first),
-            first + 2400
+            "50 ms from {} (mix frame range {first}..{end})",
+            audio_time(first)
         )
         .unwrap();
+        // The mixer can run beyond the last confirmed segment. Keep its
+        // original clock even when only part of the return reached disk.
+        if let Some(saved) = published {
+            append_run_overlap(
+                report,
+                "Published part of stereo recovery",
+                name,
+                first..end,
+                saved,
+            );
+        }
     } else {
         report.push_str("50 ms not confirmed");
     }
@@ -162,8 +184,8 @@ fn append_stereo_return(report: &mut String, name: &str, start: Option<u64>) {
 #[test]
 fn channel_return_is_a_mix_observation_and_can_be_unconfirmed() {
     let mut report = String::new();
-    append_stereo_return(&mut report, "System audio", None);
-    append_stereo_return(&mut report, "Microphone", Some(4800));
+    append_stereo_return(&mut report, "System audio", None, None);
+    append_stereo_return(&mut report, "Microphone", Some(4800), None);
     assert!(report.contains("System audio  ·  50 ms not confirmed"));
     assert!(
         report.contains("Microphone  ·  50 ms from 00:00:00.100 (mix frame range 4800..7200)")
@@ -267,4 +289,59 @@ fn silence_report_keeps_the_mixer_clock_even_beyond_published_audio() {
     assert_eq!(text.matches("Longest enabled silence").count(), 1);
     assert!(text.contains("Longest enabled silence  ·  Microphone  ·  3010 ms from 01:01:01.000 (mix frame range 175728000..175872480)"));
     assert!(text.contains("Counts may include audio beyond the saved files."));
+}
+
+#[test]
+fn stereo_return_is_clipped_to_published_video_without_moving_the_mix_clock() {
+    let mut inputs = [studio_recorder::InputDiagnostics::default(); 2];
+    inputs[1].activity.longest_one_sided = Some(studio_recorder::OneSidedRun {
+        signal: studio_recorder::SignalSide::Right,
+        start: 480,
+        end: 4800,
+    });
+    inputs[1].activity.stereo_return = Some(4800);
+    for (saved, expected) in [
+        (
+            0..9600,
+            "2400 stereo frames within, 0 outside (mix frame range 4800..7200)",
+        ),
+        (
+            0..6400,
+            "1600 stereo frames within, 800 outside (mix frame range 4800..6400)",
+        ),
+        (
+            6400..8000,
+            "800 stereo frames within, 1600 outside (mix frame range 6400..7200)",
+        ),
+        (
+            5000..5100,
+            "100 stereo frames within, 2300 outside (mix frame range 5000..5100)",
+        ),
+        (0..4800, "0 stereo frames within, 2400 outside"),
+        (7200..8000, "0 stereo frames within, 2400 outside"),
+        (0..0, "0 stereo frames within, 2400 outside"),
+    ] {
+        let mut report = String::new();
+        append_activity(&mut report, &inputs, Some(&saved));
+        assert!(report.contains("50 ms from 00:00:00.100 (mix frame range 4800..7200)"));
+        let prefix = "Published part of stereo recovery";
+        let expected = format!("{prefix}  ·  Microphone  ·  {expected}");
+        assert_eq!(
+            report
+                .lines()
+                .filter(|line| line.starts_with(prefix))
+                .collect::<Vec<_>>(),
+            [expected.as_str()]
+        );
+    }
+    let mut report = String::new();
+    append_activity(&mut report, &inputs, None);
+    assert!(!report.contains("Published part of stereo recovery"));
+    for invalid in [None, Some(4799), Some(u64::MAX)] {
+        inputs[1].activity.stereo_return = invalid;
+        report.clear();
+        append_activity(&mut report, &inputs, Some(&(0..9600)));
+        assert!(report.contains("Microphone  ·  50 ms not confirmed"));
+        assert!(!report.contains("Published part of stereo recovery"));
+    }
 }
