@@ -4,6 +4,28 @@ use studio_core::scene::{
     AudioInput, AudioScope, Canvas, PlanError, SourceId, SourceKind, VideoInput, VideoRole,
 };
 
+/// Membership on either side of a scene switch, independent of device state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputChange {
+    Shared,
+    Entering,
+    Leaving,
+}
+
+/// Recognized capture intent only. No native identifiers or handles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SceneInput<'a> {
+    Audio(&'a AudioInput),
+    Video(&'a VideoInput),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SwitchInput<'a> {
+    pub id: SourceId,
+    pub change: InputChange,
+    pub input: SceneInput<'a>,
+}
+
 /// Static preview choices and blockers. No source settings or file paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewNeed {
@@ -183,6 +205,36 @@ impl ImportDraft {
             }
         }
         Ok(included)
+    }
+
+    /// Compare visible inputs by source identity, in source order. Global
+    /// audio belongs to both scenes even when its local placements are hidden.
+    /// Muting an input does not remove its binding requirement.
+    pub fn scene_switch(&self, from: usize, to: usize) -> Result<Vec<SwitchInput<'_>>, PlanError> {
+        let before = self.visible_sources(from)?;
+        let after = self.visible_sources(to)?;
+        let mut inputs = Vec::new();
+        for (i, source) in self.project.sources.iter().enumerate() {
+            let (input, global) = match &source.kind {
+                SourceKind::UnboundAudio(a) => {
+                    (SceneInput::Audio(a), a.scope == AudioScope::Global)
+                }
+                SourceKind::UnboundVideo(v) => (SceneInput::Video(v), false),
+                _ => continue,
+            };
+            let change = match (global || before[i], global || after[i]) {
+                (true, true) => InputChange::Shared,
+                (true, false) => InputChange::Leaving,
+                (false, true) => InputChange::Entering,
+                (false, false) => continue,
+            };
+            inputs.push(SwitchInput {
+                id: SourceId(i),
+                change,
+                input,
+            });
+        }
+        Ok(inputs)
     }
 
     /// Visible video inputs to rebind, in draft source order. A shared camera

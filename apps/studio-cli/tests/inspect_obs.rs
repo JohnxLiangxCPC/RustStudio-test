@@ -248,6 +248,76 @@ fn video_inventory_hides_original_identifiers_and_counts_each_selected_source_on
 }
 
 #[test]
+fn scene_switch_lists_only_distinct_unbound_inputs_without_reading_assets() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let run = |fixture: &str, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_studio-cli"))
+            .arg("inspect-obs")
+            .arg(base.join(fixture))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let audio = "obs-scene-audio.json";
+    let video = "obs-video-inputs.json";
+    for (file, from, to, expected) in [
+        (
+            audio,
+            "0",
+            "1",
+            [
+                "leaving source[2] Scene Microphone gain=0.25 muted=true",
+                "leaving source[3] Scene System gain=1.5 muted=false",
+                "shared source[6] Global System gain=1 muted=false",
+            ],
+        ),
+        (
+            video,
+            "1",
+            "0",
+            [
+                "entering source[2] Camera",
+                "shared source[3] Display cursor=false",
+                "entering source[4] Window cursor=true",
+            ],
+        ),
+    ] {
+        let before = fs::read(base.join(file)).unwrap();
+        let output = run(file, &["--scene-switch", from, to]);
+        assert!(output.status.success() && output.stderr.is_empty());
+        let text = String::from_utf8(output.stdout).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(
+            lines.next().unwrap(),
+            format!("scene[{from}] -> scene[{to}] recognized_inputs=3 unbound")
+        );
+        assert_eq!(lines.by_ref().take(3).collect::<Vec<_>>(), expected);
+        assert_eq!(
+            lines.next(),
+            Some("Check unresolved sources and effects with --repairs before binding.")
+        );
+        assert_eq!(lines.next(), None);
+        assert_eq!(before, fs::read(base.join(file)).unwrap());
+    }
+    for args in [
+        &["--scene-switch", "0"][..],
+        &["--scene-switch", "+0", "1"],
+        &["--scene-switch", "0", "-1"],
+        &["--scene-switch", "1", "0", "--repairs"],
+        &["--scene-audio", "0", "--scene-switch", "0", "1"],
+        &["--asset-root", "missing", "--scene-switch", "0", "1"],
+    ] {
+        let output = run(audio, args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
+    let error = run(video, &["--scene-switch", "0", "2"]);
+    assert_eq!(error.status.code(), Some(1));
+    assert!(error.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("InvalidPosition(2)"));
+}
+
+#[test]
 fn inspect_scene_audio_selects_by_order_without_names_or_device_settings() {
     let input =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/obs-scene-audio.json");

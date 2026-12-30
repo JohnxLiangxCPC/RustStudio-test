@@ -51,6 +51,7 @@ enum ObsOutput<'a> {
     SaveRepairs(&'a Path),
     ImageList,
     SceneAudio(usize),
+    SceneSwitch(usize, usize),
     SceneVideo(usize),
     ScenePreview(usize),
     SourceUses(usize),
@@ -75,6 +76,13 @@ fn obs_options(args: &[std::ffi::OsString]) -> Option<ObsOptions<'_>> {
     let valid_path = |value: &&std::ffi::OsString| {
         !value.is_empty() && !value.as_encoded_bytes().starts_with(b"--")
     };
+    let index = |value: &std::ffi::OsString| {
+        let digits = value.to_str()?;
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<usize>().ok()
+    };
     while let Some(key) = args.next() {
         let key = key.to_str()?;
         match key {
@@ -96,12 +104,11 @@ fn obs_options(args: &[std::ffi::OsString]) -> Option<ObsOptions<'_>> {
             }
             "--summary-json" => options.output = ObsOutput::Summary,
             "--list-images" => options.output = ObsOutput::ImageList,
+            "--scene-switch" => {
+                options.output = ObsOutput::SceneSwitch(index(args.next()?)?, index(args.next()?)?);
+            }
             "--scene-audio" | "--scene-video" | "--scene-preview" | "--source-uses" => {
-                let index = args.next()?.to_str()?;
-                if !index.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
-                }
-                let position = index.parse().ok()?;
+                let position = index(args.next()?)?;
                 options.output = match key {
                     "--source-uses" => ObsOutput::SourceUses(position),
                     "--scene-video" => ObsOutput::SceneVideo(position),
@@ -115,6 +122,7 @@ fn obs_options(args: &[std::ffi::OsString]) -> Option<ObsOptions<'_>> {
     match options.output {
         ObsOutput::ImageList if options.asset_root.is_none() => None,
         ObsOutput::SceneAudio(_)
+        | ObsOutput::SceneSwitch(_, _)
         | ObsOutput::SceneVideo(_)
         | ObsOutput::ScenePreview(_)
         | ObsOutput::SourceUses(_)
@@ -139,6 +147,18 @@ fn read_collection(
         .read_to_end(&mut input)?;
     studio_import_obs::draft_with_canvas(&input, canvas)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("OBS: {error:?}")))
+}
+
+fn write_audio_input(
+    output: &mut impl Write,
+    index: usize,
+    audio: &studio_core::scene::AudioInput,
+) -> io::Result<()> {
+    writeln!(
+        output,
+        "source[{index}] {:?} {:?} gain={} muted={}",
+        audio.scope, audio.role, audio.gain, audio.muted
+    )
 }
 
 fn write_video_input(
@@ -202,6 +222,30 @@ fn inspect_obs(path: &Path, options: ObsOptions<'_>) -> io::Result<()> {
                 .map_err(|e| io::Error::other(format!("OBS: {e:?}")))?;
             return repairs::preview(&mut output, position, inputs);
         }
+        ObsOutput::SceneSwitch(from, to) => {
+            use studio_import_obs::{InputChange, SceneInput};
+            let inputs = draft
+                .scene_switch(from, to)
+                .map_err(|e| io::Error::other(format!("OBS: {e:?}")))?;
+            writeln!(
+                output,
+                "scene[{from}] -> scene[{to}] recognized_inputs={} unbound",
+                inputs.len()
+            )?;
+            for entry in inputs {
+                let label = match entry.change {
+                    InputChange::Shared => "shared",
+                    InputChange::Entering => "entering",
+                    InputChange::Leaving => "leaving",
+                };
+                write!(output, "{label} ")?;
+                match entry.input {
+                    SceneInput::Audio(a) => write_audio_input(&mut output, entry.id.0, a)?,
+                    SceneInput::Video(v) => write_video_input(&mut output, entry.id.0, v)?,
+                }
+            }
+            return writeln!(output, "{REPAIR_HINT}");
+        }
         ObsOutput::SceneVideo(position) => {
             let inputs = draft
                 .scene_video(position)
@@ -226,11 +270,7 @@ fn inspect_obs(path: &Path, options: ObsOptions<'_>) -> io::Result<()> {
                 inputs.len()
             )?;
             for (id, audio) in inputs {
-                writeln!(
-                    output,
-                    "source[{}] {:?} {:?} gain={} muted={}",
-                    id.0, audio.scope, audio.role, audio.gain, audio.muted
-                )?;
+                write_audio_input(&mut output, id.0, audio)?;
             }
             return writeln!(output, "{REPAIR_HINT}");
         }
@@ -2156,7 +2196,7 @@ fn main() -> ExitCode {
         [cmd, path, options @ ..] if cmd == "inspect-obs" => {
             let Some(options) = obs_options(options) else {
                 eprintln!(
-                    "expected [--canvas WIDTHxHEIGHT] [--asset-root DIRECTORY] [--repairs | --repairs-json | --save-repairs NEW.json | --summary-json | --list-images | --scene-audio INDEX | --scene-video INDEX | --scene-preview INDEX | --source-uses ID]"
+                    "expected [--canvas WIDTHxHEIGHT] [--asset-root DIRECTORY] [--repairs | --repairs-json | --save-repairs NEW.json | --summary-json | --list-images | --scene-audio INDEX | --scene-video INDEX | --scene-switch FROM TO | --scene-preview INDEX | --source-uses ID]"
                 );
                 return ExitCode::from(2);
             };
@@ -2370,7 +2410,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: studio-cli mock <new-output-directory> | preview-obs <collection.json> <scene-index> <new.png> [--canvas WIDTHxHEIGHT] [--image SOURCE FILE]... [--text-image SOURCE FILE]... [--video-image SOURCE FILE]... [--placeholder-image SOURCE FILE]... [--game-image SOURCE FILE]... [--media-image SOURCE FILE]... [--browser-image SOURCE FILE]... [--skip-browser SOURCE]... [--asset-root DIR [--use-matches] [--match SOURCE RELATIVE_PATH]...] | inspect-obs <collection.json> [--canvas WIDTHxHEIGHT] [--asset-root DIRECTORY] [--repairs | --repairs-json | --save-repairs NEW.json | --summary-json | --list-images | --scene-audio INDEX | --scene-video INDEX | --scene-preview INDEX | --source-uses ID] | probe-macos-access [--request] | probe-macos-mic-access [--request] | probe-macos-source | probe-portal [--no-cursor] | probe-video [--no-cursor] | probe-video --seconds N [--nv12 720p30|1080p30] [--no-cursor] | probe-video --software [--seconds N] [--no-cursor] | probe-av <seconds> --system-audio [--microphone [--nv12 720p30|1080p30 | --compare-pulses | --trace-pulses]] [--no-cursor] | probe-av <seconds> --software --system-and-mic [--no-cursor] [--profile 720p30|720p60|1080p30|1080p60] | probe-audio --microphone [--seconds N] | probe-audio --system-and-mic --seconds N --same-microphone [--trace-pulses] [--trace-gaps] | probe-audio --system-and-mic [--seconds N [--trace-gaps | --compare-delays | --compare-pulses | --trace-pulses]] | probe-encoders [--require <encoder> <profile> [--seconds 1..=60] [--sample <new-file.h264>]] | test-h264-macos <720p30|1080p30> <new-file.h264> [--require-hardware] | test-aac-macos <new-file.aac> | test-encode-macos <720p30|1080p30> <new-output-directory> [--require-hardware] | test-segments-macos <720p30|1080p30> <new-output-directory> [--require-hardware] | check-encode-linux [--profile 720p30|720p60|1080p30|1080p60] [--require vah264enc|vah264lpenc|nvh264enc] | test-encode-linux <new-output-directory> [--seconds 1..=60] [--segment-seconds N] [--profile 720p30|720p60|1080p30|1080p60] [--trace-scheduler | --require vah264enc|vah264lpenc|nvh264enc] | test-encode-windows <new-output-directory> [--with-lead] | test-segments-windows <720p30|1080p30> <new-output-directory> | record-macos <new-output-directory> <seconds> --system-and-mic [--profile 720p30|1080p30] [--no-cursor] [--require-hardware] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory> [--same-microphone]] | record-linux <new-output-directory> <seconds> (--software | --require vah264enc|vah264lpenc|nvh264enc) --system-and-mic [--slices 2|4] [--trace-gaps [--encoder-nice 0|5]] [--no-cursor] [--profile 720p30|720p60|1080p30|1080p60] [--segment-seconds N] [--stop-on-enter] [(--retry-output <new-directory> | --retry-at-30fps <new-directory>) [--same-microphone]] | record-windows <new-output-directory> <seconds> --software --system-and-mic [--no-cursor] [--profile 720p30|1080p30] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory> [--same-microphone]]"
+                "Usage: studio-cli mock <new-output-directory> | preview-obs <collection.json> <scene-index> <new.png> [--canvas WIDTHxHEIGHT] [--image SOURCE FILE]... [--text-image SOURCE FILE]... [--video-image SOURCE FILE]... [--placeholder-image SOURCE FILE]... [--game-image SOURCE FILE]... [--media-image SOURCE FILE]... [--browser-image SOURCE FILE]... [--skip-browser SOURCE]... [--asset-root DIR [--use-matches] [--match SOURCE RELATIVE_PATH]...] | inspect-obs <collection.json> [--canvas WIDTHxHEIGHT] [--asset-root DIRECTORY] [--repairs | --repairs-json | --save-repairs NEW.json | --summary-json | --list-images | --scene-audio INDEX | --scene-video INDEX | --scene-switch FROM TO | --scene-preview INDEX | --source-uses ID] | probe-macos-access [--request] | probe-macos-mic-access [--request] | probe-macos-source | probe-portal [--no-cursor] | probe-video [--no-cursor] | probe-video --seconds N [--nv12 720p30|1080p30] [--no-cursor] | probe-video --software [--seconds N] [--no-cursor] | probe-av <seconds> --system-audio [--microphone [--nv12 720p30|1080p30 | --compare-pulses | --trace-pulses]] [--no-cursor] | probe-av <seconds> --software --system-and-mic [--no-cursor] [--profile 720p30|720p60|1080p30|1080p60] | probe-audio --microphone [--seconds N] | probe-audio --system-and-mic --seconds N --same-microphone [--trace-pulses] [--trace-gaps] | probe-audio --system-and-mic [--seconds N [--trace-gaps | --compare-delays | --compare-pulses | --trace-pulses]] | probe-encoders [--require <encoder> <profile> [--seconds 1..=60] [--sample <new-file.h264>]] | test-h264-macos <720p30|1080p30> <new-file.h264> [--require-hardware] | test-aac-macos <new-file.aac> | test-encode-macos <720p30|1080p30> <new-output-directory> [--require-hardware] | test-segments-macos <720p30|1080p30> <new-output-directory> [--require-hardware] | check-encode-linux [--profile 720p30|720p60|1080p30|1080p60] [--require vah264enc|vah264lpenc|nvh264enc] | test-encode-linux <new-output-directory> [--seconds 1..=60] [--segment-seconds N] [--profile 720p30|720p60|1080p30|1080p60] [--trace-scheduler | --require vah264enc|vah264lpenc|nvh264enc] | test-encode-windows <new-output-directory> [--with-lead] | test-segments-windows <720p30|1080p30> <new-output-directory> | record-macos <new-output-directory> <seconds> --system-and-mic [--profile 720p30|1080p30] [--no-cursor] [--require-hardware] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory> [--same-microphone]] | record-linux <new-output-directory> <seconds> (--software | --require vah264enc|vah264lpenc|nvh264enc) --system-and-mic [--slices 2|4] [--trace-gaps [--encoder-nice 0|5]] [--no-cursor] [--profile 720p30|720p60|1080p30|1080p60] [--segment-seconds N] [--stop-on-enter] [(--retry-output <new-directory> | --retry-at-30fps <new-directory>) [--same-microphone]] | record-windows <new-output-directory> <seconds> --software --system-and-mic [--no-cursor] [--profile 720p30|1080p30] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory> [--same-microphone]]"
             );
             return ExitCode::from(2);
         }

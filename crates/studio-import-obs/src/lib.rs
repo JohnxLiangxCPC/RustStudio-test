@@ -5,7 +5,10 @@ pub use assets::ImageCatalog;
 mod audit;
 mod draft;
 mod impact;
-pub use impact::{PreviewInputs, PreviewNeed, SceneImpact, SourcePlacement, SourceUses};
+pub use impact::{
+    InputChange, PreviewInputs, PreviewNeed, SceneImpact, SceneInput, SourcePlacement, SourceUses,
+    SwitchInput,
+};
 mod layout;
 mod preview;
 pub use preview::{PreviewError, StaticPreview};

@@ -5,6 +5,58 @@ use studio_import_obs::{ImportError, Support, draft};
 const COLLECTION: &[u8] = include_bytes!("../../../tests/fixtures/obs-scene-audio.json");
 
 #[test]
+fn switch_compares_each_source_once_even_when_roles_match() {
+    use studio_core::scene::PlanError;
+    use studio_import_obs::{InputChange::*, SceneInput};
+
+    let input = json!({"sources":[
+        {"id":"scene","name":"first","settings":{"items":[
+            {"name":"cam","visible":true},{"name":"cam","visible":true},
+            {"name":"first mic","visible":true},{"name":"second mic","visible":false}
+        ]}},
+        {"id":"scene","name":"second","settings":{"items":[
+            {"name":"group","visible":true},{"name":"first mic","visible":true,"group_item_backup":true}
+        ]}},
+        {"id":"dshow_input","name":"cam","settings":{"video_device_id":"private-camera"}},
+        {"id":"pulse_input_capture","name":"first mic","muted":true},
+        {"id":"pulse_input_capture","name":"second mic"},
+        {"id":"window_capture","name":"unused"},
+        {"id":"browser_source","name":"unknown"}
+    ],"groups":[{"id":"group","name":"group","settings":{"items":[
+        {"name":"cam","visible":true},{"name":"second mic","visible":true},
+        {"name":"unknown","visible":true}
+    ]}}],"DesktopAudioDevice1":{"id":"wasapi_output_capture"}});
+    let import = draft(input.to_string().as_bytes()).unwrap();
+    let pairs = |from, to| {
+        import
+            .scene_switch(from, to)
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.id.0, entry.change))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        pairs(0, 1),
+        [(2, Shared), (3, Leaving), (4, Entering), (8, Shared)]
+    );
+    assert_eq!(
+        pairs(1, 0),
+        [(2, Shared), (3, Entering), (4, Leaving), (8, Shared)]
+    );
+    assert_eq!(pairs(0, 0), [(2, Shared), (3, Shared), (8, Shared)]);
+    let rows = import.scene_switch(0, 1).unwrap();
+    assert!(matches!(rows[0].input, SceneInput::Video(_)));
+    assert!(matches!(rows[1].input, SceneInput::Audio(a) if a.muted));
+    assert!(matches!(rows[3].input, SceneInput::Audio(a) if a.scope == AudioScope::Global));
+    for (from, to) in [(0, 2), (2, 0)] {
+        assert_eq!(
+            import.scene_switch(from, to),
+            Err(PlanError::InvalidPosition(2))
+        );
+    }
+}
+
+#[test]
 fn scene_audio_deduplicates_by_source_across_visible_groups_and_nested_scenes() {
     let import = draft(COLLECTION).unwrap();
     let ids = |i| {
