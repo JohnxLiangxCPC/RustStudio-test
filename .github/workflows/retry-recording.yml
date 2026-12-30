@@ -1,7 +1,7 @@
-name: Check Linux stop timing and fresh seeks in each rotated MP4
+name: Compare timed and interrupted source slots in decoded Linux MP4s
 on:
   push:
-    branches: [probe/lite-stop-seeks-20261230]
+    branches: [probe/lite-cut-markers-20261230]
 permissions:
   contents: read
 jobs:
@@ -15,7 +15,7 @@ jobs:
       - name: Check stop and rotation invariants
         working-directory: benches
         run: |
-          python3 -B -m unittest test_linux_cut_stop -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_linux_cut_stop test_linux_cut_pattern -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' /tmp/tests.log | sed 's/^/::notice::/'
       - name: Build Linux CLI and verify both independent and continuous decoding
         shell: bash
@@ -57,20 +57,23 @@ jobs:
           as_runner cargo build --locked --release -p studio-cli --bin studio-cli --features linux-pipewire,linux-codecs
           as_runner cargo build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
           cd benches
+          as_runner cc -std=gnu11 -O2 -Wall -Wextra -Werror pipewire_pattern.c -o /tmp/pattern $(pkg-config --cflags --libs libpipewire-0.3)
           export GST_PLUGIN_PATH_1_0=/tmp/plugins GST_REGISTRY_1_0=/tmp/registry-private.bin
           as_runner python3 -B -u - <<'PY'
           import json, traceback
           from linux_cut_stop import run, Path
           out=Path("/project/target/release")
           failures=0
-          for profile,cut,delay in [("720p30",1,0),("720p60",1,0),("1080p30",2,300),("1080p60",2,300)]:
+          for case in ("spa","marked","omit","omit","marked","spa"):
               try:
-                  row=run(out/"studio-cli",out/"examples/test_portal",profile,cut,delay)
+                  row=run(out/"studio-cli",out/"examples/test_portal","720p30",1,360,
+                          pattern=None if case=="spa" else Path("/tmp/pattern"),omit=case=="omit")
+                  row["case"]=case
                   print("::notice::Take",json.dumps(row,separators=(",",":")))
               except Exception as e:
                   traceback.print_exc()
                   failures+=1
-                  print("::error::Trial",profile,type(e).__name__,str(e).splitlines()[:1])
+                  print("::error::Trial",case,type(e).__name__,str(e).splitlines()[:1])
           raise SystemExit(bool(failures))
           PY
           SH

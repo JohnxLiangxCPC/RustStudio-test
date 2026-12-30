@@ -94,6 +94,9 @@ def stop_and_verify(row, folder, proc, log, wait, inspect):
     review = inspect(folder, MODES[row["profile"]].fps, submitted, on_decode=decoded)
     result = reconcile_cut(row["profile"], cut, text, counts, submitted)
     verify_stop(result, elapsed)
+    if row["profile"] == "720p30":
+        from linux_cut_pattern import timing
+        result["capture"] = timing(text, submitted)
     tracks = verify_tracks(folder, 1, profile=row["profile"], check_seeks=True,
                            lead_frames=MODES[row["profile"]].linux_lead,
                            include_audio_counts=True, include_video_counts=True)
@@ -105,10 +108,13 @@ def stop_and_verify(row, folder, proc, log, wait, inspect):
                observed_to_request_us=(sent - observed) // 1000, request_to_exit_us=(elapsed + 999) // 1000)
 
 
-def run(cli, portal, profile, cut, delay):
+def run(cli, portal, profile, cut, delay, *, pattern=None, omit=False):
     from pipewire_retry_recording import trial
     row = dict(profile=profile, stop_cut=cut, delay_ms=delay)
-    trial(cli.resolve(strict=True), portal.resolve(strict=True), MODES[profile].fps, row)
+    if omit and not pattern or pattern and (profile != "720p30" or cut != 1):
+        raise ValueError("controlled omissions require a marked 720p30 source and first cut")
+    option = (pattern.resolve(strict=True), omit) if pattern else None
+    trial(cli.resolve(strict=True), portal.resolve(strict=True), MODES[profile].fps, row, stop_pattern=option)
     if row["stage"] != "complete":
         raise ValueError("stop trial did not complete")
     return row
@@ -121,5 +127,8 @@ if __name__ == "__main__":
     parser.add_argument("--profile", choices=MODES, default="720p30")
     parser.add_argument("--cut", type=int, choices=(1, 2), default=1)
     parser.add_argument("--delay-ms", type=int, default=0)
+    parser.add_argument("--pattern", type=Path, help="test-only pipewire_pattern binary for 720p30 cut 1")
+    parser.add_argument("--omit", action="store_true", help="withhold marked source slots 14 and 29")
     args = parser.parse_args()
-    print(json.dumps(run(args.cli, args.portal, args.profile, args.cut, args.delay_ms)))
+    print(json.dumps(run(args.cli, args.portal, args.profile, args.cut, args.delay_ms,
+                         pattern=args.pattern, omit=args.omit)))

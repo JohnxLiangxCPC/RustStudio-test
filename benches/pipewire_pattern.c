@@ -21,6 +21,9 @@ struct pattern {
     uint8_t row[1920 * 3];
     uint64_t start, next, frames, busy;
     bool failed, awaiting_stop;
+    // Short 720p30 measurements stop before the stripe position wraps.
+    bool marked, omit;
+    char slot_log[90];
 };
 
 static uint64_t now_ns(void)
@@ -132,6 +135,17 @@ static void process(void *data)
         arm(p, p->next);
         return;
     }
+    if (p->marked && slot >= sizeof(p->slot_log)) {
+        fail(p, "ambiguous stripe after one full turn");
+        return;
+    }
+    if (p->omit && (slot == 14 || slot == 29)) {
+        // Keep the original clock and do not take a buffer on these slots.
+        p->slot_log[slot] = 'X';
+        p->next = slot + 1;
+        arm(p, p->next);
+        return;
+    }
     struct pw_buffer *buffer = pw_stream_dequeue_buffer(p->stream);
     if (buffer) {
         struct spa_buffer *b = buffer->buffer;
@@ -158,6 +172,8 @@ static void process(void *data)
     } else {
         p->busy++;
     }
+    if (p->marked)
+        p->slot_log[slot] = buffer ? 'T' : 'B';
     p->next = slot + 1;
     // Never replay a backlog, including deadlines missed while drawing.
     arm(p, slot_at(now_ns() - p->start, p->fps) + 1);
@@ -209,9 +225,15 @@ int main(int argc, char **argv)
 {
     if (argc != 2)
         return 2;
-    if (strcmp(argv[1], "1080p30"))
-        return 2;
     struct pattern p = { .width = 1920, .height = 1080, .fps = 30 };
+    if (!strcmp(argv[1], "marked-720p30") || !strcmp(argv[1], "omit-720p30")) {
+        p.marked = true;
+        p.omit = !strcmp(argv[1], "omit-720p30");
+        memset(p.slot_log, '.', sizeof(p.slot_log));
+        p.width = 1280;
+        p.height = 720;
+    } else if (strcmp(argv[1], "1080p30"))
+        return 2;
     struct sockaddr_storage peer;
     socklen_t length = sizeof(peer);
     if (getpeername(STDIN_FILENO, (struct sockaddr *)&peer, &length) || peer.ss_family != AF_UNIX)
@@ -253,5 +275,7 @@ int main(int argc, char **argv)
     pw_main_loop_destroy(p.main);
     pw_deinit();
     printf("slots=%" PRIu64 " frames=%" PRIu64 " busy=%" PRIu64 "\n", p.next, p.frames, p.busy);
+    if (p.marked)
+        printf("markers=%.*s\n", (int)p.next, p.slot_log);
     return p.failed || !p.frames;
 }

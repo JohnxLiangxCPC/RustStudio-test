@@ -1470,7 +1470,7 @@ def restore_links(routes, row, connect):
 
 
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
-          cut="microphone", observer=None, lite_delays=None, native_priority=None):
+          cut="microphone", observer=None, lite_delays=None, native_priority=None, stop_pattern=None):
     if lite_delays is not None:
         row["lite_delays"] = lite_delays
     if native_priority is not None:
@@ -1530,7 +1530,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         if row.get("fixed_quantum") or native_priority is not None:
             quantum = period if native_priority is not None else 512
             run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(quantum))
-        video = server(VIDEO, root / "video", "pipewire-0")
+        if stop_pattern is None:
+            video = server(VIDEO, root / "video", "pipewire-0")
+        else:
+            from linux_cut_pattern import marked_source, verify_pattern
+
+            if "stop_cut" not in row or row["profile"] != "720p30":
+                raise ValueError("marked source requires a short 720p30 stop")
+            video, producer, report = marked_source(
+                VIDEO, root, stack, server, start, nodes, wait_for, stop_pattern)
         pattern = nodes(video)["studio-mock"][0]
         mic = nodes(audio)["tone-mic"]
 
@@ -1638,6 +1646,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             try:
                 connect()
                 stop_and_verify(row, folder, proc, log, wait, inspect)
+                if stop_pattern is not None:
+                    row["stage"] = "markers"
+                    verify_pattern(row, folder, producer, report, stop_pattern[1])
             except (RuntimeError, BrokenPipeError, sp.TimeoutExpired) as error:
                 state = proc.poll()
                 reason = "still running" if state is None else f"exit {state}"
