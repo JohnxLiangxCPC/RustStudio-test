@@ -12,6 +12,25 @@ def locate_time(samples, low, high):
     return None
 
 
+def mix_margin(index, position, read, late):
+    """The target belongs to the video slot fetching this 480-frame block."""
+    packet = r"(accepted|rejected) \[\d+, \d+, \d+\]"
+    status = re.fullmatch(rf"{index} packet \d+ (?:unavailable|prior {packet}, next {packet}, "
+                          r"dispatch interval -?\d+ ns)", late)
+    if not status:
+        raise ValueError("invalid post-gap acceptance")
+    result = dict(accepted=None if status[2] is None else status[2] == "accepted")
+    if read == f"{index} unobserved":
+        return result
+    match = re.fullmatch(rf"{index} block (-?\d+) due (-?\d+) ns, read (\d+) ns from delivery", read)
+    if not match:
+        raise ValueError("invalid post-gap mix timing")
+    first, due, observed = map(int, match.groups())
+    if first < 0 or first % 480 or not first <= position < first+480:
+        raise ValueError("wrong post-gap mixer block")
+    return dict(result, block=first, due_ns=due, read_ns=observed)
+
+
 def gap_callbacks(part, samples, name, spans):
     """Keep raw input gaps separate from what was missing at the mixer."""
     _, report = part.split("Interrupted deliveries: ")
@@ -29,6 +48,9 @@ def gap_callbacks(part, samples, name, spans):
     columns = [rows(k) for k in ("cycles", "position", "buffer", "handoff", "poll")]
     if any(len(c) != count for c in columns):
         raise ValueError("incomplete raw gap trace")
+    reads, late = rows("mix"), rows("late")
+    if reads and (len(reads) != count or len(late) != count):
+        raise ValueError("incomplete post-gap timing")
     result = []
     for i, (cycles, position, buffer, handoff, poll) in enumerate(zip(*columns)):
         cycle = re.fullmatch(r"(\d+) to (\d+), missing (\d+) input frames", cycles)
@@ -45,6 +67,8 @@ def gap_callbacks(part, samples, name, spans):
         stop = start + length
         overlap = sum(max(0, min(b, stop)-max(a, start)) for a, b in spans)
         item = dict(start=start, frames=length, overlap=overlap, callback=None, delivery=None)
+        if reads:
+            item["mix"] = mix_margin(i, stop, reads[i], late[i])
         result.append(item)
         if not timing or timing.get("input_after_first_ns") is None:
             continue

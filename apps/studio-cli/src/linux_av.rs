@@ -627,7 +627,12 @@ fn play_active(
             }
         })?;
         devices.refresh_before_mix(audio.next_reads(step as usize))?;
-        let (samples, clipping) = buffers.fill(audio, |first| devices.sum_for_playout(first))?;
+        let (samples, clipping) = buffers.fill(audio, |first| {
+            if tracing && !waiting {
+                devices.trace_recovery_read(first, due);
+            }
+            devices.sum_for_playout(first)
+        })?;
         let mixed = Instant::now();
         let mut submitted = mixed;
         let submit = || {

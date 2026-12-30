@@ -132,7 +132,14 @@ impl std::fmt::Display for LatePacket {
     }
 }
 
+struct RecoveryRead {
+    first: u64,
+    due: Instant,
+    read: Instant,
+}
+
 struct Interval {
+    recovery: Option<RecoveryRead>,
     late: Option<[LatePacket; 2]>,
     following_late: Option<LatePacket>,
     // Zero-based delivery index immediately after the gap.
@@ -730,6 +737,23 @@ impl Stats {
         self.trace.is_some()
     }
 
+    // Compare the raw post-gap position with the first actual fetch of
+    // its mix block. Acceptance and mixer coverage are checked separately.
+    pub(super) fn recovery_read(&mut self, first: u64, due: Instant, read: Instant) {
+        let Some(trace) = &mut self.trace else {
+            return;
+        };
+        for gap in trace {
+            let position = gap.first_missing + gap.missing;
+            if gap.recovery.is_none()
+                && position >= first
+                && position - first < studio_core::audio::FRAMES as u64
+            {
+                gap.recovery = Some(RecoveryRead { first, due, read });
+            }
+        }
+    }
+
     pub(super) fn observe_zero_read(
         &mut self,
         first: u64,
@@ -936,6 +960,7 @@ impl Stats {
             && trace.len() < MAX_GAPS
         {
             trace.push(Interval {
+                recovery: None,
                 late: None,
                 following_late: None,
                 packet: self.packets - 1,
@@ -1185,6 +1210,19 @@ impl Stats {
                     interval.position(origin),
                     interval.missing
                 )?;
+                write!(out, "{name} gap mix: {index} ")?;
+                if let Some(observation) = &interval.recovery {
+                    let delivered = interval.dispatch[1] + interval.next.consumer;
+                    writeln!(
+                        out,
+                        "block {} due {} ns, read {} ns from delivery",
+                        i128::from(observation.first) - i128::from(origin),
+                        relative_ns(observation.due, delivered),
+                        relative_ns(observation.read, delivered),
+                    )?;
+                } else {
+                    writeln!(out, "unobserved")?;
+                }
                 writeln!(
                     out,
                     "{name} gap buffer: {index} prior {} frames held {} ns, next dequeue {} ns after return",
@@ -2394,6 +2432,52 @@ mod tests {
                 traced
             );
         }
+    }
+
+    #[test]
+    fn recovery_read_preserves_block_boundaries_and_signed_delivery_margin() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        stats.observe(time(0, 0), 0, 480);
+        stats.observe(time(960, 1920), 960, 480);
+        let gap = &mut stats.trace.as_mut().unwrap()[0];
+        gap.next.consumer = Duration::from_nanos(10);
+        let receipt = gap.dispatch[1] + gap.next.consumer;
+        let ns = Duration::from_nanos;
+        stats.recovery_read(480, receipt, receipt);
+        assert!(stats.trace.as_ref().unwrap()[0].recovery.is_none());
+        stats.recovery_read(960, receipt - ns(3), receipt + ns(5));
+        stats.recovery_read(960, receipt, receipt + ns(50));
+        let mut out = Vec::new();
+        stats.write_report(&mut out, "system", 1, 480).unwrap();
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("system gap mix: 0 block 480 due -3 ns, read 5 ns from delivery\n")
+        );
+    }
+
+    #[test]
+    fn recovery_read_distinguishes_unobserved_from_early_delivery() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for n in 0..3 {
+            stats.observe(time(n * 960, n * 1920), n * 960, 480);
+        }
+        let gap = &stats.trace.as_ref().unwrap()[1];
+        let receipt = gap.dispatch[1] + gap.next.consumer;
+        stats.recovery_read(
+            1441,
+            receipt + Duration::from_nanos(8),
+            receipt + Duration::from_nanos(9),
+        );
+        let mut out = Vec::new();
+        stats.write_report(&mut out, "microphone", 2, 1).unwrap();
+        let report = String::from_utf8(out).unwrap();
+        assert!(report.contains("microphone gap mix: 0 unobserved\n"));
+        assert!(
+            report.contains("microphone gap mix: 1 block 1440 due 8 ns, read 9 ns from delivery\n")
+        );
     }
 
     #[test]

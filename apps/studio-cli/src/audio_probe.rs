@@ -1292,6 +1292,14 @@ impl Inputs {
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn trace_recovery_read(&mut self, first: u64, due: std::time::Instant) {
+        let read = std::time::Instant::now();
+        for stats in &mut self.stats {
+            stats.dispatch.graph.recovery_read(first, due, read);
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub(crate) fn accepted_packets(&self) -> [Option<AcceptedPacket>; 2] {
         self.stats.each_ref().map(|s| s.dispatch.accepted)
     }
