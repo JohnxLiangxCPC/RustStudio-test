@@ -1,5 +1,5 @@
 //! Drive the full Lite window on a private recording. Only the test harness
-//! opens this panel. The capture worker and encoder receive no draft state.
+//! opens this panel. Compare the applied snapshot against the decoded MP4.
 use super::{COLORS, egui};
 use crate::{Desktop, RecordingAction, draw, retry};
 
@@ -81,6 +81,10 @@ impl Trial {
                 assert_eq!(frame.pixels[0], COLORS[0].1);
                 assert_eq!(frame.pixels[90 * 320 + 160], COLORS[1].1);
                 edit(ctx, app, "Reset layer");
+                edit(ctx, app, "Navy #2");
+                edit(ctx, app, "Hide");
+                edit(ctx, app, "Apply overlay");
+                assert!(signal.overlay_active());
             }
             2 => {
                 edit(ctx, app, "Scene 1");
@@ -91,6 +95,8 @@ impl Trial {
                 edit(ctx, app, "Scene 2");
                 edit(ctx, app, "Delete scene");
                 edit(ctx, app, "Confirm delete");
+                assert!(signal.overlay_active());
+                edit(ctx, app, "Clear overlay");
                 assert_eq!(
                     app.studio
                         .draft
@@ -104,6 +110,7 @@ impl Trial {
                 );
             }
         }
+        assert_eq!(signal.overlay_active(), matches!(self.step, 1 | 2));
         assert_eq!(app.studio.open, self.step != 2);
         let draft = app.studio.draft.as_ref().unwrap();
         let image = draft.editor.snapshot().render_reference().unwrap();

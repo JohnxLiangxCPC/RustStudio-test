@@ -223,6 +223,11 @@ impl Desktop {
             ui.label(RichText::new("RustStudio").size(21.0).strong().color(INK));
             ui.label(RichText::new("LITE").strong().size(12.0).color(MINT));
             self.studio.toggle(ui);
+            if let Some(control) = self.recorder.control()
+                && control.overlay_active()
+            {
+                ui.strong("Overlay on");
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let seconds = self.recorder.elapsed_seconds();
                 ui.label(
@@ -845,9 +850,9 @@ impl Desktop {
                                 // Keep cancellation and live recording warnings above draft controls.
                                 if self.recorder.control().is_some() {
                                     self.preview(ui, repeat_key);
-                                    self.studio.show(ui);
+                                    self.studio.show(ui, self.recorder.control());
                                 } else {
-                                    self.studio.show(ui);
+                                    self.studio.show(ui, self.recorder.control());
                                     self.preview(ui, repeat_key);
                                 }
                             },

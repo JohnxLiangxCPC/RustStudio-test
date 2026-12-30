@@ -1,5 +1,5 @@
-//! A passive, in-memory scene workspace. The capture worker never consumes
-//! this canvas. Keep the source preview and stop controls available separately.
+//! Edit a temporary draft. Only an explicit Apply publishes a snapshot
+//! to the recording session. The editor and its controls never enter it.
 use eframe::egui::{self, Ui};
 use studio_core::scene::{
     Canvas, DraftSource, LayerEdit, LayerLayout, ProjectDraft, SceneDraft, SceneEditor, SceneId,
@@ -32,23 +32,21 @@ impl Workspace {
     pub(super) fn toggle(&mut self, ui: &mut Ui) {
         if ui
             .selectable_label(self.open, "Studio draft")
-            .on_hover_text(
-                "Edit a temporary scene. Recording keeps using the selected screen or window.",
-            )
+            .on_hover_text("Edit a scene and apply a snapshot over the selected screen or window.")
             .clicked()
         {
             self.open = !self.open;
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui) {
+    pub(super) fn show(&mut self, ui: &mut Ui, control: Option<&studio_recorder::Control>) {
         if !self.open
             && let Some(draft) = &mut self.draft
         {
             draft.deleting = None;
         }
         if self.open {
-            self.draft.get_or_insert_with(Draft::new).show(ui);
+            self.draft.get_or_insert_with(Draft::new).show(ui, control);
         }
     }
 }
@@ -88,12 +86,32 @@ impl Draft {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui) {
+    fn show(&mut self, ui: &mut Ui, control: Option<&studio_recorder::Control>) {
         ui.group(|ui| {
             ui.strong("Studio draft");
-            ui.label(
-                "Preview only. Record captures the selected screen or window. Drafts close with Lite.",
-            );
+            if let Some(control) = control {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(self.deleting.is_none(), egui::Button::new("Apply overlay"))
+                        .on_hover_text("Add the current snapshot to preview and recording. Opaque layers cover the screen.")
+                        .clicked()
+                    {
+                        let applied = self.editor.snapshot().render_reference().ok()
+                            .is_some_and(|frame| control.apply_overlay(&frame.pixels).is_ok());
+                        self.error = (!applied).then(|| "Add a visible layer before applying. Output unchanged.".into());
+                    }
+                    if ui.add_enabled(control.overlay_active(), egui::Button::new("Clear overlay")).clicked() {
+                        control.clear_overlay();
+                        self.error = None;
+                    }
+                });
+                ui.label(if control.overlay_active() {
+                    "Snapshot on preview and recording. Apply again to update it, or clear to reveal the source."
+                } else {
+                    "Draft only. Apply adds this snapshot to preview and recording."
+                });
+            } else {
+                ui.label("Select a source to apply an overlay. Drafts close with Lite.");
+            }
             let before = self.editor.snapshot();
             self.scenes(ui);
             if self.deleting.is_none() {
@@ -329,7 +347,7 @@ mod tests {
                 },
                 |ui| {
                     app.studio.toggle(ui);
-                    app.studio.show(ui);
+                    app.studio.show(ui, None);
                 },
             );
             output.textures_delta.clear();
