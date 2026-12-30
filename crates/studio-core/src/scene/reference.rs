@@ -16,20 +16,24 @@ enum Transfer {
 
 #[derive(Clone, Copy)]
 struct Blend {
+    opacity: u8,
     transfer: Transfer,
     mode: BlendMode,
 }
 
 impl Blend {
     const ENCODED: Self = Self {
+        opacity: 255,
         transfer: Transfer::Encoded,
         mode: BlendMode::Normal,
     };
     const LINEAR: Self = Self {
+        opacity: 255,
         transfer: Transfer::Linear,
         mode: BlendMode::Normal,
     };
     const IMAGE: Self = Self {
+        opacity: 255,
         transfer: Transfer::EncodedImageAlpha,
         mode: BlendMode::Normal,
     };
@@ -99,15 +103,18 @@ impl Compositor {
     }
 
     fn apply(&mut self, dst: &mut [u8; 4], src: [u8; 4]) {
+        if self.blend.opacity == 0 {
+            return;
+        }
         match src[3] {
-            0 => {
+            0 if self.blend.opacity == 255 => {
                 // Minimum alpha clears only pixels inside the projected quad.
                 if self.blend.mode == BlendMode::Darken {
                     *dst = [0; 4];
                 }
                 return;
             }
-            255 if self.blend.mode == BlendMode::Normal => {
+            255 if self.blend.mode == BlendMode::Normal && self.blend.opacity == 255 => {
                 *dst = src;
                 return;
             }
@@ -120,8 +127,10 @@ impl Compositor {
         self.source = src;
         self.background = *dst;
         match (self.blend.mode, self.blend.transfer) {
-            (BlendMode::Normal, Transfer::Encoded) => over(dst, src),
-            (BlendMode::Normal, _) => srgb::over(dst, src, self.blend.linear_alpha()),
+            (BlendMode::Normal, Transfer::Encoded) if self.blend.opacity == 255 => over(dst, src),
+            (BlendMode::Normal, _) if self.blend.opacity == 255 => {
+                srgb::over(dst, src, self.blend.linear_alpha())
+            }
             _ => srgb::blend_pixel(dst, src, self.blend),
         }
         self.result = *dst;
@@ -253,6 +262,7 @@ impl RenderPlan {
             for command in &pass.commands {
                 let blend = Blend {
                     mode: command.blend,
+                    opacity: command.opacity,
                     ..blend
                 };
                 match &command.kind {
@@ -264,6 +274,7 @@ impl RenderPlan {
                         let mode = match (blend.transfer, *linear_alpha) {
                             (Transfer::Linear, false) => Blend {
                                 mode: blend.mode,
+                                opacity: blend.opacity,
                                 ..Blend::IMAGE
                             },
                             _ => blend,

@@ -12,6 +12,7 @@ pub use collection::SceneCreationError;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LayerEdit {
+    pub opacity: Option<u8>,
     pub visible: Option<bool>,
     pub locked: Option<bool>,
     /// Final back-to-front index, including hidden and audio-only placements.
@@ -116,6 +117,7 @@ impl SceneEditor {
             None => 0,
         };
         let layer = SceneItem {
+            opacity: 255,
             id: SceneItemId(id),
             source: Some(source),
             visible: true,
@@ -168,8 +170,14 @@ impl SceneEditor {
         if let Some(visible) = edit.visible {
             layer.visible = visible;
         }
+        if let Some(opacity) = edit.opacity {
+            layer.opacity = opacity;
+        }
         if original.locked
-            && (layer.visible != original.visible || to != from || edit.transform.is_some())
+            && (layer.opacity != original.opacity
+                || layer.visible != original.visible
+                || to != from
+                || edit.transform.is_some())
         {
             return Err(EditError::Locked(id));
         }

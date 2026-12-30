@@ -180,6 +180,9 @@ pub enum BlendMode {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneItem {
+    /// Placement strength from 0 (no effect) to 255 (full blend).
+    /// Independent of the source's own alpha and other uses of it.
+    pub opacity: u8,
     pub blend: BlendMode,
     pub sampling: Sampling,
     pub layout: LayerLayout,

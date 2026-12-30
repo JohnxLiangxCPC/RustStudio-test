@@ -199,15 +199,12 @@ fn composite(tables: &Tables, dst: &mut [u8; 4], rgb: [f32; 4], blend: Blend) {
     let coverage = rgb[3];
     // Negative filter lobes can push filtered channels above white or
     // below zero. Bound the filtered source before adding the background.
-    if coverage <= 0. {
-        if blend.mode == BlendMode::Darken {
-            *dst = [0; 4];
-        }
+    if blend.opacity == 0 || (coverage <= 0. && blend.mode != BlendMode::Darken) {
         return;
     }
-    let coverage = coverage.min(1.);
-    if blend.mode != BlendMode::Normal {
-        let combine = |src: f32, back: f32| match blend.mode {
+    let coverage = coverage.clamp(0., 1.);
+    if blend.mode != BlendMode::Normal || blend.opacity != 255 {
+        let operator = |src: f32, back: f32| match blend.mode {
             BlendMode::Additive => (src + back).min(1.),
             BlendMode::Screen => src + back * (1. - src),
             // The uncovered fraction of the backdrop passes through.
@@ -215,7 +212,18 @@ fn composite(tables: &Tables, dst: &mut [u8; 4], rgb: [f32; 4], blend: Blend) {
             BlendMode::Multiply => back * (1. - coverage + src),
             BlendMode::Lighten => src.max(back),
             BlendMode::Darken => src.min(back),
-            BlendMode::Normal => unreachable!(),
+            BlendMode::Normal => src + back * (1. - coverage),
+        };
+        // Interpolate the complete operator in premultiplied space. Scaling
+        // texture alpha before filtering would alter the source color and
+        // would give minimum/maximum blends the wrong zero-opacity endpoint.
+        let combine = |src: f32, back: f32| {
+            let full = operator(src, back);
+            if blend.opacity == 255 {
+                full
+            } else {
+                back + (full - back) * (f32::from(blend.opacity) / 255.)
+            }
         };
         let back_alpha = f32::from(dst[3]) / 255.;
         let alpha = combine(coverage, back_alpha);
@@ -229,7 +237,12 @@ fn composite(tables: &Tables, dst: &mut [u8; 4], rgb: [f32; 4], blend: Blend) {
             } else {
                 tables.linear[dst[c] as usize]
             };
-            let channel = combine(rgb[c].clamp(0., 1.), back * back_alpha) / alpha;
+            let src = if coverage == 0. {
+                0.
+            } else {
+                rgb[c].clamp(0., 1.)
+            };
+            let channel = combine(src, back * back_alpha) / alpha;
             dst[c] = if blend.encoded() {
                 (channel * 255.).round() as u8
             } else {

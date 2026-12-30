@@ -2,6 +2,7 @@ use studio_core::scene::*;
 
 fn placement(id: usize, source: usize, x: f32) -> SceneItem {
     SceneItem {
+        opacity: 255,
         blend: BlendMode::Normal,
         sampling: Sampling::default(),
         id: SceneItemId(id),
@@ -821,5 +822,64 @@ fn contrast_blends_use_premultiplied_channels_and_respect_coverage() {
             );
             assert_eq!(pixels[3], [0; 4]);
         }
+    }
+}
+
+#[test]
+fn placement_opacity_applies_after_image_or_child_filtering() {
+    for depth in [1, 2] {
+        let mut p = project(depth);
+        p.canvas = Canvas::new(4, 1);
+        if depth == 2 {
+            p.scenes[1].custom_canvas = Canvas::new(2, 1);
+        }
+        p.sources[depth].kind = SourceKind::Image {
+            hint: ImageHint::Missing,
+            linear_alpha: false,
+        };
+        p.bind_image(
+            SourceId(depth),
+            StaticImage::new(
+                Canvas::new(2, 1).unwrap(),
+                vec![[255, 0, 0, 255], [0, 255, 0, 0]],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let layer = &mut p.scenes[0].items[0];
+        layer.opacity = 128;
+        if let LayerLayout::Placed(t) = &mut layer.layout {
+            t.scale[0] = 2.;
+        }
+        let plan = p.render_plan(0).unwrap();
+        assert_eq!(
+            plan.render_srgb_reference().unwrap().pixels,
+            [[255, 0, 0, 128], [255, 0, 0, 96], [255, 0, 0, 32], [0; 4]]
+        );
+        assert_eq!(
+            plan.render_reference().unwrap().pixels,
+            [[255, 0, 0, 128], [255, 0, 0, 128], [0; 4], [0; 4]]
+        );
+    }
+}
+
+#[test]
+fn minimum_blend_fades_toward_unchanged_background() {
+    let mut p = project(1);
+    p.canvas = Canvas::new(3, 1);
+    p.sources[1] = solid(3, 1, [30, 60, 90, 255]);
+    p.sources.push(solid(1, 1, [0; 4]));
+    for (i, opacity) in [0, 128, 255].into_iter().enumerate() {
+        let mut layer = placement(i + 1, 2, i as f32);
+        layer.blend = BlendMode::Darken;
+        layer.opacity = opacity;
+        p.scenes[0].items.push(layer);
+    }
+    let plan = p.render_plan(0).unwrap();
+    for frame in [
+        plan.render_reference().unwrap(),
+        plan.render_srgb_reference().unwrap(),
+    ] {
+        assert_eq!(frame.pixels, [[30, 60, 90, 255], [30, 60, 90, 127], [0; 4]]);
     }
 }

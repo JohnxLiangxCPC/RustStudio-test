@@ -54,6 +54,7 @@ pub enum DrawKind {
 
 #[derive(Debug, PartialEq)]
 pub struct DrawCommand {
+    pub opacity: u8,
     pub blend: super::BlendMode,
     /// Concrete filter after the placement has resolved crop and bounds.
     pub sampling: Sampling,
@@ -219,6 +220,7 @@ impl Builder {
                 return Err(PlanError::DepthLimit);
             }
             commands.push(DrawCommand {
+                opacity: layer.opacity,
                 blend: layer.blend,
                 item: layer.id,
                 sampling,

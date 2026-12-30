@@ -17,6 +17,7 @@ fn placement() -> Transform {
 
 fn item(id: usize, source: usize) -> SceneItem {
     SceneItem {
+        opacity: 255,
         id: SceneItemId(id),
         source: Some(SourceId(source)),
         visible: true,
@@ -339,5 +340,72 @@ fn rejecting_a_nested_cycle_or_locked_removal_preserves_the_render_plan() {
     assert_eq!(
         editor.snapshot().render_reference().unwrap().pixels,
         [RED, RED]
+    );
+}
+
+#[test]
+fn opacity_is_per_placement_and_respects_locks_and_old_snapshots() {
+    let mut editor = SceneEditor::new(project(), 0).unwrap();
+    let old = editor.snapshot();
+    let change = |opacity| LayerEdit {
+        opacity: Some(opacity),
+        ..Default::default()
+    };
+    editor
+        .edit(
+            SceneId(1),
+            SceneItemId(21),
+            LayerEdit {
+                locked: Some(true),
+                ..change(128)
+            },
+        )
+        .unwrap();
+    let half = editor.snapshot();
+    assert_eq!(old.render_reference().unwrap().pixels, [BLUE; 2]);
+    assert_eq!(half.root().commands[1].opacity, 128);
+    assert_eq!(
+        half.render_reference().unwrap().pixels,
+        [[127, 0, 128, 255]; 2]
+    );
+    assert_eq!(
+        half.render_srgb_reference().unwrap().pixels,
+        [[187, 0, 188, 255]; 2]
+    );
+    assert_eq!(
+        editor.edit(
+            SceneId(1),
+            SceneItemId(21),
+            LayerEdit {
+                locked: Some(false),
+                ..change(0)
+            }
+        ),
+        Err(EditError::Locked(SceneItemId(21)))
+    );
+    assert!(Arc::ptr_eq(&half, &editor.snapshot()));
+    editor.duplicate_active("Copy".into()).unwrap();
+    editor.cut_to(2).unwrap();
+    let copy = editor.snapshot().root().commands[1].item;
+    let scene = editor.snapshot().root().scene;
+    editor
+        .edit(
+            scene,
+            copy,
+            LayerEdit {
+                locked: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    editor.edit(scene, copy, change(0)).unwrap();
+    assert_eq!(
+        editor.snapshot().render_reference().unwrap().pixels,
+        [RED; 2]
+    );
+    editor.cut_to(0).unwrap();
+    assert_eq!(
+        editor.snapshot().render_reference().unwrap(),
+        half.render_reference().unwrap()
     );
 }

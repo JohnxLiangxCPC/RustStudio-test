@@ -99,6 +99,7 @@ pub fn draft_with_canvas(
                     )
                     .map_err(|key| ImportError::InvalidTransform(index, i, key))?;
                     items.push(SceneItem {
+                        opacity: 255,
                         // The audit retains unsupported settings as preview blockers.
                         blend: raw["blend_type"]
                             .as_str()
