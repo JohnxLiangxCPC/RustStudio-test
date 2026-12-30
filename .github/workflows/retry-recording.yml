@@ -1,7 +1,7 @@
 name: Hover over active preview gaps without accessing the clipboard
 on:
   push:
-    branches: [probe/lite-hover-preview-loss-20261230]
+    branches: [probe/lite-hover-egui-output-20261230]
 permissions:
   contents: read
 env:

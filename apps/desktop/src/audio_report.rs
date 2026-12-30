@@ -1024,7 +1024,8 @@ mod tests {
                 time: Some(time),
                 ..Default::default()
             };
-            let output = ctx.run_ui(input, |ui| app.offer_preview_gaps(ui));
+            let mut output = ctx.run_ui(input, |ui| app.offer_preview_gaps(ui));
+            output.textures_delta.clear();
             assert!(output.platform_output.commands.is_empty());
             output.shapes
         };
