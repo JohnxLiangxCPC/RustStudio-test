@@ -371,6 +371,19 @@ def empty_advice(output, diagnostics, name, label, offsets, width, length):
     return result
 
 
+def playback_hint(output, diagnostics, label, request, sizes, track):
+    """Validate the current request independently of the next latency offer."""
+    low, high = map(int, sizes)
+    expected = bool(track["holes"] and track["jumps"] and 0 < low <= high < request)
+    prefix = f"{label}: longest packet"
+    messages = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
+    message = (f"{label}: longest packet was {high} frames with a {request}-frame request. "
+               "Other PipeWire clients can affect packet size. Compare with low-latency playback paused.")
+    if prefix in output or messages != ([message] if expected else []):
+        raise ValueError("unexpected playback hint")
+    return dict(request=request, maximum=high, shown=expected)
+
+
 def check(output, diagnostics, row):
     expected = []
     tails = []
@@ -420,6 +433,8 @@ def check(output, diagnostics, row):
             values = re.findall(rf"^{label}: (\d+) frames {phrase}", diagnostics, re.M)
             if values != ([str(value)] if value else []):
                 raise ValueError("diagnostic mismatch")
+        request = row.get("capture_frames", 960) if row.get("fixed") else 960
+        row[name]["playback_hint"] = playback_hint(output, diagnostics, label, request, sizes, row[name])
         if holes and int(stamps[0]) > 0 and 0 < int(sizes[0]) <= int(sizes[1]) < 1024:
             expected.append((label, sizes[1], "1024"))
         if "stall" in row:

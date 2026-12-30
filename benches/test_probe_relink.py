@@ -13,6 +13,26 @@ def edge(index, dequeue, delivery, frames=480):
             f"next held 300 ns producer 400 ns consumer {receive} ns\n")
 
 
+class PlaybackHintTests(unittest.TestCase):
+    def test_request_does_not_follow_the_next_offer_or_the_other_input(self):
+        from probe_relink import playback_hint
+        message = ("Microphone: longest packet was 512 frames with a 960-frame request. "
+                   "Other PipeWire clients can affect packet size. Compare with low-latency playback paused.")
+        affected = dict(holes=128, jumps=1)
+        sizes = ("128", "512")
+        self.assertEqual(playback_hint("", message, "Microphone", 960, sizes, affected),
+                         dict(request=960, maximum=512, shown=True))
+        for bad in ("", message+"\n"+message, message.replace("960", "1024"),
+                    message.replace("512", "128"), message.replace("Microphone", "System audio")):
+            with self.assertRaises(ValueError):
+                playback_hint("", bad, "Microphone", 960, sizes, affected)
+        with self.assertRaises(ValueError):
+            playback_hint(message, message, "Microphone", 960, sizes, affected)
+        for track, high in [(dict(affected, holes=0), 512), (dict(affected, jumps=0), 512),
+                            (affected, 960), (affected, 1024)]:
+            self.assertFalse(playback_hint("", message, "System audio", 960, (128, high), track)["shown"])
+
+
 class ReadRefreshTests(unittest.TestCase):
     def setUp(self):
         self.track = dict(expired=0, holes=224, underrun=32)
