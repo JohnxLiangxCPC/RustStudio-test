@@ -1,7 +1,7 @@
-name: Check published microphone gaps under shared and separate CPU load
+name: Retain complete Lite paired CPU measurements in Checks
 on:
   push:
-    branches: [probe/lite-silence-pressure-20261230]
+    branches: [probe/lite-pressure-results-20261230]
 permissions:
   contents: read
 env:
@@ -68,7 +68,7 @@ jobs:
               cd /project/benches
               python3 -B - <<PYTEST
           from pathlib import Path
-          import json
+          import base64,json,zlib
           from pipewire_retry_recording import trial
           from lite_retry_schedule import pressure_case, pressure_report
           errors = 0
@@ -94,7 +94,11 @@ jobs:
                       if isinstance(error,ValueError):
                           row["reason"] = str(error)[:120]
                   batch.append(row)
-              print(json.dumps(dict(batch=batch),separators=(",",":")))
+              payload = json.dumps(batch,separators=(",",":")).encode()
+              packed = base64.b64encode(zlib.compress(payload,9)).decode()
+              if len(packed)>4000:
+                  raise ValueError("unexpected measurement size")
+              print(json.dumps(dict(packed=packed)))
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
