@@ -54,13 +54,7 @@ impl SceneEditor {
         if duplicate {
             let active = &draft.scenes[self.plan.root().scene.0];
             added.custom_canvas = active.custom_canvas;
-            // Include hidden items and groups outside the current render plan.
-            let mut last = draft
-                .scenes
-                .iter()
-                .flat_map(|s| &s.items)
-                .map(|i| i.id.0)
-                .max();
+            let mut last = self.last_item;
             for item in &active.items {
                 let id = match last {
                     None => 0,
@@ -73,6 +67,7 @@ impl SceneEditor {
                 added.items.push(copy);
                 last = Some(id);
             }
+            self.last_item = last;
         }
         draft.sources.push(DraftSource {
             name: Some(name),

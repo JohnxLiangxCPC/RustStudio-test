@@ -285,3 +285,59 @@ fn scene_creation_never_reuses_an_item_or_resolves_a_dangling_source() {
     );
     assert!(editor.duplicate_active("copy".into()).is_ok());
 }
+
+#[test]
+fn place_and_remove_shared_sources_without_recycling_old_selections() {
+    let mut editor = SceneEditor::new(project(), 0).unwrap();
+    let blank = editor.add_scene("休息".into()).unwrap();
+    editor.cut_to(2).unwrap();
+    let first = editor.place_source(blank, SourceId(2)).unwrap();
+    let old = editor.snapshot();
+    assert_eq!(old.render_reference().unwrap().pixels, [RED, RED]);
+    let top = editor.place_source(blank, SourceId(3)).unwrap();
+    assert_eq!(
+        editor.snapshot().render_reference().unwrap().pixels,
+        [BLUE, BLUE]
+    );
+    editor.remove_layer(blank, top).unwrap();
+    let second = editor.place_source(blank, SourceId(2)).unwrap();
+    assert_ne!(second, top);
+    editor.remove_layer(blank, first).unwrap();
+    editor.remove_layer(blank, second).unwrap();
+    let copy = editor.duplicate_active("still blank".into()).unwrap();
+    editor.cut_to(3).unwrap();
+    let next = editor.place_source(copy, SourceId(2)).unwrap();
+    assert!(next.0 > second.0);
+    assert_eq!(old.render_reference().unwrap().pixels, [RED, RED]);
+    assert_eq!(editor.draft().scenes[0].items[0].source, Some(SourceId(2)));
+    assert!(editor.draft().scenes[blank.0].items.is_empty());
+}
+
+#[test]
+fn rejecting_a_nested_cycle_or_locked_removal_preserves_the_render_plan() {
+    let mut draft = project();
+    draft.scenes[1].items[0].locked = true;
+    let mut editor = SceneEditor::new(draft, 0).unwrap();
+    let before = editor.snapshot();
+    let scene = SceneId(1);
+    assert_eq!(
+        editor.place_source(scene, SourceId(1)),
+        Err(EditError::Plan(PlanError::Cycle(scene)))
+    );
+    assert_eq!(
+        editor.place_source(scene, SourceId(100)),
+        Err(EditError::MissingSource(SourceId(100)))
+    );
+    assert_eq!(
+        editor.remove_layer(scene, SceneItemId(20)),
+        Err(EditError::Locked(SceneItemId(20)))
+    );
+    assert_eq!(editor.draft().scenes[1].items.len(), 2);
+    assert!(Arc::ptr_eq(&before, &editor.snapshot()));
+    let new = editor.place_source(scene, SourceId(0)).unwrap();
+    assert_eq!(new, SceneItemId(22));
+    assert_eq!(
+        editor.snapshot().render_reference().unwrap().pixels,
+        [RED, RED]
+    );
+}

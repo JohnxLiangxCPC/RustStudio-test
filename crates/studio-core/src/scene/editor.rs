@@ -1,5 +1,6 @@
 //! Passive Studio edits. Source bindings and imported repair decisions stay
 //! outside the render plan. Holding a snapshot never keeps an editor lock.
+use super::{Alignment, SceneItem, SourceId};
 use super::{
     GeometryError, LayerLayout, PlanError, ProjectDraft, RenderPlan, SceneId, SceneItemId,
     Transform,
@@ -22,6 +23,8 @@ pub struct LayerEdit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditError {
     InactiveScene(SceneId),
+    MissingSource(SourceId),
+    ItemIdExhausted,
     MissingItem(SceneItemId),
     AmbiguousItem(SceneItemId),
     Locked(SceneItemId),
@@ -38,12 +41,22 @@ pub struct SceneEditor {
     draft: ProjectDraft,
     position: usize,
     plan: Arc<RenderPlan>,
+    // Include groups and hidden placements. A stale selection must never
+    // name a newly added layer after the previous highest ID was removed.
+    last_item: Option<usize>,
 }
 
 impl SceneEditor {
     pub fn new(draft: ProjectDraft, position: usize) -> Result<Self, PlanError> {
         let plan = Arc::new(draft.render_plan(position)?);
+        let last_item = draft
+            .scenes
+            .iter()
+            .flat_map(|s| &s.items)
+            .map(|i| i.id.0)
+            .max();
         Ok(Self {
+            last_item,
             draft,
             position,
             plan,
@@ -72,6 +85,67 @@ impl SceneEditor {
         Ok(())
     }
 
+    fn item_position(&self, scene: SceneId, id: SceneItemId) -> Result<usize, EditError> {
+        if self.plan.root().scene != scene {
+            return Err(EditError::InactiveScene(scene));
+        }
+        let items = &self.draft.scenes[scene.0].items;
+        let mut found = items.iter().enumerate().filter(|(_, item)| item.id == id);
+        let (from, _) = found.next().ok_or(EditError::MissingItem(id))?;
+        if found.next().is_some() {
+            return Err(EditError::AmbiguousItem(id));
+        }
+        Ok(from)
+    }
+
+    /// Put a new reference above the current stack. Start with a neutral
+    /// transform, even for a source whose dimensions are still unknown.
+    pub fn place_source(
+        &mut self,
+        scene: SceneId,
+        source: SourceId,
+    ) -> Result<SceneItemId, EditError> {
+        if self.plan.root().scene != scene {
+            return Err(EditError::InactiveScene(scene));
+        }
+        if source.0 >= self.draft.sources.len() {
+            return Err(EditError::MissingSource(source));
+        }
+        let id = match self.last_item {
+            Some(n) => n.checked_add(1).ok_or(EditError::ItemIdExhausted)?,
+            None => 0,
+        };
+        let layer = SceneItem {
+            id: SceneItemId(id),
+            source: Some(source),
+            visible: true,
+            locked: false,
+            blend: Default::default(),
+            sampling: Default::default(),
+            layout: LayerLayout::Placed(Transform {
+                bounds: None,
+                position: [0., 0.],
+                scale: [1., 1.],
+                rotation_degrees: 0.,
+                anchor: [Alignment::Start; 2],
+                crop: Default::default(),
+            }),
+        };
+        let top = self.draft.scenes[scene.0].items.len();
+        self.replace(scene, None, Some((top, layer)))?;
+        self.last_item = Some(id);
+        Ok(SceneItemId(id))
+    }
+
+    /// Remove only the placement. Source storage and other placements remain.
+    pub fn remove_layer(&mut self, scene: SceneId, id: SceneItemId) -> Result<(), EditError> {
+        let from = self.item_position(scene, id)?;
+        if self.draft.scenes[scene.0].items[from].locked {
+            return Err(EditError::Locked(id));
+        }
+        self.replace(scene, Some(from), None)
+    }
+
     /// Edit a placement by identity, never by its old position. A locked item
     /// must be unlocked separately. No edit changes the underlying source.
     pub fn edit(
@@ -80,15 +154,9 @@ impl SceneEditor {
         id: SceneItemId,
         edit: LayerEdit,
     ) -> Result<(), EditError> {
-        if self.plan.root().scene != scene {
-            return Err(EditError::InactiveScene(scene));
-        }
+        let from = self.item_position(scene, id)?;
         let items = &self.draft.scenes[scene.0].items;
-        let mut found = items.iter().enumerate().filter(|(_, item)| item.id == id);
-        let (from, original) = found.next().ok_or(EditError::MissingItem(id))?;
-        if found.next().is_some() {
-            return Err(EditError::AmbiguousItem(id));
-        }
+        let original = &items[from];
         let to = edit.position.unwrap_or(from);
         if to >= items.len() {
             return Err(EditError::InvalidPosition(to));
@@ -116,11 +184,23 @@ impl SceneEditor {
             return Ok(());
         }
 
-        // Move just one placement. Keep the original for rollback if exposing
-        // a hidden subtree encounters a cycle or exceeds a planning limit.
+        self.replace(scene, Some(from), Some((to, layer)))
+    }
+
+    // Keep the original for rollback if exposing a hidden subtree encounters
+    // a cycle or exceeds a planning limit.
+    fn replace(
+        &mut self,
+        scene: SceneId,
+        remove: Option<usize>,
+        insert: Option<(usize, SceneItem)>,
+    ) -> Result<(), EditError> {
         let items = &mut self.draft.scenes[scene.0].items;
-        let previous = items.remove(from);
-        items.insert(to, layer);
+        let previous = remove.map(|from| (from, items.remove(from)));
+        let inserted = insert.map(|(to, layer)| {
+            items.insert(to, layer);
+            to
+        });
         match self.draft.render_plan(self.position) {
             Ok(plan) => {
                 self.plan = Arc::new(plan);
@@ -128,8 +208,12 @@ impl SceneEditor {
             }
             Err(error) => {
                 let items = &mut self.draft.scenes[scene.0].items;
-                items.remove(to);
-                items.insert(from, previous);
+                if let Some(to) = inserted {
+                    items.remove(to);
+                }
+                if let Some((from, layer)) = previous {
+                    items.insert(from, layer);
+                }
                 Err(EditError::Plan(error))
             }
         }
