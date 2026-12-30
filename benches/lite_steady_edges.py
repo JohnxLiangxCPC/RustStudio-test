@@ -5,6 +5,7 @@ import re
 from audio_gaps import mix_losses
 from lite_pause_return import packet_return, return_signals
 from lite_steady_coverage import attach_native, loss_coverage
+from lite_steady_dispatch import dispatch_rises
 from pipewire_cycles import ticks as frame
 from worker_trace_pair import NODES
 
@@ -157,5 +158,5 @@ def track_returns(inputs, text, ticks, records):
         attach_native(text, name, rows)
         coverage = loss_coverage(rows, omitted, traces and traces[name], inputs[name]["missing"])
         result[name] = dict(omitted=omitted, summary=summarize(rows), adjacency=adjacency, rows=rows,
-                            coverage=coverage)
+                            coverage=coverage, dispatch_rises=dispatch_rises(rows, ticks))
     return result

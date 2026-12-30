@@ -58,6 +58,9 @@ microphone mix losses: 0 spans"""
         self.assertEqual((r["xruns"], r["next_xruns"], r["mix_overlap"]), (2, 1, 40))
         self.assertEqual(r["group"], "isolated")
         self.assertEqual(r["wait_ns"], 0)
+        self.assertEqual(r["packet"]["dispatch_ns"], [[-96, -93], [16, 19]])
+        self.assertEqual(track["dispatch_rises"], {"short_reached": 1})
+        self.assertEqual(r["dispatch"]["wake_ns"], -36)
         self.assertEqual(r["bracket"], ["inside"]*3)
         self.assertNotIn("relink", r["signals"][0])
         for bad in [text.replace("packet 1", "packet 2"), text.replace("gap late", "gap unknown"),

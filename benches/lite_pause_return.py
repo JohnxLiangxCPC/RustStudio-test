@@ -39,7 +39,11 @@ def packet_return(text, source, index, end, ticks, *, paused=True):
                   r"runnable wait (\d+) ns, timeslices (\d+)")
     keys = ("elapsed_ns", "cpu_ns", "wait_ns", "slices")
     stats = dict(zip(keys, map(int, worker.groups()), strict=True)) if worker[1] else None
-    return dict(callback_ns=callback, dequeue_ns=[a, b], delivery_ns=[c, d], worker=stats)
+    result = dict(callback_ns=callback, dequeue_ns=[a, b], delivery_ns=[c, d], worker=stats)
+    if not paused:
+        # Delivery includes consumer time. Both dispatches precede that step.
+        result["dispatch_ns"] = [[a-elapsed, b-elapsed], [c-receive, d-receive]]
+    return result
 
 
 def return_signals(records, ticks, end, source, commands, packet):
