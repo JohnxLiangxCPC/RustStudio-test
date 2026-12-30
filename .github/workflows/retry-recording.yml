@@ -1,82 +1,58 @@
-name: Verify Linux edited MP4 sync over a complete AAC remainder cycle
+name: Verify Linux edited MP4 offsets and two hours of offline timestamps
 on:
   push:
-    branches: [probe/linux-sync-edits-20261230]
+    branches: [probe/linux-sync-soak-20261230]
 permissions:
   contents: read
 jobs:
   codecs:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check stop and rotation invariants
+      - name: Check timestamp and offset invariants
         shell: bash
         working-directory: benches
         run: |
-          python3 -B -m unittest test_av_sync_edits test_av_sync -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_av_sync_edits test_av_sync test_av_sync_trial -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' /tmp/tests.log | sed 's/^/::notice::/'
-      - name: Build Linux CLI and verify both independent and continuous decoding
+      - name: Build offline generator and run timing trial checks
         shell: bash
         run: |
-          rustup show active-toolchain
-          for f in apps/studio-cli/src/linux_record/short_rotation{.rs,/sync.rs}; do
-            rustfmt --edition 2024 --check < "$f" 2>&1 | tee /tmp/fmt || { head -12 /tmp/fmt | sed 's/^/::error::/'; exit 1; }
-          done
-          cargo fetch --locked --target x86_64-unknown-linux-gnu
-          cat > test.sh <<'SH'
           set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-          sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
+          rustfmt --edition 2024 --check crates/studio-core/examples/segment_soak.rs
+          cargo test --locked -p studio-core --example segment_soak
+          cargo build --locked --release -p studio-core --example segment_soak
+      - name: Replay nine controls and verify two hours of edited MP4 playback
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe.sh <<'SH'
+          set -euo pipefail
           apt-get update -qq
-          apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad ffmpeg libclang-dev libpipewire-0.3-dev libspa-0.2-dev dbus-daemon dbus-bin passwd pipewire-bin libpipewire-0.3-modules libspa-0.2-modules util-linux gstreamer1.0-plugins-good
-          mkdir -p sources
-          cd sources
-          apt-get download gstreamer1.0-plugins-bad
-          v=$(dpkg-deb -f ./*.deb Version)
-          apt-get source --only-source "gst-plugins-bad1.0=$v"
-          cd ..
-          PYTHONPATH=/project/packaging/debian python3 -B - <<'PY'
-          import local_plugins, codec_trial, shutil, json
-          from pathlib import Path
-          src,=Path("sources").glob("gst-plugins-bad1.0-*/")
-          deb,=Path("sources").glob("*.deb")
-          plugins,notices=local_plugins.rebuild(deb,src,Path.cwd())
-          dest=Path("plugins")
-          dest.mkdir()
-          for name,path in plugins.items():
-              shutil.copyfile(path,dest/name)
-          r=codec_trial.trial(dest,coexist=True)
-          assert not r["video"]["openh264_drain_diagnostics"]
-          print("::notice::Plugins",json.dumps({s:r[s]["plugin_sha256"] for s in ("video","audio")}))
-          PY
+          apt-get install -y --no-install-recommends ffmpeg python3
           cd /project
-          export PATH="/cargo/bin:$PATH" HOME=/tmp
-          as_runner() { setpriv --reuid="$UID_RUNNER" --regid="$GID_RUNNER" --clear-groups "$@"; }
-          export GST_PLUGIN_PATH_1_0=/tmp/plugins GST_REGISTRY_1_0=/tmp/registry-private.bin
-          dpkg-query -W -f='${Package}=${Version} ' ffmpeg libavcodec61 | sed 's/^/::notice::Playback /'
-          echo
-          as_runner cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- \
-            --ignored --exact linux_record::short_rotation::sync::edited_flash_and_stereo_pulses --nocapture --test-threads=1 2>&1 | tee /tmp/carried.log || {
-            tail -18 /tmp/carried.log | cut -c1-400 | sed 's/^/::error::/'
-            exit 1
-          }
-          as_runner python3 -B -u - <<'PY'
-          import json
+          echo "::notice::$(ffmpeg -version | head -1)"
+          python3 -B benches/av_sync_trial.py target/release/examples/segment_soak
+          echo "::notice::Nine clock and verdict trials passed"
+          target/release/examples/segment_soak /tmp/take 7200 300 --sync-linux-edited 0 0 | sed 's/^/::notice::/'
+          python3 -B benches/av_sync.py /tmp/take --platform linux --seconds 7200 --segment-seconds 300 --aac-edits --continuous-aac > /tmp/result.json
+          python3 -B - <<'PY'
+          import base64,zlib,json,hashlib
           from pathlib import Path
-          rows=[json.loads(s.split("Sync ",1)[1]) for s in Path("/tmp/carried.log").read_text().splitlines() if "Sync {" in s]
-          assert [row["profile"] for row in rows]==["720p30","720p60","1080p30","1080p60"]
-          for row in rows:
-              import base64,zlib,hashlib
-              data=json.dumps(row,separators=(",",":")).encode()
-              packed=base64.b64encode(zlib.compress(data,9)).decode()
-              assert len(packed)<3500
-              print("::notice::Profile",hashlib.sha256(data).hexdigest(),packed)
+          raw=Path("/tmp/result.json").read_bytes()
+          r=json.loads(raw)
+          assert (r["frames"],r["segments"],r["markers"],r["within_limits"])==(216001,24,25,True)
+          assert len(r["edits"])==24
+          for key in ("continuous_tracks","continuous_aac","presentation"):
+              for side in ("left","right"):
+                  assert max(map(abs,r[key][side]["offset_ticks"]))<=12
+                  assert r["decoder_shift_ticks"][side]==[0]*25
+          packed=base64.b64encode(zlib.compress(raw,9)).decode()
+          assert len(packed)<3600
+          print("::notice::Soak",hashlib.sha256(raw).hexdigest(),packed)
           PY
           SH
-          docker run --rm -v "$PWD:/project" -w /tmp -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" \
-            -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup -e SOURCE_DATE_EPOCH=1798618804 \
-            -e CARGO_INCREMENTAL=0 -e CARGO_NET_OFFLINE=true -e UID_RUNNER="$(id -u)" -e GID_RUNNER="$(id -g)" \
-            debian:trixie-slim bash /project/test.sh 2>&1 | tee output.log || { tail -9 output.log | tac | sed 's/^/::error::/'; exit 1; }
+          docker run --rm -v "$PWD:/project:ro" -w /tmp debian:trixie-slim bash /project/probe.sh 2>&1 | tee /tmp/soak.log || { tail -10 /tmp/soak.log | cut -c1-360 | tac | sed 's/^/::error::/'; exit 1; }

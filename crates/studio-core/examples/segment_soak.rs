@@ -77,18 +77,21 @@ fn main() -> io::Result<()> {
     let frames = parse(1).and_then(|n| n.get().checked_mul(30));
     let (Some(frames), Some(interval), 3 | 6) = (frames, parse(2), args.len()) else {
         return Err(io::Error::other(
-            "usage: segment_soak NEW_DIRECTORY SECONDS SEGMENT_SECONDS [--sync|--sync-edited|--sync-linux START_MS END_MS]",
+            "usage: segment_soak NEW_DIRECTORY SECONDS SEGMENT_SECONDS [--sync|--sync-edited|--sync-windows|--sync-linux|--sync-linux-edited START_MS END_MS]",
         ));
     };
-    // The Apple edit removes coded priming. The Linux black frame and
+    // Apple and Windows edits remove coded priming. The Linux black frame and
     // matching silence remain present in the playback timeline.
-    let (leading, black_frames) = match &args[3..] {
-        [] => (0, 0),
-        [flag, ..] if flag == "--sync" => (0, 0),
-        [flag, ..] if flag == "--sync-edited" => (2112, 0),
-        [flag, ..] if flag == "--sync-linux" => (0, 1),
+    let (priming, black_frames) = match &args[3..] {
+        [] => (None, 0),
+        [flag, ..] if flag == "--sync" => (None, 0),
+        [flag, ..] if flag == "--sync-edited" => (Some(2112), 0),
+        [flag, ..] if flag == "--sync-windows" => (Some(1024), 0),
+        [flag, ..] if flag == "--sync-linux" => (None, 1),
+        [flag, ..] if flag == "--sync-linux-edited" => (Some(0), 1),
         _ => return Err(io::Error::other("unknown sync mode")),
     };
+    let leading = priming.unwrap_or_default();
     let signal = if args.len() == 6 {
         Some(sync::Signal::new(
             frames / 30,
@@ -110,10 +113,9 @@ fn main() -> io::Result<()> {
     };
     let path = Path::new(&args[0]);
     let profile = RecordingProfile::FullHd30;
-    let mut session = if leading == 0 {
-        RecordingSession::with_profile(path, interval, profile)?
-    } else {
-        RecordingSession::with_aac_edits(path, profile, leading, interval)?
+    let mut session = match priming {
+        Some(ticks) => RecordingSession::with_aac_edits(path, profile, ticks, interval)?,
+        None => RecordingSession::with_profile(path, interval, profile)?,
     };
     let mut audio = -i64::from(leading);
     let frames = frames + black_frames;
