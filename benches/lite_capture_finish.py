@@ -1,6 +1,7 @@
 """Match both PipeWire capture completions to one Linux worker sampling window."""
 import argparse
 from collections import Counter, defaultdict
+from fractions import Fraction
 import json
 from statistics import median
 
@@ -107,14 +108,68 @@ def summarize(items, *, by_take=False):
         yield dict(zip(keys, key, strict=True), outcomes=counts, samples=windows)
 
 
+def contrasts(items, *, by_take=False):
+    """Give one vote to each sample with both intact and joint observations."""
+    windows = defaultdict(lambda: defaultdict(list))
+    groups = defaultdict(list)
+    observed = set()
+    for d in items:
+        if d["window"] is None:
+            continue
+        take = d["row"], d["take"]
+        identity = (*take, d["edge"])
+        if identity in observed:
+            raise ValueError("duplicate capture edge within a take")
+        observed.add(identity)
+        key = d["mode"], d["nice"], d["period"]
+        owner = key, take, d["window"]
+        windows[owner][d["kind"]].append(d)
+
+    for (key, take, _), samples in windows.items():
+        # Nonidentical or one-sided losses cannot serve as either arm.
+        if set(samples) != {"joint", "intact"}:
+            continue
+
+        def difference(field):
+            def mean(kind):
+                points = samples[kind]
+                return Fraction(sum(p[field] for p in points), len(points))
+            return mean("joint") - mean("intact")
+
+        signal = difference("signal_ns")
+        finish = difference("finish_ns")
+        groups[(*take, *key) if by_take else key].append(
+            (signal, finish, len(samples["joint"]), len(samples["intact"])))
+
+    keys = ("mode", "nice", "period")
+    if by_take:
+        keys = ("row", "take", *keys)
+    for key, values in sorted(groups.items()):
+        signal, finish, joint, intact = zip(*values)
+        # Compute signs and differences exactly. Round only the final
+        # summaries, so sub-nanosecond differences never become ties.
+        result = dict(zip(keys, key, strict=True))
+        n = len(values)
+        yield dict(result, windows=n, joint=sum(joint), intact=sum(intact),
+                   later=sum(v > 0 for v in finish), earlier=sum(v < 0 for v in finish),
+                   tied=finish.count(0), median_finish_ns=round(median(finish)),
+                   mean_finish_ns=round(sum(finish)/n), mean_signal_ns=round(sum(signal)/n),
+                   mean_span_ns=round((sum(finish)-sum(signal))/n))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("observations", type=argparse.FileType("r", encoding="utf-8"))
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--details", action="store_true")
     modes.add_argument("--by-take", action="store_true")
+    parser.add_argument("--contrast", action="store_true",
+                        help="compare joint and intact pairs within the same sampling window")
     args = parser.parse_args()
+    if args.details and args.contrast:
+        parser.error("--contrast groups pairs and cannot be used with --details")
     rows = (json.loads(s.removeprefix("::notice::LITE ")) for s in args.observations if s.strip())
     data = details(rows)
-    for result in data if args.details else summarize(data, by_take=args.by_take):
+    report = contrasts if args.contrast else summarize
+    for result in data if args.details else report(data, by_take=args.by_take):
         print(json.dumps(result, sort_keys=True))

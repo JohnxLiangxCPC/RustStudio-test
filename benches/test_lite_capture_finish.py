@@ -1,6 +1,6 @@
 import unittest
 
-from lite_capture_finish import details, paired_edges, summarize, tick_bounds
+from lite_capture_finish import contrasts, details, paired_edges, summarize, tick_bounds
 
 
 def fixture():
@@ -74,3 +74,36 @@ class CaptureFinish(unittest.TestCase):
                 mix["events"][0]["missing"][2] -= 1
             with self.subTest(kind=kind), self.assertRaises(ValueError):
                 list(paired_edges(mix))
+
+
+class Contrast(unittest.TestCase):
+    def test_component_differences_and_equal_weight_per_window(self):
+        rows = list(details([dict(connected_mix=fixture(), nice=0)]))
+        rows[1]["signal_ns"] += 20
+        rows[1]["finish_ns"] += 80
+        second = [dict(d, row=2) for d in rows[:2]]
+        second[1]["finish_ns"] -= 120
+        result, = contrasts(rows + second)
+        self.assertEqual((result["joint"], result["intact"], result["windows"]), (2, 3, 2))
+        self.assertEqual((result["later"], result["earlier"], result["tied"]), (1, 1, 0))
+        self.assertEqual((result["mean_finish_ns"], result["mean_signal_ns"], result["mean_span_ns"]),
+                         (20, 20, 0))
+        self.assertEqual(len(list(contrasts(rows + second, by_take=True))), 2)
+
+    def test_distinct_clocks_do_not_pair(self):
+        a, b, _ = details([dict(connected_mix=fixture(), nice=0)])
+        for delta in (dict(window=None), dict(window=1), dict(row=2), dict(take=2),
+                      dict(period=512), dict(nice=19), dict(mode="shared"), dict(kind="other")):
+            with self.subTest(delta=delta):
+                self.assertFalse(list(contrasts([a, b | delta])))
+
+    def test_tie_and_half_ns_sign(self):
+        rows = list(details([dict(connected_mix=fixture(), nice=0)]))
+        self.assertEqual(next(contrasts(rows))["tied"], 1)
+        rows[0]["finish_ns"] += 1
+        self.assertEqual(next(contrasts(rows))["earlier"], 1)
+
+    def test_repeated_edge_is_invalid(self):
+        rows = list(details([dict(connected_mix=fixture(), nice=0)]))
+        with self.assertRaises(ValueError):
+            list(contrasts(rows + rows))

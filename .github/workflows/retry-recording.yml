@@ -1,7 +1,7 @@
-name: Verify dual capture finish times and unique schedstat intervals
+name: Compare paired Linux capture completions within the same worker samples
 on:
   push:
-    branches: [probe/lite-capture-finish-20261230]
+    branches: [probe/lite-finish-matched-20261230]
 permissions:
   contents: read
   checks: read
@@ -87,9 +87,23 @@ jobs:
           assert not expected
           for field in ("wait_ns","elapsed_ns"):
               assert sum(v[field] for v in seen.values())==sum(v[field] for row in summary for v in row["samples"].values())
-          print("::notice::Totals",len(details),len(seen))
-          for row in summary:
-              print("::notice::Finish",json.dumps(row,separators=(",",":")))
-          for r in by_take:
-              if r["nice"]==19 and r["mode"]=="shared":
-                  print("::notice::Shared",json.dumps(r,separators=(",",":")))
+          matched=execute("lite_capture_finish.py","--contrast")
+          per_take=execute("lite_capture_finish.py","--contrast","--by-take")
+          assert sum(r["windows"] for r in matched)==sum(r["windows"] for r in per_take)
+          assert sum(r["windows"] for r in matched)==sum(r["samples"].get("mixed",{}).get("windows",0) for r in summary)
+          for r in matched+per_take:
+              groups=defaultdict(list)
+              for d in details:
+                  if d["window"] is not None and all(r.get(k,d[k])==d[k] for k in ("row","take","period","mode","nice")):
+                      groups[d["row"],d["take"],d["window"]].append(d)
+              differences=[]
+              for bucket in groups.values():
+                  diffs=[(x["finish_ns"]-y["finish_ns"],x["signal_ns"]-y["signal_ns"]) for x in bucket for y in bucket if x["kind"]=="joint" and y["kind"]=="intact"]
+                  if diffs:
+                      from fractions import Fraction
+                      differences.append([Fraction(sum(seq),len(diffs)) for seq in zip(*diffs)])
+              assert len(differences)==r["windows"]
+              assert sum(x>0 for x,y in differences)==r["later"]
+              assert sum(x<0 for x,y in differences)==r["earlier"]
+              assert round(sum(x-y for x,y in differences)/r["windows"])==r["mean_span_ns"]
+              print("::notice::Contrast",json.dumps(r,separators=(",",":")))
