@@ -980,7 +980,7 @@ impl Stats {
         let poll = self.trace.as_ref().and_then(|_| current.poll_since(&prior));
         if let Some(summary) = &mut self.ready_pairs {
             let offset = i128::from(first) - i128::from(start) - i128::from(length);
-            summary.observe(offset, poll.as_ref());
+            summary.observe(offset, length, poll.as_ref());
         }
         let timestamp = first.saturating_sub(start);
         if timestamp.saturating_sub(length) <= TIMESTAMP_TOLERANCE {

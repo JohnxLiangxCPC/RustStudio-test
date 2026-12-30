@@ -1,7 +1,7 @@
-name: Verify positive native returns at retained Lite packet gaps
+name: Compare single positive native waits across 128 and 512 frame inputs
 on:
   push:
-    branches: [probe/lite-ready-pair-observations-20261230]
+    branches: [probe/lite-single-ready-intervals-20261230]
 permissions:
   contents: read
 env:
@@ -44,8 +44,8 @@ jobs:
           test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
       - name: Check gap runs and raw pause totals with and without tracing
         run: |
-          cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- final_event_wait_partitions_short shared_holes_are_split interval_loss::tests:: unmarked_gap_widths speaker_masks_survive_interval_edges pause_markers_ consecutive_gap_runs_ raw_jumps_do_not_change_ 2>&1 | tee "$RUNNER_TEMP/raw" || { tail -15 "$RUNNER_TEMP/raw" | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 12 passed' "$RUNNER_TEMP/raw" | sed 's/^/::notice::Raw /'
+          cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- single_ready_wait_uses_one final_event_wait_partitions_short shared_holes_are_split interval_loss::tests:: unmarked_gap_widths speaker_masks_survive_interval_edges pause_markers_ consecutive_gap_runs_ raw_jumps_do_not_change_ 2>&1 | tee "$RUNNER_TEMP/raw" || { tail -15 "$RUNNER_TEMP/raw" | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 13 passed' "$RUNNER_TEMP/raw" | sed 's/^/::notice::Raw /'
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
@@ -69,11 +69,13 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from lite_steady_encoder import priority_pair
+          from lite_steady import run
           errors = 0
           for index,attempt in enumerate((3,6,6,3)):
               try:
-                  pair=priority_pair(Path("/lite"),Path("/portal"),attempt,"system" if index in (0,2) else "microphone")
+                  pair=[run(Path("/lite"),Path("/portal"),512,trace=True,pressure=attempt,tones=True,
+                            encoder_nice=10,second_driver="system" if index in (0,2) else "microphone",
+                            second_period=n) for n in ((128,512) if attempt==3 else (512,128))]
                   for i,row in enumerate(pair):
                       row["inputs"]={k:{"missing":v["missing"],"gaps":v["gaps"]} for k,v in row["inputs"].items()}
                       for name,v in row["returns"].items():
@@ -81,7 +83,7 @@ jobs:
                               raise ValueError("missing raw wait totals")
                           if v.get("short_total",{}).get("gaps") and "final_events" not in v:
                               raise ValueError("missing final wait totals")
-                          v["ready_pairs"]={k:[a["pairs"],a["measured"],a["positive"],a["polls"],a["max_result"]]
+                          v["ready_pairs"]={k:[a["pairs"],a["measured"],a["positive"],a["polls"],a["max_result"],a["single"]["below"],a["single"]["reached"],a["single"]["unavailable"]]
                                             for k,a in v["ready_pairs"].items()}
                           v.pop("short_waits")
                           v.pop("coverage")
@@ -112,3 +114,29 @@ jobs:
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 7
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Compile and test default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Compile and test with all features
+        if: always() && !cancelled()
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast

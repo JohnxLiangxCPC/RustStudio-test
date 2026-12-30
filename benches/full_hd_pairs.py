@@ -95,6 +95,39 @@ def check_ready_prefix(total, retained, omitted):
         raise ValueError("ready pairs disagree with the recorded gaps")
 
 
+def single_ready_waits(text, name, gaps, groups, retained):
+    """Only one complete intervening poll can supply one unambiguous wait."""
+    prefix = f"{name} single ready wait:"
+    rows = [s[len(prefix):].strip() for s in text.splitlines() if s.startswith(prefix)]
+    if not rows:
+        return  # Logs from before single-poll accounting.
+    for kind, row in zip(KINDS, rows, strict=True):
+        match = re.fullmatch(rf"{kind} below prior duration (\d{{1,20}}), at least prior duration "
+                             r"(\d{1,20}), unavailable (\d{1,20})", row)
+        if not match:
+            raise ValueError("invalid single ready wait summary")
+        counts = dict(zip(("below", "reached", "unavailable"), map(int, match.groups()), strict=True))
+        if sum(counts.values()) > groups[kind]["positive"]:
+            raise ValueError("single waits exceed positive pairs")
+        groups[kind]["single"] = counts
+
+    pending = groups["gap"]["single"].copy()
+    for gap in gaps:
+        work = gap["dispatch"]["earlier"] or {}
+        ready = work.get("other", {}).get("ready")
+        if not ready or sum(row["count"] for row in work.values()) != 1:
+            continue
+        wait = ready["wait_ns"]
+        prior = gap["prior_frames"]
+        if ready["count"] != 1 or not 0 < prior < 2**64:
+            raise ValueError("invalid single ready poll")
+        key = "unavailable" if wait is None else "reached" if wait*48000 >= prior*10**9 else "below"
+        pending[key] -= 1
+    hidden = groups["gap"]["positive"] - retained["positive"]
+    if min(pending.values()) < 0 or sum(pending.values()) > hidden:
+        raise ValueError("single waits disagree with retained gaps")
+
+
 def ready_pairs(text, name, gaps, *, omitted=0):
     prefix = f"{name} ready pairs:"
     lines = [line[len(prefix):].strip() for line in text.splitlines() if line.startswith(prefix)]
@@ -114,5 +147,7 @@ def ready_pairs(text, name, gaps, *, omitted=0):
     packets, = re.findall(rf"^{name} input: (\d{{1,20}}) packets, forward gaps ", text, re.M)
     if not 0 < int(packets) < 2**64 or sum(t["pairs"] for t in groups.values()) != int(packets)-1:
         raise ValueError("packet count disagrees with ready-pair totals")
-    check_ready_prefix(groups["gap"], gap_totals(gaps), omitted)
+    retained = gap_totals(gaps)
+    check_ready_prefix(groups["gap"], retained, omitted)
+    single_ready_waits(text, name, gaps, groups, retained)
     return groups

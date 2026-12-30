@@ -163,7 +163,7 @@ def wait_buckets(prefix, lines):
     return total, pending
 
 
-def poll_observations(text, name, elapsed, omitted):
+def poll_observations(text, name, elapsed, omitted, *, timings=None):
     """Match optional positive iterate results to the same retained gap indices."""
     from full_hd_dispatch import attach_ready
     from full_hd_pairs import ready_pairs
@@ -182,6 +182,9 @@ def poll_observations(text, name, elapsed, omitted):
     if f"{name} ready pairs:" in text:
         if any(other and other["count"] != other["interrupted"] and "ready" not in other for other in others):
             raise ValueError("missing ready poll observation")
+        if timings is not None:
+            for row, (prior, _, _) in zip(rows, timings, strict=True):
+                row["prior_frames"] = prior
         groups = ready_pairs(text, name, rows, omitted=omitted)
     return polls, [o.get("ready") for o in others], groups
 
@@ -295,7 +298,7 @@ def raw_wait_coverage(text, name, gaps, omitted):
         raise ValueError("unaccounted raw gaps")
     result = dict(total=total, omitted=pending)
     if events or f"{name} ready pairs:" in text:
-        polls, ready, groups = poll_observations(text, name, elapsed, omitted)
+        polls, ready, groups = poll_observations(text, name, elapsed, omitted, timings=timings)
         if groups is not None:
             result["ready_pairs"] = groups
         if events:

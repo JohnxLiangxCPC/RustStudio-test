@@ -51,6 +51,31 @@ class PairChecks(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 ready_pairs(text.replace(old, new), "system", gaps)
 
+    def test_single_ready_waits_exclude_mixed_iterations_and_reconcile_hidden_pairs(self):
+        def gap(ns, extra=False):
+            other = dict(count=1, ready=dict(count=1, max_result=1, wall_ns=3000000, cpu_ns=0, wait_ns=ns))
+            work = dict(other=other)
+            if extra:
+                work["callback"] = dict(count=1)
+            return dict(prior_frames=128, dispatch=dict(earlier=work))
+
+        pairs = pair_log("system", 5, "measured 5, with positive results 5, polls 5, max result 1, "
+                         "elapsed 15000000 ns, CPU 0 ns, peak pair 3000000 ns")
+        template = "system single ready wait: {} below prior duration {}, at least prior duration {}, unavailable {}\n"
+        text = (pairs + template.format("contiguous", 1, 0, 0) + template.format("gap", 2, 1, 1)
+                + template.format("other", 0, 0, 0))
+        rows = [gap(2666666), gap(2666667), gap(None), gap(2700000, True)]
+        value = ready_pairs(text, "system", rows, omitted=1)
+        self.assertEqual(value["gap"]["single"], dict(below=2, reached=1, unavailable=1))
+        self.assertEqual(ready_pairs(text, "system", rows+[gap(0)]), value)
+        for bad in (text.replace("gap below prior duration 2", "gap below prior duration 3"),
+                    text.replace("contiguous below prior duration 1", "contiguous below prior duration 3"),
+                    text.replace("unavailable 1", "unavailable 0"), text+template.format("other", 0, 0, 0)):
+            with self.assertRaises(ValueError):
+                ready_pairs(bad, "system", rows, omitted=1)
+        with self.assertRaises(ValueError):
+            ready_pairs(text, "system", rows+[gap(2666667)])
+
     def test_bad_packet_counts_and_impossible_control_totals(self):
         text = pair_log("system", 0)
         self.assertEqual(ready_pairs(text, "system", [])["contiguous"]["polls"], 3)

@@ -14,9 +14,29 @@ struct Tally {
     wall_ns: u128,
     cpu_ns: u128,
     peak_ns: u64,
+    // Only a single intervening iteration gives an individual ready wait.
+    single_below: u64,
+    single_reached: u64,
+    single_unknown: u64,
 }
 
 impl Tally {
+    fn single(&mut self, prior: u64, iterations: u64, ready: u64, wait_ns: Option<u32>) {
+        if iterations != 1 || ready != 1 {
+            return;
+        }
+        match wait_ns.filter(|_| prior != 0) {
+            Some(ns)
+                if u128::from(ns) * u128::from(studio_media::SAMPLE_RATE)
+                    >= u128::from(prior) * 1_000_000_000 =>
+            {
+                self.single_reached += 1;
+            }
+            Some(_) => self.single_below += 1,
+            None => self.single_unknown += 1,
+        }
+    }
+
     fn add(&mut self, work: Option<&EarlierPolls>) {
         self.pairs += 1;
         let Some(work) = work else {
@@ -51,9 +71,18 @@ impl Summary {
         }
     }
 
-    pub(super) fn observe(&mut self, offset: i128, poll: Option<&NativePollTiming>) {
-        self.group(offset)
-            .add(poll.and_then(|p| p.intervening_work.as_ref()));
+    pub(super) fn observe(&mut self, offset: i128, prior: u64, poll: Option<&NativePollTiming>) {
+        let tally = self.group(offset);
+        let work = poll.and_then(|p| p.intervening_work.as_ref());
+        tally.add(work);
+        if let (Some(poll), Some(work)) = (poll, work) {
+            tally.single(
+                prior,
+                poll.intervening_polls,
+                work.ready_polls,
+                work.ready_wait_ns(),
+            );
+        }
     }
 
     pub(super) fn write(&self, out: &mut impl Write, name: &str) -> io::Result<()> {
@@ -74,6 +103,11 @@ impl Summary {
                 t.cpu_ns,
                 t.peak_ns
             )?;
+            writeln!(
+                out,
+                "{name} single ready wait: {kind} below prior duration {}, at least prior duration {}, unavailable {}",
+                t.single_below, t.single_reached, t.single_unknown
+            )?;
         }
         Ok(())
     }
@@ -87,7 +121,7 @@ mod tests {
     fn measured_zero_is_distinct_from_missing_timing_and_small_offsets() {
         let mut summary = Summary::default();
         let mut work = EarlierPolls::default();
-        summary.observe(0, None);
+        summary.observe(0, 128, None);
         summary.group(0).add(Some(&work));
         work.ready_polls = 2;
         work.max_ready = 3;
@@ -97,9 +131,9 @@ mod tests {
         work.ready_ns = 5;
         summary.group(0).add(Some(&work));
         for offset in [-480, -1, 1, i128::from(TIMESTAMP_TOLERANCE)] {
-            summary.observe(offset, None);
+            summary.observe(offset, 128, None);
         }
-        summary.observe(i128::from(TIMESTAMP_TOLERANCE) + 1, None);
+        summary.observe(i128::from(TIMESTAMP_TOLERANCE) + 1, 128, None);
         let mut out = Vec::new();
         summary.write(&mut out, "system").unwrap();
         let text = String::from_utf8(out).unwrap();
@@ -108,6 +142,31 @@ mod tests {
         ));
         assert!(text.contains("gap total 1, measured 0, with positive results 0"));
         assert!(text.contains("other total 4, measured 0, with positive results 0"));
+    }
+
+    #[test]
+    fn single_ready_wait_uses_one_intervening_poll_and_exact_prior_duration() {
+        let mut summary = Summary::default();
+        let tally = summary.group(128);
+        for _ in 0..65 {
+            tally.single(128, 1, 1, Some(0));
+        }
+        tally.single(128, 1, 1, Some(2_666_666));
+        tally.single(128, 1, 1, Some(2_666_667));
+        tally.single(480, 1, 1, Some(10_000_000));
+        tally.single(128, 1, 1, None);
+        tally.single(0, 1, 1, Some(0));
+        tally.single(128, 2, 1, Some(5_000_000));
+        tally.single(128, 1, 0, None);
+        tally.single(128, 2, 2, Some(5_000_000));
+        summary.group(0).single(512, 1, 1, Some(2_666_667));
+        let mut out = Vec::new();
+        summary.write(&mut out, "system").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(
+            "system single ready wait: gap below prior duration 66, at least prior duration 2, unavailable 2"
+        ));
+        assert!(text.contains("system single ready wait: contiguous below prior duration 1,"));
     }
 
     #[test]
