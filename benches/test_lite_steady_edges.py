@@ -43,6 +43,7 @@ system: 940/1000 aligned frames, missing 60
 microphone: 1000/1000 aligned frames, missing 0
 system gap trace: 1 intervals, 0 omitted
 system gap late: 0 packet 1 unavailable
+system gap native: 0 packet 1 driver 960, available 1 to 0, discontinuity false to false, reasons none to none, empty none
 system gap cycles: 0 to 960, missing 480 input frames
 system gap position: 0 starts 480 for 480 frames
 microphone gap trace: 0 intervals, 0 omitted
@@ -51,7 +52,9 @@ system mix ranges: 1 spans
 system mix range: 460 for 60 frames
 microphone mix losses: 0 spans"""
         data = dict(system=dict(packets=2, gaps=1, widest=480, missing=60), microphone=dict(packets=2, gaps=0, missing=0))
-        r = track_returns(data, text, ticks, records)["system"]["rows"][0]
+        track = track_returns(data, text, ticks, records)["system"]
+        self.assertEqual(track["coverage"], dict(outside=20, plain_rise=40))
+        r = track["rows"][0]
         self.assertEqual((r["xruns"], r["next_xruns"], r["mix_overlap"]), (2, 1, 40))
         self.assertEqual(r["group"], "isolated")
         self.assertEqual(r["wait_ns"], 0)
@@ -59,7 +62,7 @@ microphone mix losses: 0 spans"""
         self.assertNotIn("relink", r["signals"][0])
         for bad in [text.replace("packet 1", "packet 2"), text.replace("gap late", "gap unknown"),
                     text.replace("0 omitted", "1 omitted"), text.replace("460 for 60", "460 for 50"),
-                    text.replace("input return", "pause return")]:
+                    text.replace("input return", "pause return"), text.replace("packet 1 driver", "packet 2 driver")]:
             with self.assertRaises(ValueError):
                 track_returns(data, bad, ticks, records)
 

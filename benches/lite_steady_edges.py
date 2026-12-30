@@ -4,6 +4,7 @@ import re
 
 from audio_gaps import mix_losses
 from lite_pause_return import packet_return, return_signals
+from lite_steady_coverage import attach_native, loss_coverage
 from pipewire_cycles import ticks as frame
 from worker_trace_pair import NODES
 
@@ -153,5 +154,8 @@ def track_returns(inputs, text, ticks, records):
                        packet=packet, signals=signals,
                        bracket=[bracket(s, packet["callback_ns"]) for s in signals])
         adjacency = adjacent_returns(rows, omitted, inputs[name]["packets"], [t["inputs"][node] for t in ticks])
-        result[name] = dict(omitted=omitted, summary=summarize(rows), adjacency=adjacency, rows=rows)
+        attach_native(text, name, rows)
+        coverage = loss_coverage(rows, omitted, traces and traces[name], inputs[name]["missing"])
+        result[name] = dict(omitted=omitted, summary=summarize(rows), adjacency=adjacency, rows=rows,
+                            coverage=coverage)
     return result
