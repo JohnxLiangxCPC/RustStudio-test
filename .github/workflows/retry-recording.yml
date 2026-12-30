@@ -1,7 +1,7 @@
-name: Recheck prior and new Linux worker observations without pooling runners
+name: Verify late completion and unresolved observations against each follower timestamp
 on:
   push:
-    branches: [probe/lite-wake-replication-report-20261230]
+    branches: [probe/lite-completion-tick-audit-20261230]
 permissions:
   contents: read
   checks: read
@@ -91,49 +91,23 @@ jobs:
           assert not expected
           for field in ("wait_ns","elapsed_ns"):
               assert sum(v[field] for v in seen.values())==sum(v[field] for row in summary for v in row["samples"].values())
-          matched=execute("lite_capture_finish.py","--contrast")
-          per_take=execute("lite_capture_finish.py","--contrast","--by-take")
-          assert sum(r["windows"] for r in matched)==sum(r["windows"] for r in per_take)
-          windows=defaultdict(set)
+          audit=defaultdict(Counter)
           for d in details:
-              if d["window"] is not None:
-                  windows[d["row"],d["take"],d["window"]].add(d["kind"])
-          assert sum(r["windows"] for r in matched)==sum(v=={"joint","intact"} for v in windows.values())
-          for r in matched+per_take:
-              groups=defaultdict(list)
-              for d in details:
-                  if d["window"] is not None and all(r.get(k,d[k])==d[k] for k in ("row","take","period","mode","nice")):
-                      groups[d["row"],d["take"],d["window"]].append(d)
-              differences=[]
-              for bucket in groups.values():
-                  diffs=[(x["finish_ns"]-y["finish_ns"],x["signal_ns"]-y["signal_ns"],x["awake_ns"]-y["awake_ns"]) for x in bucket for y in bucket if x["kind"]=="joint" and y["kind"]=="intact"]
-                  if diffs:
-                      from fractions import Fraction
-                      differences.append([Fraction(sum(seq),len(diffs)) for seq in zip(*diffs)])
-              assert len(differences)==r["windows"]
-              assert sum(x>0 for x,y,z in differences)==r["later"]
-              assert sum(x<0 for x,y,z in differences)==r["earlier"]
-              assert round(sum(x-y for x,y,z in differences)/r["windows"])==r["mean_span_ns"]
-              assert round(sum(z-y for x,y,z in differences)/r["windows"])==r["mean_until_awake_ns"]
-              assert round(sum(x-z for x,y,z in differences)/r["windows"])==r["mean_after_awake_ns"]
-              shifts=Counter()
-              timing_pairs=[]
-              for bucket in groups.values():
-                  if {d["kind"] for d in bucket}!={"intact","joint"}:
-                      continue
-                  def durations(d):
-                      a,b=d["system_wake_ns"],d["microphone_wake_ns"]
-                      return (a,b,min(a,b)-d["signal_ns"],abs(b-a))
-                  pairs=[[a-b for a,b in zip(durations(x),durations(y))] for x in bucket for y in bucket if x["kind"]=="joint" and y["kind"]=="intact"]
-                  a,b,c,d=[Fraction(sum(col),len(pairs)) for col in zip(*pairs)]
-                  timing_pairs.append((a,b,c,d))
-                  label="opposite" if a*b<0 else "one_or_both_unchanged" if not a*b else "both_earlier" if a<0 else "both_later"
-                  shifts[label]+=1
-              assert shifts==r["wake_direction"]
-              for key,col in zip(("system_wake","microphone_wake","until_first_wake","wake_gap"),zip(*timing_pairs)):
-                  assert r["mean_"+key+"_ns"]==round(sum(col)/len(col))
-          print("::notice::Groups",json.dumps(summary,separators=(",",":")))
-          print("::notice::Skew",json.dumps(matched,separators=(",",":")))
-          for i in range(0,len(per_take),3):
-              print("::notice::Batch",json.dumps(per_take[i:i+3],separators=(",",":")))
-          print("::notice::Total",len(details),len(seen),len(rows))
+              i,j,k=d["row"],d["take"],d["edge"]
+              mix=rows[i-1]["attempts"][j-1]["connected_mix"]
+              ticks=mix["capture_cycles"]
+              entry=ticks[k]
+              states=[entry[s]["state"] for s in ("system","microphone")]
+              key=(d["mode"],d["nice"],d["kind"])
+              if any(s!="ordered" for s in states):
+                  audit[key]["/".join(states)]+=1
+                  continue
+              if d["window"] is None:
+                  audit[key]["unplaced"]+=1
+              if d["finish_ns"]<0:
+                  audit[key]["earlier"]+=1
+                  continue
+              audit[key]["at_or_after"]+=1
+              print("::notice::Tick",json.dumps(dict(observation=d,cycle=entry,successor=ticks[k+1]),separators=(",",":")))
+          for k,v in audit.items():
+              print("::notice::Audit",json.dumps([k,v],separators=(",",":")))
