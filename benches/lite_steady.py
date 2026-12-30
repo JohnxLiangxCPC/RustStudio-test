@@ -449,7 +449,14 @@ def review_steady(row, take, text, records, graph, points):
                             raise ValueError("expected two audible, attenuated tones on each channel")
             row["mix_adjustment"] = dict(click=click, first=first, clipped=total, levels=samples)
 
-        row["decoded"] = inspect(take, 30, int(count), on_decode=levels)
+        if row.get("restart"):
+            from lite_steady_cuts import adjusted_replay
+            if int(count) % 3:
+                raise ValueError("expected a whole number of 10 ms windows for AAC replay")
+            row["decoded"] = adjusted_replay(inspect(take, 30, int(count), on_decode=levels,
+                                                     shared=set()), click)
+        else:
+            row["decoded"] = inspect(take, 30, int(count), on_decode=levels)
     elif row.get("tones"):
         from lite_steady_tones import tone_path
         row["decoded"] = inspect(take, 30, int(count), on_audio=lambda audio, frames:

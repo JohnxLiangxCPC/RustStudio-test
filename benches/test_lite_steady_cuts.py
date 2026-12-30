@@ -34,3 +34,31 @@ class Restarts(unittest.TestCase):
         data["weak_positions"] = []
         with self.assertRaises(ValueError):
             summarize(data)
+
+    def test_replay_tracks_the_same_speaker_and_excludes_shared_weakness(self):
+        from lite_steady_cuts import adjusted_replay
+        data = sample([17, 18, 37])
+        data["pictures"] = 12
+        for depth, speakers in enumerate((["system_left", "microphone_right"],
+                                          ["system_right", "microphone_right"], [], ["system_left"])):
+            data["history"][depth]["weak_positions"] = [
+                dict(p, independent=speakers if p["start"] == 37*480 else p["independent"])
+                for p in data["history"][depth]["weak_positions"]]
+        data["weak_positions"] = data["history"][0]["weak_positions"]
+        for bad in (-1, 12, True):
+            with self.assertRaises(ValueError):
+                adjusted_replay(data, bad)
+        result = adjusted_replay(data, 6)["restart"]["fresh_only"]
+        self.assertEqual(result["weak_channels"], [3, 2, 2, 3])
+        self.assertEqual(result["samples"][1], dict(
+            bin=18, file=2, offset=0, restart=480, from_click=-960, masks=[1]*4))
+        self.assertEqual(result["samples"][2], dict(
+            bin=37, file=3, offset=0, restart=384, from_click=8160, masks=[1, 0, 0, 1]))
+
+    def test_replay_bounds_only_example_rows(self):
+        from lite_steady_cuts import adjusted_replay
+        data = sample(list(range(43)))
+        data["pictures"] = 12
+        result = adjusted_replay(data, 0)["restart"]["fresh_only"]
+        self.assertEqual(result["weak_channels"], [43]*4)
+        self.assertEqual(len(result["samples"]), 12)
