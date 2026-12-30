@@ -1162,6 +1162,11 @@ impl Inputs {
         }
         if self.levels.control.trace_recording_gaps() {
             self.levels.tones = private_tones::Trace::private_graph();
+            if std::env::var_os("RUSTSTUDIO_PRIVATE_RECORD_READS").as_deref() == Some("1".as_ref())
+                && std::env::var_os("PIPEWIRE_REMOTE").as_deref() == Some("ruststudio-audio-test".as_ref())
+            {
+                self.levels.cut_reads = Some(std::array::from_fn(|_| Vec::with_capacity(2048)));
+            }
         }
         self.levels.shared = studio_core::audio::SharedGaps::traced();
         self.levels.input_masks = Some(std::array::from_fn(|_| {
@@ -1247,6 +1252,18 @@ impl Inputs {
                             gap.end - gap.start
                         );
                     }
+                }
+            }
+        }
+        if let Some(reads) = &self.levels.cut_reads {
+            for (name, spans) in ["system", "microphone"].into_iter().zip(reads) {
+                let mut total = 0;
+                for &[at, expired, hole, pending] in spans {
+                    total += expired + hole + pending;
+                    println!("{name} recording loss: unchecked at {at}, {expired} expired, {hole} hole, {pending} pending");
+                }
+                if total > 0 {
+                    println!("{name} recording refresh: unchecked {total} missing frames");
                 }
             }
         }
@@ -1595,6 +1612,8 @@ struct Levels {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     test_clock: Option<test_clock::Clock>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    cut_reads: Option<[Vec<[u64; 4]>; 2]>,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     refresh: [test_refresh::Trace; 2],
     control: crate::Control,
     origin: Option<u64>,
@@ -1670,6 +1689,18 @@ impl Levels {
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             let read = self.test_clock.as_ref().map(|_| std::time::Instant::now());
             let coverage = buffer.read_coverage(first, &mut pcm);
+            #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+            if let Some(reads) = &mut self.cut_reads {
+                let (low, high) = coverage.retention_bounds();
+                for gap in coverage.missing_ranges() {
+                    let start = first + gap.start as u64;
+                    let end = first + gap.end as u64;
+                    let retained = low.clamp(start, end);
+                    let pending = high.clamp(retained, end);
+                    assert!(reads[i].len() < 2048);
+                    reads[i].push([start-origin, retained-start, pending-retained, end-pending]);
+                }
+            }
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             if let Some(masks) = &mut self.input_masks {
                 // Intersect this source with itself to keep its missing ranges.

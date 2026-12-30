@@ -1883,6 +1883,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
             check_request(row, fps)
             scenario = "stop"
+            if stop_audio == "disconnect-gaps":
+                audio["RUSTSTUDIO_PRIVATE_RECORD_READS"] = "1"
             if stop_audio is not None:
                 if not profile or stop_audio not in AUDIO_MODES:
                     raise ValueError("expected profiled audio stop")

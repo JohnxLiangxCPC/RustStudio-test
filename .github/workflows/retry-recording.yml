@@ -1,7 +1,7 @@
-name: Check interrupted shared holes on independently decoded files
+name: Verify holes from mixer read positions on both sides of the published cut
 on:
   push:
-    branches: [probe/linux-interrupted-buffer-publication-20261230]
+    branches: [probe/linux-verify-hole-read-positions-20261230]
 permissions:
   contents: read
 env:

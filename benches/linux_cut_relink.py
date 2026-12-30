@@ -248,7 +248,7 @@ def protected_stop(proc, log, folder, saved, inspect, *, gaps=False):
     if len(edits) != count or any(e["frames"] != 48000 or e["seeks"] <= 0 for e in edits):
         raise ValueError("interrupted prefix is not independently playable")
     if gaps:
-        result["buffers"] = interrupted_buffers(text, review["pictures"]*1600)
+        result["buffers"] = interrupted_buffers(text, review["pictures"]*1600, check_reads=True)
     return dict(**result, published=count, edits=edits, weak_windows=review["weak"])
 
 
@@ -274,7 +274,7 @@ def buffer_split(lines, shared, missing, holes):
     return dict(holes=counts, shared=shared, per_input=holes, nonholes=nonholes)
 
 
-def interrupted_buffers(text, saved):
+def interrupted_buffers(text, saved, *, check_reads=False):
     from audio_gaps import interrupted_coverage, mix_losses, shared_publication
 
     mix = interrupted_coverage(text, require_classes=True)
@@ -296,4 +296,39 @@ def interrupted_buffers(text, saved):
         raise ValueError("shared loss differs from decoded video cut")
     counts = buffer_split(lines, [inside, both-inside], [inputs[k]["missing"] for k in names],
                           [mix["breakdown"][k.title()]["holes"] for k in names])
+    if check_reads:
+        counts["read_spans"] = verify_buffer_reads(text, traces, mix["breakdown"], saved, counts["holes"])
     return dict(**counts, saved=saved, mixed=mixed)
+
+
+def verify_buffer_reads(text, traces, breakdown, saved, expected):
+    """Rebuild only the overlap of the retained missing regions, then clip to video."""
+    from preview_delivery import read_losses, read_parts, refresh_totals
+
+    ranges = []
+    sizes = []
+    for name in ("system", "microphone"):
+        trace = traces[name]
+        totals = refresh_totals(text, name, trace, scope="recording")
+        reads = read_losses(text, name, trace, totals, scope="recording")
+        classes = breakdown[name.title()]
+        if not reads or any(sum(r[key] for r in reads) != classes[label]
+                            for key, label in (("expired", "expired"), ("hole", "holes"), ("pending", "underrun"))):
+            raise ValueError("missing or inconsistent read classifications")
+        sizes.append(len(reads))
+        ranges.append(iter((a, b) for a, b, _, kind in read_parts(reads) if kind == "hole"))
+    # The two inputs need not split the same missing run at the same frame.
+    x, y = ranges
+    a, b = next(x, None), next(y, None)
+    inside = outside = 0
+    while a and b:
+        start, end = max(a[0], b[0]), min(a[1], b[1])
+        inside += max(0, min(saved, end)-start)
+        outside += max(0, end-max(saved, start))
+        if a[1] < b[1]:
+            a = next(x, None)
+        else:
+            b = next(y, None)
+    if [inside, outside] != expected:
+        raise ValueError("buffer report disagrees with per-read hole positions")
+    return sizes

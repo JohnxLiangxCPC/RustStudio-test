@@ -191,3 +191,19 @@ Simultaneous buffer gaps (stereo frames): 300 in published MP4s, 300 outside"""
             for saved in (0, 1599, 1601, 2400):
                 with self.assertRaises(ValueError):
                     interrupted_buffers(text, saved)
+
+    def test_retained_portions_cross_cut_with_different_endpoints(self):
+        from linux_cut_relink import verify_buffer_reads
+
+        text = """system recording loss: busy at 450, 5 expired, 23 hole, 2 pending
+system recording refresh: busy 30 missing frames
+microphone recording loss: unchecked at 451, 0 expired, 20 hole, 5 pending
+microphone recording refresh: unchecked 25 missing frames"""
+        traces = dict(system=dict(spans=[dict(start=450, frames=30)]),
+                      microphone=dict(spans=[dict(start=451, frames=25)]))
+        classes = dict(System=dict(expired=5, holes=23, underrun=2), Microphone=dict(expired=0, holes=20, underrun=5))
+        self.assertEqual(verify_buffer_reads(text, traces, classes, 460, [5, 11]), [1, 1])
+        with self.assertRaises(ValueError):
+            verify_buffer_reads(text, traces, classes, 460, [6, 10])
+        with self.assertRaises(ValueError):
+            verify_buffer_reads(text.replace("5 expired, 23", "4 expired, 24"), traces, classes, 460, [5, 11])
