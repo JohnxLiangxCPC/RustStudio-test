@@ -51,23 +51,29 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):
     with window:
         if pressure is not None:
             capture_priority(task, row["worker_nice"], apply=True)
-            pressure_placement(task, load, apply=True)
-            first = frame_count(progress)
+            pin = "inherited_load" not in row
+            allowed = pressure_placement(task, load, apply=True, pin=pin)
+            if not pin:
+                # prepare() chooses a CPU for FFmpeg only. The audio worker
+                # keeps the recorder's full mask for the entire take.
+                row.update(capture_cpu=None, capture_cpus=sorted(allowed), mode="inherited")
+            first = frame_count(progress) if encoder is not None else None
         with task.open("rb", buffering=0) as handle:
             window_ms = 2000 if pressure is not None else 22_000
             points = [sample(handle), *sample_connected(handle, window_ms), sample(handle)]
         if pressure is not None:
-            frames = frame_count(progress)-first
+            frames = frame_count(progress)-first if encoder is not None else None
             capture_priority(task, row["worker_nice"])
-            pressure_placement(task, load)
-            if row.get("pause_encoder") is not True:
+            if pressure_placement(task, load, pin=pin) != allowed:
+                raise ValueError("CPU set changed during the sample")
+            if frames is not None and row.get("pause_encoder") is not True:
                 if frames <= 0:
                     raise ValueError("no external encoding progress during connected sampling")
                 row["encoder_frames"] = frames
         if phases:
             closing = checkpoint()
     if pressure is not None:
-        if until_saved is None:
+        if until_saved is None and encoder is not None:
             stop(encoder)
         if phases:
             after = checkpoint()
@@ -376,9 +382,14 @@ def pressure_case(attempt):
 
 def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False,
         separate_encoder=False, pause_encoder=None, phases=False, defer_exit=False,
-        second_driver=None, second_period=None, encoder_nice=None, wide=False):
+        second_driver=None, second_period=None, encoder_nice=None, wide=False, inherited_load=None):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
+    if inherited_load is not None:
+        if (inherited_load not in ("active", "idle") or not wide or pressure not in (3, 6)
+                or separate_encoder or pause_encoder is not None or encoder_nice is not None):
+            raise ValueError("expected a normal priority capture with inherited placement")
+        row["inherited_load"] = inherited_load
     if type(wide) is not bool or wide and (second_period is None or not trace or phases):
         raise ValueError("wide observation requires traced dual periods without exit phases")
     if wide:
@@ -416,6 +427,8 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
         raise ValueError("separate encoder placement requires a pressure trial")
     if pressure is not None:
         row.update(pressure_case(pressure))
+        if inherited_load == "idle":
+            row["mode"] = "idle"
         if separate_encoder:
             row["mode"] = "separate"
         if not trace or restart or period != 512:

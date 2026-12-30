@@ -46,3 +46,29 @@ def run_pair(lite, portal, attempt, *, second_driver=None, second_period=None, w
                  second_period=second_period, wide=wide, separate_encoder=mode == "separate")
              for mode in order(attempt)]
     return dict(takes=takes, shared_minus_separate=compare(attempt, takes))
+
+
+def inherited_pair(lite, portal, attempt, second_driver):
+    """Keep the recorder's default CPU set with and without an external encoder."""
+    if attempt not in (3, 6) or second_driver not in INPUTS:
+        raise ValueError("expected a normal-priority dual-driver trial")
+    modes = ("active", "idle") if attempt == 3 else ("idle", "active")
+    takes = []
+    for mode in modes:
+        row = run(lite, portal, 512, trace=True, pressure=attempt, tones=True, second_driver=second_driver,
+                  second_period=128, wide=True, inherited_load=mode)
+        allowed = row["capture_cpus"]
+        if (row["stage"] != "complete" or row["mode"] != "inherited" or row["capture_cpu"] is not None
+                or row["inherited_load"] != mode or row["worker_nice"] != 0 or row["attempt"] != attempt
+                or row["second_driver"] != second_driver or row["second_period"] != 128
+                or len(allowed) < 2 or sorted(set(allowed)) != allowed
+                or any(type(cpu) is not int or cpu < 0 for cpu in allowed)
+                or takes and takes[0]["capture_cpus"] != allowed):
+            raise ValueError("inconsistent inherited placement")
+        if mode == "active":
+            if row["encoder_cpu"] != allowed[int(attempt == 6)] or row["encoder_frames"] <= 0:
+                raise ValueError("external encoder not active on the selected CPU")
+        elif row["encoder_cpu"] is not None or "encoder_frames" in row:
+            raise ValueError("unexpected external load during control take")
+        takes.append(row)
+    return takes

@@ -1,7 +1,7 @@
-name: Locate xrun rises before and after the load sample
+name: Compare external encoding with the capture CPU mask unchanged
 on:
   push:
-    branches: [probe/lite-wider-xruns-20261230]
+    branches: [probe/lite-inherited-encoder-load-20261230]
 permissions:
   contents: read
 env:
@@ -69,13 +69,13 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from lite_steady_placement import run_pair
+          from lite_steady_placement import inherited_pair
           errors = 0
           for index,attempt in enumerate((3,6,6,3)):
               try:
-                  pair=run_pair(Path("/lite"),Path("/portal"),attempt,second_period=128,wide=True,
+                  pair=inherited_pair(Path("/lite"),Path("/portal"),attempt,
                                 second_driver="system" if index in (0,2) else "microphone")
-                  for i,row in enumerate(pair["takes"]):
+                  for i,row in enumerate(pair):
                       row["inputs"]={k:{"missing":v["missing"],"gaps":v["gaps"]} for k,v in row["inputs"].items()}
                       for name,v in row["returns"].items():
                           if row["inputs"][name]["gaps"] and "short_total" not in v:

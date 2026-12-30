@@ -56,3 +56,44 @@ class Placement(unittest.TestCase):
         for driver, period in [(None, 128), ("system", 256), ("microphone", 128.0)]:
             with self.assertRaises(ValueError):
                 run(None, None, 512, trace=True, pressure=3, second_driver=driver, second_period=period)
+
+    def test_inherited_load_never_pins_the_worker(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from pipewire_retry_recording import pressure_placement
+
+        path = Path("/proc/101/task/102/schedstat")
+        load = ((1, 1), None, None)
+        with (patch.object(Path, "read_bytes", return_value=b"pipewire-audio\n"),
+              patch("os.sched_getaffinity", return_value={1, 2}) as affinity,
+              patch("os.sched_setaffinity") as pin):
+            self.assertEqual(pressure_placement(path, load, apply=True, pin=False), {1, 2})
+            affinity.side_effect = [{1, 2}, {1, 2}, {1}]
+            with self.assertRaises(ValueError):
+                pressure_placement(path, load, pin=False)
+            pin.assert_not_called()
+
+    def test_default_worker_pair_reverses_order_and_checks_load(self):
+        from unittest.mock import patch
+        from lite_steady_placement import inherited_pair
+
+        def trial(*args, inherited_load, pressure, **kwargs):
+            row = dict(mode="inherited", attempt=pressure, worker_nice=0, stage="complete",
+                       second_driver="system", second_period=128, capture_cpu=None, capture_cpus=[4, 6],
+                       inherited_load=inherited_load, encoder_cpu=None)
+            if inherited_load == "active":
+                row.update(encoder_frames=120, encoder_cpu=4 if pressure == 3 else 6)
+            return row
+
+        with patch("lite_steady_placement.run", side_effect=trial):
+            active, idle = inherited_pair(None, None, 3, "system")
+            pair = inherited_pair(None, None, 6, "system")
+            self.assertEqual([r["encoder_cpu"] for r in pair], [None, 6])
+        for bad in (dict(capture_cpus=[4, 5]), dict(encoder_cpu=6), dict(encoder_frames=0),
+                    dict(capture_cpu=4), dict(worker_nice=19)):
+            with patch("lite_steady_placement.run", side_effect=[dict(active, **bad), idle]):
+                with self.assertRaises(ValueError):
+                    inherited_pair(None, None, 3, "system")
+        for bad in (dict(pressure=5), dict(pressure=6, separate_encoder=True), dict(pressure=3, pause_encoder=True)):
+            with self.assertRaises(ValueError):
+                run(None, None, 512, trace=True, wide=True, inherited_load="idle", **bad)

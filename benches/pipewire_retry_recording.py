@@ -409,7 +409,7 @@ def recording_pressure(attempt):
     return {k: trials[attempt-1][k] for k in ("attempt", "mode", "worker_nice")}
 
 
-def pressure_placement(task, load, *, apply=False):
+def pressure_placement(task, load, *, apply=False, pin=True):
     """Pin only the verified audio worker. Leave the recorder's own encoder unrestricted."""
     (capture, external), progress, encoder = load
     tid = int(task.parent.name)
@@ -417,20 +417,21 @@ def pressure_placement(task, load, *, apply=False):
     if (not {capture, external} <= allowed or os.sched_getaffinity(int(task.parents[2].name)) != allowed
             or tid == int(task.parents[2].name) or (task.parent / "comm").read_bytes().strip() != b"pipewire-audio"):
         raise ValueError("unexpected recording CPU set or worker")
-    if apply:
+    if apply and pin:
         if os.sched_getaffinity(tid) != allowed:
             raise ValueError("capture already pinned")
         os.sched_setaffinity(tid, {capture})
-    if os.sched_getaffinity(tid) != {capture}:
+    if os.sched_getaffinity(tid) != ({capture} if pin else allowed):
         raise ValueError("capture placement changed")
     if encoder is None:
         if progress is not None:
             raise ValueError("unexpected encoder progress")
-        return
+        return allowed
     threads = list((Path("/proc") / str(encoder.pid) / "task").iterdir())
     if (encoder.poll() is not None or not threads or
             any(os.sched_getaffinity(int(t.name)) != {external} for t in threads)):
         raise ValueError("external encoder placement changed")
+    return allowed
 
 
 def schedule(records, graph, points, relink, *, traced=None, cut="microphone", clients=None, split=None,
