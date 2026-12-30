@@ -1676,8 +1676,23 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
                         wait(lambda: (folder / "00001.partial.mp4").is_file())
                         time.sleep(1.75)
+                        if stop_audio == "disconnect-both":
+                            from linux_cut_relink import protected_stop
+                            from linux_cut_stop import prefix
+
+                            row["stage"] = "clock-protection"
+                            saved = prefix(folder, 1)
                         row["relink_check"] = interrupt(
                             stop_audio, graph, lambda: json.loads(run(audio, "pw-dump")), link)
+                        if stop_audio == "disconnect-both":
+                            row["interruption"] = protected_stop(proc, log, folder, saved, inspect)
+                            profiler.send_signal(signal.SIGINT)
+                            if profiler.wait(timeout=3):
+                                raise RuntimeError("stop profiler exit")
+                            if player.poll() is not None or set(NODES).intersection(nodes(audio)):
+                                raise ValueError("unexpected graph after interrupted stop")
+                            row["stage"] = "complete"
+                            return
                         verify_recorder(task, proc, portal, cli)
                     else:
                         wait(lambda: (folder / "00001.partial.mp4").is_file())

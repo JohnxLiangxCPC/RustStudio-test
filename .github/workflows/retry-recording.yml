@@ -1,7 +1,7 @@
 name: Check link recovery across the second edited MP4 rotation
 on:
   push:
-    branches: [probe/second-cut-relink-20261230]
+    branches: [probe/second-cut-clock-guard-20261230]
 permissions:
   contents: read
 jobs:
@@ -69,12 +69,15 @@ jobs:
           out=Path("/project/target/release")
           failures=0
           cases=["observe","relink-microphone","relink-system","relink-both","relink-both",
-                 "relink-system","relink-microphone","observe"]
+                 "relink-system","relink-microphone","observe","disconnect-both","disconnect-both"]
           batch=[]
           for i,mode in enumerate(cases,1):
               try:
                   r=run(out/"studio-cli",out/"examples/test_portal","720p30",2,360,
                       pattern=Path("/tmp/pattern"),audio=mode,edited=True)
+                  if mode=="disconnect-both":
+                      batch.append(dict(trial=i,case=mode,links=r["relink_check"],failure=r["interruption"]))
+                      continue
                   a=r["audio_trace"]
                   assert len(r["video_frames_by_file"])==3 and a["restarts"]==[46400,94400]
                   assert all(p["peak"]<=.001 for p in r["aac_history"]["presentations"])
@@ -82,7 +85,7 @@ jobs:
                   item={k:r[k] for k in ("verified_seeks","reported_missing_frames","video_frames_by_file","weak_windows")}
                   item.update(trial=i,case=mode,links=r.get("relink_check"))
                   if mode!="observe":
-                      assert item["links"]["detached_ns"]>=160000000
+                      assert item["links"]["detached_ns"]>=(100000000 if mode=="relink-both" else 160000000)
                   for name in ("system","microphone"):
                       s=a[name]
                       summary=s.get("raw_gap_waits")

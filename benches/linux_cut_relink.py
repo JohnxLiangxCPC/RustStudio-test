@@ -6,7 +6,7 @@ from recording_content import SHORT, stable_tones, stereo_windows
 
 
 MODES = {"relink-system": ("system",), "relink-microphone": ("microphone",),
-         "relink-both": tuple(ROUTES)}
+         "relink-both": tuple(ROUTES), "disconnect-both": tuple(ROUTES)}
 
 
 def check_nodes(objects, graph):
@@ -53,7 +53,11 @@ def interrupt(mode, graph, dump, link):
         link(*ROUTES[name], "-d")
     check_detached(dump(), graph, initial, routes)
     confirmed = time.monotonic_ns()
-    time.sleep(.16)
+    if mode == "disconnect-both":
+        return dict(routes=routes, disconnect_ns=confirmed-start)
+    # Both streams stopped sharing a clock. Keep their simultaneous
+    # outage below the 200 ms history, including control round trips.
+    time.sleep(.10 if mode == "relink-both" else .16)
     check_detached(dump(), graph, initial, routes)
     restore = time.monotonic_ns()
     for name in routes:
@@ -117,3 +121,33 @@ def boundaries(text, audio):
             result[name].append(dict(start=gap["start"], driver=None if step == "unknown" else int(step),
                                      reasons=packet_reasons(reasons, marked == "true")))
     return result
+
+
+def clock_failure(text, status):
+    """Accept only the explicit positive video lead beyond the 200 ms guard."""
+    import re
+
+    messages = re.findall(r"PipeWire video and audio clocks outside 200 ms history: "
+                          r"video PTS (\d+\.\d{3}) ms ahead of latest audio", text)
+    pictures = re.findall(r"^Interrupted deliveries: (\d+) submitted pictures$", text, re.M)
+    if (status != 1 or len(pictures) != 1 or not messages or len(set(messages)) != 1
+            or int(messages[0].replace(".", "")) <= 200000):
+        raise ValueError(f"expected clock protection, exit {status}, reports {len(messages)}, "
+                         f"picture counts {len(pictures)}")
+    return dict(status=status, video_lead_us=int(messages[0].replace(".", "")), submitted=int(pictures[0]))
+
+
+def protected_stop(proc, log, folder, saved, inspect):
+    from linux_cut_stop import prefix
+
+    status = proc.wait(timeout=5)
+    log.seek(0)
+    result = clock_failure(log.read(), status)
+    count = len(list(folder.glob("[0-9][0-9][0-9][0-9][0-9].mp4")))
+    if count not in (1, 2) or prefix(folder, count)[:1] != saved:
+        raise ValueError("interruption changed or removed the published prefix")
+    review = inspect(folder, 30, result["submitted"], interrupted=True, edited=True)
+    edits = review["edits"]
+    if len(edits) != count or any(e["frames"] != 48000 or e["seeks"] <= 0 for e in edits):
+        raise ValueError("interrupted prefix is not independently playable")
+    return dict(**result, published=count, edits=edits, weak_windows=review["weak"])

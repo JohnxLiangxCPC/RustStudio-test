@@ -74,3 +74,15 @@ class Relink(unittest.TestCase):
         for bad in (text.replace("to false", "to true"), text.replace("0 packet", "1 packet"), ""):
             with self.assertRaises(ValueError):
                 boundaries(bad, audio)
+
+    def test_interruption_must_report_the_forward_clock_guard(self):
+        from linux_cut_relink import clock_failure
+
+        message = ("Interrupted deliveries: 60 submitted pictures\n"
+                   "PipeWire video and audio clocks outside 200 ms history: "
+                   "video PTS 200.021 ms ahead of latest audio")
+        self.assertEqual(clock_failure(message, 1), dict(status=1, video_lead_us=200021, submitted=60))
+        for text, status in ((message, 0), (message, 2), (message.replace("200.021", "200.000"), 1),
+                             (message.replace("ahead of", "behind"), 1), (message+"\n"+message, 1)):
+            with self.assertRaises(ValueError):
+                clock_failure(text, status)
