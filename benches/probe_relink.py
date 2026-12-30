@@ -182,7 +182,7 @@ def repeated_gaps(output, row, name, missing, runs, offsets):
     return last, tail
 
 
-def trace_intervals(output, name, count):
+def trace_timing(output, name, count):
     """Reconstruct both intervals on each jump using the previous buffer return as zero."""
     buffers = re.findall(rf"^{name} gap buffer: (\d+) prior (\d+) frames held (\d+) ns, "
                          r"next dequeue (\d+) ns after return$", output, re.M)
@@ -192,6 +192,7 @@ def trace_intervals(output, name, count):
         raise ValueError("missing or extra gap timing record")
     totals = [0, 0, 0, 0]
     spans = []
+    elapsed = []
     for index, (buffer, handoff) in enumerate(zip(buffers, handoffs)):
         entry, frames, prior_hold, after = map(int, buffer)
         pair, producer, consumer, hold, enqueue, receive = map(int, handoff)
@@ -203,7 +204,12 @@ def trace_intervals(output, name, count):
         bucket = {(True, False): 0, (False, True): 1, (True, True): 2, (False, False): 3}
         totals[bucket[dequeue > limit, delivery > limit]] += 1
         spans.append([frames, dequeue, delivery])
-    return totals, spans
+        elapsed.append(after - producer)
+    return totals, spans, elapsed
+
+
+def trace_intervals(output, name, count):
+    return trace_timing(output, name, count)[:2]
 
 
 def check_gap_timing(output, diagnostics, name, label, stats, missing):

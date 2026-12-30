@@ -151,6 +151,41 @@ def pause_totals(text, name, lines, gaps, omitted):
     return dict(total=total, retained=retained, omitted=total-retained)
 
 
+def wait_buckets(prefix, lines):
+    bucket = r"(\d{1,20}) gaps (\d{1,39}) frames"
+    pattern = f"{prefix}: below prior duration {bucket}, at least prior duration {bucket}, unavailable {bucket}"
+    if len(lines) != 1 or not (match := re.fullmatch(pattern, lines[0])):
+        raise ValueError("invalid raw gap wait summary")
+    keys = ("below", "reached", "unavailable")
+    values = list(map(int, match.groups()))
+    total = {key: dict(gaps=values[2*i], frames=values[2*i+1]) for i, key in enumerate(keys)}
+    pending = {key: row.copy() for key, row in total.items()}
+    return total, pending
+
+
+def event_coverage(text, name, lines, gaps, timings, elapsed, short, widest):
+    """Partition the short runnable waits without assigning a time to omitted events."""
+    from pipewire_cycles import native_poll_timing
+    prefix = f"{name} raw gap final event wait with short runnable wait"
+    total, pending = wait_buckets(prefix, lines)
+    if not short["gaps"] or any(sum(b[key] for b in total.values()) != short[key] for key in short):
+        raise ValueError("final event counts disagree with short runnable waits")
+    polls = [line for line in text.splitlines() if line.startswith(f"{name} gap poll:")]
+    for i, (gap, timing, span, line) in enumerate(zip(gaps, timings, elapsed, polls, strict=True)):
+        poll = native_poll_timing(line, name, i, span)
+        threshold = timing[0]*10**9
+        if gap["wait_ns"] is None or gap["wait_ns"]*RATE >= threshold:
+            continue
+        key = "unavailable"
+        if poll and (phases := poll.get("spa_phases")):
+            key = "reached" if phases["wait"]["wall_ns"]*RATE >= threshold else "below"
+        pending[key]["gaps"] -= 1
+        pending[key]["frames"] -= gap["frames"]
+    if not possible_widths(pending, widest, True):
+        raise ValueError("invalid omitted final event totals")
+    return dict(total=total, omitted=pending)
+
+
 def raw_wait_coverage(text, name, gaps, omitted):
     """Subtract the retained edges without assigning omitted gaps to windows."""
     prefix = f"{name} raw gap runnable wait"
@@ -158,6 +193,9 @@ def raw_wait_coverage(text, name, gaps, omitted):
     peaks = [line for line in text.splitlines() if line.startswith(f"{name} raw gap peak relative wait")]
     delays = [line for line in text.splitlines() if line.startswith(f"{name} raw gap short wait dispatch")]
     pauses = [line for line in text.splitlines() if line.startswith(f"{name} raw gap stream pauses")]
+    events = [line for line in text.splitlines() if line.startswith(f"{name} raw gap final event wait")]
+    if events and not lines:
+        raise ValueError("unpaired final event wait summary")
     if pauses and not lines:
         raise ValueError("unpaired raw gap pause summary")
     if delays and not lines:
@@ -166,20 +204,15 @@ def raw_wait_coverage(text, name, gaps, omitted):
         raise ValueError("duplicate or unpaired relative wait peak")
     if not lines:
         return None  # Legacy traces and inputs without gaps.
-    bucket = r"(\d{1,20}) gaps (\d{1,39}) frames"
-    pattern = f"{prefix}: below prior duration {bucket}, at least prior duration {bucket}, unavailable {bucket}"
-    if not gaps or len(lines) != 1 or not (match := re.fullmatch(pattern, lines[0])):
-        raise ValueError("invalid raw gap wait summary")
-    keys = ("below", "reached", "unavailable")
-    values = list(map(int, match.groups()))
-    total = {key: dict(gaps=values[2*i], frames=values[2*i+1]) for i, key in enumerate(keys)}
-    pending = {key: row.copy() for key, row in total.items()}
+    if not gaps:
+        raise ValueError("raw wait summary without any gaps")
+    total, pending = wait_buckets(prefix, lines)
     widest, = re.findall(rf"^{name} input: \d+ packets, forward gaps \d+, widest (\d{{1,20}}) frames,", text, re.M)
     widest = int(widest)
     if not 96 < widest < 2**64 or not 0 <= omitted < 2**64-len(gaps):
         raise ValueError("invalid raw gap range")
-    from probe_relink import trace_intervals
-    _, timings = trace_intervals(text, name, len(gaps))
+    from probe_relink import trace_timing
+    _, timings, elapsed = trace_timing(text, name, len(gaps))
     for edge, (prior, _, _) in zip(gaps, timings, strict=True):
         wait = edge["wait_ns"]
         if (not 0 < prior < 2**64 or not 96 < edge["frames"] <= widest
@@ -193,6 +226,8 @@ def raw_wait_coverage(text, name, gaps, omitted):
     if sum(r["gaps"] for r in pending.values()) != omitted:
         raise ValueError("unaccounted raw gaps")
     result = dict(total=total, omitted=pending)
+    if events:
+        result["final_events"] = event_coverage(text, name, events, gaps, timings, elapsed, total["below"], widest)
     if pauses:
         result["stream_pauses"] = pause_totals(text, name, pauses, gaps, omitted)
     remaining = pending.copy()

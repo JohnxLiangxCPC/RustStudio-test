@@ -162,4 +162,12 @@ def track_returns(inputs, text, clocks, records):
         result[name] = dict(omitted=omitted, summary=summarize(rows), adjacency=adjacency, rows=rows,
                             coverage=coverage, dispatch_rises=dispatch_rises(rows, ticks))
         result[name]["short_waits"] = short_waits(rows, ticks)
+        if f"{name} raw gap runnable wait" in text:
+            from recording_xrun_windows import raw_wait_coverage
+            from recording_xruns import gap_edges
+            edges = gap_edges(text, name, {}, [(a, b) for a, b, _ in cycles])
+            waits = raw_wait_coverage(text, name, edges, omitted)
+            result[name]["short_total"] = waits["total"]["below"]
+            if "final_events" in waits:
+                result[name]["final_events"] = waits["final_events"]
     return result

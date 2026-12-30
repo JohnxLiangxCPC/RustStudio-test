@@ -160,6 +160,28 @@ class WindowReports(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 windows.report(text.replace(old, new), self.rows)
 
+    def test_final_events_subtract_only_retained_short_runnable_waits(self):
+        base = self.bounded_wait_log().replace("dequeue 10 ns", "dequeue 3000001 ns")
+        measured = ("0 intervening, before final poll 0 ns, until dequeue 3000000 ns, "
+                    "first callback 2666667 ns, callback relative to cycle 1 to 2 ns, "
+                    "input after first 1 ns, CPU before callback unavailable, "
+                    "SPA before/wait/after 0/2666667/0 ns, CPU unavailable")
+        base += "".join(f"\nsystem gap poll: {i} {measured if i == 0 else 'unavailable'}" for i in range(64))
+        line = ("\nsystem raw gap final event wait with short runnable wait: below prior duration 1 gaps 128 frames, "
+                "at least prior duration 1 gaps 480 frames, unavailable 0 gaps 0 frames")
+        def events(text):
+            return windows.report(text, self.rows)["system"]["raw_gap_waits"]["final_events"]
+        self.assertEqual(events(base+line)["omitted"]["below"], dict(gaps=1, frames=128))
+        self.assertEqual(events(base+line)["omitted"]["reached"], dict(gaps=0, frames=0))
+        unknown = line.replace("1 gaps 480 frames, unavailable 0 gaps 0", "0 gaps 0 frames, unavailable 1 gaps 480")
+        self.assertEqual(events(base.replace(measured, "unavailable")+unknown)["total"]["unavailable"]["frames"], 480)
+        for bad in (base+line*2, self.bounded_log()+line, base+unknown, base+line.replace("128 frames", "129 frames"),
+                    base.replace("poll: 5 ", "poll: 6 ")+line, base.replace("0/2666667/0", "0/2666666/1")+line,
+                    base+line.replace("1 gaps 128", "2 gaps 128"), base+line.replace("128 frames", "127 frames")
+                    .replace("480 frames", "481 frames")):
+            with self.assertRaises(ValueError):
+                events(bad)
+
     def test_pause_totals_subtract_only_the_retained_returning_markers(self):
         text = self.bounded_wait_log()
         for i in range(64):
