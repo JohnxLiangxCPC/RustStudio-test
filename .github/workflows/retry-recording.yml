@@ -1,70 +1,20 @@
-name: Check Windows x64 Lite startup after portable extraction
+name: Verify portable ZIP validation and readback on Windows
 on:
   push:
-    branches: [probe/windows-lite-zip-20261230]
+    branches: [probe/windows-lite-archive-20261230]
 permissions:
   contents: read
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_STRIP: symbols
-  PYTHONUTF8: '1'
 jobs:
-  portable:
+  archive:
     runs-on: windows-2025
-    timeout-minutes: 18
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Build the locked GUI executable and exercise the version contract
+      - name: Test exact payload and rejection of changed, incomplete or conflicting archives
+        working-directory: packaging/windows
         shell: bash
         run: |
-          rustup target add x86_64-pc-windows-gnu
-          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p desktop --test version
-      - name: Supply a verified software OpenGL driver only for the hosted display
-        shell: pwsh
-        run: |
-          $package = Join-Path $env:RUNNER_TEMP mesa.7z
-          $dir = Join-Path $env:RUNNER_TEMP mesa
-          Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $package
-          if ((Get-FileHash $package -Algorithm SHA256).Hash -ne "13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c") { throw "Wrong Mesa archive" }
-          7z x $package "-o$dir" "x64/*"
-          if ($LASTEXITCODE -ne 0) { throw "Extraction failed" }
-          "GALLIUM_DRIVER=llvmpipe" >> $env:GITHUB_ENV
-      - name: Open the extracted app and require its first frame without starting a capture
-        shell: pwsh
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'RustStudio 測試'
-          $zip = Join-Path $env:RUNNER_TEMP lite.zip
-          Copy-Item target/x86_64-pc-windows-gnu/release/desktop.exe RustStudio.exe
-          Compress-Archive RustStudio.exe -DestinationPath $zip
-          Expand-Archive $zip -DestinationPath $dir
-          $app = Join-Path $dir RustStudio.exe
-          if ((Get-FileHash $app).Hash -ne (Get-FileHash RustStudio.exe).Hash) { throw 'File mismatch' }
-          $version = & $app --version | Out-String
-          if ($LASTEXITCODE -ne 0 -or $version.Trim() -ne 'RustStudio Lite 0.1.0 (windows x86_64) recording=enabled') { throw "Unexpected version $version" }
-          Write-Output "::notice::$version"
-          Copy-Item "$env:RUNNER_TEMP/mesa/x64/*" -Destination $dir -Recurse
-          $log = Join-Path $env:RUNNER_TEMP first-frame.txt
-          $err = Join-Path $env:RUNNER_TEMP startup-err.txt
-          $p = Start-Process -FilePath $app -ArgumentList --benchmark -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
-          try {
-            for ($i=0; $i -lt 120; $i++) {
-              Start-Sleep -Milliseconds 250
-              $p.Refresh()
-              if ($p.HasExited) { break }
-              if ($p.MainWindowHandle -ne 0 -and $p.Responding -and (Select-String -Quiet -Path $log -Pattern '^RUSTSTUDIO_FIRST_FRAME$')) {
-                Write-Output "::notice::RustStudio GUI responsive and first frame observed after extraction"
-                $p.CloseMainWindow() | Out-Null
-                if (!$p.WaitForExit(10000) -or $p.ExitCode -ne 0) { throw "Unexpected GUI shutdown" }
-                exit 0
-              }
-            }
-            Get-Content $err -Tail 3 | ForEach-Object { Write-Output "::error::$_" }
-            throw 'GUI startup failed'
-          } finally {
-            if (!$p.HasExited) { $p.Kill() }
-          }
-      - name: Run desktop tests on Windows x64
-        shell: bash
-        run: python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p desktop --bin desktop
+          python -B -m unittest test_portable -v 2>&1 | tee result.log || { tail -10 result.log | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' result.log | sed 's/^/::notice::/'
