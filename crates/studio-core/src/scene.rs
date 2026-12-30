@@ -77,6 +77,8 @@ pub enum ImageHint {
 pub enum SourceKind {
     Scene(SceneId),
     Group(SceneId),
+    /// Reserved ID of a deleted scene. Cannot be placed again.
+    RemovedScene,
     UnboundDevice,
     UnboundVideo(VideoInput),
     /// Audio-only endpoint. No platform handle or saved device identity.
@@ -271,7 +273,7 @@ impl ProjectDraft {
 }
 
 mod editor;
-pub use editor::{EditError, LayerEdit, SceneCreationError, SceneEditor};
+pub use editor::{EditError, LayerEdit, SceneCreationError, SceneEditor, SceneRemovalError};
 
 mod images;
 pub use images::{BindingError, ImageBindings, MAX_BOUND_PIXELS, StaticImage};

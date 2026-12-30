@@ -8,7 +8,7 @@ use super::{
 use std::sync::Arc;
 
 mod collection;
-pub use collection::SceneCreationError;
+pub use collection::{SceneCreationError, SceneRemovalError};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LayerEdit {
@@ -109,7 +109,12 @@ impl SceneEditor {
         if self.plan.root().scene != scene {
             return Err(EditError::InactiveScene(scene));
         }
-        if source.0 >= self.draft.sources.len() {
+        if self
+            .draft
+            .sources
+            .get(source.0)
+            .is_none_or(|s| matches!(s.kind, super::SourceKind::RemovedScene))
+        {
             return Err(EditError::MissingSource(source));
         }
         let id = match self.last_item {

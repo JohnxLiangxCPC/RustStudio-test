@@ -409,3 +409,79 @@ fn opacity_is_per_placement_and_respects_locks_and_old_snapshots() {
         half.render_reference().unwrap()
     );
 }
+
+#[test]
+fn deletion_retires_ids_keeps_old_pixels_and_cuts_to_an_adjacent_scene() {
+    let mut editor = SceneEditor::new(project(), 0).unwrap();
+    let old = editor.snapshot();
+    let last = editor.duplicate_active("Copy".into()).unwrap();
+    assert_eq!(editor.remove_active(), Ok(SceneId(1)));
+    assert_eq!(editor.draft().order, [SceneId(0), last]);
+    assert_eq!(
+        editor.snapshot().render_reference().unwrap().pixels,
+        [RED, RED]
+    );
+    assert_eq!(old.render_reference().unwrap().pixels, [BLUE, BLUE]);
+    assert!(editor.draft().scenes[1].items.is_empty());
+    assert_eq!(
+        editor.place_source(SceneId(0), SourceId(1)),
+        Err(EditError::MissingSource(SourceId(1)))
+    );
+    editor.cut_to(1).unwrap();
+    assert_eq!(
+        editor.snapshot().render_reference().unwrap().pixels,
+        [BLUE, BLUE]
+    );
+    assert_eq!(editor.remove_active(), Ok(last));
+    assert_eq!(editor.snapshot().root().scene, SceneId(0));
+    let snapshot = editor.snapshot();
+    assert_eq!(editor.remove_active(), Err(SceneRemovalError::LastScene));
+    assert!(Arc::ptr_eq(&snapshot, &editor.snapshot()));
+    let created = editor.add_scene("Fresh".into()).unwrap();
+    assert_eq!(created, SceneId(3));
+    assert_eq!(editor.draft().scenes[created.0].source, SourceId(5));
+    assert_eq!(
+        editor.place_source(SceneId(0), SourceId(2)),
+        Ok(SceneItemId(24))
+    );
+}
+
+#[test]
+fn deletion_checks_hidden_references_aliases_and_replacement_before_mutation() {
+    for case in 0..4 {
+        let mut p = project();
+        let error = match case {
+            0 => {
+                let mut hidden = item(30, 1);
+                hidden.visible = false;
+                p.scenes[0].items.push(hidden);
+                SceneRemovalError::InUse
+            }
+            1 => {
+                p.order.push(SceneId(1));
+                SceneRemovalError::AmbiguousScene
+            }
+            2 => {
+                p.sources.push(DraftSource {
+                    name: None,
+                    kind: SourceKind::Group(SceneId(1)),
+                });
+                SceneRemovalError::AmbiguousScene
+            }
+            _ => {
+                p.order[1] = SceneId(99);
+                SceneRemovalError::Replacement(PlanError::InvalidScene(SceneId(99)))
+            }
+        };
+        let mut editor = SceneEditor::new(p, 0).unwrap();
+        let old = editor.snapshot();
+        assert_eq!(editor.remove_active(), Err(error));
+        assert!(Arc::ptr_eq(&old, &editor.snapshot()));
+        assert_eq!(editor.draft().order[0], SceneId(1));
+        assert_eq!(editor.draft().scenes[1].items.len(), 2);
+        assert_eq!(
+            editor.draft().sources[1].kind,
+            SourceKind::Scene(SceneId(1))
+        );
+    }
+}

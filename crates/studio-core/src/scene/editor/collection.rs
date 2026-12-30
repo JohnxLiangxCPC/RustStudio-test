@@ -1,6 +1,8 @@
-//! Extend the user-facing list without changing the active program.
+//! Change the scene list without renumbering shared sources or nested scenes.
 use super::SceneEditor;
-use crate::scene::{DraftSource, SceneDraft, SceneId, SceneItemId, SourceId, SourceKind};
+use crate::scene::{
+    DraftSource, PlanError, SceneDraft, SceneId, SceneItemId, SourceId, SourceKind,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SceneCreationError {
@@ -10,7 +12,64 @@ pub enum SceneCreationError {
     DanglingReference,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneRemovalError {
+    LastScene,
+    AmbiguousScene,
+    InUse,
+    Replacement(PlanError),
+}
+
 impl SceneEditor {
+    /// Delete the active scene and cut to its successor (or predecessor at
+    /// the end). Retire both IDs so old selections cannot target new data.
+    pub fn remove_active(&mut self) -> Result<SceneId, SceneRemovalError> {
+        let draft = &mut self.draft;
+        if draft.order.len() <= 1 {
+            return Err(SceneRemovalError::LastScene);
+        }
+        let id = self.plan.root().scene;
+        let source = draft.scenes[id.0].source;
+        if draft.sources.get(source.0).map(|s| &s.kind) != Some(&SourceKind::Scene(id))
+            || draft.order.iter().filter(|&&s| s == id).count() != 1
+            || draft.sources.iter().enumerate().any(|(i, s)| i != source.0 &&
+                matches!(s.kind, SourceKind::Scene(child) | SourceKind::Group(child) if child == id))
+            || draft.scenes.iter().enumerate().any(|(i,s)| i != id.0 && s.source == source) {
+            return Err(SceneRemovalError::AmbiguousScene);
+        }
+        // Hidden placements and groups may become visible on a later edit.
+        if draft
+            .scenes
+            .iter()
+            .enumerate()
+            .any(|(i, s)| i != id.0 && s.items.iter().any(|item| item.source == Some(source)))
+        {
+            return Err(SceneRemovalError::InUse);
+        }
+        let next = if self.position + 1 < draft.order.len() {
+            self.position + 1
+        } else {
+            self.position - 1
+        };
+        let replacement = draft
+            .render_plan(next)
+            .map_err(SceneRemovalError::Replacement)?;
+        draft.order.remove(self.position);
+        self.position = self.position.min(draft.order.len() - 1);
+        draft.sources[source.0] = DraftSource {
+            name: None,
+            kind: SourceKind::RemovedScene,
+        };
+        draft.scenes[id.0] = SceneDraft {
+            source,
+            name: String::new(),
+            items: Vec::new(),
+            custom_canvas: None,
+        };
+        self.plan = replacement.into();
+        Ok(id)
+    }
+
     /// Append an empty scene using the project canvas. Cut separately.
     pub fn add_scene(&mut self, name: String) -> Result<SceneId, SceneCreationError> {
         if self.draft.canvas.is_none() {

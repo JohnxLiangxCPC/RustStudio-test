@@ -1,46 +1,36 @@
-name: Adjust draft layers and check both workspace builds
+name: Delete scenes without invalidating shared sources and active previews
 on:
   push:
-    branches: [probe/desktop-adjust-layers-20261230]
+    branches: [probe/scene-deletion-20261230]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+  scenes:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Identify locked workspace
+      - name: Check snapshot independence and rejection of invalid edits
         run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 7
-        run: |
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
-          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Check the scene editor and clipboard in headless egui
-        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then PYTHON_BIN=python; else PYTHON_BIN=python3; fi
+          echo "PYTHON_BIN=$PYTHON_BIN" >> "$GITHUB_ENV"
           set -o pipefail
-          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording -- studio:: audio_report::comparison:: 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 7 passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
-      - name: Exercise remaining Lite interactions
-        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording
-
-      - name: Verify default workspace
+          "$PYTHON_BIN" .github/cargo-check.py test --locked -p studio-core --test scene_editor --test render_plan 2>&1 | tee "$RUNNER_TEMP/edit" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/edit" | cut -c1-240 | sed 's/^/::error::/'; exit 1; }
+      - name: Validate the core and native OBS plan fixtures
         run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux desktop lints
-        run: python3 .github/cargo-check.py clippy --locked -p desktop --bin desktop --features linux-recording -- -D warnings
+          "$PYTHON_BIN" .github/cargo-check.py test --locked -p studio-core
+          "$PYTHON_BIN" .github/cargo-check.py test --locked -p studio-import-obs --test native_collections
+          "$PYTHON_BIN" .github/cargo-check.py clippy --locked -p studio-core --test scene_editor --test render_plan --lib -- -D warnings

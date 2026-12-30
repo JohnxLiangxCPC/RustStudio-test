@@ -226,6 +226,11 @@ fn source_finding(
             "LocalDevice",
             "Select and authorize a local device.",
         ),
+        SourceKind::RemovedScene => (
+            Unsupported,
+            "RemovedScene",
+            "This scene was deleted from the draft.",
+        ),
         SourceKind::Unsupported if report.is_browser_placeholder() => (
             Unsupported,
             "BrowserSource",
