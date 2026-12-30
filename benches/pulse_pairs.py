@@ -1,4 +1,5 @@
 """Validate paired calibration markers on the corrected mixer timeline."""
+import math
 import re
 
 from mix_buckets import RATE, loss_buckets, loss_windows, per_second_rows, trace_rows
@@ -105,6 +106,30 @@ def offset_range(offsets, first, stop):
                 peak_pair=peak, peak_change=offsets[peak] - offsets[0])
 
 
+def offset_trend(pairs, offsets, first, stop):
+    """Fit mic minus system against measured system positions on the corrected mix."""
+    n = stop-first
+    if n < 3:
+        # Two points define a line but cannot show a departure from it.
+        return None
+    x = [pairs[i]["system"]-pairs[first]["system"] for i in range(first, stop)]
+    y = offsets[first:stop]
+    sx, sy = sum(x), sum(y)
+    denominator = n*sum(t*t for t in x)-sx*sx
+    if denominator <= 0 or x[-1] <= 0:
+        raise ValueError("invalid system pulse span")
+    numerator = n*sum(t*v for t, v in zip(x, y))-sx*sy
+    # Carry the common denominator through the residuals so ties remain exact
+    # even for sub-frame changes late in an eight-hour trace.
+    residuals = [(n*v-sy)*denominator-(n*t-sx)*numerator for t, v in zip(x, y)]
+    scale = n*denominator
+    peak = max(range(n), key=lambda i: abs(residuals[i]))
+    return dict(span_frames=x[-1], slope_ppm=1_000_000*numerator/denominator,
+                endpoint_ppm=1_000_000*(y[-1]-y[0])/x[-1],
+                rms_frames=math.sqrt(sum(r*r for r in residuals)/n)/scale,
+                peak_pair=first+peak, peak_residual_frames=residuals[peak]/scale)
+
+
 def pulse_windows(trace, mixed):
     """Group verified pairs by system onset, and losses by actual mix time."""
     pairs = trace["pairs"]
@@ -116,7 +141,8 @@ def pulse_windows(trace, mixed):
         while cursor < len(pairs) and pairs[cursor]["system"] < window["end"]:
             cursor += 1
         rows.append(dict(window, first_pair=first if cursor > first else None,
-                         pairs=cursor - first, offset_frames=offset_range(offsets, first, cursor)))
+                         pairs=cursor - first, offset_frames=offset_range(offsets, first, cursor),
+                         offset_trend=offset_trend(pairs, offsets, first, cursor)))
     return rows
 
 
