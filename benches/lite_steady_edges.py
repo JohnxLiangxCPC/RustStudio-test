@@ -108,10 +108,7 @@ def adjacent_returns(rows, omitted, packets, counters):
                 repeated=repeated)
 
 
-def track_returns(inputs, text, ticks, records):
-    by_frame = defaultdict(list)
-    for i, tick in enumerate(ticks):
-        by_frame[frame(tick["stamp"])].append(i)
+def track_returns(inputs, text, clocks, records):
     both, = re.findall(r"^Lite both missing (\d+) frames$", text, re.M)
     lengths = re.findall(r"^(?:system|microphone): \d+/(\d+) aligned frames,", text, re.M)
     if len(lengths) != 2 or lengths[0] != lengths[1]:
@@ -119,6 +116,10 @@ def track_returns(inputs, text, ticks, records):
     traces = mix_losses(text, inputs, int(both), int(lengths[0]), check_longest=False, allow_unclassified=True)
     result = {}
     for name, node in zip(("system", "microphone"), NODES, strict=True):
+        ticks = clocks[name] if isinstance(clocks, dict) else clocks
+        by_frame = defaultdict(list)
+        for i, tick in enumerate(ticks):
+            by_frame[frame(tick["stamp"])].append(i)
         (count, omitted), = re.findall(rf"^{name} gap trace: (\d+) intervals, (\d+) omitted$", text, re.M)
         count, omitted = int(count), int(omitted)
         total = inputs[name]["gaps"]

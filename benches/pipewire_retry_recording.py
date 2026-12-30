@@ -1497,7 +1497,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
         if profile:
             marker = "{ name = libpipewire-module-metadata }"
-            template = config.read_text()
+            from probe_drivers import configure
+            template = configure(config.read_text(), row.get("second_driver", "shared"))
             config = root / "profile.conf"
             config.write_text(template.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
 

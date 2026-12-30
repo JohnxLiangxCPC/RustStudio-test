@@ -77,34 +77,41 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):
     return take, points
 
 
-def accounting(ticks, points):
+def accounting(clocks, points):
     """Only two samples within the same read-free window can bound a local rise."""
     from pipewire_retry_recording import worker_intervals
 
     spans = worker_intervals(points)
-    if not spans or len(ticks) < 2:
+    if not spans:
         raise ValueError("incomplete steady measurements")
     waits = [s[2] for s in spans]
     windows = [set() for _ in spans]
     within = [0, 0]
     across = [0, 0]
     skipped = [0, 0]
-    repeated = breaks = 0
-    owners = []
-    i = 0
-    for tick in ticks:
-        stamp = tick["stamp"]
-        while i < len(spans) and stamp >= points[i+1][0]:
-            i += 1
-        owners.append(i if i < len(spans) and points[i][1] <= stamp else None)
-    for j, (a, b) in enumerate(zip(ticks, ticks[1:])):
-        step = b["sequence"]-a["sequence"]
-        if step <= 0 or b["stamp"] < a["stamp"]:
-            raise ValueError("steady driver moved backwards")
-        repeated += int(a["stamp"] == b["stamp"])
-        breaks += int(step != 1)
-        left, right = owners[j:j+2]
-        for k, node in enumerate(NODES):
+    # Every source has its own sequence and clock. Only the worker's
+    # read-free intervals are common to both streams.
+    independent = isinstance(clocks, dict)
+    counts = []
+    for k, node in enumerate(NODES):
+        ticks = clocks[INPUTS[k]] if independent else clocks
+        if len(ticks) < 2:
+            raise ValueError("incomplete steady measurements")
+        repeated = breaks = 0
+        owners = []
+        i = 0
+        for tick in ticks:
+            stamp = tick["stamp"]
+            while i < len(spans) and stamp >= points[i+1][0]:
+                i += 1
+            owners.append(i if i < len(spans) and points[i][1] <= stamp else None)
+        for j, (a, b) in enumerate(zip(ticks, ticks[1:])):
+            step = b["sequence"]-a["sequence"]
+            if step <= 0 or b["stamp"] < a["stamp"]:
+                raise ValueError("steady driver moved backwards")
+            repeated += int(a["stamp"] == b["stamp"])
+            breaks += int(step != 1)
+            left, right = owners[j:j+2]
             delta = b["inputs"][node]-a["inputs"][node]
             if delta < 0:
                 raise ValueError("capture xrun counter reset")
@@ -115,7 +122,12 @@ def accounting(ticks, points):
             elif delta:
                 within[k] += delta
                 windows[left].add(k)
-    return dict(observations=len(ticks), repeated=repeated, breaks=breaks,
+        counts.append((len(ticks), repeated, breaks))
+
+    def per_clock(i):
+        return [c[i] for c in counts] if independent else counts[0][i]
+
+    return dict(observations=per_clock(0), repeated=per_clock(1), breaks=per_clock(2),
                 xruns=dict(within=within, across=across, skipped=skipped),
                 worker=dict(samples=len(points), elapsed_ns=points[-1][0]-points[0][1],
                             cpu_ns=sum(s[1] for s in spans), wait_ns=sum(waits),
@@ -241,18 +253,26 @@ def review_steady(row, take, text, records, graph, points):
         entry["unmarked"] = unmarked_widths(text, name, entry)
     row["shared"] = shared_buffer_gaps(text, row["inputs"], int(count)*1600)
     row["stage"] = "steady-driver"
-    profile = dict(separate="shared")
+    profile = dict(separate=row.get("second_driver", "shared"))
     cycles = verify(records, points[0][1], points[-1][0], graph, profile,
                     sequence=True, upstream=UPSTREAM, repeated=True)
-    ticks = cycles["system"]
-    if ticks != cycles["microphone"] or {t["duration"] for t in ticks} != {row["lite_steady"]}:
-        raise ValueError("unexpected capture clock or quantum")
-    row["schedule"] = summary = accounting(ticks, points)
+    if any({t["duration"] for t in ticks} != {row["lite_steady"]} for ticks in cycles.values()):
+        raise ValueError("unexpected capture quantum")
+    if "second_driver" in row:
+        if profile["drivers"]["system"]["driver"] == profile["drivers"]["microphone"]["driver"]:
+            raise ValueError("expected independent capture drivers")
+        clocks = cycles
+    else:
+        if cycles["system"] != cycles["microphone"]:
+            raise ValueError("unexpected capture clock")
+        clocks = cycles["system"]
+    row["schedule"] = summary = accounting(clocks, points)
     for k, name in enumerate(INPUTS):
         if sum(v[k] for v in summary["xruns"].values()) != profile["drivers"][name]["xruns"]:
             raise ValueError("unaccounted capture counter changes")
     row["upstream"] = {}
     for name in UPSTREAM:
+        ticks = cycles["microphone" if name == "tone-mic" else "system"]
         counts = [tick["inputs"][name] for tick in ticks if name in tick["inputs"]]
         if len(counts) != len(ticks) or any(x > y for x, y in zip(counts, counts[1:])):
             raise ValueError("incomplete steady upstream counters")
@@ -263,10 +283,10 @@ def review_steady(row, take, text, records, graph, points):
         phases = row.pop("_phase_points", None)
         if phases:
             from lite_steady_phases import observe, partition
-            ticks = observe(records, graph, phases, row["lite_steady"])
-        row["returns"] = track_returns(row["inputs"], text, ticks, records)
+            clocks = observe(records, graph, phases, row["lite_steady"])
+        row["returns"] = track_returns(row["inputs"], text, clocks, records)
         if phases:
-            row["phases"] = partition(ticks, phases, row["returns"], held=row.get("defer_exit", False))
+            row["phases"] = partition(clocks, phases, row["returns"], held=row.get("defer_exit", False))
     for name, data in row["inputs"].items():
         data["runs"] = gap_runs(text, name, data["gaps"], row.get("returns", {}).get(name))
     row["stage"] = "steady-decode"
@@ -291,13 +311,18 @@ def pressure_case(attempt):
 
 
 def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False,
-        separate_encoder=False, pause_encoder=None, phases=False, defer_exit=False):
+        separate_encoder=False, pause_encoder=None, phases=False, defer_exit=False,
+        second_driver=None):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
     if tones:
         if not trace or restart:
             raise ValueError("tone comparison requires a traced steady recording without restart replay")
         row["tones"] = True
+    if second_driver is not None:
+        if second_driver not in INPUTS or phases or pressure is None:
+            raise ValueError("second driver requires a steady pressure trial without exit phases")
+        row["second_driver"] = second_driver
     if phases:
         if pause_encoder is None:
             raise ValueError("capture phases require an encoder comparison")

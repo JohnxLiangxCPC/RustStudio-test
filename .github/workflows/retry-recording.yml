@@ -1,7 +1,7 @@
-name: Verify holes from mixer read positions on both sides of the published cut
+name: Compare encoder CPU placement on two distinct PipeWire drivers
 on:
   push:
-    branches: [probe/linux-verify-hole-read-positions-20261230]
+    branches: [probe/lite-dual-clock-placement-20261230]
 permissions:
   contents: read
 env:
@@ -21,15 +21,27 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_linux_cut_relink 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_steady_phases test_lite_steady_encoder test_lite_steady_placement test_lite_steady_dispatch test_lite_steady_tones test_lite_steady_coverage test_lite_input_marker test_lite_marker_context test_lite_steady_cuts test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Build the Linux recording CLI
-        run: python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-pipewire,linux-codecs
+      - name: Build the release Lite session fixture
+        run: |
+          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
+          #!/bin/bash
+          set -e
+          install -m755 "$1" "$RUNNER_TEMP/lite"
+          exec "$@"
+          RUNNER
+          chmod +x "$RUNNER_TEMP/keep-test"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording
+
+          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
+          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
       - name: Check gap runs and raw pause totals with and without tracing
         run: |
           cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- shared_holes_are_split interval_loss::tests:: unmarked_gap_widths speaker_masks_survive_interval_edges pause_markers_ consecutive_gap_runs_ raw_jumps_do_not_change_ 2>&1 | tee "$RUNNER_TEMP/raw" || { tail -15 "$RUNNER_TEMP/raw" | sed 's/^/::error::/'; exit 1; }
@@ -42,7 +54,7 @@ jobs:
         run: |
           failed=0
           docker run --rm \
-            -v "$PWD/target/release/studio-cli:/cli:ro" \
+            -v "$RUNNER_TEMP/lite:/lite:ro" \
             -v "$PWD/target/release/examples/test_portal:/portal:ro" \
             -v "$PWD/benches:/project/benches:ro" \
             -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
@@ -51,21 +63,37 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
+              /lite --exact lite_session --list | grep "^lite_session: test"
               cd /project/benches
               python3 -B - <<PYTEST
           from pathlib import Path
           import json
           import traceback
-          from linux_cut_stop import run
+          from lite_steady_placement import run_pair
           errors = 0
-          for i in range(6):
+          for attempt in (3,4,5,6):
               try:
-                  r=run(Path("/cli"),Path("/portal"),"720p30",2,360,audio="disconnect-gaps",edited=True)
-                  result=dict(stage=r["stage"],trial_index=i,pauses=r["pauses"],links=r["relink_check"],**r["interruption"])
-                  print(json.dumps(result,separators=(",",":")),flush=True)
+                  pair=run_pair(Path("/lite"),Path("/portal"),attempt,second_driver="microphone" if attempt in (3,4) else "system")
+                  for i,row in enumerate(pair["takes"]):
+                      for v in row["inputs"].values():
+                          v.pop("clock")
+                      for v in row["returns"].values():
+                          v.pop("rows")
+                          v.pop("adjacency")
+                          v["scope"]=v.pop("summary")["scopes"]
+                      dec=row["decoded"]
+                      row["decoded"]=dict(pictures=dec["pictures"],segments=dec["segments"],
+                              tone_path={k:{"aac":v["aac"]} for k,v in dec["tone_path"].items()})
+                      row.update(trial_index=(attempt-3)*2+i)
+                      if i:
+                          row.update(shared_minus_separate=pair["shared_minus_separate"])
+                      output=json.dumps(row,separators=(",",":"))
+                      if len(output)>4050:
+                          raise ValueError("oversized summary")
+                      print(output,flush=True)
               except Exception as error:
                   errors+=1
-                  row=dict(failure=type(error).__name__,trial_index=i,
+                  row=dict(failure=type(error).__name__,stage=getattr(error,"__notes__",[]),attempt=attempt,
                            where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]])
                   if isinstance(error,ValueError):
                       row["reason"]=str(error)[:200]
@@ -74,7 +102,7 @@ jobs:
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 6 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

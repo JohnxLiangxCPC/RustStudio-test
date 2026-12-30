@@ -75,3 +75,19 @@ Lite saved clock Clock estimate  ·  {label}  ·  +0.00 ppm  ·  2900 of 3200 ac
                 gap_runs(text.replace("Gap runs 2, longest 3", bad), "microphone", 5, trace)
         with self.assertRaises(ValueError):
             gap_runs(text, "microphone", 1, None)
+
+    def test_distinct_driver_sequences_share_only_worker_windows(self):
+        a = [dict(stamp=t, sequence=i, inputs={NODES[0]: x})
+             for t, i, x in ((2, 8, 0), (10, 9, 2), (24, 10, 4), (29, 12, 5))]
+        b = [dict(stamp=t, sequence=i, inputs={NODES[1]: x})
+             for t, i, x in ((4, 2, 1), (4, 3, 2), (19, 4, 4), (23, 5, 4), (25, 6, 5))]
+        data = accounting(dict(system=a, microphone=b), POINTS)
+        self.assertEqual(data["observations"], [4, 5])
+        self.assertEqual(data["repeated"], [0, 1])
+        self.assertEqual(data["breaks"], [1, 0])
+        self.assertEqual(data["xruns"], dict(within=[2, 4], across=[2, 0], skipped=[1, 0]))
+        self.assertEqual(data["worker"]["both_windows"], 1)
+        self.assertEqual(data["worker"]["rise_windows"], 2)
+        self.assertEqual(data["worker"]["wait_ns"], 8)
+        with self.assertRaises(ValueError):
+            accounting(dict(system=a, microphone=b[:1]), POINTS)

@@ -31,3 +31,13 @@ class Placement(unittest.TestCase):
             run(None, None, 512, trace=True, separate_encoder=True)
         with self.assertRaises(ValueError):
             run(None, None, 512, trace=True, pressure=3, separate_encoder=1)
+
+    def test_cannot_change_driver_assignment_within_pair(self):
+        pair = [dict(take("separate", 1), second_driver="system"), take("shared", 2)]
+        with self.assertRaises(ValueError):
+            compare(4, pair)
+        pair[1]["second_driver"] = "system"
+        self.assertEqual(compare(4, pair)["xruns"], [2, 3])
+        for route in ("both", "shared", False):
+            with self.assertRaises(ValueError):
+                run(None, None, 512, trace=True, pressure=4, second_driver=route)

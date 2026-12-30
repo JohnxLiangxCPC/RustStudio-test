@@ -53,6 +53,9 @@ system mix range: 460 for 60 frames
 microphone mix losses: 0 spans"""
         data = dict(system=dict(packets=2, gaps=1, widest=480, missing=60), microphone=dict(packets=2, gaps=0, missing=0))
         track = track_returns(data, text, ticks, records)["system"]
+        other = [dict(t, stamp=t["stamp"]+5_000_000, inputs={NODES[1]: 0}) for t in ticks]
+        split = track_returns(data, text, dict(system=ticks, microphone=other), records)
+        self.assertEqual(split["system"], track)
         self.assertEqual(track["coverage"], dict(outside=20, plain_rise=40))
         r = track["rows"][0]
         self.assertEqual((r["xruns"], r["next_xruns"], r["mix_overlap"]), (2, 1, 40))
