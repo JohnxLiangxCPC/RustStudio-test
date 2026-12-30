@@ -1,0 +1,77 @@
+"""Replay two Lite saves on an isolated graph and check the copied per-minute counts."""
+import json
+from pathlib import Path
+import re
+import tempfile
+import time
+
+from lite_pause_retry import first_partial
+from worker_trace_pair import NODES
+
+
+def check(text, folders, inspect):
+    counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
+    inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
+    lines = re.findall(r"^Lite comparison (.*)$", text, re.M)
+    if len(counts) != 2 or len(inputs) != 2 or len(lines) != 10:
+        raise ValueError("incomplete saved comparison")
+    if "Buffer gaps per minute" not in lines[0] or "Shared frames" not in lines[-1]:
+        raise ValueError("missing gap comparison context")
+    outputs = []
+    for index, label in enumerate(("Previous", "Latest")):
+        decoded = inspect(folders[index], 30, counts[index])
+        frames = decoded["pictures"] * 1600
+        offset = 1 + 4 * index
+        if lines[offset] != f"{label}  ·  720p30  ·  {frames/48000:.3f} s  ·  960 frames requested":
+            raise ValueError("wrong saved duration, mode or latency request")
+        holes = list(map(int, inputs[index]))
+        if min(holes[:2]) < holes[2] or sum(holes[:2])-holes[2] > frames:
+            raise ValueError("impossible saved buffer overlap")
+        for i, name in enumerate(("System audio", "Microphone", "Both at once")):
+            n = holes[i]
+            unit = "frame" if n == 1 else "frames"
+            rate = n*60000/frames
+            amount = "<0.01" if 0 < rate < 0.01 else f"{rate:.2f}"
+            if lines[offset+1+i] != f"{name}  ·  {n} {unit}  ·  {amount} ms/min":
+                raise ValueError("comparison disagrees with saved holes or decoded duration")
+        outputs.append(dict(holes=holes, decoded=decoded))
+    if not any(outputs[0]["holes"]):
+        raise ValueError("first take did not exercise the buffer gap comparison")
+    return outputs
+
+
+def exercise(row, folder, audio, launch, connect, wait, dump, inspect, portal, cli):
+    from pipewire_retry_recording import capture_task, pause_recorder
+
+    folder.mkdir()
+    audio["RUSTSTUDIO_PRIVATE_COMPARE"] = "1"
+    with tempfile.TemporaryFile(mode="w+") as log:
+        proc = launch(2, ["lite-repeat", folder], log)
+        try:
+            graph = connect()
+            first = first_partial(folder, wait)
+            time.sleep(.28)
+            task = capture_task(json.loads(dump()), graph)
+            row["pause"] = pause_recorder(task, proc, portal, cli, 95)
+            connect(graph[NODES[1]][1])
+            if proc.wait(timeout=15):
+                raise ValueError("repeat failed")
+        except Exception:
+            log.seek(0)
+            panic = re.search(r"panicked at ([a-zA-Z0-9/_.:-]+)", log.read())
+            if panic:
+                raise ValueError(f"repeat failed at {panic[1]}") from None
+            raise
+        second, = set(folder.iterdir())-{first}
+        log.seek(0)
+        row["takes"] = check(log.read(), [first, second], inspect)
+
+
+def run(lite, portal, period):
+    from pipewire_retry_recording import trial
+
+    if period not in (128, 512):
+        raise ValueError("expected the private 128 or 512 frame driver")
+    row = dict(lite_compare=period)
+    trial(Path(lite).resolve(strict=True), Path(portal).resolve(strict=True), 30, row, profile=True)
+    return row

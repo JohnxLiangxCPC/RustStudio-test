@@ -98,6 +98,15 @@ pub(super) fn check(
     keyboard: bool,
 ) {
     let original = snapshot(Path::new(first));
+    let compare = std::env::var_os("RUSTSTUDIO_PRIVATE_COMPARE").is_some();
+    let print_holes = |app: &Desktop| {
+        let [system, mic] = app.recorder.published_input_holes.expect("saved holes");
+        let both = app.recorder.published_shared_holes.expect("saved overlap");
+        println!("Lite saved holes {system} {mic} {both}");
+    };
+    if compare {
+        print_holes(app);
+    }
     assert!(app.can_repeat());
     println!("Lite repeat requested after {first}");
     if keyboard {
@@ -181,6 +190,15 @@ pub(super) fn check(
     } else {
         assert!(saw_preview && stopped && app.can_repeat());
         assert!(app.recorder.cancelled_repeat_folder().is_none());
+        if compare {
+            print_holes(app);
+            let text =
+                super::audio_report::comparison::copy_comparison(app, egui::vec2(640.0, 900.0));
+            assert!(!text.contains(&app.folder));
+            for line in text.lines() {
+                println!("Lite comparison {line}");
+            }
+        }
         let second = app.recorder.published_folder().unwrap();
         assert_ne!(second, first);
         assert_eq!(Path::new(second).parent(), Some(Path::new(&app.folder)));

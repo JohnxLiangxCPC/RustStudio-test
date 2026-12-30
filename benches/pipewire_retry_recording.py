@@ -1638,7 +1638,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if set(NODES) <= graph.keys() and graph[NODES[1]][1] != previous:
                     return graph
             graph = wait(ready)
-            if previous is not None:
+            if previous is not None and "lite_compare" not in row:
                 inventory(folder, True)
                 preserved = snapshot(folder)
             if graph["tone-mic"] != mic:
@@ -1673,6 +1673,17 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             run(audio, "pw-cli", "set-param", str(mic[0]), "PortConfig", PORTS.replace("Input", "Output"))
             mic_port = replacement_port(run(audio, "pw-link", "-o"))
             return mic
+
+        if "lite_compare" in row:
+            from lite_compare import exercise
+            period = row["lite_compare"]
+            if fps != 30 or period not in (128, 512) or not profile:
+                raise ValueError("expected a private comparison at 720p30")
+            run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(period))
+            row["stage"] = "compare-saves"
+            exercise(row, folder, audio, launch, connect, wait, lambda: run(audio, "pw-dump"), inspect, portal, cli)
+            row["stage"] = "complete"
+            return
 
         if "lite_steady" in row:
             from lite_steady import measure, review_steady

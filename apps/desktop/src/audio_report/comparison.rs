@@ -116,6 +116,50 @@ fn report(previous: Saved, current: Saved) -> String {
     text
 }
 
+// Headless report viewport, independent of the scroll position of other controls.
+#[cfg(test)]
+pub(crate) fn copy_comparison(app: &mut crate::Desktop, size: eframe::egui::Vec2) -> String {
+    use eframe::egui;
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|s| s.animation_time = 0.0);
+    let render = |app: &mut crate::Desktop, events| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| app.offer_audio_report(ui));
+        output.textures_delta.clear();
+        output
+    };
+    let click = |app: &mut crate::Desktop, label: &str| {
+        let pos = render(app, vec![])
+            .shapes
+            .into_iter()
+            .find_map(|item| match item.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect(label);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(app, vec![egui::Event::PointerMoved(pos), button(true)]);
+        render(app, vec![button(false)]).platform_output.commands
+    };
+    assert!(click(app, "Compare buffer gaps").is_empty());
+    let commands = click(app, "Copy comparison");
+    match commands.as_slice() {
+        [egui::OutputCommand::CopyText(s)] => s.clone(),
+        _ => panic!("expected one comparison"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,39 +220,6 @@ mod tests {
     #[test]
     fn comparison_is_separate_from_the_single_take_clipboard() {
         let mut app = crate::Desktop::new(false);
-        let ctx = egui::Context::default();
-        ctx.global_style_mut(|s| s.animation_time = 0.0);
-        let render = |app: &mut crate::Desktop, events| {
-            let raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(360.0, 680.0),
-                )),
-                events,
-                ..Default::default()
-            };
-            ctx.run_ui(raw, |ui| app.offer_audio_report(ui))
-        };
-        let click = |app: &mut crate::Desktop, label| {
-            let pos = render(app, vec![])
-                .shapes
-                .into_iter()
-                .find_map(|item| match item.shape {
-                    egui::Shape::Text(t) if t.galley.text() == label => {
-                        Some(t.visual_bounding_rect().center())
-                    }
-                    _ => None,
-                })
-                .unwrap();
-            let button = |pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            render(app, vec![egui::Event::PointerMoved(pos), button(true)]);
-            render(app, vec![button(false)]).platform_output.commands
-        };
         let previous = take(48000, [96, 0], 0);
         let latest = take(96000, [0, 0], 0);
         super::super::tests::finish_take(&mut app.recorder, 1);
@@ -216,13 +227,15 @@ mod tests {
         history.push(Some(previous));
         history.push(Some(latest));
         assert!(!app.audio_report().contains("Previous"));
-        assert!(click(&mut app, "Compare buffer gaps").is_empty());
-        let commands = click(&mut app, "Copy comparison");
-        assert!(
-            matches!(commands.as_slice(),[egui::OutputCommand::CopyText(s)] if s == &report(previous,latest))
+        assert_eq!(
+            copy_comparison(&mut app, egui::vec2(360.0, 680.0)),
+            report(previous, latest)
         );
         app.recorder.select("", true, 1, 1, [100; 2]);
-        assert!(!render(&mut app,vec![]).shapes.into_iter().any(|item| matches!(item.shape, egui::Shape::Text(t) if t.galley.text()=="Compare buffer gaps")));
+        let mut output =
+            egui::Context::default().run_ui(Default::default(), |ui| app.offer_audio_report(ui));
+        output.textures_delta.clear();
+        assert!(!output.shapes.into_iter().any(|item| matches!(item.shape, egui::Shape::Text(t) if t.galley.text()=="Compare buffer gaps")));
         super::super::tests::finish_take(&mut app.recorder, 1);
         assert!(app.recorder.gap_comparison.pair().is_none());
     }
