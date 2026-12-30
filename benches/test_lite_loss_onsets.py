@@ -104,3 +104,51 @@ class OnsetTests(unittest.TestCase):
             mix[label][1]["missing"][index] -= 1
             with self.subTest(label=label), self.assertRaisesRegex(ValueError, "disagree"):
                 list(locate(mix))
+
+    def test_return_in_read_and_cutoff_do_not_share_a_recovery_time(self):
+        rows = {r["start"]: r for r in locate(fixture()) if r["source"] == "microphone"}
+        self.assertEqual((rows[118]["recovered_at"], rows[118]["recovery_window"]), (120, None))
+        self.assertEqual((rows[122]["recovered_at"], rows[122]["recovery_window"]), (125, 1))
+        last = rows[138]
+        self.assertEqual(last["observed_frames"], 2)
+        self.assertIsNone(last["recovered_at"])
+        self.assertIsNone(last["continuation"])
+        summary = summarize([dict(nice=0, connected_mix=fixture())])
+        mic = next(r for r in summary if r["source"] == "microphone")
+        self.assertEqual((mic["recovered"], mic["cut_off"], mic["longest_recovered"]), (3, 1, 3))
+        self.assertEqual((mic["recovered_in_read"], mic["recovered_same_window"]), (1, 2))
+
+    def test_end_at_limit_has_no_observed_first_valid_sample(self):
+        mix = fixture()
+        mix["loss_spans"]["microphone"][-1][1] = 140
+        self.assertIsNone(list(locate(mix))[-1]["recovered_at"])
+
+    def test_return_at_start_edge_end_does_not_count_any_later_edge(self):
+        mix = fixture()
+        mix["loss_spans"]["system"] = [[121, 126], [132, 135]]
+        mix["windows"][1]["missing"] = [7, 8, 3]
+        mix["events"][0]["missing"] = [5, 5, 3]
+        mix["events"][1]["missing"] = [3, 3, 0]
+        first = next(locate(mix))
+        self.assertEqual(first["recovered_at"], 126)
+        self.assertEqual(first["continuation"], dict(rising=0, flat=0, unobserved=0))
+
+    def test_continuation_partitions_partial_edges_sparse_holes_and_counters_by_route(self):
+        mix = fixture()
+        mix["loss_spans"] = dict(system=[[121, 139]], microphone=[[121, 139]])
+        mix["windows"][0]["missing"] = [0]*3
+        mix["windows"][1]["missing"] = [17]*3
+        mix["events"][0]["missing"] = [5]*3
+        mix["events"][1]["missing"] = [10]*3
+        mix["events"].append(dict(edge=4, start=137, frames=3, kind="within",
+                                  missing=[2]*3, xruns=[0, 1]))
+        mix["groups"]["within"]["xruns"] = [2, 1]
+        mix["windows"][1].update(xruns=[2, 1], edges=2)
+        system, mic = locate(mix)
+        self.assertEqual(system["continuation"], dict(rising=10, flat=2, unobserved=1))
+        self.assertEqual(mic["continuation"], dict(rising=2, flat=10, unobserved=1))
+        self.assertEqual(mic["observed_frames"], 18)
+        counts = summarize([dict(nice=19, connected_mix=mix)])
+        for row in counts:
+            self.assertEqual(row["continued"], 1)
+            self.assertEqual(row["continued_unobserved_frames"], 1)

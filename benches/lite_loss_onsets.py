@@ -29,6 +29,35 @@ def verified_spans(mix):
     return tracks
 
 
+def recovery(start, stop, windows, edge, events, route):
+    """Count the observed loss, without treating the sampling cutoff as a return."""
+    limit = windows[-1]["start"] + windows[-1]["frames"]
+    end = min(stop, limit)
+    result = dict(observed_frames=end-start, recovered_at=None, recovery_window=None,
+                  continuation=None)
+    if stop < limit:
+        result["recovered_at"] = stop
+        result["recovery_window"] = next(
+            (j for j, w in enumerate(windows) if w["start"] <= stop < w["start"]+w["frames"]), None)
+    if edge is None:
+        return result
+
+    # A sparse driver trace may miss later cycles. Keep those samples separate
+    # from samples on observed edges where the input counter stayed flat.
+    after = edge["start"] + edge["frames"]
+    frames = dict(rising=0, flat=0, unobserved=max(0, end-after))
+    if end > after:
+        for event in events:
+            if event["start"] >= end:
+                break
+            if event["start"] >= after:
+                overlap = min(end-event["start"], event["frames"])
+                frames["rising" if event["xruns"][route] else "flat"] += overlap
+                frames["unobserved"] -= overlap
+    result["continuation"] = frames
+    return result
+
+
 def locate(mix):
     windows = checked_windows(mix)
     classify(mix)  # Check sparse event order, bounds and per-route group totals.
@@ -44,7 +73,7 @@ def locate(mix):
                 continue
             first = next(start for start, end in spans if end > window["start"])
             transitions[first] = j
-        for start, _ in spans:
+        for start, stop in spans:
             if not low <= start < high:
                 continue
             edge = next((e for e in mix["events"] if e["start"] <= start < e["start"]+e["frames"]), None)
@@ -57,7 +86,8 @@ def locate(mix):
                        source=("system", "microphone")[i], start=start, window=window,
                        transition=transitions.get(start), edge=edge["edge"] if edge else None,
                        kind=edge["kind"] if edge else "unobserved",
-                       rising=bool(edge["xruns"][i]) if edge else None)
+                       rising=bool(edge["xruns"][i]) if edge else None,
+                       **recovery(start, stop, windows, edge, mix["events"], i))
 
 
 def summarize(rows):
@@ -70,6 +100,22 @@ def summarize(rows):
                 counts = totals[nice, mode, event["source"]]
                 kind = event["kind"]
                 counts["starts"] += 1
+                frames = event["observed_frames"]
+                counts["observed_frames"] += frames
+                if event["recovered_at"] is None:
+                    counts["cut_off"] += 1
+                else:
+                    counts["recovered"] += 1
+                    counts["longest_recovered"] = max(counts["longest_recovered"], frames)
+                    if event["recovery_window"] is None:
+                        counts["recovered_in_read"] += 1
+                    elif event["recovery_window"] == event["window"]:
+                        counts["recovered_same_window"] += 1
+                later = event["continuation"]
+                if later is not None and any(later.values()):
+                    counts["continued"] += 1
+                    for label, count in later.items():
+                        counts["continued_"+label+"_frames"] += count
                 counts[event["peer_state"]] += 1
                 if event["peer_state"] == "solo" and event["rising"] and not event["peer_rising"]:
                     counts["solo_own_rise_only"] += 1

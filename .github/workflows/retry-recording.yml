@@ -1,7 +1,7 @@
-name: Separate input loss from peer xrun counters on shared edges
+name: Measure input recovery across connected PipeWire driver edges
 on:
   push:
-    branches: [probe/lite-split-input-xrun-20261230]
+    branches: [probe/lite-continued-loss-20261230]
 permissions:
   contents: read
   checks: read
@@ -67,11 +67,30 @@ jobs:
               assert a.get("transitions",0)==b.get("lead",0)
               assert a.get("starts",0)==sum(a.get(k,0) for k in ("within","boundary","unobserved"))
               assert a.get("starts",0)==sum(a.get(k,0) for k in ("solo","joined","simultaneous"))
-          print("::notice::"+json.dumps(totals,separators=(",",":")))
-          solo=[v for v in details if v["peer_state"]=="solo"]
-          assert len(solo)==1
-          event,=solo
-          assert event["source"]=="system" and event["edge"]==119 and event["start"]==66858
-          assert event["rising"] and event["peer_rising"] is False
-          print("::notice::"+json.dumps(event))
+              assert a.get("starts",0)==a.get("recovered",0)+a.get("cut_off",0)
+              if a.get("starts"):
+                  print("::notice::"+json.dumps(a,separators=(",",":")))
+          from collections import Counter
+          takes = [json.loads(line)["attempts"] for line in Path("takes.jsonl").read_text().splitlines()]
+          durations = Counter()
+          for d in details:
+              mix = takes[d["row"]-1][d["take"]-1]["connected_mix"]
+              limit = mix["windows"][-1]["start"]+mix["windows"][-1]["frames"]
+              end = dict(mix["loss_spans"][d["source"]])[d["start"]]
+              assert d["recovered_at"] == (end if end < limit else None)
+              assert d["observed_frames"] == min(end,limit)-d["start"]
+              if d["recovered_at"] is not None:
+                  durations[d["source"],d["observed_frames"]] += 1
+              if d["edge"] is None:
+                  assert d["continuation"] is None
+                  print("::notice::"+json.dumps(d))
+                  continue
+              first, = (e for e in mix["events"] if e["edge"]==d["edge"])
+              counts = Counter()
+              i = int(d["source"]=="microphone")
+              for frame in range(first["start"]+first["frames"],min(end,limit)):
+                  e = next((e for e in mix["events"] if e["start"]<=frame<e["start"]+e["frames"]),None)
+                  counts["unobserved" if not e else "rising" if e["xruns"][i] else "flat"]+=1
+              assert counts==Counter(d["continuation"])
+          print("::notice::"+str(durations))
           PY
