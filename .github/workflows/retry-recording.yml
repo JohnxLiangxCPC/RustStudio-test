@@ -1,7 +1,7 @@
 name: Verify callback clock bounds on connected PipeWire takes
 on:
   push:
-    branches: [probe/lite-callback-vs-mix-20261230]
+    branches: [probe/lite-callback-bounds-replay-20261230]
 permissions:
   contents: read
   checks: read
@@ -30,7 +30,7 @@ jobs:
       - name: Read connected observations
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/check-runs/163062632486/annotations?per_page=100" > "$RUNNER_TEMP/results"
+        run: gh api "repos/$GITHUB_REPOSITORY/check-runs/163066298370/annotations?per_page=100" > "$RUNNER_TEMP/results"
       - name: Reconcile all mix windows and visible driver events
         working-directory: benches
         run: |
@@ -104,6 +104,13 @@ jobs:
                   counts["same_delivery"]+=int(d["callback"]==d["delivery"])
               limits[d["source"]].append(d)
           for name,counts in totals.items():
+              offsets=[d["callback_minus_recovery_ns"] for d in limits[name]]
+              if offsets:
+                  from statistics import median
+                  counts["median_low_ns"]=median(x for x,y in offsets)
+                  counts["median_high_ns"]=median(y for x,y in offsets)
+                  counts["distinct_samples"]=len({(d["row"],d["take"],d["callback"]) for d in limits[name] if d["callback"] is not None})
+                  counts["distinct_overrun"]=len({(d["row"],d["take"],d["callback"]) for d in limits[name] if d["callback"] is not None and d["sample_wait_ns"]>d["sample_elapsed_ns"]})
               print("::notice::"+json.dumps([name,counts]))
               items=limits[name]
               if items:
@@ -111,4 +118,6 @@ jobs:
                   print("::notice::"+json.dumps(dict(min_lower=min(d["callback_minus_recovery_ns"][0] for d in items),
                       max_upper=max(d["callback_minus_recovery_ns"][1] for d in items), max_delivery=max(d["delivery_lag_ns"] for d in items))))
           print("::notice::"+str(Counter((d["nice"],d["mode"],d["status"]) for d in measured)))
+          for name in ("system","microphone"):
+              print("::notice::"+str(Counter((d["mode"],d["nice"],d["status"],d["frames"]) for d in measured if d["source"]==name)))
           PY
