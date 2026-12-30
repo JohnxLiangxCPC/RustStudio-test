@@ -164,6 +164,12 @@ pub struct GraphGaps {
     /// Full widths of those raw gaps, including any overlapping EMPTY markers.
     /// A pause need not account for the entire gap or survive mixing.
     pub pause_gap_frames: u128,
+    /// Pause-marked gaps that also carry an EMPTY marker.
+    pub pause_empty_marked: u64,
+    /// Width of the subset with a positioned EMPTY declaration.
+    pub pause_empty_positioned: u128,
+    /// Intersection with those declarations, clipped per raw gap.
+    pub pause_empty_overlap: u128,
     /// Gaps with a matching driver jump, within the 2 ms timestamp tolerance.
     pub driver_matches: u64,
     /// Gaps where a driver reset or rate change prevented comparison.

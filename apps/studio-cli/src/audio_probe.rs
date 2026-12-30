@@ -2491,6 +2491,9 @@ fn raw_jumps_do_not_change_mixed_coverage_or_carry_across_attempts() {
             unmarked: 2,
             pause_marked: 0,
             pause_gap_frames: 0,
+            pause_empty_marked: 0,
+            pause_empty_positioned: 0,
+            pause_empty_overlap: 0,
             unmapped: 1
         })
     );

@@ -81,6 +81,13 @@ def pause_edge(text, source, report, ticks, records, *, commands=None):
             continue
         if found is not None or report["pause_frames"] != width:
             raise ValueError("expected a unique pause matching the copied width")
+        shared = None
+        if {"empty_sized", "empty_zero"}.intersection(native["reasons"][1]):
+            declaration = native["empty"]
+            known = declaration["status"] == "positioned"
+            shared = dict(positioned=width if known else None, overlap=declaration.get("overlap"))
+        if report.get("pause_empty") != shared:
+            raise ValueError("native EMPTY declaration disagrees with copied pause overlap")
         found = boundary(ticks, before, after, prior, width, driver, source)
         found.update(start=start, dequeue_ns=dequeue, delivery_ns=delivery, native=native,
                      followers=follower_edges(records, ticks, before, after, source),

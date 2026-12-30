@@ -499,6 +499,21 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                     "\nPause-marked gaps  ·  {name}  ·  {frames} raw frames before mixing (full gap widths, may overlap EMPTY)"
                 )
                 .unwrap();
+                let shared = graph.pause_empty_marked;
+                let known = graph.pause_empty_positioned;
+                let overlap = graph.pause_empty_overlap;
+                if (1..=count).contains(&shared)
+                    && known <= frames
+                    && known <= u128::from(shared) * u128::from(timing.widest_frames)
+                    && overlap <= known
+                {
+                    write!(report, "\nPause and EMPTY  ·  {name}  ·  {shared} of {count} pause-marked gaps also flagged EMPTY").unwrap();
+                    if known == 0 {
+                        report.push_str("  ·  EMPTY extent unknown");
+                    } else {
+                        write!(report, "  ·  EMPTY overlaps {overlap} of {known} raw gap frames with known positions").unwrap();
+                    }
+                }
             }
             let packets = graph.gap_packets;
             if packets.covers(timing.gaps) {
@@ -873,6 +888,46 @@ mod tests {
         app.recorder.saved_inputs = None;
         assert!(hints(&mut app, 1.3).is_empty());
         assert_eq!(app.recorder.missing, [2400, 2400]);
+    }
+
+    #[test]
+    fn pause_and_empty_overlap_needs_a_shared_marker_and_valid_position() {
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
+        let report = |shared, positioned, overlap| {
+            let input = InputDiagnostics {
+                timing: Some(InputTiming {
+                    gaps: 2,
+                    widest_frames: 9728,
+                    graph: Some(GraphGaps {
+                        pause_marked: 2,
+                        pause_gap_frames: 10240,
+                        pause_empty_marked: shared,
+                        pause_empty_positioned: positioned,
+                        pause_empty_overlap: overlap,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let mut out = String::new();
+            append_timing(&mut out, "Microphone", &input);
+            out
+        };
+        let mixed = report(1, 9728, 512);
+        assert!(mixed.contains("Microphone  ·  1 of 2 pause-marked gaps also flagged EMPTY"));
+        assert!(mixed.contains("EMPTY overlaps 512 of 9728 raw gap frames"));
+        assert!(report(1, 0, 0).contains("EMPTY extent unknown"));
+        assert!(report(1, 512, 0).contains("EMPTY overlaps 0 of 512 raw gap frames"));
+        for invalid in [
+            report(0, 0, 0),
+            report(3, 512, 512),
+            report(1, 10240, 512),
+            report(2, 10241, 512),
+            report(1, 512, 513),
+        ] {
+            assert!(!invalid.contains("Pause and EMPTY"));
+        }
     }
 
     #[test]

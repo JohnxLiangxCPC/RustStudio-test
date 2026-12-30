@@ -1,6 +1,6 @@
 import unittest
 
-from lite_pause_access import FIXED, SWITCH, REASON, check_choice, pause_width, read_clock, verify_session
+from lite_pause_access import FIXED, SWITCH, REASON, check_choice, pause_empty, pause_width, read_clock, verify_session
 from worker_trace_pair import NODES
 
 
@@ -36,6 +36,22 @@ class LitePauseAccess(unittest.TestCase):
                     check_choice(bad, switch)
             with self.assertRaises(ValueError):
                 check_choice(failure+choice, not switch)
+
+    def test_unknown_and_zero_pause_overlap_remain_distinct(self):
+        prefix = ("Lite archived Pause and EMPTY  ·  Microphone  ·  "
+                  "1 of 1 pause-marked gaps also flagged EMPTY  ·  ")
+        row = dict(marked=1, pause_frames=960)
+
+        def read(detail):
+            return pause_empty(prefix+detail, "microphone", row, archived=True)
+
+        self.assertEqual(read("EMPTY extent unknown"), dict(positioned=None, overlap=None))
+        known = "EMPTY overlaps 0 of 960 raw gap frames with known positions"
+        self.assertEqual(read(known), dict(positioned=960, overlap=0))
+        self.assertIsNone(pause_empty(prefix+known, "microphone", row, archived=False))
+        for value in [known.replace("0 of", "961 of"), known.replace("960", "512"), ""]:
+            with self.assertRaises(ValueError):
+                read(value)
 
     def test_pause_widths_use_only_the_matching_report_and_input(self):
         text = ("Lite archived Pause-marked gaps  ·  System audio  ·  480 raw frames before mixing "

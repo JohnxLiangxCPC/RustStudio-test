@@ -621,7 +621,8 @@ impl PriorTake {
             if row.starts_with("Input timestamp gaps  ·") || row.starts_with("PipeWire dequeue  ·")
             {
                 println!("Lite archived {row}");
-            } else if row.starts_with("Pause-marked gaps  ·")
+            } else if (row.starts_with("Pause-marked gaps  ·")
+                || row.starts_with("Pause and EMPTY  ·"))
                 && std::env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some()
             {
                 println!("Lite archived {row}");

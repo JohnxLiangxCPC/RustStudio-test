@@ -130,6 +130,25 @@ def pause_width(text, name, row, *, archived):
     return width
 
 
+def pause_empty(text, name, row, *, archived):
+    action = "archived" if archived else "copied"
+    prefix = f"Lite {action} Pause and EMPTY  ·  {LABELS[name]}  ·  "
+    values = [s[len(prefix):] for s in text.splitlines() if s.startswith(prefix)]
+    if not values:
+        return None
+    value, = values
+    expected = "1 of 1 pause-marked gaps also flagged EMPTY  ·  "
+    if row["marked"] != 1 or not value.startswith(expected):
+        raise ValueError("unexpected shared pause and EMPTY markers")
+    detail = value[len(expected):]
+    if detail == "EMPTY extent unknown":
+        return dict(positioned=None, overlap=None)
+    match = re.fullmatch(r"EMPTY overlaps (\d+) of (\d+) raw gap frames with known positions", detail)
+    if not match or int(match[2]) != row["pause_frames"] or int(match[1]) > int(match[2]):
+        raise ValueError("invalid measured EMPTY overlap")
+    return dict(positioned=int(match[2]), overlap=int(match[1]))
+
+
 def compare_reports(text, before, after, switch):
     first, retry = check_choice(text, switch)
     mix = interrupted_coverage(first)
@@ -137,6 +156,8 @@ def compare_reports(text, before, after, switch):
         old = before[name]
         old["pause_frames"] = pause_width(retry, name, old, archived=True)
         after[name]["pause_frames"] = pause_width(retry, name, after[name], archived=False)
+        old["pause_empty"] = pause_empty(retry, name, old, archived=True)
+        after[name]["pause_empty"] = pause_empty(retry, name, after[name], archived=False)
         old["clock"] = read_clock(retry, "prior", name)
         fresh = after[name]["clock"] = read_clock(retry, "saved", name)
         raw = re.findall(rf"^{name} clock coverage: (\d+) accepted frames, (\d+) measured, "

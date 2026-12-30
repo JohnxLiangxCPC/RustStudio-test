@@ -511,6 +511,9 @@ pub(super) struct Stats {
     unmarked: u64,
     pause_marked: u64,
     pause_gap_frames: u128,
+    pause_empty_marked: u64,
+    pause_empty_positioned: u128,
+    pause_empty_overlap: u128,
     unmapped: u64,
     cycle_matches: u64,
     first: Option<Gap>,
@@ -534,6 +537,32 @@ pub(super) struct SilentReturn {
 }
 
 impl Stats {
+    /// Called once per forward gap with an EMPTY marker. Use raw stream
+    /// coordinates before resampling, including when no trace is retained.
+    fn observe_empty_span(
+        &mut self,
+        first: u64,
+        missing: u64,
+        span: EmptySpan,
+        paused: bool,
+    ) -> Option<u64> {
+        self.pause_empty_marked += u64::from(paused);
+        let EmptySpan::Positioned {
+            first: at, frames, ..
+        } = span
+        else {
+            return None;
+        };
+        let left = (first - missing).max(at);
+        let right = first.min(at.saturating_add(frames));
+        let overlap = right.saturating_sub(left);
+        if paused {
+            self.pause_empty_positioned += u128::from(missing);
+            self.pause_empty_overlap += u128::from(overlap);
+        }
+        Some(overlap)
+    }
+
     pub(super) fn snapshot(&self) -> crate::GraphGaps {
         crate::GraphGaps {
             gap_packets: self.gap_packets,
@@ -541,6 +570,9 @@ impl Stats {
             unmarked: self.unmarked,
             pause_marked: self.pause_marked,
             pause_gap_frames: self.pause_gap_frames,
+            pause_empty_marked: self.pause_empty_marked,
+            pause_empty_positioned: self.pause_empty_positioned,
+            pause_empty_overlap: self.pause_empty_overlap,
             unmapped: self.unmapped,
         }
     }
@@ -965,6 +997,14 @@ impl Stats {
             self.pause_marked += 1;
             self.pause_gap_frames += u128::from(timestamp - length);
         }
+        if current.native.reasons.has_empty_chunk() {
+            let _ = self.observe_empty_span(
+                first,
+                timestamp - length,
+                current.native.empty_span,
+                current.native.reasons.stream_paused(),
+            );
+        }
         if let Some(trace) = &mut self.trace
             && trace.len() < MAX_GAPS
         {
@@ -1334,6 +1374,13 @@ impl Stats {
                 "{name} pause gap frames: {} raw frames before mixing",
                 self.pause_gap_frames
             )?;
+            if self.pause_empty_marked > 0 {
+                writeln!(
+                    out,
+                    "{name} pause EMPTY: {} gaps, {} positioned gap frames, {} overlapping frames",
+                    self.pause_empty_marked, self.pause_empty_positioned, self.pause_empty_overlap
+                )?;
+            }
         }
         let first = describe(self.first);
         writeln!(out, "{name} widest graph gap: {}", describe(self.widest))?;
@@ -2127,6 +2174,28 @@ mod tests {
                 "Shared mix gap: 1 starts 100 for 860 frames"
             )
         );
+    }
+
+    #[test]
+    fn pause_markers_clip_empty_spans_on_the_same_gap() {
+        let mut stats = Stats::default();
+        let span = EmptySpan::Positioned {
+            first: 928,
+            frames: 800,
+            chunks: 1,
+        };
+        assert_eq!(stats.observe_empty_span(1440, 960, span, false), Some(512));
+        assert_eq!(stats.snapshot().pause_empty_marked, 0);
+        assert_eq!(stats.observe_empty_span(1440, 960, span, true), Some(512));
+        assert_eq!(stats.observe_empty_span(2400, 480, span, true), Some(0));
+        assert_eq!(
+            stats.observe_empty_span(2880, 480, EmptySpan::Clock, true),
+            None
+        );
+        let summary = stats.snapshot();
+        assert_eq!(summary.pause_empty_marked, 3);
+        assert_eq!(summary.pause_empty_positioned, 1440);
+        assert_eq!(summary.pause_empty_overlap, 512);
     }
 
     #[test]
