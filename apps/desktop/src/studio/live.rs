@@ -87,6 +87,8 @@ impl Trial {
                 assert!(signal.overlay_active());
             }
             2 => {
+                edit(ctx, app, "Coral");
+                edit(ctx, app, "Fade to draft");
                 edit(ctx, app, "Scene 1");
                 retry::click_text(ctx, app, "Studio draft");
             }
@@ -96,7 +98,8 @@ impl Trial {
                 edit(ctx, app, "Delete scene");
                 edit(ctx, app, "Confirm delete");
                 assert!(signal.overlay_active());
-                edit(ctx, app, "Clear overlay");
+                assert!(!signal.overlay_fading());
+                edit(ctx, app, "Fade out");
                 assert_eq!(
                     app.studio
                         .draft
@@ -110,7 +113,9 @@ impl Trial {
                 );
             }
         }
-        assert_eq!(signal.overlay_active(), matches!(self.step, 1 | 2));
+        if self.step < 3 {
+            assert_eq!(signal.overlay_active(), matches!(self.step, 1 | 2));
+        }
         assert_eq!(app.studio.open, self.step != 2);
         let draft = app.studio.draft.as_ref().unwrap();
         let image = draft.editor.snapshot().render_reference().unwrap();
@@ -125,6 +130,7 @@ impl Trial {
     pub(crate) fn stop(&self, ctx: &egui::Context, app: &mut Desktop) {
         let signal = app.recorder.control().unwrap().clone();
         assert_eq!(self.step, 4);
+        assert!(!signal.overlay_active());
         assert!(app.studio.open && signal.completed_segments() > self.segments);
         retry::click_text(ctx, app, "Stop    F9");
         assert!(signal.stop_requested());

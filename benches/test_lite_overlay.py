@@ -14,3 +14,15 @@ class ProgramCost(unittest.TestCase):
                         text.replace("slots=3", "slots=4")):
             with self.assertRaises(ValueError):
                 costs(invalid, 126)
+
+
+class Transition(unittest.TestCase):
+    def test_nine_frame_blend_can_cross_file_boundary_but_a_cut_fails(self):
+        from lite_overlay import verify_fade
+        a = 128+round(.4392*88-.3989*217-.0403*186)
+        b = 128+round(.4392*249-.3989*121-.0403*109)
+        values = [a]*29+[round(a+i*(b-a)/9) for i in range(10)]+[b]*51
+        self.assertEqual(verify_fade(values)["first"], 29)
+        for wrong in (values[:-1], [a]*35+[b]*55, list(reversed(values)), [a]*90):
+            with self.assertRaises(ValueError):
+                verify_fade(wrong)

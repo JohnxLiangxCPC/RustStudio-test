@@ -13,7 +13,7 @@ def check(folder):
     for number, active in [(4, False), (9, True), (13, True), (18, False)]:
         path = folder/f"{number:05d}.mp4"
         counts = []
-        for x, y in [(128, 64), (512, 288)]:
+        for x, y in [(400, 64), (512, 288)]:
             raw = subprocess.check_output([
                 "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-i", path, "-map", "0:v:0",
                 "-vf", f"crop=8:8:{x}:{y},format=yuv420p", "-fps_mode", "passthrough",
@@ -29,7 +29,40 @@ def check(folder):
         if counts != ([30, 30] if active else [0, 0]):
             raise ValueError(f"unexpected overlay in segment {number}: {counts}")
         observed[number] = counts
+    observed["fade"] = decoded_fade(folder)
     return observed
+
+
+def decoded_fade(folder):
+    # At (128, 64) the opaque Coral placement replaces opaque Mint.
+    values = []
+    for part in (10, 11, 12):
+        raw = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-i", folder/f"{part:05d}.mp4",
+            "-map", "0:v:0", "-vf", "crop=8:8:128:64,format=yuv420p", "-fps_mode", "passthrough",
+            "-f", "rawvideo", "-"], timeout=20)
+        if len(raw) != 30*96:
+            raise ValueError("expected a full second of transition samples")
+        for start in range(0, len(raw), 96):
+            block = raw[start:start+96]
+            values.append(round(sum(block[80:])/16))
+    return verify_fade(values)
+
+
+def verify_fade(values):
+    """Check the full 30 fps V-plane trajectory, allowing an unknown UI dispatch offset."""
+    def v(r, g, b):
+        return 128+round(.4392*r-.3989*g-.0403*b)
+    a, b = v(88, 217, 186), v(249, 121, 109)
+    if len(values) != 90:
+        raise ValueError("incomplete transition")
+    def error(start):
+        return max(abs(value-round(a+(b-a)*min(9, max(0, i-start))/9))
+                   for i, value in enumerate(values))
+    deviation, start = min((error(k), k) for k in range(5, 76))
+    if deviation > 8:
+        raise ValueError(f"unexpected transition curve at {start} with error {deviation}")
+    return dict(first=start, maximum_error=deviation, v=values[start:start+10])
 
 
 def costs(text, frames):

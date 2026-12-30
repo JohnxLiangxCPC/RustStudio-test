@@ -91,23 +91,57 @@ impl Draft {
             ui.strong("Studio draft");
             if let Some(control) = control {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(self.deleting.is_none(), egui::Button::new("Apply overlay"))
-                        .on_hover_text("Add the current snapshot to preview and recording. Opaque layers cover the screen.")
+                    let ready = self.deleting.is_none();
+                    let apply = ui
+                        .add_enabled(ready, egui::Button::new("Apply overlay"))
+                        .on_hover_text(
+                            "Put this snapshot on the preview and recording immediately.",
+                        )
+                        .clicked();
+                    let fade = ui
+                        .add_enabled(ready, egui::Button::new("Fade to draft"))
+                        .on_hover_text("Blend into this snapshot over 300 ms.")
+                        .clicked();
+                    if apply || fade {
+                        let applied =
+                            self.editor
+                                .snapshot()
+                                .render_reference()
+                                .ok()
+                                .is_some_and(|frame| {
+                                    if fade {
+                                        control.fade_overlay(&frame.pixels)
+                                    } else {
+                                        control.apply_overlay(&frame.pixels)
+                                    }
+                                    .is_ok()
+                                });
+                        self.error = (!applied).then(|| {
+                            "Add a visible layer before applying. Output unchanged.".into()
+                        });
+                    }
+                    let active = control.overlay_active();
+                    if ui
+                        .add_enabled(active, egui::Button::new("Fade out"))
                         .clicked()
                     {
-                        let applied = self.editor.snapshot().render_reference().ok()
-                            .is_some_and(|frame| control.apply_overlay(&frame.pixels).is_ok());
-                        self.error = (!applied).then(|| "Add a visible layer before applying. Output unchanged.".into());
+                        control.fade_out_overlay();
+                        self.error = None;
                     }
-                    if ui.add_enabled(control.overlay_active(), egui::Button::new("Clear overlay")).clicked() {
+                    if ui
+                        .add_enabled(active, egui::Button::new("Clear overlay"))
+                        .clicked()
+                    {
                         control.clear_overlay();
                         self.error = None;
                     }
                 });
-                ui.label(if control.overlay_active() {
-                    "Snapshot on preview and recording. Apply again to update it, or clear to reveal the source."
+                ui.label(if control.overlay_fading() {
+                    "Fading over 300 ms. Clear overlay immediately reveals the source."
+                } else if control.overlay_active() {
+                    "Snapshot on preview and recording. Apply or fade to update it."
                 } else {
-                    "Draft only. Apply adds this snapshot to preview and recording."
+                    "Draft only. Apply or fade to include it in preview and recording."
                 });
             } else {
                 ui.label("Select a source to apply an overlay. Drafts close with Lite.");
@@ -126,16 +160,18 @@ impl Draft {
                 match current.render_reference() {
                     Ok(frame) => {
                         let image = egui::ColorImage::from_rgba_unmultiplied(
-                            [320, 180], frame.pixels.as_flattened(),
+                            [320, 180],
+                            frame.pixels.as_flattened(),
                         );
                         self.texture = Some(ui.ctx().load_texture(
-                            "studio-draft", image, egui::TextureOptions::NEAREST,
+                            "studio-draft",
+                            image,
+                            egui::TextureOptions::NEAREST,
                         ));
                     }
                     Err(_) => {
-                        self.error = Some(
-                            "Could not render the draft. Remove a layer and retry.".into(),
-                        );
+                        self.error =
+                            Some("Could not render the draft. Remove a layer and retry.".into());
                     }
                 }
             }
@@ -144,10 +180,10 @@ impl Draft {
             }
             if let Some(texture) = &self.texture {
                 let width = ui.available_width().min(320.);
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(width, width * 9. / 16.), egui::Sense::hover(),
-                );
-                ui.painter().rect_filled(rect, 0, egui::Color32::from_gray(15));
+                let (rect, _) = ui
+                    .allocate_exact_size(egui::vec2(width, width * 9. / 16.), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, 0, egui::Color32::from_gray(15));
                 egui::Image::new(texture).paint_at(ui, rect);
             }
         });
@@ -397,6 +433,12 @@ mod tests {
         assert!(!signal.overlay_active());
         click(&mut app, "Apply overlay");
         assert!(signal.overlay_active());
+        click(&mut app, "Fade out");
+        assert!(signal.overlay_fading());
+        click(&mut app, "Fade to draft");
+        assert!(signal.overlay_fading());
+        click(&mut app, "Apply overlay");
+        assert!(signal.overlay_active() && !signal.overlay_fading());
         let copy = current(&app);
         click(&mut app, "Studio draft");
         assert!(!app.studio.open);
