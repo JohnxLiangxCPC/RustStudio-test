@@ -24,6 +24,7 @@ mod session;
 ))]
 mod shortcut;
 mod storage;
+mod studio;
 mod window_close;
 
 use eframe::egui::{
@@ -54,6 +55,7 @@ enum RecordingAction {
 }
 
 struct Desktop {
+    studio: studio::Workspace,
     #[cfg(any(
         windows,
         all(target_os = "macos", feature = "macos-recording"),
@@ -96,6 +98,7 @@ impl Desktop {
                 all(target_os = "linux", feature = "linux-recording")
             ))]
             shortcut: Default::default(),
+            studio: Default::default(),
             recorder: Recorder::default(),
             preferences: Default::default(),
             report_startup,
@@ -205,7 +208,7 @@ impl Desktop {
         }
     }
 
-    fn header(&self, ui: &mut Ui) {
+    fn header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
             ui.painter().rect_filled(rect, 8, MINT);
@@ -219,6 +222,7 @@ impl Desktop {
             }
             ui.label(RichText::new("RustStudio").size(21.0).strong().color(INK));
             ui.label(RichText::new("LITE").strong().size(12.0).color(MINT));
+            self.studio.toggle(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let seconds = self.recorder.elapsed_seconds();
                 ui.label(
@@ -837,7 +841,16 @@ impl Desktop {
                         ui.allocate_ui_with_layout(
                             vec2(width - 286.0, 0.0),
                             Layout::top_down(Align::Min),
-                            |ui| self.preview(ui, repeat_key),
+                            |ui| {
+                                // Keep cancellation and live recording warnings above draft controls.
+                                if self.recorder.control().is_some() {
+                                    self.preview(ui, repeat_key);
+                                    self.studio.show(ui);
+                                } else {
+                                    self.studio.show(ui);
+                                    self.preview(ui, repeat_key);
+                                }
+                            },
                         );
                         ui.allocate_ui_with_layout(
                             vec2(276.0, 0.0),
