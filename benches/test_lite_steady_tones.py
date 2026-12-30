@@ -62,6 +62,19 @@ class SteadyTones(unittest.TestCase):
         self.assertEqual(result["aac_by_gap"]["unresolved"]["channels"], 1)
         self.assertEqual(result["aac_partial_rise"], 2)
 
+    def test_equal_counts_can_be_disjoint_and_recovery_needs_no_weak_audio(self):
+        self.audio["continuous"]["system"] = dict(left=[], right=[])
+        edge = dict(start=0, frames=128, scope="matched", xruns=1, wait_class="L")
+        self.returns["system"].update(rows=[], omitted=1, tone_tail=dict(rows=[edge], omitted=0))
+        for start, overlap in [(0, 0), (480, 1)]:
+            edge["start"] = start
+            row = tone_path(self.text, self.returns, self.audio, 1440)["system"]
+            self.assertEqual((row["partial_input"], row["rise_window"], row["aac"]), (1, 1, 0))
+            self.assertEqual(row["partial_wait"], dict(
+                edges=1, omitted=0, located=overlap, new_rise=overlap, long=overlap,
+                short=0, unknown=0, without_rise=1-overlap, without_gap=1-overlap))
+            self.assertEqual(row["tail"]["long"], 0)
+
     def test_zero_weak_bins_and_half_open_packet_boundary(self):
         self.returns["system"]["rows"] = [dict(start=-1, frames=481, scope="matched", xruns=0),
                                            dict(start=480, frames=480, scope="matched", xruns=1)]

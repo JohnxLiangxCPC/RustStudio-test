@@ -82,11 +82,11 @@ def _native_summary(codes, route, masks, labels, outside, joined, totals):
     return dict(all=dict(groups), weak_input=dict(weak), weak_aac={k: dict(v) for k, v in decoded.items()})
 
 
-def _correlation(rows, tail, count, joined, labels, rises):
+def _correlation(rows, tail, count, masks, labels, rises):
     """Never add overlapping xrun deltas or double-count a speaker in a bin."""
     prefix, prefix_rises = _gap_windows(rows, count)
     counts = Counter()
-    for i, mask in enumerate(joined):
+    for i, mask in enumerate(masks):
         if not mask:
             continue
         channels = mask.bit_count()
@@ -160,6 +160,14 @@ def tone_path(text, returns, audio, frames):
         result[name] = dict(totals, aac_by_gap={k: dict(v) for k, v in by_gap.items()})
         if tail is not None:
             result[name]["tail"] = _correlation(details["rows"], tail, count, joined, labels, rises)
+            # Count the mixer's gap flag once per input and 10 ms, independent
+            # of the two weak speaker bits. Equal marginal counts need not overlap.
+            missing = [int(c == "G") for c in activity[route::2]]
+            partial = _correlation(details["rows"], tail, count, missing, labels, rises)
+            matched = partial["long"]+partial["short"]+partial["unknown"]
+            partial["without_rise"] = totals["partial_input"]-matched
+            partial["without_gap"] = totals["rise_window"]-matched
+            result[name]["partial_wait"] = partial
         if native is not None:
             result[name]["native"] = _native_summary(native, route, masks, labels, outside, joined, result[name])
     return result
