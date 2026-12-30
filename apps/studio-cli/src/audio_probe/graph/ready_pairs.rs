@@ -15,25 +15,44 @@ struct Tally {
     cpu_ns: u128,
     peak_ns: u64,
     // Only a single intervening iteration gives an individual ready wait.
-    single_below: u64,
-    single_reached: u64,
-    single_unknown: u64,
+    single: WaitCounts,
+    runnable: WaitCounts,
 }
 
-impl Tally {
-    fn single(&mut self, prior: u64, iterations: u64, ready: u64, wait_ns: Option<u32>) {
-        if iterations != 1 || ready != 1 {
-            return;
-        }
+#[derive(Default)]
+struct WaitCounts {
+    below: u64,
+    reached: u64,
+    unknown: u64,
+}
+
+impl WaitCounts {
+    fn observe(&mut self, prior: u64, wait_ns: Option<u64>) {
         match wait_ns.filter(|_| prior != 0) {
             Some(ns)
                 if u128::from(ns) * u128::from(studio_media::SAMPLE_RATE)
                     >= u128::from(prior) * 1_000_000_000 =>
             {
-                self.single_reached += 1;
+                self.reached += 1
             }
-            Some(_) => self.single_below += 1,
-            None => self.single_unknown += 1,
+            Some(_) => self.below += 1,
+            None => self.unknown += 1,
+        }
+    }
+
+    fn write(&self, out: &mut impl Write, name: &str, label: &str, kind: &str) -> io::Result<()> {
+        writeln!(
+            out,
+            "{name} {label}: {kind} below prior duration {}, at least prior duration {}, unavailable {}",
+            self.below, self.reached, self.unknown
+        )
+    }
+}
+
+impl Tally {
+    fn single(&mut self, prior: u64, iterations: u64, ready: u64, wait_ns: Option<u32>) {
+        if iterations == 1 && ready == 1 {
+            self.single.observe(prior, wait_ns.map(u64::from));
         }
     }
 
@@ -71,8 +90,16 @@ impl Summary {
         }
     }
 
-    pub(super) fn observe(&mut self, offset: i128, prior: u64, poll: Option<&NativePollTiming>) {
+    pub(super) fn observe(
+        &mut self,
+        offset: i128,
+        prior: u64,
+        poll: Option<&NativePollTiming>,
+        wait_ns: Option<u64>,
+    ) {
         let tally = self.group(offset);
+        // Dispatch counters may be available without native poll details.
+        tally.runnable.observe(prior, wait_ns);
         let work = poll.and_then(|p| p.intervening_work.as_ref());
         tally.add(work);
         if let (Some(poll), Some(work)) = (poll, work) {
@@ -103,11 +130,8 @@ impl Summary {
                 t.cpu_ns,
                 t.peak_ns
             )?;
-            writeln!(
-                out,
-                "{name} single ready wait: {kind} below prior duration {}, at least prior duration {}, unavailable {}",
-                t.single_below, t.single_reached, t.single_unknown
-            )?;
+            t.single.write(out, name, "single ready wait", kind)?;
+            t.runnable.write(out, name, "pair runnable wait", kind)?;
         }
         Ok(())
     }
@@ -121,7 +145,7 @@ mod tests {
     fn measured_zero_is_distinct_from_missing_timing_and_small_offsets() {
         let mut summary = Summary::default();
         let mut work = EarlierPolls::default();
-        summary.observe(0, 128, None);
+        summary.observe(0, 128, None, None);
         summary.group(0).add(Some(&work));
         work.ready_polls = 2;
         work.max_ready = 3;
@@ -131,9 +155,9 @@ mod tests {
         work.ready_ns = 5;
         summary.group(0).add(Some(&work));
         for offset in [-480, -1, 1, i128::from(TIMESTAMP_TOLERANCE)] {
-            summary.observe(offset, 128, None);
+            summary.observe(offset, 128, None, None);
         }
-        summary.observe(i128::from(TIMESTAMP_TOLERANCE) + 1, 128, None);
+        summary.observe(i128::from(TIMESTAMP_TOLERANCE) + 1, 128, None, None);
         let mut out = Vec::new();
         summary.write(&mut out, "system").unwrap();
         let text = String::from_utf8(out).unwrap();
@@ -167,6 +191,32 @@ mod tests {
             "system single ready wait: gap below prior duration 66, at least prior duration 2, unavailable 2"
         ));
         assert!(text.contains("system single ready wait: contiguous below prior duration 1,"));
+    }
+
+    #[test]
+    fn pair_runnable_wait_counts_every_delivery_independently_of_poll_details() {
+        let mut summary = Summary::default();
+        for _ in 0..65 {
+            summary.observe(0, 128, None, Some(0));
+        }
+        summary.observe(0, 128, None, Some(2_666_666));
+        summary.observe(0, 128, None, Some(2_666_667));
+        summary.observe(0, 0, None, Some(0));
+        summary.observe(128, 480, None, Some(10_000_000));
+        summary.observe(128, 480, None, None);
+        summary.observe(-1, 480, None, Some(u64::MAX));
+        summary.observe(96, 480, None, None);
+        let mut out = Vec::new();
+        summary.write(&mut out, "system").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("contiguous total 68, measured 0,"));
+        for expected in [
+            "contiguous below prior duration 66, at least prior duration 1, unavailable 1",
+            "gap below prior duration 0, at least prior duration 1, unavailable 1",
+            "other below prior duration 0, at least prior duration 1, unavailable 1",
+        ] {
+            assert!(text.contains(&format!("system pair runnable wait: {expected}")));
+        }
     }
 
     #[test]

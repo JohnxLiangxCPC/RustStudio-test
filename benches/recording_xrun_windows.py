@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+from full_hd_pairs import wait_buckets
 from mix_buckets import RATE, WINDOW_SECONDS
 from recording_xruns import (NODES, gap_edges, gap_history, mixer_report, observe_wake,
                              profile_cycles, ticks, wake_stats)
@@ -149,18 +150,6 @@ def pause_totals(text, name, lines, gaps, omitted):
     if not 0 <= total-retained <= omitted:
         raise ValueError("pause total disagrees with retained returns")
     return dict(total=total, retained=retained, omitted=total-retained)
-
-
-def wait_buckets(prefix, lines):
-    bucket = r"(\d{1,20}) gaps (\d{1,39}) frames"
-    pattern = f"{prefix}: below prior duration {bucket}, at least prior duration {bucket}, unavailable {bucket}"
-    if len(lines) != 1 or not (match := re.fullmatch(pattern, lines[0])):
-        raise ValueError("invalid raw gap wait summary")
-    keys = ("below", "reached", "unavailable")
-    values = list(map(int, match.groups()))
-    total = {key: dict(gaps=values[2*i], frames=values[2*i+1]) for i, key in enumerate(keys)}
-    pending = {key: row.copy() for key, row in total.items()}
-    return total, pending
 
 
 def poll_observations(text, name, elapsed, omitted, *, timings=None):

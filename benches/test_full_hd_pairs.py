@@ -51,6 +51,29 @@ class PairChecks(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 ready_pairs(text.replace(old, new), "system", gaps)
 
+    def test_runnable_pairs_use_all_packets_and_match_the_untruncated_gap_summary(self):
+        template = "system pair runnable wait: {} below prior duration {}, at least prior duration {}, unavailable {}\n"
+        raw = ("system raw gap runnable wait: below prior duration 1 gaps 128 frames, "
+               "at least prior duration 2 gaps 256 frames, unavailable 0 gaps 0 frames\n")
+        cont = template.format("contiguous", 2, 1, 0)
+        other = template.format("other", 0, 0, 1)
+        gap = template.format("gap", 1, 2, 0)
+        text = pair_log("system", 3) + cont + gap + other + raw
+        rows = [dict(dispatch=dict(earlier=None))]
+        data = ready_pairs(text, "system", rows, omitted=2)
+        self.assertEqual(data["gap"]["runnable"], dict(below=1, reached=2, unavailable=0))
+        self.assertEqual(data["gap"]["measured"], 0)
+        self.assertEqual(data["other"]["runnable"]["unavailable"], 1)
+        for bad in (text+cont, text.replace(other, ""), text.replace(raw, ""), text+raw,
+                    text.replace(gap, template.format("gap", 2, 1, 0)),
+                    text.replace(cont, template.format("contiguous", 1, 1, 0))):
+            with self.assertRaises(ValueError):
+                ready_pairs(bad, "system", rows, omitted=2)
+        empty = pair_log("system", 0) + cont + template.format("gap", 0, 0, 0) + other
+        self.assertEqual(ready_pairs(empty, "system", [])["contiguous"]["runnable"]["below"], 2)
+        with self.assertRaises(ValueError):
+            ready_pairs(empty+raw, "system", [])
+
     def test_single_ready_waits_exclude_mixed_iterations_and_reconcile_hidden_pairs(self):
         def gap(ns, extra=False):
             other = dict(count=1, ready=dict(count=1, max_result=1, wall_ns=3000000, cpu_ns=0, wait_ns=ns))

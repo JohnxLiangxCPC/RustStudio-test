@@ -978,9 +978,14 @@ impl Stats {
         // packet. Several packets can be drained before a single video poll.
         let video = std::mem::take(&mut self.pending_video);
         let poll = self.trace.as_ref().and_then(|_| current.poll_since(&prior));
+        let scheduler = self
+            .trace
+            .as_ref()
+            .and_then(|_| current.scheduler_since(&prior));
+        let wait_ns = scheduler.map(|timing| timing.runnable_wait_ns);
         if let Some(summary) = &mut self.ready_pairs {
             let offset = i128::from(first) - i128::from(start) - i128::from(length);
-            summary.observe(offset, length, poll.as_ref());
+            summary.observe(offset, length, poll.as_ref(), wait_ns);
         }
         let timestamp = first.saturating_sub(start);
         if timestamp.saturating_sub(length) <= TIMESTAMP_TOLERANCE {
@@ -994,19 +999,15 @@ impl Stats {
         // The flag on the following packet describes the break. Count every
         // forward gap, including those beyond the optional interval trace.
         self.gap_packets.observe(length, timestamp - length);
-        let scheduler = if self.trace.is_some() {
-            let timing = current.scheduler_since(&prior);
+        if self.trace.is_some() {
             self.raw_wait.observe(
                 length,
                 timestamp - length,
-                timing,
+                scheduler,
                 current.native.reasons.stream_paused().then_some(first),
                 poll.as_ref().and_then(recording_wait::final_event_wait_ns),
             );
-            timing
-        } else {
-            None
-        };
+        }
         if !current.native.reasons.marked() {
             self.unmarked += 1;
             self.unmarked_gap_frames += u128::from(timestamp - length);

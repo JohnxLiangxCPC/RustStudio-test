@@ -95,22 +95,54 @@ def check_ready_prefix(total, retained, omitted):
         raise ValueError("ready pairs disagree with the recorded gaps")
 
 
-def single_ready_waits(text, name, gaps, groups, retained):
-    """Only one complete intervening poll can supply one unambiguous wait."""
-    prefix = f"{name} single ready wait:"
+def wait_buckets(prefix, lines):
+    bucket = r"(\d{1,20}) gaps (\d{1,39}) frames"
+    pattern = f"{prefix}: below prior duration {bucket}, at least prior duration {bucket}, unavailable {bucket}"
+    if len(lines) != 1 or not (match := re.fullmatch(pattern, lines[0])):
+        raise ValueError("invalid raw gap wait summary")
+    keys = ("below", "reached", "unavailable")
+    values = list(map(int, match.groups()))
+    total = {key: dict(gaps=values[2*i], frames=values[2*i+1]) for i, key in enumerate(keys)}
+    pending = {key: row.copy() for key, row in total.items()}
+    return total, pending
+
+
+def pair_waits(text, name, groups, label, field):
+    prefix = f"{name} {label}:"
     rows = [s[len(prefix):].strip() for s in text.splitlines() if s.startswith(prefix)]
     if not rows:
-        return  # Logs from before single-poll accounting.
+        return False  # Archived logs may lack this group.
     for kind, row in zip(KINDS, rows, strict=True):
         match = re.fullmatch(rf"{kind} below prior duration (\d{{1,20}}), at least prior duration "
                              r"(\d{1,20}), unavailable (\d{1,20})", row)
         if not match:
-            raise ValueError("invalid single ready wait summary")
+            raise ValueError(f"invalid {label} summary")
         counts = dict(zip(("below", "reached", "unavailable"), map(int, match.groups()), strict=True))
-        if sum(counts.values()) > groups[kind]["positive"]:
+        if field == "single" and sum(counts.values()) > groups[kind]["positive"]:
             raise ValueError("single waits exceed positive pairs")
-        groups[kind]["single"] = counts
+        if field == "runnable" and sum(counts.values()) != groups[kind]["pairs"]:
+            raise ValueError("runnable waits must cover every pair")
+        groups[kind][field] = counts
+    return True
 
+
+def runnable_waits(text, name, groups):
+    """Check all pairs, even when the gap trace is truncated or absent."""
+    if not pair_waits(text, name, groups, "pair runnable wait", "runnable"):
+        return
+    prefix = f"{name} raw gap runnable wait"
+    lines = [line for line in text.splitlines() if line.startswith(prefix)]
+    if not groups["gap"]["pairs"] and not lines:
+        return
+    total, _ = wait_buckets(prefix, lines)
+    if not groups["gap"]["pairs"] or groups["gap"]["runnable"] != {k: v["gaps"] for k, v in total.items()}:
+        raise ValueError("runnable pair counts disagree with raw gaps")
+
+
+def single_ready_waits(text, name, gaps, groups, retained):
+    """Only one complete intervening poll can supply one unambiguous wait."""
+    if not pair_waits(text, name, groups, "single ready wait", "single"):
+        return
     pending = groups["gap"]["single"].copy()
     for gap in gaps:
         work = gap["dispatch"]["earlier"] or {}
@@ -149,5 +181,6 @@ def ready_pairs(text, name, gaps, *, omitted=0):
         raise ValueError("packet count disagrees with ready-pair totals")
     retained = gap_totals(gaps)
     check_ready_prefix(groups["gap"], retained, omitted)
+    runnable_waits(text, name, groups)
     single_ready_waits(text, name, gaps, groups, retained)
     return groups
