@@ -1,11 +1,11 @@
 import unittest
 
 from lite_driver_steps import summarize
-from pipewire_cycles import NODES
+from worker_trace_pair import NODES
 
 
 def trial(scopes, times, skipped=None, route="microphone", counter=None):
-    node = NODES[route]
+    node = NODES[0 if route == "system" else 1]
     ticks = []
     lookup = {}
     for i, stamp in enumerate(times):

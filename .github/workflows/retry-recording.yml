@@ -1,7 +1,7 @@
 name: Inspect driver step errors around unmatched Linux returns
 on:
   push:
-    branches: [probe/lite-driver-step-errors-20261230]
+    branches: [probe/lite-driver-step-signed-20261230]
 permissions:
   contents: read
 env:

@@ -3,7 +3,8 @@ from collections import Counter
 
 from lite_steady_load import windows
 from lite_steady_phases import classify
-from pipewire_cycles import NODES, ticks as frame
+from pipewire_cycles import ticks as frame
+from worker_trace_pair import NODES
 
 
 def summarize(ticks, node, source, clocks, by_frame, bounds):
@@ -37,8 +38,8 @@ def summarize(ticks, node, source, clocks, by_frame, bounds):
         covers.update(range(a, b))
         follows[b] += 1
 
-    keys = {NODES["microphone"]: (node, "tone-mic"),
-            NODES["system"]: (node, "pw-play", "test-output")}[node]
+    keys = {NODES[1]: (node, "tone-mic"),
+            NODES[0]: (node, "pw-play", "test-output")}[node]
     totals = Counter()
     rises = Counter()
     examples = []
