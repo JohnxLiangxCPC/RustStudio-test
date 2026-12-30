@@ -1,7 +1,7 @@
-name: Measure extracted Apple Silicon Lite after signature and archive checks
+name: Check restored app after a damaged Apple Silicon replacement
 on:
   push:
-    branches: [probe/lite-mac-bundle-size-20261230]
+    branches: [probe/lite-apple-install-restore-20261230]
 permissions:
   contents: read
 env:
@@ -24,26 +24,25 @@ jobs:
         run: |
           python3 -B -m unittest discover -s packaging/macos > "$RUNNER_TEMP/tests" 2>&1 || { tail -10 "$RUNNER_TEMP/tests" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Require ARM64 and build a local ad hoc ZIP
+      - name: Install, reject a broken signature, restore and remove in isolation
         if: runner.os == 'macOS'
         shell: bash
         run: |
           test "$(uname -m)" = arm64
           cargo fetch --locked --target aarch64-apple-darwin
-          python3 -B packaging/macos/build.py Lite.zip > report.json 2> "$RUNNER_TEMP/err" || { tail -9 "$RUNNER_TEMP/err" | sed 's/^/::error::/'; exit 1; }
-          ditto -x -k Lite.zip extracted
-          codesign --verify --strict "extracted/RustStudio Lite.app"
+          python3 -B packaging/macos/install_trial.py > report.json 2> "$RUNNER_TEMP/err" || { tail -9 "$RUNNER_TEMP/err" | sed 's/^/::error::/'; exit 1; }
           python3 -B - <<'PY'
-          import json, hashlib, platform
+          import json
           from pathlib import Path
-          report=json.loads(Path('report.json').read_bytes())
-          root=Path('extracted/RustStudio Lite.app')
-          files={p.relative_to(root).as_posix():dict(logical=p.stat().st_size, allocated=p.stat().st_blocks*512,sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in root.rglob('*') if p.is_file()}
-          assert len(files)==5 and files==report['app_files']
-          assert sum(r['logical'] for r in files.values())==report['app_file_bytes']
-          assert sum(r['allocated'] for r in files.values())==report['app_allocated_bytes']
-          assert report['zip_bytes']==Path('Lite.zip').stat().st_size < 50000000
-          print('::notice::Bundle',json.dumps(dict(os=platform.mac_ver()[0],**{k:report[k] for k in ('version','sdk','deployment','signature','zip_bytes','app_file_bytes','app_allocated_bytes','sha256')})))
-          for name, row in files.items():
+          trial=json.loads(Path('report.json').read_bytes())
+          package=trial.pop('package')
+          assert package['zip_bytes'] < 50000000
+          for phase in ['installed','restored']:
+              data=trial.pop(phase)
+              assert data['app_file_bytes']==package['app_file_bytes']
+              print('::notice::Stage',json.dumps([phase,data['app_file_bytes'],data['app_allocated_bytes']]))
+          assert trial['modified_notice_rejected'] and trial['removed'] and trial['user_files_preserved']
+          print('::notice::Trial',json.dumps(dict(**trial,**{k:package[k] for k in ('version','sdk','deployment','signature','zip_bytes','app_file_bytes','app_allocated_bytes','sha256')})))
+          for name, row in package['app_files'].items():
               print('::notice::File',json.dumps([name,row]))
           PY

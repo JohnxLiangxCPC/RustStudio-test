@@ -158,9 +158,10 @@ def measure_app(app):
                 app_allocated_bytes=sum(row["allocated"] for row in files.values()))
 
 
-def verify_version(program, version):
+def verify_version(program, version, *, home=None):
     expected = f"RustStudio Lite {version} (macos aarch64) recording=enabled\n"
-    if subprocess.check_output([program, "--version"], timeout=10) != expected.encode():
+    env = dict(os.environ, HOME=str(home)) if home is not None else None
+    if subprocess.check_output([program, "--version"], timeout=10, env=env) != expected.encode():
         raise ValueError(f"Expected packaged executable to report {expected.rstrip()}")
 
 

@@ -260,7 +260,7 @@ class ArchiveTests(unittest.TestCase):
                 command, = version.call_args.args
                 self.assertEqual(command[0].parts[-5:], ("unpacked", build.APP, "Contents", "MacOS", build.EXECUTABLE))
                 self.assertEqual(command[1:], ["--version"])
-                self.assertEqual(version.call_args.kwargs, {"timeout": 10})
+                self.assertEqual(version.call_args.kwargs, {"timeout": 10, "env": None})
                 self.assertEqual(result["sdk"], "15.5")
                 self.assertEqual(result["linked_versions"], versions)
                 self.assertEqual(result["dependencies"], list(versions))
