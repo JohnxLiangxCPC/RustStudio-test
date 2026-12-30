@@ -206,6 +206,8 @@ def track_returns(inputs, text, clocks, records):
             result[name]["late"] = late_by_wait(inputs[name], rows, edges, spans, omitted)
             if "late" in waits:
                 result[name]["late"]["tail"] = {key: v["omitted"] for key, v in waits["late"].items()}
+            if "dequeue_phases" in waits:
+                result[name]["dequeue_phases"] = waits["dequeue_phases"]
             if "ready_pairs" in waits:
                 result[name]["ready_pairs"] = waits["ready_pairs"]
             result[name]["short_total"] = waits["total"]["below"]

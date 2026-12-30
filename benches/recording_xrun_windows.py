@@ -273,6 +273,52 @@ def late_coverage(text, name, lines, total, retained):
     return result
 
 
+def dequeue_phases(name, line, gaps, timings, polls, coverage):
+    """Check complete late dequeue totals and isolate only the unlocated remainder."""
+    from probe_relink import late_bucket
+
+    match = re.fullmatch(
+        rf"{name} late dequeue at raw gaps with short runnable wait: measured (\d{{1,20}}) of (\d{{1,20}}), "
+        r"before/in/after final event wait (\d{1,39})/(\d{1,39})/(\d{1,39}) ns total, "
+        r"at least prior duration (\d{1,20})/(\d{1,20})/(\d{1,20})", line)
+    if not match or "below" not in coverage["late"]:
+        raise ValueError("invalid late dequeue phase summary")
+    measured, count, *values = map(int, match.groups())
+    totals = coverage["late"]["below"]
+    if not 0 <= measured <= count or not count or count != totals["total"][0]+totals["total"][2]:
+        raise ValueError("phase count disagrees with late retrievals")
+    result = dict(total=dict(gaps=count, measured=measured, ns=values[:3], reached=values[3:]))
+    rest = values.copy()
+    for gap, span, poll in zip(gaps, timings, polls, strict=True):
+        prior, interval, _ = span
+        wait = gap["wait_ns"]
+        if wait is None or wait*RATE >= prior*10**9 or late_bucket(*span) not in (0, 2):
+            continue
+        count -= 1
+        if not poll or not (phases := poll.get("spa_phases")) or interval >= 2**64:
+            continue
+        measured -= 1
+        event = phases["wait"]["wall_ns"]
+        after = poll["until_dequeue_ns"]-phases["before"]["wall_ns"]-event
+        parts = [interval-event-after, event, after]
+        if min(parts) < 0:
+            raise ValueError("final event outside dequeue interval")
+        for i, ns in enumerate(parts):
+            rest[i] -= ns
+            rest[i+3] -= int(ns*RATE >= prior*10**9)
+    events = coverage["final_events"]["omitted"]
+    if (count != totals["omitted"][0]+totals["omitted"][2] or not 0 <= measured <= count
+            or count-measured > events["unavailable"]["gaps"] or min(rest) < 0
+            or max(rest[3:]) > measured or rest[4] > events["reached"]["gaps"]
+            or measured-rest[4] > events["below"]["gaps"]
+            or sum(rest[:3]) > measured*(2**64-1) or rest[1] > measured*(2**32-1)
+            or sum(rest[:3]) < measured*(2_000_001 + (10**9+RATE-1)//RATE)
+            or any(ns*RATE < n*10**9 for ns, n in zip(rest[:3], rest[3:]))):
+        raise ValueError("inconsistent omitted late dequeue phases")
+    result["omitted"] = dict(gaps=count, measured=measured, ns=rest[:3], reached=rest[3:])
+    return result
+
+
 def raw_wait_coverage(text, name, gaps, omitted):
     """Subtract the retained edges without assigning omitted gaps to windows."""
     prefix = f"{name} raw gap runnable wait"
@@ -282,6 +328,9 @@ def raw_wait_coverage(text, name, gaps, omitted):
     pauses = [line for line in text.splitlines() if line.startswith(f"{name} raw gap stream pauses")]
     events = [line for line in text.splitlines() if line.startswith(f"{name} raw gap final event wait")]
     late = [line for line in text.splitlines() if line.startswith(f"{name} raw gap late intervals")]
+    phases = [line for line in text.splitlines() if line.startswith(f"{name} late dequeue at raw gaps")]
+    if phases and (len(phases) != 1 or not events or not late):
+        raise ValueError("duplicate or unpaired late dequeue phases")
     if late and not lines:
         raise ValueError("unpaired late interval summary")
     if events and not lines:
@@ -326,6 +375,8 @@ def raw_wait_coverage(text, name, gaps, omitted):
             result["ready_pairs"] = groups
         if events:
             result["final_events"] = event_coverage(name, events, gaps, timings, polls, ready, total["below"], widest)
+            if phases:
+                result["dequeue_phases"] = dequeue_phases(name, phases[0], gaps, timings, polls, result)
     if pauses:
         result["stream_pauses"] = pause_totals(text, name, pauses, gaps, omitted)
     remaining = pending.copy()

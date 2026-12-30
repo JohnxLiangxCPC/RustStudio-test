@@ -246,6 +246,47 @@ class WindowReports(unittest.TestCase):
             with self.assertRaises(ValueError):
                 events(bad)
 
+    def test_dequeue_phases_include_callback_to_dequeue_and_unknown_observations(self):
+        # Dequeue to dequeue is 6,000,201 ns. Only the first 4,000,000 ns of the
+        # final poll reach the shared callback, followed by another 2,000,000 ns.
+        base = self.bounded_wait_log().replace("buffer: 0 prior 128 frames held 200 ns, next dequeue 10 ns",
+                                               "buffer: 0 prior 128 frames held 200 ns, next dequeue 6000001 ns")
+        measured = ("0 intervening, before final poll 0 ns, until dequeue 6000000 ns, "
+                    "first callback 4000000 ns, callback relative to cycle 1 to 2 ns, "
+                    "input after first 1 ns, CPU before callback unavailable, "
+                    "SPA before/wait/after 1000000/2333333/666667 ns, CPU unavailable")
+        base += "".join(f"\nsystem gap poll: {i} {measured if i == 0 else 'unavailable'}" for i in range(64))
+        base += ("\nsystem raw gap final event wait with short runnable wait: below prior duration 1 gaps 480 frames, "
+                 "at least prior duration 1 gaps 128 frames, unavailable 0 gaps 0 frames"
+                 "\nsystem dequeue: 2 late intervals, 2 with timestamp gaps, max excess 9000 us"
+                 "\nsystem delivery: 1 late intervals, 1 with timestamp gaps, max excess 9000 us"
+                 "\nsystem raw gap late intervals with short runnable wait: dequeue only 1, delivery only 0, both 1, neither 0"
+                 "\nsystem raw gap late intervals with long runnable wait: dequeue only 0, delivery only 0, both 0, neither 2"
+                 "\nsystem raw gap late intervals with unavailable runnable wait: dequeue only 0, delivery only 0, both 0, neither 63")
+        label = "\nsystem late dequeue at raw gaps with short runnable wait: "
+        line = (label+"measured 2 of 2, before/in/after final event wait 1000201/7333333/2666667 ns total, "
+                "at least prior duration 0/1/1")
+
+        def result(text):
+            return windows.report(text, self.rows)["system"]["raw_gap_waits"]
+
+        self.assertNotIn("dequeue_phases", result(base))
+        tail = dict(gaps=1, measured=1, ns=[0, 5000000, 0], reached=[0, 1, 0])
+        self.assertEqual(result(base+line)["dequeue_phases"]["omitted"], tail)
+        missing = base.replace(measured, "unavailable").replace("below prior duration 1 gaps 480 frames",
+                                                               "below prior duration 0 gaps 0 frames")
+        missing = missing.replace("128 frames, unavailable 0 gaps 0 frames", "128 frames, unavailable 1 gaps 480 frames")
+        part = (label+"measured 1 of 2, before/in/after final event wait 0/5000000/0 ns total, "
+                "at least prior duration 0/1/0")
+        self.assertEqual(result(missing+part)["dequeue_phases"]["omitted"], tail)
+        for bad in (line*2, part, line.replace("of 2", "of 3"), line.replace("0/1/1", "0/0/1"),
+                    line.replace("0/1/1", "1/1/1"), line.replace("1000201", "1000200"),
+                    line.replace("7333333", "2333334"), line.replace("2666667", "2666666")):
+            with self.assertRaises(ValueError):
+                result(base+bad)
+        with self.assertRaises(ValueError):
+            result(self.bounded_wait_log()+line)
+
     def test_raw_lateness_groups_cross_check_retained_packets_and_omitted_remainder(self):
         base = self.bounded_wait_log()
         counts = ("\nsystem dequeue: 3 late intervals, 2 with timestamp gaps, max excess 9000 us"
