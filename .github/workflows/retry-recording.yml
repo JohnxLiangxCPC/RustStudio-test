@@ -1,7 +1,7 @@
-name: Test callback offsets relative to actual mixer recovery
+name: Validate delivery and recovery against shared block read times
 on:
   push:
-    branches: [probe/lite-mix-callback-delay-20261230]
+    branches: [probe/lite-mixer-read-clock-20261230]
 permissions:
   contents: read
   checks: read

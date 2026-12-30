@@ -47,11 +47,41 @@ def check_timing(windows, gap):
             raise ValueError("callback or delivery in wrong sample")
 
 
+def check_read(gap, blocks):
+    """All inputs fetched by the same mix block share a target and a read."""
+    timing = gap.get("mix")
+    if timing is None:
+        return
+    if type(timing.get("accepted")) is not bool and timing.get("accepted") is not None:
+        raise ValueError("invalid acceptance flag")
+    if set(timing) == {"accepted"}:
+        return
+    if set(timing) != {"accepted", "block", "due_ns", "read_ns"}:
+        raise ValueError("incomplete mixer observation")
+    block, due, read = (timing[k] for k in ("block", "due_ns", "read_ns"))
+    if (any(type(v) is not int for v in (block, due, read))
+            or block < 0 or block != (gap["start"]+gap["frames"])//480*480
+            or read < max(0, due)):
+        raise ValueError("invalid mixer observation")
+    if "callback_ns" not in gap:
+        return
+    low, high = gap["callback_ns"]
+    for key, delta in (("target", due), ("read", read)):
+        shift = gap["delivery_lag_ns"] + delta
+        bounds = low+shift, high+shift
+        prior = blocks.get((block, key), bounds)
+        interval = max(bounds[0], prior[0]), min(bounds[1], prior[1])
+        if interval[0] > interval[1]:
+            raise ValueError(f"conflicting {key} times for one mix block")
+        blocks[block, key] = interval
+
+
 def compare(mix):
     windows = checked_windows(mix)
     if "callbacks" not in mix:
         raise ValueError("per-input callback measurements required")
     earliest, latest = frame_clock(windows)
+    blocks = {}
     for name in ("system", "microphone"):
         trace = mix["callbacks"][name]
         if trace["omitted"]:
@@ -63,6 +93,7 @@ def compare(mix):
             if b <= a or overlap != gap["overlap"]:
                 raise ValueError("raw gap disagrees with mix overlap")
             check_timing(windows, gap)
+            check_read(gap, blocks)
 
     for event in locate(mix):
         source, start, end = event["source"], event["start"], event["recovered_at"]
@@ -82,6 +113,13 @@ def compare(mix):
         if gap["start"] != start or gap["frames"] != end-start:
             yield dict(entry, status="partial")
             continue
+        if "mix" in gap:
+            timing = gap["mix"]
+            entry["accepted"] = timing["accepted"]
+            if "block" in timing:
+                entry.update(block=timing["block"], receipt_to_due_ns=timing["due_ns"],
+                             receipt_to_read_ns=timing["read_ns"],
+                             read_late_ns=timing["read_ns"]-timing["due_ns"])
         if "callback_ns" not in gap:
             yield dict(entry, status="no_clock")
             continue

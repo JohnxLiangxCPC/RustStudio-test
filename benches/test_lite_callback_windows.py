@@ -81,3 +81,51 @@ class RecoveryClockTests(unittest.TestCase):
         del mix["callbacks"]
         with self.assertRaisesRegex(ValueError, "required"):
             list(compare(mix))
+
+
+class MixerClockTests(unittest.TestCase):
+    def test_signed_target_margin_and_observed_read_are_independent(self):
+        mix = fixture()
+        gap = mix["callbacks"]["system"]["gaps"][0]
+        for due in (-100, 0, 50):
+            gap["mix"] = dict(accepted=True, block=480, due_ns=due, read_ns=50)
+            row, = compare(mix)
+            self.assertEqual((row["receipt_to_due_ns"], row["receipt_to_read_ns"]), (due, 50))
+            self.assertEqual(row["read_late_ns"], 50-due)
+            self.assertTrue(row["accepted"])
+
+    def test_unobserved_read_has_no_margin(self):
+        mix = fixture()
+        gap = mix["callbacks"]["system"]["gaps"][0]
+        gap["mix"] = dict(accepted=False)
+        row, = compare(mix)
+        self.assertFalse(row["accepted"])
+        self.assertNotIn("receipt_to_due_ns", row)
+
+    def test_invalid_read_clock(self):
+        mix = fixture()
+        gap = mix["callbacks"]["system"]["gaps"][0]
+        for change in (dict(due_ns=11), dict(block=0), dict(read_ns=-1), dict(accepted=1)):
+            gap["mix"] = dict(accepted=True, block=480, due_ns=2, read_ns=10)
+            gap["mix"].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                list(compare(mix))
+
+    def test_two_inputs_require_common_read_and_due_bounds(self):
+        mix = fixture()
+        first = mix["callbacks"]["system"]["gaps"][0]
+        first["mix"] = dict(accepted=True, block=480, due_ns=20, read_ns=30)
+        # The microphone reached the consumer 10 ns later. Its own gap
+        # starts elsewhere, but the first recovered frame uses the same read.
+        second = dict(first, start=600, frames=120, overlap=120, delivery_lag_ns=210,
+                      mix=dict(accepted=True, block=480, due_ns=10, read_ns=20))
+        mix["callbacks"]["microphone"]["gaps"].append(second)
+        mix["loss_spans"]["microphone"] = [[600, 720]]
+        mix["windows"][1]["missing"] = [240, 120, 120]
+        mix["events"][0]["missing"] = [480, 120, 120]
+        self.assertEqual(len(list(compare(mix))), 2)
+        for field in ("due_ns", "read_ns"):
+            second["mix"][field] += 3
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "conflicting"):
+                list(compare(mix))
+            second["mix"][field] -= 3
