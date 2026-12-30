@@ -181,6 +181,13 @@ fn native_worker_writes_an_unaligned_clip_without_capture() {
 
 #[test]
 fn native_interrupted_cut_splits_a_microphone_gap_before_retry() {
+    for preroll in [0, 120] {
+        check_interrupted_cut(preroll);
+    }
+}
+
+#[cfg(test)]
+fn check_interrupted_cut(preroll: u64) {
     use super::{Driver, Input, STEP, worker::Writer};
     use std::fs;
 
@@ -197,8 +204,8 @@ fn native_interrupted_cut_splits_a_microphone_gap_before_retry() {
         let mut driver = Driver::controlled(&control, profile.nv12_bytes(), 60, |interval| {
             clip.write(interval.index, interval.nv12, interval.pcm)
         });
-        driver.timeline.video(7000, &image).unwrap();
-        // Align the first picture with the mix. The two missing blocks
+        driver.timeline.video(7000 + preroll, &image).unwrap();
+        // With or without a host offset, the two missing blocks
         // bracket the one-second cut, with further data on both inputs.
         for block in 0..=112 {
             let time = 7000 + block * 480;
@@ -215,18 +222,24 @@ fn native_interrupted_cut_splits_a_microphone_gap_before_retry() {
     }
     drop(clip);
     assert_eq!(control.frames(), 33);
-    assert_eq!(control.published_mix_range(), Some(0..48000));
+    assert_eq!(
+        control.published_mix_range(),
+        Some(preroll..preroll + 48000)
+    );
     assert_eq!(control.missing_audio_frames(), [0, 960]);
-    assert_eq!(control.published_input_buffer_holes(), Some([0, 480]));
+    let inside = 480 + preroll;
+    assert_eq!(control.published_input_buffer_holes(), Some([0, inside]));
     let report = control.interrupted_mix().unwrap();
     assert!(
-        report.contains("Microphone buffer gaps (stereo frames): 480 in published MP4s, 480 outside"),
+        report.contains(&format!(
+            "Microphone buffer gaps (stereo frames): {inside} in published MP4s, {} outside",
+            960 - inside
+        )),
         "{report}"
     );
 
-    let original = || {
-        ["00001.mp4", "00002.partial.mp4"].map(|name| fs::read(first.join(name)).unwrap())
-    };
+    let original =
+        || ["00001.mp4", "00002.partial.mp4"].map(|name| fs::read(first.join(name)).unwrap());
     let saved = original();
     let retry = control.next_attempt();
     assert_eq!(retry.published_input_buffer_holes(), None);
@@ -238,7 +251,7 @@ fn native_interrupted_cut_splits_a_microphone_gap_before_retry() {
     assert_eq!(clip.finish(4).unwrap().segments, 1);
     assert!(second.join("00001.mp4").is_file());
     assert_eq!(original(), saved);
-    assert_eq!(control.published_input_buffer_holes(), Some([0, 480]));
+    assert_eq!(control.published_input_buffer_holes(), Some([0, inside]));
 }
 
 #[test]

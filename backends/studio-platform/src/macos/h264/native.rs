@@ -46,50 +46,14 @@ impl Session {
         )
     }
 
-    fn hardware(&self) -> io::Result<bool> {
-        let mut raw: *mut CFType = ptr::null_mut();
-        // SAFETY: CopyProperty transfers one retained CF object to the output slot.
-        let value = unsafe {
-            check(
-                VTSessionCopyProperty(
-                    &self.0,
-                    kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
-                    None,
-                    ptr::from_mut(&mut raw).cast(),
-                ),
-                "query hardware acceleration",
-            )?;
-            CFRetained::from_raw(
-                NonNull::new(raw).ok_or_else(|| invalid("Missing hardware status."))?,
-            )
-        };
-        value
-            .downcast_ref::<CFBoolean>()
-            .map(CFBoolean::as_bool)
-            .ok_or_else(|| invalid("Invalid hardware status."))
-    }
-}
-
-pub struct H264Encoder {
-    session: Session,
-    profile: RecordingProfile,
-    hardware: bool,
-    stream: Stream,
-    next: u32,
-    failed: bool,
-}
-
-impl H264Encoder {
-    pub fn new(profile: RecordingProfile, require_hardware: bool) -> io::Result<Self> {
+    fn prepare(
+        profile: RecordingProfile,
+        spec: &CFDictionary<CFString, CFBoolean>,
+    ) -> io::Result<Self> {
         let mut raw = ptr::null_mut();
         // SAFETY: Output is a create-rule CF object. Encode calls supply their
         // own output blocks, so the session callback and context are null.
         let session = unsafe {
-            let spec = flag(if require_hardware {
-                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder
-            } else {
-                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder
-            });
             check(
                 VTCompressionSession::create(
                     None,
@@ -130,10 +94,60 @@ impl H264Encoder {
             )?;
             check(session.0.prepare_to_encode_frames(), "prepare encoder")?;
         }
-        let hardware = session.hardware()?;
-        if require_hardware && !hardware {
-            return Err(invalid("VideoToolbox did not use hardware acceleration."));
-        }
+        Ok(session)
+    }
+
+    fn hardware(&self) -> io::Result<Option<bool>> {
+        let mut raw: *mut CFType = ptr::null_mut();
+        // SAFETY: CopyProperty transfers one retained CF object to the output slot.
+        let value = unsafe {
+            let status = VTSessionCopyProperty(
+                &self.0,
+                kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                None,
+                ptr::from_mut(&mut raw).cast(),
+            );
+            if status == kVTPropertyNotSupportedErr {
+                return Ok(None);
+            }
+            check(status, "query hardware acceleration")?;
+            CFRetained::from_raw(
+                NonNull::new(raw).ok_or_else(|| invalid("Missing hardware status."))?,
+            )
+        };
+        value
+            .downcast_ref::<CFBoolean>()
+            .map(|value| Some(value.as_bool()))
+            .ok_or_else(|| invalid("Invalid hardware status."))
+    }
+}
+
+pub struct H264Encoder {
+    session: Session,
+    profile: RecordingProfile,
+    hardware: bool,
+    stream: Stream,
+    next: u32,
+    failed: bool,
+}
+
+impl H264Encoder {
+    pub fn new(profile: RecordingProfile, require_hardware: bool) -> io::Result<Self> {
+        // SAFETY: These are the documented encoder specification keys.
+        let enable = unsafe { kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder };
+        let key = if require_hardware {
+            // SAFETY: This key accepts a CFBoolean and implies Enable.
+            unsafe { kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder }
+        } else {
+            enable
+        };
+        let session = Session::prepare(profile, &flag(key))?;
+        let status = session.hardware()?;
+        let (session, hardware) =
+            super::confirm_acceleration(session, require_hardware, status, || {
+                let disabled = CFDictionary::from_slices(&[enable], &[CFBoolean::new(false)]);
+                Session::prepare(profile, &disabled)
+            })?;
         Ok(Self {
             session,
             profile,
