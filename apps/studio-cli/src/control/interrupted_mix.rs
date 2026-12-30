@@ -215,6 +215,17 @@ impl Control {
                 }
             }
         }
+        if let Some(holes) = self.shared_buffer_holes()
+            && (1..=both).contains(&holes)
+            && both <= system.min(mic)
+        {
+            message.push_str("\nSimultaneous buffer gaps (stereo frames): ");
+            if let Some(saved) = self.published_shared_buffer_holes() {
+                write!(message, "{saved} in published MP4s, {} outside", holes - saved).unwrap();
+            } else {
+                write!(message, "{holes} measured, saved amount unknown").unwrap();
+            }
+        }
         Some(message)
     }
 }

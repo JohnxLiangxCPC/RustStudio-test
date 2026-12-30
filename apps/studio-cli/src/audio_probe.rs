@@ -2315,6 +2315,77 @@ fn audio_handoff_is_distinct_from_dequeue_lateness() {
 }
 
 #[test]
+fn interrupted_holes_only_count_the_confirmed_segment_before_retry() {
+    use std::num::NonZeroU32;
+    use studio_core::audio::{ClockedInput, FRAMES};
+    use studio_core::recording::RecordingSession;
+    use studio_media::codec::Track;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut session =
+        RecordingSession::segmented(&root.path().join("take"), NonZeroU32::MIN).unwrap();
+    let mut levels = Levels::default();
+    let control = levels.control.clone();
+    let lead = crate::recording_lead_frames(control.mode());
+    let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+    control.set_volume([0, 0]);
+    for block in 0..110 {
+        let first = block * FRAMES as u64;
+        // An early underrun and a buffered hole crossing the cut must
+        // remain distinct, even when both inputs are muted.
+        for input in &mut inputs {
+            if block == 96 {
+                input.push(48_480, &[[0.; 2]; FRAMES], true).unwrap();
+            } else if !matches!(block, 10 | 97..=101) {
+                input.push(first, &[[0.; 2]; FRAMES], true).unwrap();
+            }
+        }
+        levels.add(&mut inputs, first).unwrap();
+    }
+    control.submitted(33 - lead);
+    control.finish_audio(
+        &inputs,
+        None,
+        levels.activity,
+        levels.intervals,
+        &levels.shared,
+    );
+    assert_eq!(control.both_missing_frames(), 2880);
+    assert_eq!(control.shared_buffer_holes(), Some(2400));
+    assert_eq!(control.published_shared_buffer_holes(), None);
+    let report = || control.interrupted_mix().unwrap();
+    assert!(report().contains("2400 measured, saved amount unknown"));
+    control.track_publication(session.progress()).unwrap();
+    assert_eq!(control.published_shared_buffer_holes(), Some(0));
+    assert!(report().contains("0 in published MP4s, 2400 outside"));
+
+    session
+        .header(&[0, 0, 1, 0x67, 66, 0, 31, 0, 0, 1, 0x68, 0x80])
+        .unwrap();
+    let mut audio = 0;
+    for i in 0..33 {
+        let pts = i * 1600;
+        session
+            .push(Track::Video, pts, vec![0, 0, 1, 0x65, 1])
+            .unwrap();
+        while audio < pts + 1600 {
+            session.push(Track::Audio, audio, vec![1]).unwrap();
+            audio += 1024;
+        }
+    }
+    let inside = 1920 - u64::from(lead) * 1600;
+    assert_eq!(control.published_shared_buffer_holes(), Some(inside));
+    assert!(report().contains(&format!(
+        "Simultaneous buffer gaps (stereo frames): {inside} in published MP4s, {} outside",
+        2400 - inside
+    )));
+    let retry = control.next_attempt();
+    assert_eq!(retry.shared_buffer_holes(), None);
+    assert_eq!(retry.published_shared_buffer_holes(), None);
+    assert_eq!(retry.interrupted_mix(), None);
+}
+
+#[test]
 fn shared_holes_are_split_at_a_video_cut_inside_a_mixed_loss_block() {
     use studio_core::audio::ClockedInput;
 
