@@ -1,7 +1,7 @@
-name: Check connected xruns spanning scheduler reads against exact Lite sample ranges
+name: Locate missing sample onsets on the connected Lite mix clock
 on:
   push:
-    branches: [probe/lite-connected-boundaries-20261230]
+    branches: [probe/lite-connected-onsets-20261230]
 permissions:
   contents: read
 env:
@@ -106,9 +106,13 @@ jobs:
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
+          grep '^{' "$RUNNER_TEMP/results" | grep '"low": 1,' | sed 's/^/::notice::/' || true
           test "$(grep -c '"offset": 0,' "$RUNNER_TEMP/results")" = 8 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
+      - name: Preserve second half of relative observations
+        if: always()
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"low": 2,' | sed 's/^/::notice::/'

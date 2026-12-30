@@ -1,6 +1,6 @@
 import unittest
 
-from lite_connected import check_edges, mix_origin, windows
+from lite_connected import check_edges, connected_spans, mix_origin, windows
 from worker_trace_pair import NODES
 
 
@@ -21,6 +21,25 @@ class ConnectedMixTests(unittest.TestCase):
 
     def run_windows(self, limit=4800):
         return windows(self.samples, self.ticks, 48000, limit, self.ranges)
+
+    def test_spans_keep_the_true_start_even_before_the_first_sample(self):
+        self.ranges["system"] = [(0, 3), (3, 7), (2300, 2400), (2400, 2500), (4700, 5000)]
+        spans = self.run_windows()["loss_spans"]
+        self.assertEqual(spans["system"], [[0, 7], [2300, 2500], [4700, 4800]])
+        self.assertEqual(spans["microphone"], [[2350, 2700]])
+        self.assertEqual(self.ranges["system"][-1], (4700, 5000))
+
+    def test_loss_entirely_in_a_read_or_starting_at_the_cut(self):
+        self.ranges = dict(system=[(2400, 2401)], microphone=[(4800, 4900)], both=[])
+        data = self.run_windows()
+        self.assertEqual(data["loss_spans"], dict(system=[[2400, 2401]], microphone=[]))
+        self.assertTrue(all(not any(w["missing"]) for w in data["windows"]))
+        self.assertEqual(data["events"][2]["missing"], [1, 0, 0])
+
+    def test_invalid_traces_are_not_silently_reordered(self):
+        for span in [(-1, 4), (2, 2), (5, 8)]:
+            with self.subTest(span=span), self.assertRaises(ValueError):
+                connected_spans(dict(system=[(0, 6), span], microphone=[]), 20)
 
     def test_offset_uses_raw_cycle_instead_of_delayed_input(self):
         text = ("Interrupted deliveries: 31 submitted pictures\n"

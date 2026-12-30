@@ -40,6 +40,22 @@ def missing(ranges, start, end):
             for key in ("system", "microphone", "both")]
 
 
+def connected_spans(ranges, limit):
+    """Keep exact mix positions before the cut, merging changes in delivery evidence."""
+    spans = {"system": [], "microphone": []}
+    for name, merged in spans.items():
+        for start, end in ranges[name]:
+            if not 0 <= start < end or (merged and start < merged[-1][1]):
+                raise ValueError("invalid connected loss range")
+            if start >= limit:
+                break
+            if merged and merged[-1][1] == start:
+                merged[-1][1] = min(end, limit)
+            else:
+                merged.append([start, min(end, limit)])
+    return spans
+
+
 def windows(samples, cycles, origin, limit, ranges):
     """Partition consecutive driver edges without assigning a read to either window."""
     from pipewire_retry_recording import worker_intervals
@@ -111,7 +127,8 @@ def windows(samples, cycles, origin, limit, ranges):
                     for i, count in enumerate(missing(ranges, low, high)):
                         if affected[i]:
                             window["boundary_overlap"][i] += count
-    return dict(windows=result, skipped=skipped, groups=groups, events=events, breaks=breaks)
+    return dict(windows=result, skipped=skipped, groups=groups, events=events, breaks=breaks,
+                loss_spans=connected_spans(ranges, limit))
 
 
 def check_edges(data, schedule):
