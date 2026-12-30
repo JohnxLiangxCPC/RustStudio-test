@@ -65,18 +65,7 @@ pub(crate) fn convert_420<'a, const PLANAR: bool>(
     }
 }
 
-// Rec.709 limited range with fixed-point coefficients scaled by 65536.
-fn y_value(r: i32, g: i32, b: i32) -> u8 {
-    let value = 11966 * r + 40254 * g + 4064 * b;
-    (16 + ((value + 32768) >> 16)) as u8
-}
-
-fn uv_pair(red: i32, green: i32, blue: i32) -> [u8; 2] {
-    let u = -6596 * red - 22188 * green + 28784 * blue;
-    let v = 28784 * red - 26145 * green - 2639 * blue;
-    let quantize = |c: i32| (128 + ((c + 131072) >> 18)) as u8;
-    [quantize(u), quantize(v)]
-}
+use crate::overlay::{uv_pair, y_value};
 
 // For a 1:1 conversion, read two contiguous pixels per row without
 // building a column map or indexing back into the complete frame.

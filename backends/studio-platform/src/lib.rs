@@ -16,6 +16,7 @@ pub use folder::{pick_folder, reveal_segment};
 pub mod macos;
 mod microphone;
 pub mod mock;
+pub mod overlay;
 pub use microphone::FixedMicrophoneError;
 mod stall;
 pub use stall::{DeliveryStall, after_capture_cleanup};
