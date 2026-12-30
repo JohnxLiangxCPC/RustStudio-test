@@ -17,6 +17,12 @@ class NativeInstall(unittest.TestCase):
         self.shortcut = self.work / "Lite.lnk"
         self.settings = self.work / "lite.json"
         self.msi = self.work / "trial.msi"
+        self.msi.write_bytes(b"not part of the installed size")
+        self.cache = self.work / "cache.msi"
+        self.product = "test product"
+        self.lookup = self.enterContext(patch.object(trial.installed_size, "cached_package",
+                                                    side_effect=lambda _: self.cache if self.cache.exists() else None))
+        self.allocate = self.enterContext(patch.object(trial.installed_size, "allocation", return_value=4096))
         self.run = self.enterContext(patch.object(subprocess, "run"))
         self.registry = self.enterContext(patch.object(trial, "registry", return_value={}))
         self.enterContext(patch.dict(os.environ, SystemRoot=str(self.work / "Windows")))
@@ -25,6 +31,7 @@ class NativeInstall(unittest.TestCase):
             (self.work / filename).write_bytes(filename.encode())
 
     def install(self):
+        self.cache.write_bytes(b"cache")
         self.folder.mkdir(parents=True)
         for filename in trial.FILES:
             (self.folder / filename).write_bytes((self.work / filename).read_bytes())
@@ -32,7 +39,7 @@ class NativeInstall(unittest.TestCase):
         self.registry.return_value = dict(Version="0.1.0", Shortcut=1, FontNotices=1, CargoNotices=1)
 
     def exercise(self):
-        return trial.transaction(self.msi, self.folder, self.shortcut, self.settings, "0.1.0")
+        return trial.transaction(self.msi, self.folder, self.shortcut, self.settings, "0.1.0", self.product)
 
     def test_wix_uses_same_file_and_component_identities_and_early_removal(self):
         root = ET.fromstring(trial.template())
@@ -95,6 +102,7 @@ class NativeInstall(unittest.TestCase):
                     self.settings.touch()
                 return subprocess.CompletedProcess(command, 0, output, "")
             elif command[1] == "/x":
+                self.cache.unlink()
                 for filename in trial.FILES:
                     (self.folder / filename).unlink()
                 if fault != "shortcut":
@@ -142,29 +150,35 @@ class NativeInstall(unittest.TestCase):
 
     def test_success_removes_the_fixture_and_returns_the_report(self):
         self.simulate(self.report)
-        self.assertEqual(self.exercise(), self.report.rstrip())
+        report, footprint = self.exercise()
+        self.assertEqual(report, self.report.rstrip())
+        self.assertEqual(set(footprint["files"]), {*trial.FILES, "shortcut", "cache"})
+        self.assertEqual(footprint["total"]["logical"], sum(map(len, trial.FILES)) + len(b"linkcache"))
+        self.assertEqual(footprint["total"]["allocated"], 5 * 4096)
         self.assertFalse(self.folder.exists())
         self.assertEqual([c.args[0][1] for c in self.run.call_args_list], ["/i", "--version", "/x"])
 
     def test_second_removal_must_remove_the_empty_lite_folder(self):
         self.simulate(self.report)
-        args = self.msi, self.folder, self.shortcut, self.settings, "0.1.0"
+        args = self.msi, self.folder, self.shortcut, self.settings, "0.1.0", self.product
         with self.assertRaisesRegex(ValueError, "the empty Lite"):
             trial.transaction(*args, with_user_data=False)
         self.folder.rmdir()
         self.simulate(self.report, fault="remove empty")
-        self.assertEqual(trial.transaction(*args, with_user_data=False), self.report.rstrip())
+        self.assertEqual(trial.transaction(*args, with_user_data=False)[0], self.report.rstrip())
         self.assertFalse(self.folder.exists())
         self.assertTrue(self.folder.parent.is_dir())
 
     def test_clean_parent_can_disappear_only_when_created_for_this_install(self):
         self.folder = self.work / "Programs" / trial.NAME
         self.simulate(self.report, fault="remove parent")
-        args = self.msi, self.folder, self.shortcut, self.settings, "0.1.0"
+        args = self.msi, self.folder, self.shortcut, self.settings, "0.1.0", self.product
         summary = trial.cycles(*args)
         self.assertFalse(summary["parent_before"])
         self.assertFalse(summary["parent_after_first_removal"])
         self.assertTrue(summary["sibling_preserved"])
+        self.assertEqual(len(summary["installed_bytes"]), 3)
+        self.assertTrue(summary["cache_removed"])
         self.assertEqual(self.run.call_count, 9)
         self.assertEqual(list(self.folder.parent.iterdir()), [])
         with self.assertRaisesRegex(ValueError, "pre-existing Programs"):
@@ -174,7 +188,45 @@ class NativeInstall(unittest.TestCase):
         self.folder = self.work / "Programs" / trial.NAME
         self.simulate(self.report, fault="sibling")
         with self.assertRaisesRegex(ValueError, "unrelated program"):
-            trial.cycles(self.msi, self.folder, self.shortcut, self.settings, "0.1.0")
+            trial.cycles(self.msi, self.folder, self.shortcut, self.settings, "0.1.0", self.product)
+
+    def test_missing_cache_aborts_measurement_and_still_uninstalls(self):
+        self.simulate(self.report)
+        self.lookup.side_effect = [None, None]
+        with self.assertRaisesRegex(ValueError, "Missing registered"):
+            self.exercise()
+        self.assertEqual(self.run.call_args.args[0][1], "/x")
+
+    def test_existing_product_blocks_installation(self):
+        self.cache.touch()
+        with self.assertRaisesRegex(FileExistsError, "registered"):
+            self.exercise()
+        self.run.assert_not_called()
+
+    def test_registration_and_file_must_both_disappear(self):
+        self.lookup.side_effect = [self.cache, None]
+        with self.assertRaisesRegex(ValueError, "registration remains"):
+            trial.installed_size.check_removed(self.product, self.cache)
+        self.cache.touch()
+        with self.assertRaisesRegex(ValueError, "cache remains"):
+            trial.installed_size.check_removed(self.product, self.cache)
+
+    def test_do_not_charge_source_installer_or_shared_files(self):
+        self.install()
+        payload = {n: self.folder / n for n in trial.FILES}
+        with self.assertRaisesRegex(ValueError, "Source installer"):
+            trial.installed_size.measure(self.msi, payload, self.shortcut, self.msi)
+        (self.work / "extra").hardlink_to(self.cache)
+        with self.assertRaisesRegex(ValueError, "independent"):
+            trial.installed_size.measure(self.msi, payload, self.shortcut, self.cache)
+
+    def test_zero_allocation_does_not_hide_logical_size(self):
+        self.install()
+        payload = {n: self.folder / n for n in trial.FILES}
+        self.allocate.side_effect = [2**33, 8192, 4096, 0, 0]
+        result = trial.installed_size.measure(self.msi, payload, self.shortcut, self.cache)
+        self.assertEqual(result["files"]["shortcut"], {"logical": 4, "allocated": 0})
+        self.assertEqual(result["total"]["allocated"], 2**33 + 12288)
 
     def test_program_does_not_search_compiler_directories(self):
         self.install()

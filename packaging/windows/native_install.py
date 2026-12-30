@@ -11,6 +11,8 @@ import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 
+import installed_size
+
 
 NAME = "RustStudio Lite"
 KEY = r"Software\RustStudio\Lite"
@@ -64,12 +66,13 @@ def make_installer(work, program, notices, version):
         shutil.copyfile(source, work / filename)
     (work / "trial.wxs").write_bytes(template())
     # Keep the trial's product and upgrade identities out of the release family.
+    product = str(uuid.uuid4()).upper()
     subprocess.run([wix / "candle.exe", "-nologo", "-arch", "x64", f"-dVersion={version}",
-                    f"-dProductCode={uuid.uuid4()}", f"-dUpgradeCode={uuid.uuid4()}",
+                    f"-dProductCode={product}", f"-dUpgradeCode={uuid.uuid4()}",
                     "trial.wxs"], cwd=work, check=True)
     subprocess.run([wix / "light.exe", "-nologo", "-sice:ICE64", "-out", "trial.msi", "trial.wixobj"],
                    cwd=work, check=True)
-    return work / "trial.msi"
+    return work / "trial.msi", "{" + product + "}"
 
 
 def registry():
@@ -101,9 +104,11 @@ def verify_program(work, folder, shortcut, version):
     return result.stdout.rstrip()
 
 
-def transaction(msi, folder, shortcut, settings, version, *, with_user_data=True):
+def transaction(msi, folder, shortcut, settings, version, product, *, with_user_data=True):
     if any(os.path.lexists(path) for path in (folder, shortcut, settings)) or registry():
         raise FileExistsError("Expected an unused Lite profile and installation directory")
+    if installed_size.cached_package(product) is not None:
+        raise FileExistsError("Product already registered")
     shared_existed = folder.parent.is_dir()
     args = [msi, "/qn", "/norestart"]
     subprocess.run(["msiexec.exe", "/i", *args], check=True, timeout=120)
@@ -112,11 +117,15 @@ def transaction(msi, folder, shortcut, settings, version, *, with_user_data=True
         report = verify_program(msi.parent, folder, shortcut, version)
         if settings.exists():
             raise ValueError("Version query created preferences")
+        cache = installed_size.cached_package(product)
+        payload = {name: folder / name for name in FILES}
+        footprint = installed_size.measure(msi, payload, shortcut, cache)
         if with_user_data:
             with marker.open("xb") as stream:
                 stream.write(b"preserve")
     finally:
         subprocess.run(["msiexec.exe", "/x", *args], check=True, timeout=120)
+    installed_size.check_removed(product, cache)
     if registry() or any(os.path.lexists(p) for p in (shortcut, settings, *(folder / n for n in FILES))):
         raise ValueError("Uninstallation left managed files or registration")
     if with_user_data:
@@ -128,26 +137,29 @@ def transaction(msi, folder, shortcut, settings, version, *, with_user_data=True
         raise ValueError("Expected removal of the empty Lite directory")
     if shared_existed and not folder.parent.is_dir():
         raise ValueError("Uninstallation removed a pre-existing Programs directory")
-    return report
+    return report, footprint
 
 
-def cycles(msi, folder, shortcut, settings, version):
+def cycles(msi, folder, shortcut, settings, version, product):
     # A fresh Windows profile may have no Programs directory. MSI can remove
     # that empty parent when it created it, but must keep an existing one.
     shared = folder.parent
     before = shared.is_dir()
-    args = msi, folder, shortcut, settings, version
-    report = transaction(*args, with_user_data=False)
+    args = msi, folder, shortcut, settings, version, product
+    report, first = transaction(*args, with_user_data=False)
+    footprints = [first]
     after = shared.is_dir()
     shared.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=shared) as sibling:
         unrelated = Path(sibling) / "other.txt"
         unrelated.write_bytes(b"unrelated")
         for keep_user_file in (True, False):
-            transaction(*args, with_user_data=keep_user_file)
+            _, footprint = transaction(*args, with_user_data=keep_user_file)
+            footprints.append(footprint)
             if unrelated.read_bytes() != b"unrelated":
                 raise ValueError("Uninstallation changed an unrelated program")
     return dict(report=report, parent_before=before, parent_after_first_removal=after,
+                installed_bytes=footprints, cache_removed=True,
                 user_data_preserved=True, empty_lite_removed=True, sibling_preserved=True)
 
 
@@ -160,9 +172,9 @@ def trial(program, notices, version):
     menu = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs"
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        msi = make_installer(work, program, notices, version)
+        msi, product = make_installer(work, program, notices, version)
         paths = (local / "Programs" / NAME, menu / (NAME + ".lnk"), local / "RustStudio/lite.json")
-        result = cycles(msi, *paths, version)
+        result = cycles(msi, *paths, version, product)
         staged = work / FILES[0]
         cargo = work / FILES[2]
         return dict(**result, msi_bytes=msi.stat().st_size, program_bytes=staged.stat().st_size,
