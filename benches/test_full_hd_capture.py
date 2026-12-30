@@ -9,6 +9,39 @@ import full_hd_capture as hd
 
 
 class MinuteTests(unittest.TestCase):
+    @patch("lite_cpu.current_group", return_value=hd.Path("/private"))
+    @patch("pathlib.Path.read_text")
+    def test_require_shared_quota_and_complete_statistics(self, read, group):
+        stats = "nr_periods 12\nnr_throttled 4\nthrottled_usec 50\n"
+        read.side_effect = ["max 100000", stats]
+        sample = hd.quota_sample(7, 8)
+        group.assert_called_once_with(7, 8)
+        self.assertIsNone(sample.quota_us)
+        self.assertEqual(sample.period_us, 100000)
+        self.assertEqual(sample.values["nr_throttled"], 4)
+        for lines in (["0 1"], ["100 0"], ["max"], ["max 10", "usage_usec 3"],
+                      ["25 100", stats.replace("50", "-1")]):
+            read.side_effect = lines
+            self.assertIsNone(hd.quota_sample(7, 8))
+        group.side_effect = ValueError("different CPU groups")
+        self.assertIsNone(hd.quota_sample(7, 8))
+
+    def test_quota_brackets_capture_samples_without_disclosing_absolute_values(self):
+        points = [(12, 13, (1, 2, 3)), (60, 62, (4, 5, 6))]
+        values = dict(nr_periods=7, nr_throttled=3, throttled_usec=29)
+        first = hd.QuotaSample(hd.Path("/private"), 20000, 100000, 9, 11, values)
+        last = first._replace(start=63, end=65, values=dict(nr_periods=11, nr_throttled=4, throttled_usec=39))
+        self.assertEqual(hd.quota_report(first, last, points),
+                         dict(quota_us=20000, period_us=100000, inner_ns=52, outer_ns=56,
+                              nr_periods=4, nr_throttled=1, throttled_usec=10))
+        self.assertEqual(hd.quota_report(first, last._replace(values=values), points)["nr_throttled"], 0)
+        self.assertIsNone(hd.quota_report(None, last, points))
+        self.assertIsNone(hd.quota_report(first._replace(end=13), last, points))
+        for bad in [None, last._replace(group=hd.Path("/other")), last._replace(quota_us=None),
+                    last._replace(period_us=50000), last._replace(start=61), last._replace(end=62),
+                    last._replace(values=dict(values, nr_throttled=2))]:
+            self.assertIsNone(hd.quota_report(first, bad, points))
+
     def test_player_latency_belongs_to_the_connected_playback_node(self):
         def node(name="pw-play", serial=12, latency="128/48000"):
             props = {"node.name": name, "object.serial": serial, "node.latency": latency}

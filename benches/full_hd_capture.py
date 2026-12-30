@@ -13,6 +13,7 @@ import subprocess as sp
 import tempfile
 import time
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from linux_encoder import verify_worker
 from pipewire_retry_recording import (VIDEO, capture_task, inventory, take_report, worker_intervals)
@@ -126,6 +127,45 @@ def input_sizes(text):
     return tracks
 
 
+class QuotaSample(NamedTuple):
+    group: Path
+    quota_us: int | None
+    period_us: int
+    start: int
+    end: int
+    values: dict
+
+
+def quota_sample(*members):
+    """Check membership at each read. Keep host paths and PIDs out of the report."""
+    from lite_cpu import current_group, quota_values
+    try:
+        group = current_group(*members)
+        limit, period = (group / "cpu.max").read_text().split()
+        quota = None if limit == "max" else int(limit)
+        period = int(period)
+        if period <= 0 or (quota is not None and quota <= 0):
+            return None
+        start = time.monotonic_ns()
+        values = quota_values((group / "cpu.stat").read_text())
+        return QuotaSample(group, quota, period, start, time.monotonic_ns(), values)
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def quota_report(first, last, points):
+    """The two cpu.stat reads must enclose both capture worker samples."""
+    if first is None or last is None or first[:3] != last[:3]:
+        return None
+    if not first.start <= first.end <= points[0][0] < points[1][1] <= last.start <= last.end:
+        return None
+    changes = {key: value - first.values[key] for key, value in last.values.items()}
+    if min(changes.values()) < 0:
+        return None
+    return dict(quota_us=first.quota_us, period_us=first.period_us, inner_ns=last.start-first.end,
+                outer_ns=last.end-first.start, **changes)
+
+
 def capture_schedule(first, last):
     """Bound the schedstat sample interval without any profiler timestamps."""
     for start, end, counters_at_read in (first, last):
@@ -194,7 +234,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                        PIPEWIRE_REMOTE=remote, PIPEWIRE_RUNTIME_DIR=str(directory), LC_ALL="C")
             daemon = start(["pipewire", "-c", config], env, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
             wait_for(daemon, (directory / remote).is_socket)
-            return env
+            return env, daemon.pid
 
         def link(left, right):
             for side in ("FL", "FR"):
@@ -207,14 +247,14 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if template.count(marker) != 1:
             raise ValueError("unexpected audio configuration")
         config.write_text(template.replace(marker, marker+"\n    { name = libpipewire-module-profiler }"))
-        audio = server(root, config, REMOTE)
+        audio, audio_pid = server(root, config, REMOTE)
         if quantum is not None:
             run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(quantum))
         config = root / "video.conf"
         config.write_text("\n".join(s for s in VIDEO.read_text().splitlines() if "videotestsrc" not in s)+"\n")
         if "studio-mock" in config.read_text():
             raise ValueError("conflicting video fixture")
-        video = server(video_dir, config, "pipewire-0")
+        video, video_pid = server(video_dir, config, "pipewire-0")
         with socket.socket(socket.AF_UNIX) as fd:
             fd.connect(str(video_dir / "pipewire-0"))
             source = start([pattern, "1080p30"], video, stdin=fd, stdout=sp.PIPE, text=True)
@@ -271,6 +311,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             # The child handle belongs to dbus-run-session. Use the recorder
             # PID from the server's client credentials for placement checks.
             recorder = SimpleNamespace(pid=int(task.parents[2].name), poll=proc.poll)
+            members = [recorder.pid, audio_pid, video_pid, source.pid, player.pid]
+            if load.encoder is not None:
+                members.append(load.encoder.pid)
             report["allowed"] = len(load.allowed)
             with task.open("rb", buffering=0) as handle:
                 points = []
@@ -289,8 +332,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                             continue
                         if not points:
                             load.begin(recorder, task.parent)
+                            quota_start = quota_sample(*members)
                         points.append(sample(handle))
                         if len(points) == 2:
+                            report["cgroup"] = quota_report(quota_start, quota_sample(*members), points)
                             load.end(recorder, task.parent)
                             report["external"] = load.summary
                     else:
