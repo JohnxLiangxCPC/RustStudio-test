@@ -50,7 +50,44 @@ def peaks(actual, reference, start, frames):
             for side in (0, 1)]
 
 
-def compare(row, pcm, parts):
+def differences(actual, expected):
+    """Report every affected frame once, including differences on either side."""
+    if len(actual) != len(expected) or not actual or len(actual) % 2:
+        raise ValueError("invalid stereo playback lengths")
+    affected = [i // 2 for i in range(0, len(actual), 2)
+                if max(abs(actual[i + side] - expected[i + side]) for side in (0, 1)) > .001]
+    return dict(count=len(affected), first=affected[0] if affected else None,
+                last=affected[-1] if affected else None)
+
+
+def prefixes(folder, row):
+    """Replay one, two or three prior units while retaining the exact same carried tail."""
+    from aac_adts import packet_offsets
+    from pipewire_retry_recording import decode_packets
+    from recording_content import joined_aac
+
+    counts = row["audio_packets_by_file"]
+    carry = row["edits"][0]["padding"]
+    length = row["edits"][1]["frames"]
+    with joined_aac(folder, counts, edited=True) as stream:
+        offsets = list(packet_offsets(stream, sum(counts)))
+        offsets.append(stream.tell())
+        result = []
+        for prior in (1, 2, 3):
+            raw = decode_packets(stream, offsets, counts[0] - prior, sum(counts))
+            result.append(trim_history(raw, prior, carry, length))
+    return result
+
+
+def trim_history(raw, prior, carry, length):
+    start = prior * 1024 - carry
+    if (prior not in (1, 2, 3) or not 0 < carry < 1024 or length < carry
+            or len(raw) % 2048 or not 0 <= len(raw) // 2 - start - length < 1024):
+        raise ValueError("incorrect history or presentation")
+    return raw[2 * start:2 * (start + length)]
+
+
+def compare(row, pcm, parts, history=None):
     """A raw join and an edit-length join share the same reference. Never realign."""
     first, second = row["edits"]
     lengths = [first["frames"], second["frames"]]
@@ -77,8 +114,10 @@ def compare(row, pcm, parts):
         presented.extend(samples[:2 * length])
         files.append(dict(frames=len(samples) // 2, extra=len(samples) // 2 - length,
                           peak=peaks(presented, reference, start, length)))
-    if max(max(f["peak"]) for f in files) > .001:
-        raise ValueError(f"edited playback differs from continuous audio {files}")
+        files[-1]["differences"] = differences(samples[:2 * length], reference[2 * start:2 * (start + length)])
+    if history is not None:
+        suffix = presented[2 * cut:]
+        files[1]["history_peaks"] = [peaks(suffix, h, 0, lengths[1]) for h in history]
 
     recovery = recovery_windows(row, row["audio_trace"], dict(independent=presented, continuous=reference))
     checks = []
@@ -87,11 +126,13 @@ def compare(row, pcm, parts):
             raise ValueError("changed playback recovery reference")
         checks.append(dict(end=actual["end"], peak=actual.get("peak_difference"),
                            delay=actual["independent"]["delay"]))
-    return dict(files=files, carried=carried, carried_peak=peaks(presented, reference, cut, carried),
+    return dict(matched=all(f["differences"]["count"] == 0 for f in files),
+                files=files, carried=carried, carried_peak=peaks(presented, reference, cut, carried),
                 first_window_peak=peaks(presented, reference, cut, SHORT),
                 raw_first_window_peak=peaks(raw, reference, cut, SHORT), recovery=checks)
 
 
 def playback(folder, row, pcm):
-    return {name: compare(row, pcm, (reader(folder / f"{n:05d}.mp4") for n in (1, 2)))
+    history = prefixes(folder, row)
+    return {name: compare(row, pcm, (reader(folder / f"{n:05d}.mp4") for n in (1, 2)), history)
             for name, reader in (("mpv", mpv), ("gstreamer_avdec_aac", play))}

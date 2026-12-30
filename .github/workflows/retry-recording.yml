@@ -1,7 +1,7 @@
-name: Check the first middle and last carried samples in edited MP4s
+name: Locate mpv and GStreamer sample errors against retained AAC history
 on:
   push:
-    branches: [probe/lite-cut-carried-20261230]
+    branches: [probe/lite-cut-player-errors-20261230]
 permissions:
   contents: read
 jobs:
@@ -15,13 +15,12 @@ jobs:
       - name: Check stop and rotation invariants
         working-directory: benches
         run: |
-          python3 -B -m unittest test_linux_cut_stop test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst test_linux_cut_carried -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_linux_cut_stop test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' /tmp/tests.log | sed 's/^/::notice::/'
       - name: Build Linux CLI and verify both independent and continuous decoding
         shell: bash
         run: |
           rustup show active-toolchain
-          rustfmt --edition 2024 --check < apps/studio-cli/src/linux_record/short_rotation.rs || { echo "::error::Rust format check"; exit 1; }
           cargo fetch --locked --target x86_64-unknown-linux-gnu
           cat > test.sh <<'SH'
           set -euo pipefail
@@ -52,26 +51,59 @@ jobs:
           cd /project
           export PATH="/cargo/bin:$PATH" HOME=/tmp
           as_runner() { setpriv --reuid="$UID_RUNNER" --regid="$GID_RUNNER" --clear-groups "$@"; }
+          getent passwd "$UID_RUNNER" >/dev/null || useradd --no-create-home --no-user-group --uid "$UID_RUNNER" --home-dir /tmp trial
+          dbus-uuidgen --ensure
+          as_runner dbus-run-session -- dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
+          as_runner cargo build --locked --release -p studio-cli --bin studio-cli --features linux-pipewire,linux-codecs
+          as_runner cargo build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+          cd benches
+          as_runner cc -std=gnu11 -O2 -Wall -Wextra -Werror pipewire_pattern.c -o /tmp/pattern $(pkg-config --cflags --libs libpipewire-0.3)
           export GST_PLUGIN_PATH_1_0=/tmp/plugins GST_REGISTRY_1_0=/tmp/registry-private.bin
           dpkg-query -W -f='${Package}=${Version} ' mpv gstreamer1.0-libav gstreamer1.0-plugins-good libavcodec61 | sed 's/^/::notice::Playback /'
           echo
-          as_runner cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- \
-            --ignored --exact linux_record::short_rotation::recover_inside_carried_packet_tail --nocapture 2>&1 | tee /tmp/carried.log || {
-            grep -E 'error|Error|panicked|No such|failed' /tmp/carried.log | tail -7 | sed 's/^/::error::/'
-            exit 1
-          }
           as_runner python3 -B -u - <<'PY'
-          import json
-          from pathlib import Path
-          rows=[json.loads(s[8:]) for s in Path("/tmp/carried.log").read_text().splitlines() if s.startswith("Carried ")]
-          assert len(rows)==12
-          for mode in ("720p30","720p60","1080p30","1080p60"):
-              batch=[row for row in rows if row["profile"]==mode]
-              assert [row["offset"] for row in batch]==[0,64,127]
-              print("::notice::Carried",json.dumps(batch,separators=(",",":")))
+          import json, traceback, base64, zlib, hashlib
+          from linux_cut_stop import run, Path
+          out=Path("/project/target/release")
+          failures=0
+          for index,case in enumerate(("observe","pause","near-cut","near-cut","near-cut","near-cut","pause","observe"),1):
+              try:
+                  row=run(out/"studio-cli",out/"examples/test_portal","720p30",1,360,
+                          pattern=Path("/tmp/pattern"),audio=case,edited=True,players=True)
+                  row["case"]=case
+                  row["trial"]=index
+                  for name,player in row["playback"].items():
+                      if not player["matched"]:
+                          print("Mismatch",index,name,player["files"])
+                          Path("player-mismatch").touch()
+                  # Keep only metrics for comparing output at the verified cut.
+                  row={k:row[k] for k in ("case","trial","verified_seeks","video_frames_by_file","audio_packets_by_file",
+                       "reported_missing_frames","weak_windows","reported_stop_us","request_to_exit_us","playback",
+                       "audio_trace","captured_frames","profile","edits","reported_aac_edits")}
+                  row["audio_trace"]={k:row["audio_trace"][k] for k in ("restart","ranges","recovery","system","microphone")}
+                  for source in ("system","microphone"):
+                      stats=row["audio_trace"][source]
+                      row["audio_trace"][source]={k:stats[k] for k in ("gaps","xruns","counter_groups")}
+                  payload=json.dumps(row,separators=(",",":")).encode()
+                  digest=hashlib.sha256(payload).hexdigest()
+                  packed=base64.b64encode(zlib.compress(payload,9)).decode()
+                  assert len(packed)<3900, len(packed)
+                  print("::notice::Compressed",digest,packed)
+              except Exception as e:
+                  traceback.print_exc()
+                  failures+=1
+                  print("::error::Trial",case,type(e).__name__,str(e).splitlines()[:1])
+          raise SystemExit(bool(failures))
           PY
           SH
           docker run --rm -v "$PWD:/project" -w /tmp -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" \
             -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup -e SOURCE_DATE_EPOCH=1798618804 \
             -e CARGO_INCREMENTAL=0 -e CARGO_NET_OFFLINE=true -e UID_RUNNER="$(id -u)" -e GID_RUNNER="$(id -g)" \
             debian:trixie-slim bash /project/test.sh 2>&1 | tee output.log || { tail -9 output.log | tac | sed 's/^/::error::/'; exit 1; }
+
+      - name: Require both players to match continuous audio within 0.001
+        run: |
+          if test -f benches/player-mismatch; then
+            echo "::error::Playback differs within a presented segment, see per-take evidence"
+            exit 1
+          fi

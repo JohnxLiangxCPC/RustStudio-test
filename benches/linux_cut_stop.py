@@ -195,6 +195,8 @@ if __name__ == "__main__":
     parser.add_argument("--aac-edits", action="store_true", help="verify the real Linux MP4 edit lists with --audio")
     parser.add_argument("--players", action="store_true", help="check edited audio through mpv and GStreamer")
     args = parser.parse_args()
-    print(json.dumps(run(args.cli, args.portal, args.profile, args.cut, args.delay_ms,
-                         pattern=args.pattern, omit=args.omit, audio=args.audio, edited=args.aac_edits,
-                         players=args.players)))
+    result = run(args.cli, args.portal, args.profile, args.cut, args.delay_ms, pattern=args.pattern,
+                 omit=args.omit, audio=args.audio, edited=args.aac_edits, players=args.players)
+    print(json.dumps(result))
+    if args.players and not all(player["matched"] for player in result["playback"].values()):
+        raise SystemExit("edited playback differs from continuous audio")

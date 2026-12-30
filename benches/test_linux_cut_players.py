@@ -2,7 +2,7 @@
 from array import array
 import unittest
 
-from linux_cut_players import compare, peaks
+from linux_cut_players import compare, differences, peaks, trim_history
 from linux_cut_audio import recovery_windows
 
 
@@ -37,8 +37,9 @@ class Players(unittest.TestCase):
         for position in (0, 255, -1):
             part = self.b[:]
             part[position] = .75
-            with self.assertRaisesRegex(ValueError, "differs"):
-                compare(self.row, self.pcm, [self.a, part])
+            result = compare(self.row, self.pcm, [self.a, part])
+            self.assertFalse(result["matched"])
+            self.assertEqual(result["files"][1]["differences"]["first"], (position % len(part)) // 2)
 
     def test_recovery_inside_carried_samples(self):
         trace = self.row["audio_trace"]
@@ -54,3 +55,13 @@ class Players(unittest.TestCase):
         self.row["audio_trace"]["restart"] = 46528
         with self.assertRaisesRegex(ValueError, "invalid reference"):
             compare(self.row, self.pcm, [self.a, self.b])
+
+    def test_both_channels_count_once_and_include_the_last_frame(self):
+        self.assertEqual(differences([.1, .1, 0, 0, 0, -.1], [0] * 6), dict(count=2, first=0, last=2))
+
+    def test_history_replay_preserves_the_carry(self):
+        for n in (1, 2, 3):
+            raw = array("f", [1., 1.]) * (1024 * n - 128) + self.b + array("f", [1., 1.]) * 832
+            self.assertEqual(trim_history(raw, n, 128, 20800), self.b)
+            with self.assertRaises(ValueError):
+                trim_history(raw, n, 128, 20800 + 833)
