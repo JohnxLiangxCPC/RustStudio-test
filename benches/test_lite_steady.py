@@ -12,6 +12,24 @@ POINTS = [(0, 1, (0, 0, 1)), (20, 22, (1, 0, 4)), (40, 42, (3, 8, 5))]
 
 
 class Steady(unittest.TestCase):
+    def test_copied_retrieval_needs_two_consistent_groups_even_without_tracing(self):
+        from lite_steady import late_retrieval
+
+        raw = "system dequeue: 12 late intervals, 4 with timestamp gaps, max excess 9012 us\n"
+        copy = ("Lite copied Late packet retrieval  ·  System audio  ·  4 of 5 intervals with a timestamp gap, "
+                "8 of 24 without (over 2 ms late)\n")
+        self.assertEqual(late_retrieval(raw+copy, "system", 30, 5), dict(gap=[4, 5], other=[8, 24]))
+        for bad in ("", copy+copy, copy.replace("System audio", "Microphone"),
+                    copy.replace("8 of 24", "8 of 25"), copy.replace("4 of 5", "4 of 4")):
+            with self.assertRaises(ValueError):
+                late_retrieval(raw+bad, "system", 30, 5)
+        for packets, gaps in [(30, 3), (13, 5), (0, 0)]:
+            with self.assertRaises(ValueError):
+                late_retrieval(raw, "system", packets, gaps)
+        self.assertEqual(late_retrieval(raw.replace("4 with", "0 with"), "system", 30, 0)["other"], [12, 29])
+        self.assertEqual(late_retrieval(raw.replace("4 with", "12 with"), "system", 30, 29)["other"], [0, 0])
+
+
     def test_wait_comparison_excludes_unknown_pairs_and_unaffected_inputs(self):
         from lite_steady import verify_runnable_comparison
 

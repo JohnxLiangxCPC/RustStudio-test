@@ -174,6 +174,24 @@ def reports(text, *, traced):
     return rows
 
 
+def late_retrieval(text, name, packets, gaps):
+    """Recompute both denominators from raw counters without a packet trace."""
+    from lite_pause_report import LABELS
+    row, = re.findall(rf"^{name} dequeue: (\d+) late intervals, (\d+) with timestamp gaps, ", text, re.M)
+    late, during = map(int, row)
+    other = packets-1-gaps
+    if not 0 <= during <= gaps or not 0 <= late-during <= other:
+        raise ValueError("impossible late retrieval counts")
+    prefix = f"Lite copied Late packet retrieval  ·  {LABELS[name]}  ·  "
+    expected = []
+    if gaps and other:
+        expected.append(f"{prefix}{during} of {gaps} intervals with a timestamp gap, "
+                        f"{late-during} of {other} without (over 2 ms late)")
+    if [s for s in text.splitlines() if s.startswith(prefix)] != expected:
+        raise ValueError("copied late intervals disagree with native packet counts")
+    return dict(gap=[during, gaps], other=[late-during, other])
+
+
 def verify_runnable_comparison(text, inputs, returns):
     """Check the traced report against measured pairs on each affected source."""
     label = "runnable wait reached the prior packet duration at"
@@ -311,6 +329,7 @@ def review_steady(row, take, text, records, graph, points):
     row["inputs"] = reports(text, traced=row["trace"])
     for name, entry in row["inputs"].items():
         entry["unmarked"] = unmarked_widths(text, name, entry)
+        entry["retrieval"] = late_retrieval(text, name, entry["packets"], entry["gaps"])
     row["shared"] = shared_buffer_gaps(text, row["inputs"], int(count)*1600)
     row["stage"] = "steady-driver"
     profile = dict(separate=row.get("second_driver", "shared"))
@@ -431,8 +450,11 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
             row["mode"] = "idle"
         if separate_encoder:
             row["mode"] = "separate"
-        if not trace or restart or period != 512:
-            raise ValueError("expected traced 512-frame steady pressure case")
+        if not trace and (pressure not in (3, 6) or second_period != 128 or separate_encoder
+                          or pause_encoder is not None or encoder_nice is not None):
+            raise ValueError("untraced pressure requires a normal priority mixed-period pair")
+        if restart or period != 512:
+            raise ValueError("expected 512-frame steady pressure case")
     try:
         trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row, profile=True)
     except Exception as error:
