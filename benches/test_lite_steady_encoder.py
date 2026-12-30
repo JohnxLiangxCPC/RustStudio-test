@@ -71,7 +71,7 @@ class EncoderPause(unittest.TestCase):
         args = dict(trace=True, pressure=3, encoder_nice=0, second_driver="system",
                     second_period=128, wide=True, sustained=True, tones=True)
         for invalid in (dict(wide=False), dict(tones=False), dict(encoder_nice=None),
-                        dict(second_period=512), dict(sustained=1)):
+                        dict(second_period=None), dict(second_period=256), dict(sustained=1)):
             with self.assertRaises(ValueError):
                 run(None, None, 512, **(args | invalid))
 

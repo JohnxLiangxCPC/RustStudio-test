@@ -100,7 +100,7 @@ class Placement(unittest.TestCase):
 
     def test_sustained_mask_comparison_requires_matching_allowed_cpus_and_encoder(self):
         from unittest.mock import patch
-        from lite_steady_placement import affinity_pair
+        from lite_steady_placement import affinity_pair, period_pair
 
         def trial(*args, pressure, inherited_load, **options):
             cpu = 4 if pressure == 3 else 6
@@ -116,6 +116,16 @@ class Placement(unittest.TestCase):
             self.assertEqual([a["capture_cpu"], b["capture_cpu"]], [4, None])
             pair = affinity_pair(None, None, 6, "microphone")
             self.assertEqual([r["capture_cpu"] for r in pair], [None, 6])
+            x, y = period_pair(None, None, 3, "system")
+            self.assertEqual([x["second_period"], y["second_period"]], [128, 512])
+            pair = period_pair(None, None, 6, "microphone")
+            self.assertEqual([r["second_period"] for r in pair], [512, 128])
+            self.assertEqual([r["capture_cpu"] for r in pair], [6, 6])
+        for bad in (dict(second_period=128), dict(second_driver="microphone"), dict(lite_steady=128),
+                    dict(mode="inherited"), dict(wide=False), dict(tones=False)):
+            with patch("lite_steady_placement.run", side_effect=[x, dict(y, **bad)]):
+                with self.assertRaises(ValueError):
+                    period_pair(None, None, 3, "system")
         for bad in (dict(allowed_cpus=[4, 5], capture_cpus=[4, 5]), dict(capture_cpus=[4]),
                     dict(encoder_nice=10), dict(capture_cpu=4), dict(encoder_cpu=6),
                     dict(encoder=dict(inner_ns=17_999_999_999, cpu_ns=100)), dict(encoder_frames=0)):

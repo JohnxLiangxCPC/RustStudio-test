@@ -91,21 +91,31 @@ def inherited_pair(lite, portal, attempt, second_driver, *, sustained=False):
 
 def affinity_pair(lite, portal, attempt, second_driver):
     """Change only the capture mask while keeping FFmpeg busy on one CPU."""
+    return _sustained_pair(lite, portal, attempt, second_driver, (("shared", 128), ("inherited", 128)))
+
+
+def period_pair(lite, portal, attempt, second_driver):
+    """Keep the two drivers and CPU placement fixed. Only change one quantum."""
+    return _sustained_pair(lite, portal, attempt, second_driver, (("shared", 128), ("shared", 512)))
+
+
+def _sustained_pair(lite, portal, attempt, second_driver, conditions):
     from lite_steady_encoder import check_progress
 
     if attempt not in (3, 6) or second_driver not in INPUTS:
-        raise ValueError("expected a mixed-period normal-priority trial")
-    modes = ("shared", "inherited") if attempt == 3 else ("inherited", "shared")
+        raise ValueError("expected a normal-priority dual-driver trial")
     takes = []
-    for mode in modes:
+    sequence = conditions if attempt == 3 else reversed(conditions)
+    for mode, period in sequence:
         pinned = mode == "shared"
         row = run(lite, portal, 512, pressure=attempt, trace=True, tones=True,
-                  second_driver=second_driver, second_period=128, wide=True, sustained=True,
+                  second_driver=second_driver, second_period=period, wide=True, sustained=True,
                   encoder_nice=0, inherited_load=None if pinned else "active")
         allowed = row["allowed_cpus"]
         elapsed = row["schedule"]["worker"]["elapsed_ns"]
         if (row["stage"] != "complete" or row["mode"] != mode or row["attempt"] != attempt
-                or row["second_driver"] != second_driver or row["second_period"] != 128
+                or row["second_driver"] != second_driver or row["second_period"] != period
+                or row["lite_steady"] != 512 or not row["wide"] or not row["trace"] or not row["tones"]
                 or row["worker_nice"] != 0 or row["encoder_nice"] != 0 or row["pause_encoder"]
                 or not row["sustained"] or not 18_000_000_000 <= elapsed < 19_000_000_000
                 or elapsed > row["encoder"]["inner_ns"]
@@ -114,7 +124,7 @@ def affinity_pair(lite, portal, attempt, second_driver):
                 or row["capture_cpu"] != (row["encoder_cpu"] if pinned else None)
                 or (not pinned and row["capture_cpus"] != allowed)
                 or (takes and takes[0]["allowed_cpus"] != allowed)):
-            raise ValueError("mismatched sustained affinity trial")
+            raise ValueError("mismatched sustained capture trial")
         check_progress(False, row["encoder_frames"], row["encoder"]["cpu_ns"])
         takes.append(row)
     return takes

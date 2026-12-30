@@ -454,8 +454,8 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
     row = dict(lite_steady=period, trace=trace, restart=restart)
     if type(sustained) is not bool or sustained and (
             not wide or (encoder_nice is None and inherited_load != "idle")
-            or second_period != 128 or not tones):
-        raise ValueError("sustained load requires a wide mixed-period encoder comparison with tones")
+            or not tones):
+        raise ValueError("sustained load requires a wide dual-driver encoder comparison with tones")
     if sustained:
         row["sustained"] = True
     if inherited_load is not None:
