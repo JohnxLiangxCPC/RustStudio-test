@@ -28,3 +28,25 @@ class Carried(unittest.TestCase):
             measure(silent, silent, 0)
         with self.assertRaisesRegex(ValueError, "amplitude"):
             measure(silent, reference, 0)
+
+    def test_trimmed_output_must_match_exactly_in_length(self):
+        from linux_cut_carried import trimmed_comparison
+
+        expected = array("f", [0., .2, 0., .3])
+        ordinary = array("f", [.1, .2, 0., .3, .4, .5])
+        row = trimmed_comparison(ordinary, expected, expected)
+        self.assertEqual(row["differences"], dict(count=1, first=0, last=0))
+        self.assertEqual(row["filtered_peak"], [0., 0.])
+        for short in (expected[:-1], expected[:-2], ordinary, array("f", [0, 0, 0, float("nan")])):
+            with self.assertRaisesRegex(ValueError, "coverage"):
+                trimmed_comparison(ordinary, short, expected)
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            trimmed_comparison(ordinary, ordinary[:4], expected)
+
+    def test_mpv_edit_uses_absolute_exclusive_end(self):
+        from linux_cut_players import mpv_edit
+
+        self.assertIn("start_sample=2944:end_sample=14144", mpv_edit(2944, 11200)[1])
+        for leading, length in ((-1, 11200), (3073, 48000), (0, 0), (False, 48000)):
+            with self.assertRaisesRegex(ValueError, "window"):
+                mpv_edit(leading, length)

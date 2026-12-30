@@ -12,7 +12,15 @@ from linux_cut_audio import recovery_windows
 from recording_content import LEAD_IN, SHORT
 
 
-def mpv(path):
+def mpv_edit(leading, length):
+    """Decode the complete physical track and trim only after the AAC decoder."""
+    if type(leading) is not int or not 0 <= leading <= 3072 or type(length) is not int or length < 1:
+        raise ValueError("invalid edit window")
+    return ["--demuxer-lavf-o=ignore_editlist=1",
+            f"--af=lavfi=[atrim=start_sample={leading}:end_sample={leading + length},asetpts=PTS-STARTPTS]"]
+
+
+def mpv(path, *, edit=None):
     # A fresh, isolated player for each file. Dump decoded samples instead of
     # opening an audio device. Inspect the negotiated format before unpacking.
     with tempfile.TemporaryDirectory() as directory:
@@ -20,6 +28,7 @@ def mpv(path):
         command = ["mpv", "--no-config", "--load-scripts=no", "--no-video", "--audio-display=no",
                    "--msg-level=all=error", "--audio-channels=stereo", "--audio-samplerate=48000",
                    "--audio-format=float", "--ao=pcm", "--ao-pcm-waveheader=yes",
+                   *(mpv_edit(*edit) if edit is not None else []),
                    "--ao-pcm-file=" + str(output), "--", str(path.resolve(strict=True))]
         proc = subprocess.run(command, capture_output=True, text=True, timeout=30)
         if proc.returncode:

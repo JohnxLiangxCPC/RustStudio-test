@@ -7,7 +7,7 @@ from pathlib import Path
 
 from aac_adts import packet_offsets
 from full_hd_gst import play
-from linux_cut_players import mpv, peaks
+from linux_cut_players import differences, mpv, peaks
 from pipewire_retry_recording import decode_packets
 from recording_content import LEAD_IN, joined_aac
 from seek_frames import check
@@ -45,11 +45,26 @@ def measure(samples, reference, offset):
     return dict(ratio=ratios, carried_peak=carry, recovery_peak=recovered)
 
 
-def verify(folder, profile, frames, offset):
+def trimmed_comparison(default, filtered, reference):
+    length = len(reference) // 2
+    if (not length or len(reference) != 2 * length or len(filtered) != len(reference)
+            or len(default) % 2 or not length <= len(default) // 2 < length + 1024
+            or not all(all(map(math.isfinite, samples)) for samples in (default, filtered, reference))):
+        raise ValueError(f"invalid mpv coverage {len(default)//2}, {len(filtered)//2}, {length}")
+    ordinary = default[:2 * length]
+    result = dict(raw=len(default)//2, frames=length, default_peak=peaks(ordinary, reference, 0, length),
+                  differences=differences(ordinary, reference), filtered_peak=peaks(filtered, reference, 0, length))
+    if max(result["filtered_peak"]) > .001:
+        raise ValueError(f"full track playback mismatch {result}")
+    return result
+
+
+def verify(folder, profile, frames, offset, *, silence=None):
     mode = MODES[profile]
     lengths = [CUT, frames + LEAD_IN - CUT]
     files = [folder / f"{i:05d}.mp4" for i in (1, 2)]
     counts = []
+    leading = []
     padding = []
     previous = None
     seeks = 0
@@ -59,6 +74,7 @@ def verify(folder, profile, frames, offset):
             raise ValueError("wrong presentation or profile")
         counts.append(check_edit(part, previous, linux_edits=True))
         seeks += len(check(path, part, edited=True))
+        leading.append(part.leading)
         padding.append(part.padding)
         previous = part
     if counts[0] * 1024 != CUT + CARRIED or sum(counts) != (frames + LEAD_IN + 1023) // 1024:
@@ -70,6 +86,20 @@ def verify(folder, profile, frames, offset):
         offsets.append(stream.tell())
         reference = decode_packets(stream, offsets, 0, sum(counts))
     result = dict(profile=profile, offset=offset, seeks=seeks, packets=counts)
+    if silence is not None:
+        if offset != 0 or silence not in (0, 128, 512, 1024, 2048):
+            raise ValueError("invalid silence control")
+        result.update(silence=silence, files=[])
+        start = 0
+        for path, length, lead, pad in zip(files, lengths, leading, padding, strict=True):
+            default = mpv(path)
+            if len(default) > 2 * (length + pad):
+                raise ValueError("unexpected mpv padding")
+            filtered = mpv(path, edit=(lead, length))
+            expected = reference[2 * start:2 * (start + length)]
+            result["files"].append(dict(leading=lead, **trimmed_comparison(default, filtered, expected)))
+            start += length
+        return result
     for name, reader in (("mpv", mpv), ("gstreamer", play)):
         audio = array("f")
         sizes = []
@@ -89,5 +119,6 @@ if __name__ == "__main__":
     parser.add_argument("profile", choices=MODES)
     parser.add_argument("frames", type=int)
     parser.add_argument("offset", type=int)
+    parser.add_argument("--silence", type=int, help="measure mpv with explicit edits after decoding")
     args = parser.parse_args()
-    print(json.dumps(verify(args.folder, args.profile, args.frames, args.offset), separators=(",", ":")))
+    print(json.dumps(verify(args.folder, args.profile, args.frames, args.offset, silence=args.silence), separators=(",", ":")))

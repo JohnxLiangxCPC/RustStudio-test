@@ -51,6 +51,9 @@ fn publish(
         progress.published_video_ticks(),
         (frames + AAC_DELAY) as u64
     );
+    if gap.is_empty() {
+        return Ok(frames);
+    }
     // Raw segments own whole access units. With edits the published audio
     // changes files exactly at the video cut, 128 samples earlier.
     let seam = if edited {
@@ -176,6 +179,16 @@ fn decoded_loss_across_published_segments() -> io::Result<()> {
 #[test]
 #[ignore = "requires OpenH264, VisualOn AAC, Python, FFmpeg, mpv and GStreamer with avdec_aac"]
 fn recover_inside_carried_packet_tail() -> io::Result<()> {
+    check_carried(false)
+}
+
+#[test]
+#[ignore = "requires OpenH264, VisualOn AAC, Python, FFmpeg and mpv"]
+fn mpv_full_track_edits() -> io::Result<()> {
+    check_carried(true)
+}
+
+fn check_carried(full_track: bool) -> io::Result<()> {
     let check = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benches/linux_cut_carried.py");
     let carried = CUT.next_multiple_of(AAC_FRAMES) - CUT;
     assert_eq!(carried, 128);
@@ -185,20 +198,29 @@ fn recover_inside_carried_packet_tail() -> io::Result<()> {
         RecordingMode::FullHd30,
         RecordingMode::FullHd60,
     ] {
-        for offset in [0, carried / 2, carried - 1] {
+        let cases: &[(usize, usize)] = if full_track {
+            &[(0, 0), (0, 128), (0, 512), (0, 1024), (0, 2048)]
+        } else {
+            &[(0, 2048), (carried / 2, 2048), (carried - 1, 2048)]
+        };
+        for &(offset, silence) in cases {
             let root = tempfile::tempdir()?;
             let folder = root.path().join("edited");
             let end = CUT - AAC_DELAY + offset;
-            let gap = end - 2048..end;
+            let gap = end - silence..end;
             let frames = publish(&folder, mode, &gap, true)?;
-            let result = std::process::Command::new("python3")
+            let mut command = std::process::Command::new("python3");
+            command
                 .arg("-B")
                 .arg(&check)
                 .arg(&folder)
                 .arg(mode.name())
                 .arg(frames.to_string())
-                .arg(offset.to_string())
-                .output()?;
+                .arg(offset.to_string());
+            if full_track {
+                command.arg("--silence").arg(silence.to_string());
+            }
+            let result = command.output()?;
             assert!(
                 result.status.success(),
                 "{}",
