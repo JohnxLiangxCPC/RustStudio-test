@@ -1,13 +1,37 @@
-name: Check published microphone gaps under shared and separate CPU load
+name: Verify saved pre-gap silence in current and archived Lite reports
 on:
   push:
-    branches: [probe/lite-silence-pressure-20261230]
+    branches: [probe/lite-zero-range-20261230]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
+  workspace:
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Linux development libraries
+        timeout-minutes: 7
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Check default Linux workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace
+      - name: Check all Linux features
+        if: success() || failure()
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features
   retry:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -18,7 +42,7 @@ jobs:
       - name: Check interrupted report formatting
         shell: bash
         run: |
-          rustfmt --edition 2024 --check apps/desktop/src/audio_report.rs 2>&1 | tee "$RUNNER_TEMP/format" || {
+          rustfmt --edition 2024 --check apps/desktop/src/audio_report.rs apps/studio-cli/src/control/interrupted_mix.rs 2>&1 | tee "$RUNNER_TEMP/format" || {
             head -20 "$RUNNER_TEMP/format" | paste -sd "|" | sed 's/^/::error::/'
             exit 1
           }
@@ -72,22 +96,21 @@ jobs:
           from pipewire_retry_recording import trial
           from lite_retry_schedule import pressure_case, pressure_report
           errors = 0
-          for side,low,pairs in (("FL",1,(2,3)),("FR",1,(4,5)),("FR",2,(3,2)),("FL",2,(5,4))):
+          for side,low,gap,pairs in (("FL",1,42,(2,)),("FR",2,42,(5,)),("FL",2,0,(2,)),("FR",1,0,(5,))):
               batch = []
               for pair in pairs:
-                  row = dict(lite_delays=(550,1680),first_channel=side,channel_gap_ms=42,
+                  row = dict(lite_delays=(550,1680),first_channel=side,channel_gap_ms=gap,
                              low_priority=low,pair=pair,**pressure_case(pair))
                   try:
                       trial(Path("/lite"),Path("/portal"),30,row,profile=True)
                       for index,attempt in enumerate(row["attempts"],1):
                           pressure_report(row,index)
-                          schedule = attempt.pop("schedule")
-                          worker = schedule["worker"]["connected"]
-                          sources = [schedule[k] for k in ("system","microphone")]
-                          active = [s["phases"]["connected"] for s in sources]
-                          attempt["capture"] = dict(wait_ns=worker["wait_ns"],elapsed_ns=worker["elapsed_ns"],
-                              edges=[c["edges"] for c in active],xruns=[c["xruns"] for c in active],
-                              skips=sources[0]["skipped_cycles"],absent=sources[1]["phases"]["disconnected"]["absent"])
+                          attempt.pop("schedule")
+                          attempt.pop("decoded_weak")
+                          attempt.pop("weak_offsets")
+                          attempt.pop("zero_overlap")
+                      if gap and not any(a["copied_zero_range"] for a in row["attempts"]):
+                          raise ValueError("no long zero run observed on either attempt")
                   except Exception as error:
                       errors += 1
                       row["failure"] = type(error).__name__

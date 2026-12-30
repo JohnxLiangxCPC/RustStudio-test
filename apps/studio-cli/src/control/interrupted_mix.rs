@@ -13,6 +13,27 @@ pub struct InputGapPublication {
     pub span: Option<PublishedAudioSpan>,
 }
 
+// These frames were received. Never count zeros inserted by the mixer
+// during the final gap, or claim more frames than the input supplied.
+fn longer_zero_run(
+    mixed: u64,
+    missing: u64,
+    tail: u64,
+    [left, right]: [u16; 2],
+) -> Option<Range<u64>> {
+    let length = u64::from(left.max(right));
+    if tail == 0
+        || tail > missing
+        || left == right
+        || length > 2400
+        || length > mixed.checked_sub(missing)?
+    {
+        return None;
+    }
+    let end = mixed - tail;
+    Some(end - length..end)
+}
+
 impl Control {
     /// The host mixer can start before the first usable screen image.
     #[cfg(any(test, all(target_os = "macos", feature = "macos-capture")))]
@@ -30,6 +51,22 @@ impl Control {
     /// Snapshot after worker join, including gaps entirely outside saved video.
     pub fn input_gap_publication(&self) -> Option<InputGapPublication> {
         self.gap_publication(self.longest_incomplete_gap()?)
+    }
+
+    /// Saved portion of the longer pre-gain zero run just before an
+    /// ongoing loss, system first. Read after the worker has joined.
+    pub fn pre_gap_zero_publications(&self) -> [Option<InputGapPublication>; 2] {
+        let Some(inputs) = self.input_diagnostics() else {
+            return [None; 2];
+        };
+        let mixed = self.0.mixed_frames.load(Ordering::Relaxed);
+        let tails = self.current_audio_gaps();
+        let totals = self.missing_audio_frames();
+        std::array::from_fn(|i| {
+            let zeros = inputs[i].before_gap_zeros?;
+            let range = longer_zero_run(mixed, totals[i], tails[i], zeros)?;
+            self.gap_publication(range)
+        })
     }
 
     // The bounded file index can run out before the recording ends. Keep
@@ -221,6 +258,23 @@ mod tests {
         text.clear();
         append_ending_loss(&mut text, [1, 0], [1, 0]);
         assert!(text.contains("System audio 1 frame (1 ms)"));
+    }
+
+    #[test]
+    fn longer_zero_run_excludes_missing_and_inconsistent_frames() {
+        assert_eq!(longer_zero_run(5400, 3000, 2880, [2400, 1]), Some(120..2520));
+        assert_eq!(longer_zero_run(5400, 3000, 2880, [0, 480]), Some(2040..2520));
+        for (missing, tail, zeros) in [
+            (3000, 0, [480, 0]),
+            (3000, 3001, [480, 0]),
+            (3000, 3000, [480, 480]),
+            (3001, 2880, [2400, 0]),
+            (5401, 1, [1, 0]),
+            (100, 100, [2401, 0]),
+        ] {
+            assert_eq!(longer_zero_run(5400, missing, tail, zeros), None);
+        }
+        assert_eq!(Control::default().pre_gap_zero_publications(), [None; 2]);
     }
 
     fn loss(control: &Control, index: usize, start: u64, length: usize) {

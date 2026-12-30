@@ -255,8 +255,13 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
     if let Some(returns) = control.mix_interruption_report() {
         write!(report, "\n{returns}").unwrap();
     }
-    for (name, input) in ["System audio", "Microphone"].into_iter().zip(&inputs) {
-        append_before_gap(&mut report, name, input.before_gap_zeros);
+    let positions = control.pre_gap_zero_publications();
+    for ((name, input), position) in ["System audio", "Microphone"]
+        .into_iter()
+        .zip(&inputs)
+        .zip(positions)
+    {
+        append_before_gap(&mut report, name, input.before_gap_zeros, position);
         append_timing(&mut report, name, input);
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         append_playback_hint(&mut report, name, input, control.audio_latency());
@@ -275,7 +280,7 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 pub(super) fn check_interrupted_tail(control: &studio_recorder::Control, audio: &str) {
     for line in audio.lines() {
-        if line.starts_with("Before final gap  ·") {
+        if line.starts_with("Before final gap  ·") || line.starts_with("Pre-gap silence  ·") {
             println!("Lite copied {line}");
         }
     }
@@ -385,7 +390,29 @@ fn append_playback_hint(
     }
 }
 
-fn append_before_gap(report: &mut String, name: &str, zeros: Option<[u16; 2]>) {
+fn append_file_interval(report: &mut String, point: studio_recorder::InputGapPublication) {
+    write!(
+        report,
+        "  ·  {} frames in published MP4s, {} outside",
+        point.published_frames, point.outside_frames,
+    )
+    .unwrap();
+    if let Some(span) = point.span {
+        write!(
+            report,
+            "  ·  {:05}.mp4 frame {} to {:05}.mp4 frame {} (end excluded)",
+            span.first, span.start, span.last, span.end
+        )
+        .unwrap();
+    }
+}
+
+fn append_before_gap(
+    report: &mut String,
+    name: &str,
+    zeros: Option<[u16; 2]>,
+    position: Option<studio_recorder::InputGapPublication>,
+) {
     let Some([left, right]) = zeros else { return };
     let _ = write!(
         report,
@@ -397,6 +424,10 @@ fn append_before_gap(report: &mut String, name: &str, zeros: Option<[u16; 2]>) {
             report,
             "\n{side} channel was silent longer. Check {name} routing if unexpected."
         );
+        if let Some(point) = position {
+            write!(report, "\nPre-gap silence  ·  {name}  ·  {side}").unwrap();
+            append_file_interval(report, point);
+        }
     }
 }
 
@@ -611,6 +642,39 @@ mod tests {
             assert_eq!(report.contains(saved), range.is_some());
             assert_eq!(report.contains(cutoff), deadline.is_some());
         }
+    }
+
+    #[test]
+    fn pre_gap_silence_uses_the_longer_side_and_only_indexed_positions() {
+        use std::num::NonZeroU32;
+        use studio_core::recording::PublishedAudioSpan;
+        use studio_recorder::InputGapPublication;
+
+        let mut point = InputGapPublication {
+            published_frames: 720,
+            outside_frames: 80,
+            span: Some(PublishedAudioSpan {
+                first: NonZeroU32::MIN,
+                start: 47_920,
+                last: NonZeroU32::new(2).unwrap(),
+                end: 512,
+                frames: 720,
+            }),
+        };
+        let render = |right| {
+            let mut report = String::new();
+            append_before_gap(&mut report, "Microphone", Some([800, right]), Some(point));
+            report
+        };
+        assert!(!render(321).contains("Pre-gap silence"));
+        assert!(render(320).ends_with(
+            "Pre-gap silence  ·  Microphone  ·  Left  ·  720 frames in published MP4s, 80 outside  ·  00001.mp4 frame 47920 to 00002.mp4 frame 512 (end excluded)"
+        ));
+        point.span = None;
+        let mut report = String::new();
+        append_before_gap(&mut report, "System audio", Some([0, 800]), Some(point));
+        assert!(report.ends_with("Right  ·  720 frames in published MP4s, 80 outside"));
+        assert!(!report.contains(".mp4"));
     }
 
     #[test]

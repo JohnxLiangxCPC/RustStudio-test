@@ -65,6 +65,25 @@ def terminal_files(mix, tail, offsets, zeros):
     return dict(microphone_files=files, zero_frames=zeros, zero_files=positions, zero_overlap=overlap)
 
 
+def check_zero_location(part, positions):
+    """These trials save the entire observed zero run before terminal loss."""
+    rows = [line for line in part.splitlines() if line.startswith("Lite copied Pre-gap silence  ·  Microphone")]
+    zeros = positions["zero_frames"]
+    left, right = zeros["left"], zeros["right"]
+    expected = []
+    if abs(left-right) >= 480:
+        side = "left" if left > right else "right"
+        files = positions["zero_files"][side]
+        first, last = files[0], files[-1]
+        expected.append(f"Lite copied Pre-gap silence  ·  Microphone  ·  {side.title()}  ·  "
+                        f"{zeros[side]} frames in published MP4s, 0 outside  ·  "
+                        f"{first['file']} frame {first['start']} to {last['file']} "
+                        f"frame {last['start']+last['frames']} (end excluded)")
+    if rows != expected:
+        raise ValueError("copied pre-gap silence disagrees with published microphone positions")
+    return bool(rows)
+
+
 def review_pair(folders, text):
     """Measure an interrupted single-file take followed by two complete MP4s."""
     from audio_gaps import interrupted_coverage
@@ -87,6 +106,7 @@ def review_pair(folders, text):
         if decoded["segments"] != count or decoded["pictures"]*1600 != saved:
             raise ValueError("unexpected published video coverage")
         positions = terminal_files(mix, tail, decoded["weak_offsets"], copied_zeros(part))
+        positions["copied_zero_range"] = check_zero_location(part, positions)
         attempts.append(dict(**positions, saved=saved, mixed=mixed, gap_start=start, saved_gap=saved-start,
                              system_loss=mix["missing"].get("System", 0),
                              other_mic_loss=mix["missing"]["Microphone"]-mic,

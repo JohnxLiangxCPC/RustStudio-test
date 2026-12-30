@@ -143,3 +143,17 @@ class TerminalFilesTests(unittest.TestCase):
         for text in ("", row+row, row.replace("Microphone", "System audio")):
             with self.assertRaises(ValueError):
                 copied_zeros(text)
+
+    def test_copy_requires_one_matching_range_on_the_correct_side(self):
+        from lite_aac_tail import check_zero_location
+        row = ("Lite copied Pre-gap silence  ·  Microphone  ·  Left  ·  "
+               "720 frames in published MP4s, 0 outside  ·  "
+               "00002.mp4 frame 33392 to 00002.mp4 frame 34112 (end excluded)\n")
+        self.assertTrue(check_zero_location(row, self.positions()))
+        self.assertFalse(check_zero_location("", self.positions(479)))
+        for wrong in ("", row+row, row.replace("Left", "Right"), row.replace("00002", "00001"),
+                      row.replace("34112", "34113"), row.replace("0 outside", "1 outside")):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                check_zero_location(wrong, self.positions())
+        with self.assertRaises(ValueError):
+            check_zero_location(row, self.positions(479))
