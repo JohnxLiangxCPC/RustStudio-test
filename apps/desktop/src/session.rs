@@ -136,6 +136,7 @@ pub struct Recorder {
     pub saved_shared_holes: Option<u64>,
     pub published_shared_holes: Option<u64>,
     pub published_input_holes: Option<[u64; 2]>,
+    pub(super) gap_comparison: super::audio_report::comparison::Comparison,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) take_latency: studio_platform::linux::audio::AudioLatency,
     pub saved_inputs: Option<[studio_recorder::InputDiagnostics; 2]>,
@@ -556,6 +557,7 @@ impl Recorder {
             self.published_input_holes = job.control.published_input_buffer_holes();
             self.saved_incomplete_gap = job.control.longest_incomplete_gap();
             (self.missing, self.both_missing) = audio_loss(&job.control);
+            super::audio_report::comparison::Comparison::save(self, &job.control);
         } else {
             self.clear_audio_report();
         }

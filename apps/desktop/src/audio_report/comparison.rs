@@ -1,0 +1,229 @@
+//! Compare the last two successful takes in memory. Never retain input identities,
+//! the output directory, or a chain of reports from earlier recordings.
+use super::Ui;
+use std::fmt::Write;
+use studio_recorder::{Control, RecordingMode};
+
+#[derive(Clone, Copy)]
+struct Saved {
+    frames: u64,
+    holes: [u64; 2],
+    shared: u64,
+    mode: RecordingMode,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    request: u32,
+}
+
+impl Saved {
+    fn capture(take: &crate::Recorder, control: &Control) -> Option<Self> {
+        let saved = Self {
+            frames: control.published_submission_frames()?,
+            holes: take.published_input_holes?,
+            shared: take.published_shared_holes?,
+            mode: control.mode(),
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            request: control.audio_latency() as u32,
+        };
+        for (i, input) in take.saved_inputs.as_ref()?.iter().enumerate() {
+            super::unmatched_waiting_frames(take.missing[i], input)?;
+            if saved.holes[i] > input.gaps.holes {
+                return None;
+            }
+        }
+        saved.distinct()?;
+        Some(saved)
+    }
+
+    fn distinct(self) -> Option<u64> {
+        let [system, mic] = self.holes;
+        let count = system.checked_sub(self.shared)?.checked_add(mic)?;
+        (self.frames > 0 && self.shared <= mic && count <= self.frames).then_some(count)
+    }
+
+    fn append(self, text: &mut String, label: &str) {
+        write!(
+            text,
+            "\n{label}  ·  {}  ·  {:.3} s",
+            self.mode.name(),
+            self.frames as f64 / 48_000.0
+        )
+        .unwrap();
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        write!(text, "  ·  {} frames requested", self.request).unwrap();
+        for (name, n) in [
+            ("System audio", self.holes[0]),
+            ("Microphone", self.holes[1]),
+            ("Both at once", self.shared),
+        ] {
+            let ms = n as f64 * 60_000.0 / self.frames as f64;
+            let unit = if n == 1 { "frame" } else { "frames" };
+            write!(text, "\n{name}  ·  {n} {unit}  ·  ").unwrap();
+            if n > 0 && ms < 0.01 {
+                text.push_str("<0.01");
+            } else {
+                write!(text, "{ms:.2}").unwrap();
+            }
+            text.push_str(" ms/min");
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Comparison {
+    previous: Option<Saved>,
+    current: Option<Saved>,
+}
+
+impl Comparison {
+    pub(crate) fn save(take: &mut crate::Recorder, control: &Control) {
+        let next = Saved::capture(take, control);
+        take.gap_comparison.push(next);
+    }
+
+    // A completed take with unknown coverage interrupts the pair. A cancelled
+    // preview or failed recording never reaches this method.
+    fn push(&mut self, next: Option<Saved>) {
+        self.previous = self.current;
+        self.current = next;
+    }
+
+    fn pair(&self) -> Option<(Saved, Saved)> {
+        let (previous, current) = (self.previous?, self.current?);
+        let before = previous.distinct()?;
+        let after = current.distinct()?;
+        (before > 0 || after > 0).then_some((previous, current))
+    }
+
+    pub(super) fn show(&self, ui: &mut Ui) {
+        let Some((previous, current)) = self.pair() else {
+            return;
+        };
+        ui.collapsing("Compare buffer gaps", |ui| {
+            let text = report(previous, current);
+            ui.add(eframe::egui::Label::new(text.as_str()).wrap());
+            if ui.small_button("Copy comparison").clicked() {
+                ui.ctx().copy_text(text);
+            }
+        });
+    }
+}
+
+fn report(previous: Saved, current: Saved) -> String {
+    let mut text = String::from("Buffer gaps per minute of saved video (48 kHz, before volume)");
+    previous.append(&mut text, "Previous");
+    current.append(&mut text, "Latest");
+    text.push_str("\nShared frames count toward both inputs. Expired frames and waits for input are excluded. Check that the sources and load were similar.");
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui;
+
+    fn take(frames: u64, holes: [u64; 2], shared: u64) -> Saved {
+        Saved {
+            frames,
+            holes,
+            shared,
+            mode: RecordingMode::Hd30,
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            request: 960,
+        }
+    }
+
+    #[test]
+    fn rates_use_each_saved_duration_and_preserve_the_intersection() {
+        let a = take(48_000, [48, 96], 24);
+        let b = take(96_000, [96, 0], 0);
+        assert_eq!(a.distinct(), Some(120));
+        let text = report(a, b);
+        assert!(text.contains("System audio  ·  48 frames  ·  60.00 ms/min"));
+        assert!(text.contains("System audio  ·  96 frames  ·  60.00 ms/min"));
+        assert!(text.contains("Both at once  ·  24 frames  ·  30.00 ms/min"));
+        assert!(text.contains("Microphone  ·  0 frames  ·  0.00 ms/min"));
+        assert!(report(a, take(10_000_000, [1, 0], 0)).contains("1 frame  ·  <0.01 ms/min"));
+    }
+
+    #[test]
+    fn missing_or_invalid_measurements_do_not_bridge_unrelated_saves() {
+        let lost = take(48000, [128, 0], 0);
+        let clear = take(48000, [0, 0], 0);
+        for invalid in [
+            None,
+            Some(take(0, [0, 0], 0)),
+            Some(take(10, [8, 9], 1)),
+            Some(take(12, [4, 1], 2)),
+            Some(take(12, [1, 4], 2)),
+            Some(take(u64::MAX, [u64::MAX, 1], 0)),
+        ] {
+            let mut history = Comparison::default();
+            history.push(Some(lost));
+            assert!(history.pair().is_none());
+            history.push(invalid);
+            assert!(history.pair().is_none());
+            history.push(Some(clear));
+            assert!(history.pair().is_none());
+            history.push(Some(clear));
+            assert!(history.pair().is_none());
+            history.push(Some(lost));
+            assert!(history.pair().is_some());
+            history.push(Some(clear));
+            assert!(history.pair().is_some());
+        }
+    }
+
+    #[test]
+    fn comparison_is_separate_from_the_single_take_clipboard() {
+        let mut app = crate::Desktop::new(false);
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
+        let render = |app: &mut crate::Desktop, events| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(360.0, 680.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| app.offer_audio_report(ui))
+        };
+        let click = |app: &mut crate::Desktop, label| {
+            let pos = render(app, vec![])
+                .shapes
+                .into_iter()
+                .find_map(|item| match item.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            render(app, vec![egui::Event::PointerMoved(pos), button(true)]);
+            render(app, vec![button(false)]).platform_output.commands
+        };
+        let previous = take(48000, [96, 0], 0);
+        let latest = take(96000, [0, 0], 0);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        let history = &mut app.recorder.gap_comparison;
+        history.push(Some(previous));
+        history.push(Some(latest));
+        assert!(!app.audio_report().contains("Previous"));
+        assert!(click(&mut app, "Compare buffer gaps").is_empty());
+        let commands = click(&mut app, "Copy comparison");
+        assert!(
+            matches!(commands.as_slice(),[egui::OutputCommand::CopyText(s)] if s == &report(previous,latest))
+        );
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert!(!render(&mut app,vec![]).shapes.into_iter().any(|item| matches!(item.shape, egui::Shape::Text(t) if t.galley.text()=="Compare buffer gaps")));
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        assert!(app.recorder.gap_comparison.pair().is_none());
+    }
+}

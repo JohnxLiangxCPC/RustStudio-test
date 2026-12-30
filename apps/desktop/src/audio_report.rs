@@ -1,4 +1,5 @@
 //! Copy audio measurements independently of paths and error messages.
+pub(super) mod comparison;
 use super::{Desktop, Ui};
 use std::fmt::Write;
 use studio_core::audio::Clipping;
@@ -131,6 +132,7 @@ impl Desktop {
         {
             ui.ctx().copy_text(self.audio_report());
         }
+        take.gap_comparison.show(ui);
         if let Some(clip) = take.master_clipping() {
             let text = format!("Mix clipped  ·  First at {}", audio_time(clip.first));
             ui.add(eframe::egui::Label::new(super::RichText::new(text).size(12.0).color(super::CORAL)).wrap())
@@ -1787,7 +1789,7 @@ mod tests {
         assert_eq!(unmatched_waiting_frames(20, &track), None);
     }
 
-    fn finish_take(take: &mut crate::Recorder, segments: u32) {
+    pub(super) fn finish_take(take: &mut crate::Recorder, segments: u32) {
         take.launch("/private/take".into(), [100; 2], move |_| {
             Ok(studio_recorder::Outcome::Saved { segments })
         });
