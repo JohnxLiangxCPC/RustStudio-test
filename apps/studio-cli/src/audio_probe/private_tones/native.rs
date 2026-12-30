@@ -167,11 +167,18 @@ mod tests {
         let t = Trace::new();
         let mut n = Native::new();
         n.freeze(20, t.coefficients);
-        for first in [18, 20 + (WINDOWS * FRAMES) as u64 - 1, u64::MAX] {
-            n.packet(0, first, &[[0.0; 2]; 4], true, &t.hann, t.coefficients[0]);
-        }
+        let end = 20 + (WINDOWS * FRAMES) as u64;
+        let mut feed = |first, samples: &[Stereo]| {
+            n.packet(0, first, samples, true, &t.hann, t.coefficients[0])
+        };
+        feed(18, &[[0.0; 2]; 4]);
+        // A valid final window must start at offset zero.
+        feed(end - FRAMES as u64, &[[0.0; 2]; FRAMES - 1]);
+        feed(end - 1, &[[0.0; 2]; 4]);
+        feed(u64::MAX, &[[0.0; 2]; 4]);
         assert_eq!(n.windows[0][0].next, 2);
-        assert_eq!(n.windows[0][WINDOWS - 1].next, 1);
+        assert_eq!(n.windows[0][WINDOWS - 1].next, FRAMES);
+        assert!(!n.windows[0][WINDOWS - 1].invalid);
         assert_eq!(n.frozen, [*b"UUUU"]);
     }
 
