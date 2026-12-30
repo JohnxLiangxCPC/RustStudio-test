@@ -1,7 +1,7 @@
-name: Align connected capture waits and profiler rises to saved Lite gaps
+name: Check connected xruns spanning scheduler reads against exact Lite sample ranges
 on:
   push:
-    branches: [probe/lite-connected-windows-20261230]
+    branches: [probe/lite-connected-boundaries-20261230]
 permissions:
   contents: read
 env:
@@ -100,14 +100,14 @@ jobs:
 
                   payload = json.dumps([row],separators=(",",":")).encode()
                   packed = base64.b64encode(zlib.compress(payload,9)).decode()
-                  if len(packed)>4000:
-                      raise ValueError("unexpected measurement size")
-                  print(json.dumps(dict(packed=packed)))
+                  for offset in range(0,len(packed),3200):
+                      print(json.dumps(dict(chunk=packed[offset:offset+3200],pair=pair,low=low,
+                                            offset=offset,size=len(packed))))
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
+          test "$(grep -c '"offset": 0,' "$RUNNER_TEMP/results")" = 8 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

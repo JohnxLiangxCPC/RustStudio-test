@@ -35,8 +35,13 @@ def mix_origin(part):
     return origin
 
 
+def missing(ranges, start, end):
+    return [sum(max(0, min(end, b)-max(start, a)) for a, b in ranges[key])
+            for key in ("system", "microphone", "both")]
+
+
 def windows(samples, cycles, origin, limit, ranges):
-    """Use only complete pre-cut intervals, never bridge across a scheduler read."""
+    """Partition consecutive driver edges without assigning a read to either window."""
     from pipewire_retry_recording import worker_intervals
 
     def position(ns):
@@ -44,25 +49,79 @@ def windows(samples, cycles, origin, limit, ranges):
         return (ns*48000+999_999_999)//1_000_000_000-origin
 
     result = []
+    # A tick during a schedstat read belongs to neither adjacent window.
+    owners = [None]*len(cycles)
     skipped = 0
     for i, (elapsed, _, wait, _) in enumerate(worker_intervals(samples)):
         low, high = samples[i][1], samples[i+1][0]
         start, end = position(low), position(high)
-        if not 0 <= start < end <= limit:
+        keep = 0 <= start < end <= limit
+        for j, tick in enumerate(cycles):
+            if low <= tick["stamp"] < high:
+                owners[j] = len(result) if keep else -1
+        if not keep:
             skipped += 1
             continue
-        ticks = [t for t in cycles if low <= t["stamp"] < high]
-        if any(b["sequence"] <= a["sequence"] for a, b in zip(ticks, ticks[1:])):
-            raise ValueError("non-increasing connected sequence")
-        edges = [(a, b) for a, b in zip(ticks, ticks[1:]) if b["sequence"] == a["sequence"]+1]
-        rises = [sum(b["inputs"][name]-a["inputs"][name] for a, b in edges) for name in NODES]
-        lost = [sum(max(0, min(end, b)-max(start, a)) for a, b in ranges[key])
-                for key in ("system", "microphone", "both")]
         result.append(dict(start=start, frames=end-start, elapsed_ns=elapsed, wait_ns=wait,
-                           edges=len(edges), xruns=rises if edges else None, missing=lost))
+                           edges=0, xruns=None, missing=missing(ranges, start, end),
+                           boundary_overlap=[0, 0, 0]))
     if not result:
         raise ValueError("no complete connected mix intervals")
-    return dict(windows=result, skipped=skipped)
+
+    groups = {key: dict(edges=0, xruns=[0, 0]) for key in ("within", "boundary", "excluded")}
+    events = []
+    breaks = 0
+    for j, (a, b) in enumerate(zip(cycles, cycles[1:])):
+        advance = b["sequence"]-a["sequence"]
+        rises = [b["inputs"][name]-a["inputs"][name] for name in NODES]
+        if advance <= 0 or a["stamp"] >= b["stamp"] or min(rises) < 0:
+            raise ValueError("non-increasing connected sequence, clock or decreasing counter")
+        if advance != 1:
+            breaks += 1
+            continue
+        start, end = position(a["stamp"]), position(b["stamp"])
+        left, right = owners[j:j+2]
+        if -1 in (left, right) or start < 0 or end > limit:
+            kind = "excluded"
+        elif left is not None and left == right:
+            kind = "within"
+            window = result[left]
+            window["edges"] += 1
+            window["xruns"] = [x+y for x, y in zip(window["xruns"] or [0, 0], rises)]
+        else:
+            kind = "boundary"
+        group = groups[kind]
+        group["edges"] += 1
+        for i, rise in enumerate(rises):
+            group["xruns"][i] += rise
+        if kind == "excluded":
+            continue
+        lost = missing(ranges, start, end)
+        if any(rises) or any(lost):
+            events.append(dict(edge=j, kind=kind, start=start, frames=end-start,
+                               xruns=rises, missing=lost))
+        if kind == "boundary" and any(rises):
+            # Intersect only missing samples. The counter change stays on the
+            # driver edge even when its span crosses multiple schedstat reads.
+            affected = [*rises, all(rises)]
+            for window in result:
+                low = max(window["start"], start)
+                high = min(window["start"]+window["frames"], end)
+                if low < high:
+                    for i, count in enumerate(missing(ranges, low, high)):
+                        if affected[i]:
+                            window["boundary_overlap"][i] += count
+    return dict(windows=result, skipped=skipped, groups=groups, events=events, breaks=breaks)
+
+
+def check_edges(data, schedule):
+    for i, key in enumerate(("system", "microphone")):
+        connected = schedule[key]["phases"]["connected"]
+        groups = data["groups"].values()
+        count = sum(g["edges"] for g in groups)
+        rises = sum(g["xruns"][i] for g in groups)
+        if count != connected["edges"] or (rises if count else None) != connected["xruns"]:
+            raise ValueError("inconsistent connected edge or xrun total")
 
 
 def attach_windows(attempts, text, records, observations, readings):
@@ -75,9 +134,5 @@ def attach_windows(attempts, text, records, observations, readings):
         _, ranges = loss_ranges(part, interrupted_coverage(part))
         limit = min(attempt["gap_start"], attempt["saved"])
         data = windows([first, *extra, last], cycles["system"], mix_origin(part), limit, ranges)
-        for i, key in enumerate(("system", "microphone")):
-            connected = attempt["schedule"][key]["phases"]["connected"]
-            assigned = sum(w["xruns"][i] for w in data["windows"] if w["edges"])
-            if connected["xruns"] is None or assigned > connected["xruns"]:
-                raise ValueError("inconsistent connected xrun assignment")
+        check_edges(data, attempt["schedule"])
         attempt["connected_mix"] = data

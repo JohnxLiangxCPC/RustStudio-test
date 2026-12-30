@@ -1,6 +1,6 @@
 import unittest
 
-from lite_connected import mix_origin, windows
+from lite_connected import check_edges, mix_origin, windows
 from worker_trace_pair import NODES
 
 
@@ -53,5 +53,55 @@ class ConnectedMixTests(unittest.TestCase):
         self.ticks[-1]["sequence"] += 1
         self.assertIsNone(self.run_windows()["windows"][1]["xruns"])
         self.samples[-1] = (*self.samples[-1][:2], (0, 2, 1100))
+        with self.assertRaises(ValueError):
+            self.run_windows()
+
+    def test_clock_during_read_has_two_distinct_boundary_edges(self):
+        data = self.run_windows()
+        self.assertEqual(data["groups"]["within"], dict(edges=2, xruns=[1, 2]))
+        self.assertEqual(data["groups"]["boundary"], dict(edges=2, xruns=[9, 6]))
+        self.assertEqual([w["boundary_overlap"] for w in data["windows"]],
+                         [[100, 50, 50], [99, 299, 99]])
+        events = [e for e in data["events"] if e["kind"] == "boundary"]
+        self.assertEqual([e["missing"] for e in events], [[100, 50, 50], [100, 300, 100]])
+        self.assertEqual([e["start"] for e in events], [960, 2400])
+        # Frame 2400 belongs to the second edge but neither scheduler window.
+        self.assertEqual(events[0]["start"]+events[0]["frames"], events[1]["start"])
+
+    def test_single_crossing_and_independent_counters(self):
+        self.ticks.pop(2)
+        for tick in self.ticks[2:]:
+            tick["sequence"] -= 1
+            tick["inputs"][NODES[0]] = 1
+        data = self.run_windows()
+        self.assertEqual(data["groups"]["boundary"], dict(edges=1, xruns=[0, 6]))
+        self.assertEqual([w["boundary_overlap"] for w in data["windows"]],
+                         [[0, 50, 0], [0, 299, 0]])
+        self.assertEqual(data["windows"][0]["xruns"], [1, 0])
+        self.assertEqual(data["windows"][1]["xruns"], [0, 2])
+        self.assertEqual(data["events"][1]["missing"], [200, 350, 150])
+
+    def test_do_not_bridge_a_profiler_break_or_a_dropped_window(self):
+        self.ticks.pop(2)
+        data = self.run_windows(4799)
+        self.assertEqual(data["breaks"], 1)
+        self.assertEqual(data["groups"]["excluded"], dict(edges=1, xruns=[0, 2]))
+        self.assertEqual(data["groups"]["boundary"], dict(edges=0, xruns=[0, 0]))
+        self.assertEqual(data["windows"][0]["boundary_overlap"], [0, 0, 0])
+        self.assertEqual([e["edge"] for e in data["events"]], [0])
+
+    def test_reject_resets_between_samples_and_inconsistent_phase_totals(self):
+        schedule = {name: dict(phases=dict(connected=dict(edges=4, xruns=count)))
+                    for name, count in zip(("system", "microphone"), (10, 8))}
+        data = self.run_windows()
+        check_edges(data, schedule)
+        schedule["system"]["phases"]["connected"]["xruns"] -= 1
+        with self.assertRaises(ValueError):
+            check_edges(data, schedule)
+        self.ticks[2]["sequence"] = 2
+        with self.assertRaises(ValueError):
+            self.run_windows()
+        self.ticks[2]["sequence"] = 3
+        self.ticks[2]["inputs"][NODES[0]] = 0
         with self.assertRaises(ValueError):
             self.run_windows()
