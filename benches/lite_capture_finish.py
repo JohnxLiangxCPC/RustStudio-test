@@ -49,12 +49,13 @@ def paired_edges(mix):
         # Both observations belong to the same capture worker. Use the
         # envelope, never a sum of potentially overlapping elapsed times.
         first = min(p["signal_ns"] for p in pair)
+        awake = max(p["signal_ns"] + p["wait_ns"] for p in pair)
         last = max(p["signal_ns"] + p["wait_ns"] + p["work_ns"] for p in pair)
         low, high = tick_bounds(b["start"], windows[0]["start"], phase)
         owner = next((j for j, w in enumerate(windows)
                       if w["offset_ns"] <= low + first
                       and high + last < w["offset_ns"] + w["elapsed_ns"]), None)
-        yield dict(result, signal_ns=first, finish_ns=last, window=owner)
+        yield dict(result, signal_ns=first, awake_ns=awake, finish_ns=last, window=owner)
 
 
 def details(rows):
@@ -137,15 +138,16 @@ def contrasts(items, *, by_take=False):
             return mean("joint") - mean("intact")
 
         signal = difference("signal_ns")
+        awake = difference("awake_ns")
         finish = difference("finish_ns")
         groups[(*take, *key) if by_take else key].append(
-            (signal, finish, len(samples["joint"]), len(samples["intact"])))
+            (signal, awake, finish, len(samples["joint"]), len(samples["intact"])))
 
     keys = ("mode", "nice", "period")
     if by_take:
         keys = ("row", "take", *keys)
     for key, values in sorted(groups.items()):
-        signal, finish, joint, intact = zip(*values)
+        signal, awake, finish, joint, intact = zip(*values)
         # Compute signs and differences exactly. Round only the final
         # summaries, so sub-nanosecond differences never become ties.
         result = dict(zip(keys, key, strict=True))
@@ -154,6 +156,8 @@ def contrasts(items, *, by_take=False):
                    later=sum(v > 0 for v in finish), earlier=sum(v < 0 for v in finish),
                    tied=finish.count(0), median_finish_ns=round(median(finish)),
                    mean_finish_ns=round(sum(finish)/n), mean_signal_ns=round(sum(signal)/n),
+                   mean_until_awake_ns=round((sum(awake)-sum(signal))/n),
+                   mean_after_awake_ns=round((sum(finish)-sum(awake))/n),
                    mean_span_ns=round((sum(finish)-sum(signal))/n))
 
 

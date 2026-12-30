@@ -90,6 +90,17 @@ class Contrast(unittest.TestCase):
                          (20, 20, 0))
         self.assertEqual(len(list(contrasts(rows + second, by_take=True))), 2)
 
+    def test_last_wake_and_last_finish_can_be_different_inputs(self):
+        mix = fixture()
+        # The microphone wakes last, while the system endpoint finishes last.
+        mix["capture_cycles"][2]["system"]["work_ns"] += 500
+        mix["capture_cycles"][2]["microphone"]["wait_ns"] += 140
+        rows = list(details([dict(connected_mix=mix, nice=0)]))
+        self.assertEqual((rows[1]["awake_ns"], rows[1]["finish_ns"]), (-599760, -499500))
+        result, = contrasts(rows)
+        self.assertEqual((result["mean_until_awake_ns"], result["mean_after_awake_ns"],
+                          result["mean_span_ns"]), (140, 260, 400))
+
     def test_distinct_clocks_do_not_pair(self):
         a, b, _ = details([dict(connected_mix=fixture(), nice=0)])
         for delta in (dict(window=None), dict(window=1), dict(row=2), dict(take=2),

@@ -1,7 +1,7 @@
-name: Compare paired Linux capture completions within the same worker samples
+name: Verify latest dual-input wake and finish on matched worker samples
 on:
   push:
-    branches: [probe/lite-finish-matched-20261230]
+    branches: [probe/lite-capture-wake-span-20261230]
 permissions:
   contents: read
   checks: read
@@ -80,6 +80,7 @@ jobs:
               ordered=all(e["state"]=="ordered" for e in inputs)
               assert (d["finish_ns"] is not None)==ordered
               if ordered:
+                  assert d["awake_ns"]==max(e["signal_ns"]+e["wait_ns"] for e in inputs)
                   assert d["finish_ns"]==max(e["signal_ns"]+e["wait_ns"]+e["work_ns"] for e in inputs)
               if d["window"] is not None:
                   index=k[:2]+(d["window"],)
@@ -98,12 +99,14 @@ jobs:
                       groups[d["row"],d["take"],d["window"]].append(d)
               differences=[]
               for bucket in groups.values():
-                  diffs=[(x["finish_ns"]-y["finish_ns"],x["signal_ns"]-y["signal_ns"]) for x in bucket for y in bucket if x["kind"]=="joint" and y["kind"]=="intact"]
+                  diffs=[(x["finish_ns"]-y["finish_ns"],x["signal_ns"]-y["signal_ns"],x["awake_ns"]-y["awake_ns"]) for x in bucket for y in bucket if x["kind"]=="joint" and y["kind"]=="intact"]
                   if diffs:
                       from fractions import Fraction
                       differences.append([Fraction(sum(seq),len(diffs)) for seq in zip(*diffs)])
               assert len(differences)==r["windows"]
-              assert sum(x>0 for x,y in differences)==r["later"]
-              assert sum(x<0 for x,y in differences)==r["earlier"]
-              assert round(sum(x-y for x,y in differences)/r["windows"])==r["mean_span_ns"]
+              assert sum(x>0 for x,y,z in differences)==r["later"]
+              assert sum(x<0 for x,y,z in differences)==r["earlier"]
+              assert round(sum(x-y for x,y,z in differences)/r["windows"])==r["mean_span_ns"]
+              assert round(sum(z-y for x,y,z in differences)/r["windows"])==r["mean_until_awake_ns"]
+              assert round(sum(x-z for x,y,z in differences)/r["windows"])==r["mean_after_awake_ns"]
               print("::notice::Contrast",json.dumps(r,separators=(",",":")))
