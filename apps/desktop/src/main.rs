@@ -2110,7 +2110,8 @@ fn lite_session() {
         assert!(started && desktop.failure_visible && stop.is_none());
         assert!(matches!(desktop.recorder.state(), State::Failed(_)));
         let signal = monitored.unwrap();
-        assert_eq!(signal.completed_segments(), 1);
+        let long_retry = env::var_os("RUSTSTUDIO_PRIVATE_LONG_RETRY").is_some();
+        assert_eq!(signal.completed_segments(), if long_retry { 2 } else { 1 });
         let audio = desktop.recorder.interrupted_audio.clone().unwrap();
         audio_report::check_interrupted_tail(&signal, &audio);
         assert!(audio.contains(&signal.interrupted_mix().unwrap()));

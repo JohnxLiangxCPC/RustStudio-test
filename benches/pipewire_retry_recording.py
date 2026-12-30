@@ -1573,6 +1573,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             scenario += "-cancel"
         seconds = 2 if standalone else SECONDS
         if "lite_delays" in row:
+            audio["RUSTSTUDIO_PRIVATE_LONG_RETRY"] = "1"
             scenario = "lite-retry-loss"
             folder.mkdir()
         options = [scenario, folder] if native_priority is None else ["trace-nice", folder, str(level)]
@@ -1652,7 +1653,13 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         proc = launch(seconds, options, log, sp.PIPE if early or cancel else sp.DEVNULL)
         if "lite_delays" in row:
-            from lite_aac_tail import copied_tails
+            from lite_aac_tail import review_pair
+            from lite_retry_schedule import pair_schedules
+            raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            profiler = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], cwd=root, env=audio,
+                                stdout=raw, stderr=sp.DEVNULL)
+            stack.callback(stop, profiler)
+            observations = []
             parent = folder
             attempts = []
             serial = None
@@ -1665,8 +1672,16 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     partial, = wait(lambda: list(parent.glob("RustStudio-*/00001.partial.mp4")))
                     folder = partial.parent
                     attempts.append(folder)
-                    time.sleep(delay/1000)
-                    link("tone-mic:capture", "ruststudio-mic:input", "-d")
+                    task = capture_task(json.loads(run(audio, "pw-dump")), graph)
+                    with task.open("rb", buffering=0) as handle:
+                        points = [sample(handle)]
+                        time.sleep(delay/1000)
+                        points.append(sample(handle))
+                        link("tone-mic:capture", "ruststudio-mic:input", "-d")
+                        points.append(sample(handle))
+                        time.sleep(.65)
+                        points.append(sample(handle))
+                    observations.append((graph, points))
                 row["stage"] = "join"
                 if proc.wait(timeout=15) or snapshot(attempts[0]) != preserved:
                     raise ValueError("Lite failed or original changed")
@@ -1680,7 +1695,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             for path in attempts:
                 inventory(path, True)
             log.seek(0)
-            row["tails"] = copied_tails(attempts, log.read())
+            profiler.send_signal(signal.SIGINT)
+            if profiler.wait(timeout=3):
+                raise RuntimeError("Lite profiler exit")
+            raw.seek(0)
+            row["attempts"] = review_pair(attempts, log.read())
+            row["stage"] = "schedule"
+            schedules = pair_schedules(json.load(raw), observations)
+            for result, schedule in zip(row["attempts"], schedules, strict=True):
+                result["schedule"] = schedule
             row["stage"] = "complete"
             return
 

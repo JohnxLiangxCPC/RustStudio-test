@@ -1,7 +1,7 @@
-name: Check Lite interrupted and archived audio tail copies against both MP4s
+name: Check one and two MP4 interruptions with capture scheduling and AAC ranges
 on:
   push:
-    branches: [probe/lite-tail-runner-20261230]
+    branches: [probe/lite-two-segments-20261230]
 permissions:
   contents: read
 env:
@@ -17,6 +17,11 @@ jobs:
           persist-credentials: false
       - name: Check interrupted report formatting
         run: rustfmt --edition 2024 --check apps/desktop/src/audio_report.rs
+      - name: Reject stale ranges and invalid cuts
+        working-directory: benches
+        run: |
+          python3 -B -m unittest test_lite_aac_tail 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
         run: |
@@ -58,10 +63,10 @@ jobs:
           from pathlib import Path
           import json
           from pipewire_retry_recording import trial
-          for delays in ((550,680),(680,550)):
+          for delays in ((550,1680),(680,1550)):
               row = dict(lite_delays=delays)
               try:
-                  trial(Path("/lite"),Path("/portal"),30,row)
+                  trial(Path("/lite"),Path("/portal"),30,row,profile=True)
               finally:
                   print(json.dumps(row))
           PYTEST
