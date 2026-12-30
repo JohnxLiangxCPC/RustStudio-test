@@ -25,7 +25,7 @@ class NativeInstall(unittest.TestCase):
             (self.work / filename).write_bytes(filename.encode())
 
     def install(self):
-        self.folder.mkdir()
+        self.folder.mkdir(parents=True)
         for filename in trial.FILES:
             (self.folder / filename).write_bytes((self.work / filename).read_bytes())
         self.shortcut.write_bytes(b"link")
@@ -101,8 +101,13 @@ class NativeInstall(unittest.TestCase):
                     self.shortcut.unlink()
                 if fault == "user data":
                     (self.folder / "使用者資料.txt").write_bytes(b"changed")
-                if fault == "remove empty":
+                if fault in ("remove empty", "remove parent", "sibling") and not any(self.folder.iterdir()):
                     self.folder.rmdir()
+                    if fault == "remove parent" and not any(self.folder.parent.iterdir()):
+                        self.folder.parent.rmdir()
+                if fault == "sibling":
+                    for other in self.folder.parent.glob("*/other.txt"):
+                        other.write_bytes(b"changed")
                 self.registry.return_value = {}
             else:
                 self.fail("unexpected process")
@@ -144,13 +149,32 @@ class NativeInstall(unittest.TestCase):
     def test_second_removal_must_remove_the_empty_lite_folder(self):
         self.simulate(self.report)
         args = self.msi, self.folder, self.shortcut, self.settings, "0.1.0"
-        with self.assertRaisesRegex(ValueError, "only the empty Lite"):
+        with self.assertRaisesRegex(ValueError, "the empty Lite"):
             trial.transaction(*args, with_user_data=False)
         self.folder.rmdir()
         self.simulate(self.report, fault="remove empty")
         self.assertEqual(trial.transaction(*args, with_user_data=False), self.report.rstrip())
         self.assertFalse(self.folder.exists())
         self.assertTrue(self.folder.parent.is_dir())
+
+    def test_clean_parent_can_disappear_only_when_created_for_this_install(self):
+        self.folder = self.work / "Programs" / trial.NAME
+        self.simulate(self.report, fault="remove parent")
+        args = self.msi, self.folder, self.shortcut, self.settings, "0.1.0"
+        summary = trial.cycles(*args)
+        self.assertFalse(summary["parent_before"])
+        self.assertFalse(summary["parent_after_first_removal"])
+        self.assertTrue(summary["sibling_preserved"])
+        self.assertEqual(self.run.call_count, 9)
+        self.assertEqual(list(self.folder.parent.iterdir()), [])
+        with self.assertRaisesRegex(ValueError, "pre-existing Programs"):
+            trial.transaction(*args, with_user_data=False)
+
+    def test_reinstallation_rejects_modification_of_an_unrelated_program(self):
+        self.folder = self.work / "Programs" / trial.NAME
+        self.simulate(self.report, fault="sibling")
+        with self.assertRaisesRegex(ValueError, "unrelated program"):
+            trial.cycles(self.msi, self.folder, self.shortcut, self.settings, "0.1.0")
 
     def test_program_does_not_search_compiler_directories(self):
         self.install()

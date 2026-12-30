@@ -104,6 +104,7 @@ def verify_program(work, folder, shortcut, version):
 def transaction(msi, folder, shortcut, settings, version, *, with_user_data=True):
     if any(os.path.lexists(path) for path in (folder, shortcut, settings)) or registry():
         raise FileExistsError("Expected an unused Lite profile and installation directory")
+    shared_existed = folder.parent.is_dir()
     args = [msi, "/qn", "/norestart"]
     subprocess.run(["msiexec.exe", "/i", *args], check=True, timeout=120)
     marker = folder / "使用者資料.txt"
@@ -123,9 +124,31 @@ def transaction(msi, folder, shortcut, settings, version, *, with_user_data=True
             raise ValueError("Uninstallation modified user data")
         marker.unlink()
         folder.rmdir()
-    elif os.path.lexists(folder) or not folder.parent.is_dir():
-        raise ValueError("Expected removal of only the empty Lite directory")
+    elif os.path.lexists(folder):
+        raise ValueError("Expected removal of the empty Lite directory")
+    if shared_existed and not folder.parent.is_dir():
+        raise ValueError("Uninstallation removed a pre-existing Programs directory")
     return report
+
+
+def cycles(msi, folder, shortcut, settings, version):
+    # A fresh Windows profile may have no Programs directory. MSI can remove
+    # that empty parent when it created it, but must keep an existing one.
+    shared = folder.parent
+    before = shared.is_dir()
+    args = msi, folder, shortcut, settings, version
+    report = transaction(*args, with_user_data=False)
+    after = shared.is_dir()
+    shared.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=shared) as sibling:
+        unrelated = Path(sibling) / "other.txt"
+        unrelated.write_bytes(b"unrelated")
+        for keep_user_file in (True, False):
+            transaction(*args, with_user_data=keep_user_file)
+            if unrelated.read_bytes() != b"unrelated":
+                raise ValueError("Uninstallation changed an unrelated program")
+    return dict(report=report, parent_before=before, parent_after_first_removal=after,
+                user_data_preserved=True, empty_lite_removed=True, sibling_preserved=True)
 
 
 def trial(program, notices, version):
@@ -139,14 +162,13 @@ def trial(program, notices, version):
         work = Path(tmp)
         msi = make_installer(work, program, notices, version)
         paths = (local / "Programs" / NAME, menu / (NAME + ".lnk"), local / "RustStudio/lite.json")
-        report = transaction(msi, *paths, version)
-        transaction(msi, *paths, version, with_user_data=False)
+        result = cycles(msi, *paths, version)
         staged = work / FILES[0]
         cargo = work / FILES[2]
-        return dict(report=report, msi_bytes=msi.stat().st_size, program_bytes=staged.stat().st_size,
+        return dict(**result, msi_bytes=msi.stat().st_size, program_bytes=staged.stat().st_size,
                     program_sha256=hashlib.sha256(staged.read_bytes()).hexdigest(),
-                    notices_bytes=cargo.stat().st_size, notices_sha256=hashlib.sha256(cargo.read_bytes()).hexdigest(),
-                    removed=True, user_data_preserved=True, empty_lite_removed=True, programs_preserved=True)
+                    notices_bytes=cargo.stat().st_size,
+                    notices_sha256=hashlib.sha256(cargo.read_bytes()).hexdigest())
 
 
 if __name__ == "__main__":
