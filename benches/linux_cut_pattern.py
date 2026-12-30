@@ -5,6 +5,10 @@ import subprocess
 import tempfile
 
 
+OMISSIONS = {None: [], "pair": [14, 29], "boundary": [29, 30, 31]}
+MODES = {None: "marked-720p30", "pair": "omit-720p30", "boundary": "boundary-720p30"}
+
+
 def marked_source(config, root, stack, server, start, nodes, wait_for, option):
     binary, omit = option
     lines = config.read_text().splitlines()
@@ -17,7 +21,7 @@ def marked_source(config, root, stack, server, start, nodes, wait_for, option):
     log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
     with socket.socket(socket.AF_UNIX) as fd:
         fd.connect(str(root / "video/pipewire-0"))
-        child = start([binary, "omit-720p30" if omit else "marked-720p30"], video, log, stdin=fd)
+        child = start([binary, MODES[omit]], video, log, stdin=fd)
     wait_for(child, lambda: nodes(video).get("studio-mock"))
     return video, child, log
 
@@ -70,15 +74,18 @@ def reconcile_markers(text, omit, ids, pictures, conversions):
     slots, submitted, busy = map(int, summary[0])
     track = tracks[0]
     if (slots != len(track) or submitted != track.count("T") or busy != track.count("B")
-            or [i for i, kind in enumerate(track) if kind == "X"] != ([14, 29] if omit else [])):
+            or [i for i, kind in enumerate(track) if kind == "X"] != OMISSIONS[omit]):
         raise ValueError("source counters or controlled omissions disagree")
     if (len(ids) != pictures["submitted"] or not ids or ids != sorted(ids)
             or any(not 0 <= n < slots or track[n] != "T" for n in ids)
             or not len(set(ids)) <= conversions <= submitted):
         raise ValueError("decoded stripe outside submitted source sequence")
-    if omit and not ids[0] < 14 < 29 < ids[-1]:
-        raise ValueError("recording did not bracket both omissions")
+    if omit and not ids[0] < OMISSIONS[omit][0] <= OMISSIONS[omit][-1] < ids[-1]:
+        raise ValueError("recording did not bracket all omissions")
     repeats = [i for i in range(1, len(ids)) if ids[i] == ids[i - 1]]
+    # With one black lead frame, source picture 29 opens the second file.
+    if omit == "boundary" and (29 not in repeats or ids[29] != 28):
+        raise ValueError("first picture in the second file did not repeat across rotation")
     if len(repeats) != pictures["repeats"]:
         raise ValueError("decoded repeats disagree with source picture count")
     if repeats:

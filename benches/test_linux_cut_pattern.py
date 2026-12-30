@@ -1,5 +1,6 @@
 import unittest
 
+from linux_cut_stop import weak_bins
 from linux_cut_pattern import reconcile_markers, stripes, timing
 
 
@@ -55,29 +56,57 @@ class Markers(unittest.TestCase):
         track = "".join("X" if i in (14, 29) else "T" for i in range(34))
         ids = [i - 1 if track[i] == "X" else i for i in range(33)]
         stats = dict(submitted=33, repeats=2, longest=dict(start=14, frames=1))
-        row = reconcile_markers(source(track), True, ids, stats, 32)
+        row = reconcile_markers(source(track), "pair", ids, stats, 32)
         self.assertEqual(row["repeat_slots"], [14, 29])
         self.assertEqual(row["bypassed"], [])
         for bad in (dict(stats, repeats=1), dict(stats, longest=dict(start=29, frames=1))):
             with self.assertRaises(ValueError):
-                reconcile_markers(source(track), True, ids, bad, 32)
+                reconcile_markers(source(track), "pair", ids, bad, 32)
         with self.assertRaises(ValueError):
-            reconcile_markers(source(track), False, ids, stats, 32)
+            reconcile_markers(source(track), None, ids, stats, 32)
 
     def test_busy_and_timer_holes_are_not_submissions(self):
         stats = dict(submitted=5, repeats=2, longest=dict(start=1, frames=2))
-        row = reconcile_markers(source("TB.TTT"), False, [0, 0, 0, 3, 5], stats, 3)
+        row = reconcile_markers(source("TB.TTT"), None, [0, 0, 0, 3, 5], stats, 3)
         self.assertEqual(row["bypassed"], [4])
         self.assertEqual(row["repeat_slots"], [1, 2])
 
     def test_unsent_reversed_or_out_of_bounds(self):
         for ids in ([0, 1], [0, 2], [3, 0], [0, 4]):
             with self.assertRaises(ValueError):
-                reconcile_markers(source("TB.T"), False, ids, dict(submitted=2, repeats=0), 2)
+                reconcile_markers(source("TB.T"), None, ids, dict(submitted=2, repeats=0), 2)
 
     def test_producer_and_conversion_counts(self):
         stats = dict(submitted=2, repeats=0)
         for log, count in ((source("TT"), 1), (source("TT"), 3), (source("T" * 91), 2),
                            (source("TT").replace("busy=0", "busy=1"), 2), (source("TT") * 2, 2)):
             with self.assertRaises(ValueError):
-                reconcile_markers(log, False, [0, 1], stats, count)
+                reconcile_markers(log, None, [0, 1], stats, count)
+
+    def test_repeat_crossing_rotation(self):
+        log = source("T" * 29 + "XXXTT")
+        for initial in (0, 1, 2, 3):
+            ids = list(range(initial, 29)) + [28] * 3 + [32, 33]
+            stats = dict(submitted=len(ids), repeats=3, longest=dict(start=29 - initial, frames=3))
+            if initial < 3:
+                row = reconcile_markers(log, "boundary", ids, stats, 31)
+                self.assertIn(29, row["repeat_slots"])
+            else:
+                with self.assertRaisesRegex(ValueError, "second file"):
+                    reconcile_markers(log, "boundary", ids, stats, 31)
+
+    def test_weak_window_spans_two_aac_tracks(self):
+        import math
+        from recording_content import LEAD_IN, SHORT
+        # Only the last right microphone window is silent in this decode.
+        samples = [0.0] * (2 * LEAD_IN)
+        for n in range(97 * SHORT):
+            samples.extend([0.0, 0.1 * math.sin(2 * math.pi * 440 * n / 48000) if n < 96 * SHORT else 0.0])
+        review = dict(windows=97, weak=dict(independent=[[0, 0], [0, 1]]))
+        row, = weak_bins(review, dict(independent=samples), [47 * 1024, 1024])
+        self.assertEqual((row["start"], row["source"], row["side"]), (46080, "microphone", "right"))
+        self.assertEqual(row["files"], [dict(file="00001.mp4", start=47680, frames=448),
+                                        dict(file="00002.mp4", start=0, frames=32)])
+        review["weak"]["independent"][1][1] = 2
+        with self.assertRaisesRegex(ValueError, "positions"):
+            weak_bins(review, dict(independent=samples), [47 * 1024, 1024])

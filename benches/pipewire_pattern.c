@@ -22,7 +22,7 @@ struct pattern {
     uint64_t start, next, frames, busy;
     bool failed, awaiting_stop;
     // Short 720p30 measurements stop before the stripe position wraps.
-    bool marked, omit;
+    bool marked, omit, boundary;
     char slot_log[90];
 };
 
@@ -139,7 +139,8 @@ static void process(void *data)
         fail(p, "ambiguous stripe after one full turn");
         return;
     }
-    if (p->omit && (slot == 14 || slot == 29)) {
+    if ((p->omit && (slot == 14 || slot == 29)) ||
+        (p->boundary && slot >= 29 && slot <= 31)) {
         // Keep the original clock and do not take a buffer on these slots.
         p->slot_log[slot] = 'X';
         p->next = slot + 1;
@@ -226,9 +227,11 @@ int main(int argc, char **argv)
     if (argc != 2)
         return 2;
     struct pattern p = { .width = 1920, .height = 1080, .fps = 30 };
-    if (!strcmp(argv[1], "marked-720p30") || !strcmp(argv[1], "omit-720p30")) {
+    if (!strcmp(argv[1], "marked-720p30") || !strcmp(argv[1], "omit-720p30") ||
+        !strcmp(argv[1], "boundary-720p30")) {
         p.marked = true;
         p.omit = !strcmp(argv[1], "omit-720p30");
+        p.boundary = !strcmp(argv[1], "boundary-720p30");
         memset(p.slot_log, '.', sizeof(p.slot_log));
         p.width = 1280;
         p.height = 720;

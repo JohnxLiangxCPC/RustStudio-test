@@ -59,6 +59,32 @@ def reconcile_cut(profile, cut, text, segments, submitted):
     return result
 
 
+def weak_bins(review, pcm, lengths):
+    """Locate weak channels in each decode on the mix and per-file AAC clocks."""
+    from audio_gaps import file_ranges
+    from recording_content import LEAD_IN, ORIGINAL_MIC, SHORT, tone_level, tone_window
+
+    bins = []
+    for mode, samples in pcm.items():
+        for source, hz, counts in zip(("system", "microphone"), (660, ORIGINAL_MIC),
+                                      review["weak"][mode], strict=True):
+            for channel, count in enumerate(counts):
+                if not count:
+                    continue
+                found = 0
+                for index in range(review["windows"]):
+                    start = index * SHORT
+                    level = tone_level(tone_window(samples, start, channel), hz)
+                    if level < 0.02:
+                        found += 1
+                        bins.append(dict(decode=mode, source=source, side=("left", "right")[channel],
+                                         start=start, level=level,
+                                         files=file_ranges(lengths, LEAD_IN + start, SHORT)))
+                if found != count:
+                    raise ValueError("weak tone positions disagree with the decoder")
+    return bins
+
+
 def stop_and_verify(row, folder, proc, log, wait, inspect):
     cut = row["stop_cut"]
     row["stage"] = "rotate"
@@ -85,15 +111,18 @@ def stop_and_verify(row, folder, proc, log, wait, inspect):
         raise ValueError("expected one source picture report")
     submitted = int(matches[0])
     counts = []
+    pcm = {}
 
     def decoded(segments, lengths, separate, continuous):
         if counts or len(separate) != len(continuous) or len(continuous) != 2 * sum(lengths):
             raise ValueError("independent and continuous stereo lengths disagree")
         counts.extend(segments)
+        pcm.update(independent=separate, continuous=continuous)
 
     review = inspect(folder, MODES[row["profile"]].fps, submitted, on_decode=decoded)
     result = reconcile_cut(row["profile"], cut, text, counts, submitted)
     verify_stop(result, elapsed)
+    result["weak_bins"] = weak_bins(review, pcm, [n * 1024 for n in result["audio_packets_by_file"]])
     if row["profile"] == "720p30":
         from linux_cut_pattern import timing
         result["capture"] = timing(text, submitted)
@@ -108,10 +137,11 @@ def stop_and_verify(row, folder, proc, log, wait, inspect):
                observed_to_request_us=(sent - observed) // 1000, request_to_exit_us=(elapsed + 999) // 1000)
 
 
-def run(cli, portal, profile, cut, delay, *, pattern=None, omit=False):
+def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None):
     from pipewire_retry_recording import trial
     row = dict(profile=profile, stop_cut=cut, delay_ms=delay)
-    if omit and not pattern or pattern and (profile != "720p30" or cut != 1):
+    if (omit not in (None, "pair", "boundary") or (omit and not pattern)
+            or (pattern and (profile != "720p30" or cut != 1))):
         raise ValueError("controlled omissions require a marked 720p30 source and first cut")
     option = (pattern.resolve(strict=True), omit) if pattern else None
     trial(cli.resolve(strict=True), portal.resolve(strict=True), MODES[profile].fps, row, stop_pattern=option)
@@ -128,7 +158,8 @@ if __name__ == "__main__":
     parser.add_argument("--cut", type=int, choices=(1, 2), default=1)
     parser.add_argument("--delay-ms", type=int, default=0)
     parser.add_argument("--pattern", type=Path, help="test-only pipewire_pattern binary for 720p30 cut 1")
-    parser.add_argument("--omit", action="store_true", help="withhold marked source slots 14 and 29")
+    parser.add_argument("--omit", nargs="?", const="pair", choices=("pair", "boundary"),
+                        help="withhold marked source slots 14 and 29 (pair) or 29 through 31 (boundary)")
     args = parser.parse_args()
     print(json.dumps(run(args.cli, args.portal, args.profile, args.cut, args.delay_ms,
                          pattern=args.pattern, omit=args.omit)))

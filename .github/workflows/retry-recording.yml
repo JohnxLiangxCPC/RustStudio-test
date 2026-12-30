@@ -1,7 +1,7 @@
-name: Compare timed and interrupted source slots in decoded Linux MP4s
+name: Verify repeated source picture at MP4 cut and locate weak audio windows
 on:
   push:
-    branches: [probe/lite-cut-markers-20261230]
+    branches: [probe/lite-stripe-boundary-20261230]
 permissions:
   contents: read
 jobs:
@@ -64,11 +64,12 @@ jobs:
           from linux_cut_stop import run, Path
           out=Path("/project/target/release")
           failures=0
-          for case in ("spa","marked","omit","omit","marked","spa"):
+          for index,case in enumerate(("marked","boundary","boundary","marked")*2,1):
               try:
                   row=run(out/"studio-cli",out/"examples/test_portal","720p30",1,360,
-                          pattern=None if case=="spa" else Path("/tmp/pattern"),omit=case=="omit")
+                          pattern=Path("/tmp/pattern"),omit=None if case=="marked" else case)
                   row["case"]=case
+                  row["trial"]=index
                   print("::notice::Take",json.dumps(row,separators=(",",":")))
               except Exception as e:
                   traceback.print_exc()
