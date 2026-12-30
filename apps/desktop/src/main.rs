@@ -2518,8 +2518,9 @@ fn lite_session() {
             );
         }
         println!("Lite saved {} frames", desktop.recorder.frames);
-        if refused_pin.is_some() {
+        if refused_pin.is_some() || env::var_os("RUSTSTUDIO_PRIVATE_SWITCH_MIC").is_some() {
             assert!(desktop.recorder.fixed_microphone().is_none());
+            assert!(desktop.preview_notice().contains("the default microphone"));
         } else if fixed {
             assert!(desktop.recorder.fixed_microphone().unwrap().is_bound());
             assert!(desktop.preview_notice().contains("the fixed microphone"));

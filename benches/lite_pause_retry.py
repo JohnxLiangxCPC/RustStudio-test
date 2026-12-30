@@ -9,7 +9,7 @@ import time
 from linux_cut_relink import check_detached, interrupt
 from lite_pause_report import LABELS, copied, decoded, marker_counts
 from probe_relink import ROUTES
-from recording_content import SHORT, weak_stereo_windows
+from recording_content import ALTERNATE_MIC, ORIGINAL_MIC, SHORT, weak_stereo_windows
 
 
 CASES = {
@@ -19,6 +19,9 @@ CASES = {
     "access-clean": ("lite-retry-source-hidden", None, None),
     "access-mic": ("lite-retry-source-hidden", "microphone", "system"),
     "access-system": ("lite-retry-source-hidden", "system", "microphone"),
+    "switch-clean": ("lite-retry-source-hidden", None, None),
+    "switch-mic": ("lite-retry-source-hidden", "microphone", "system"),
+    "switch-system": ("lite-retry-source-hidden", "system", "microphone"),
 }
 
 
@@ -46,12 +49,12 @@ def fail_first(row, parent, wait, graph, dump, link, source):
     return folder
 
 
-def save_retry(row, parent, wait, graph, dump, link, source):
+def save_retry(row, parent, wait, graph, dump, link, source, mic_port):
     row["stage"] = "record-retry"
     folder = first_partial(parent, wait)
     if source:
         time.sleep(.30)
-        row["retry_link"] = interrupt("relink-"+source, graph, dump, link)
+        row["retry_link"] = interrupt("relink-"+source, graph, dump, link, mic_port=mic_port)
     row["stage"] = "save-retry"
     return folder
 
@@ -83,12 +86,13 @@ def interrupted(weak, windows, source):
 def review(row, text, first, saved, inspect):
     scenario, source, retry = CASES[row["lite_pause_retry"]]
     access = scenario == "lite-retry-source-hidden"
+    switch = row["lite_pause_retry"].startswith("switch-")
     row["stage"] = "compare-reports"
     before = marker_counts(text, [source] if source else [], "archived")
     after = copied(text, [retry] if retry else [])
     if access:
         from lite_pause_access import compare_reports
-        compare_reports(text, before, after)
+        compare_reports(text, before, after, switch)
     submitted, = re.findall(r"^Lite submitted audio: (\d+) stereo frames, 46400 published, \d+ outside$", text, re.M)
     pictures, = re.findall(r"^Lite saved (\d+) frames$", text, re.M)
     frames, rest = divmod(int(submitted), 1600)
@@ -97,13 +101,22 @@ def review(row, text, first, saved, inspect):
 
     def verify(path, failed, count, report):
         result = dict(inputs=report, submitted=count)
+        marker = None
+        if switch:
+            marker = ORIGINAL_MIC if failed else ALTERNATE_MIC
+            result["microphone_hz"] = marker
+            result["excluded_peak"] = {}
         row["stage"] = "inspect-first" if failed else "inspect-retry"
 
         def compare(segments, counts, separate, continuous):
             length = (sum(s["video_packets"] for s in segments)-1)*1600
             windows = length//SHORT
             for label, pcm in (("mp4", separate), ("aac", continuous)):
-                weak = weak_stereo_windows(pcm, length)
+                weak = weak_stereo_windows(pcm, length, microphone_marker=marker)
+                if switch:
+                    result["excluded_peak"][label] = [
+                        max(weak[key][side]["level"] for key in ("excluded_peak", "excluded_tail") if key in weak)
+                        for side in ("left", "right")]
                 if failed and not access:
                     result[label] = interrupted(weak, windows, source)
                 else:
@@ -112,7 +125,7 @@ def review(row, text, first, saved, inspect):
             if result["mp4"] != result["aac"]:
                 raise ValueError("inconsistent decoded interruptions")
 
-        checked = inspect(path, 30, count, interrupted=failed, on_decode=compare)
+        checked = inspect(path, 30, count, interrupted=failed, on_decode=compare, microphone_marker=marker)
         if "mp4" not in result or (checked["segments"] != 1 if failed else checked["segments"] < 2):
             raise ValueError("unexpected number of verified MP4s")
         result.update(files=checked["segments"], pictures=checked["pictures"], windows=checked["windows"])

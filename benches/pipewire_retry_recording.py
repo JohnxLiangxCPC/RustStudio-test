@@ -1405,12 +1405,14 @@ def connect_channels(ports, connect, parallel, delay):
     return {a: first, b: timed(b)}
 
 
-def capture_links(objects, graph):
+def capture_links(objects, graph, *, mic_port="tone-mic:capture"):
     """Map each private input port to the serial of its active link, independent of reused IDs."""
     ports = {o["id"]: o["info"]["props"]["port.name"] for o in objects
              if o["type"] == "PipeWire:Interface:Port"}
     result = {}
     for name, (source, target) in ROUTES.items():
+        if name == "microphone":
+            source = mic_port
         input_node = graph[target.split(":")[0]][0]
         output_node = graph[source.split(":")[0]][0]
         incoming = [o["info"] for o in objects if o["type"] == "PipeWire:Interface:Link"
@@ -1644,6 +1646,25 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             run(video, "pw-link", source, target)
             return graph
 
+        def replace():
+            nonlocal mic, mic_port
+            from pipewire_manual_recovery import replacement_port
+            from recording_content import ALTERNATE_MIC
+            path = root / "replacement.wav"
+            write_tone(path, ALTERNATE_MIC)
+            if "tone-mic" in nodes(audio):
+                raise ValueError("original microphone still present")
+            with path.open("rb") as stream:
+                replacement = start(["pw-play", "--target", "0", "-P",
+                                     "{ media.class=Audio/Source node.name=tone-mic }", "-"], audio, stdin=stream)
+            current = wait_for(replacement, lambda: nodes(audio).get("tone-mic"))
+            if current[1] == mic[1]:
+                raise ValueError("expected a different source serial")
+            mic = current
+            run(audio, "pw-cli", "set-param", str(mic[0]), "PortConfig", PORTS.replace("Input", "Output"))
+            mic_port = replacement_port(run(audio, "pw-link", "-o"))
+            return mic
+
         if "lite_pause_retry" in row:
             from lite_pause_retry import CASES, fail_first, save_retry, review
 
@@ -1654,6 +1675,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             parent.mkdir()
             audio.pop("RUSTSTUDIO_PRIVATE_TRACE_GAPS", None)
             audio["RUSTSTUDIO_PRIVATE_PAUSE_RETRY"] = "1"
+            switch = row["lite_pause_retry"].startswith("switch-")
+            if switch:
+                audio["RUSTSTUDIO_PRIVATE_SWITCH_MIC"] = "1"
             log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
             proc = launch(5, [scenario, parent], log)
 
@@ -1667,15 +1691,27 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     from lite_pause_access import revoke, verify_reopened
                     folder, owner = revoke(row, parent, wait, graph, current_links, link, failed,
                                            audio, root, run, proc, portal, cli)
+                    if switch:
+                        row["stage"] = "replace-after-access-loss"
+                        wait((root / "mic-stopped").is_file)
+                        stopped = nodes(audio)
+                        if set(NODES).intersection(stopped) or stopped.get("tone-mic") != mic:
+                            raise ValueError("expected idle capture with the original test microphone")
+                        retained = snapshot(folder)
+                        run(audio, "pw-cli", "destroy", str(mic[0]))
+                        replace()
+                        (root / "audio-ready").touch(exist_ok=False)
                 else:
                     folder = fail_first(row, parent, wait, graph, current_links, link, failed)
                 # connect checks the interrupted inventory and snapshots it before relinking.
                 retry = connect(graph[NODES[1]][1])
                 if any(retry[n][1] == graph[n][1] for n in NODES):
                     raise ValueError("retry reused a capture node")
-                saved = save_retry(row, parent, wait, retry, current_links, link, replacement)
+                if switch and retained != preserved:
+                    raise ValueError("first recording changed during microphone replacement")
+                saved = save_retry(row, parent, wait, retry, current_links, link, replacement, mic_port)
                 if access:
-                    verify_reopened(owner, graph, retry, current_links(), audio)
+                    verify_reopened(owner, graph, retry, current_links(), audio, mic if switch else None)
                 if proc.wait(timeout=12) or snapshot(folder) != preserved:
                     raise ValueError("Lite retry failed or changed the first attempt")
             except Exception:
@@ -1858,7 +1894,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             return
 
         if row.get("manual_recovery"):
-            from pipewire_manual_recovery import exercise, replacement_port
+            from pipewire_manual_recovery import exercise
             if fps != 30 or set(row) != {"manual_recovery", "aac_edits", "stage"}:
                 raise ValueError("expected an isolated manual recovery trial")
 
@@ -1868,24 +1904,6 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 proc = launch(duration, [mode, directory], output)
                 graph = connect()
                 return proc, output, graph, wait
-
-            def replace():
-                nonlocal mic, mic_port
-                from recording_content import ALTERNATE_MIC
-                path = root / "replacement.wav"
-                write_tone(path, ALTERNATE_MIC)
-                if "tone-mic" in nodes(audio):
-                    raise ValueError("original microphone still present")
-                with path.open("rb") as stream:
-                    replacement = start(["pw-play", "--target", "0", "-P",
-                                         "{ media.class=Audio/Source node.name=tone-mic }", "-"], audio, stdin=stream)
-                current = wait_for(replacement, lambda: nodes(audio).get("tone-mic"))
-                if current[1] == mic[1]:
-                    raise ValueError("expected a different source serial")
-                mic = current
-                run(audio, "pw-cli", "set-param", str(mic[0]), "PortConfig", PORTS.replace("Input", "Output"))
-                mic_port = replacement_port(run(audio, "pw-link", "-o"))
-                return mic
 
             exercise(row, folder, record, audio, run, portal, cli, replace)
             return

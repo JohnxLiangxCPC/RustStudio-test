@@ -1,7 +1,7 @@
-name: Verify Lite microphone lock help before selection and after live access loss
+name: Verify stereo source identity and clocks after explicit Lite microphone release
 on:
   push:
-    branches: [probe/lite-mic-lock-help-20261230]
+    branches: [probe/lite-change-mic-after-access-20261230]
 permissions:
   contents: read
 env:
@@ -37,7 +37,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/keep-test"
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
           python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording
-          "$RUNNER_TEMP/lite" --exact microphone_lock_hover_follows_selection_without_arming_capture | grep '^test result: ok. 1 passed' | sed 's/^/::notice::Hover /'
+
           "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
           test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
       - name: Build test portal
@@ -65,7 +65,7 @@ jobs:
           from lite_pause_retry import run, CASES
           import traceback
           errors = 0
-          for case in ("access-clean", "access-mic", "access-system"):
+          for case in ("switch-clean", "switch-mic", "switch-system"):
               try:
                   row = run(Path("/lite"), Path("/portal"), case)
               except Exception as error:

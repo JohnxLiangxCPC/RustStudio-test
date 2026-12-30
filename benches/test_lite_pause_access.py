@@ -1,6 +1,6 @@
 import unittest
 
-from lite_pause_access import read_clock, verify_session
+from lite_pause_access import FIXED, SWITCH, REASON, check_choice, read_clock, verify_session
 from worker_trace_pair import NODES
 
 
@@ -16,6 +16,26 @@ class LitePauseAccess(unittest.TestCase):
             altered = before[key] if key in NODES else (before[key][0], 800)
             with self.assertRaises(ValueError):
                 verify_session((10, 1), (11, 1), before, {**after, key: altered})
+
+    def test_explicit_release_checks_both_serial_and_expected_source(self):
+        before = {k: (i, i+100) for i, k in enumerate(("tone-mic", "test-output", "pw-play", *NODES))}
+        after = {**before, **{k: (i+10, i+200) for i, k in enumerate(NODES)}}
+        new = (before["tone-mic"][0], 400)  # A new node may reuse the old numeric ID.
+        after["tone-mic"] = new
+        verify_session((10, 1), (11, 1), before, after, new)
+        for observed, expected in [(new, None), (new, (15, 401)), (before["tone-mic"], before["tone-mic"])]:
+            with self.assertRaises(ValueError):
+                verify_session((10, 1), (11, 1), before, {**after, "tone-mic": observed}, expected)
+
+    def test_choice_must_be_explicit_and_after_failure(self):
+        failure = f"Lite first failure: {REASON}\nLite finished first attempt.\n"
+        for choice, switch in [(FIXED, False), (SWITCH, True)]:
+            check_choice(failure+choice, switch)
+            for bad in [failure, choice+"\n"+failure, failure+FIXED+"\n"+SWITCH, failure+choice+"\n"+choice]:
+                with self.assertRaises(ValueError):
+                    check_choice(bad, switch)
+            with self.assertRaises(ValueError):
+                check_choice(failure+choice, not switch)
 
     def test_clock_belongs_to_only_one_take(self):
         old = ("Lite prior clock Clock estimate  ·  Microphone  ·  unavailable  ·  "

@@ -879,12 +879,21 @@ pub(super) fn retry_private(
             == Some(std::ffi::OsStr::new("1"));
     println!("Lite finished first attempt.");
     let original = super::repeat::snapshot(&first);
-    if matches!(cause, Interruption::AudioServer) {
+    let switch = std::env::var_os("RUSTSTUDIO_PRIVATE_SWITCH_MIC").is_some();
+    let button = if switch {
+        assert!(matches!(cause, Interruption::Access));
+        let root = std::path::PathBuf::from(std::env::var_os("PIPEWIRE_RUNTIME_DIR").unwrap());
+        std::fs::File::create_new(root.join("mic-stopped")).unwrap();
+        "Preview with default mic"
+    } else {
+        button
+    };
+    if switch || matches!(cause, Interruption::AudioServer) {
         let ready = std::path::PathBuf::from(std::env::var_os("PIPEWIRE_RUNTIME_DIR").unwrap())
             .join("audio-ready");
         let deadline = Instant::now() + Duration::from_secs(6);
         while !ready.is_file() {
-            assert!(Instant::now() < deadline, "audio service did not restart");
+            assert!(Instant::now() < deadline, "audio graph did not become ready");
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(desktop.recorder.control().is_none());
@@ -934,7 +943,12 @@ pub(super) fn retry_private(
     assert!(desktop.texture.is_none());
     assert!(desktop.recorder.retry_hint.is_none());
     assert!(desktop.recorder.saved_inputs.is_none());
-    if matches!(cause, Interruption::Access) {
+    if switch {
+        assert!(desktop.recorder.fixed_microphone().is_none());
+        assert!(desktop.microphone_lock_help().starts_with("Each selection"));
+        assert!(desktop.preview_notice().contains("the default microphone"));
+        println!("Lite requested the default input after source access loss by explicit choice.");
+    } else if matches!(cause, Interruption::Access) {
         assert!(desktop.recorder.fixed_microphone().unwrap().is_bound());
         assert!(!desktop.recorder.failed_microphone_pin);
         println!("Lite retried with the fixed microphone after source access loss.");

@@ -44,16 +44,17 @@ def check_replaced(initial, final, routes):
             raise ValueError("continuous input link changed")
 
 
-def interrupt(mode, graph, dump, link):
+def interrupt(mode, graph, dump, link, *, mic_port="tone-mic:capture"):
     from pipewire_retry_recording import capture_links
 
+    ports = {**ROUTES, "microphone": (mic_port, ROUTES["microphone"][1])}
     routes = MODES[mode]
     before = dump()
     check_nodes(before, graph)
-    initial = capture_links(before, graph)
+    initial = capture_links(before, graph, mic_port=mic_port)
     start = time.monotonic_ns()
     for name in routes:
-        link(*ROUTES[name], "-d")
+        link(*ports[name], "-d")
     check_detached(dump(), graph, initial, routes)
     confirmed = time.monotonic_ns()
     if mode == "disconnect-both":
@@ -64,10 +65,10 @@ def interrupt(mode, graph, dump, link):
     check_detached(dump(), graph, initial, routes)
     restore = time.monotonic_ns()
     for name in routes:
-        link(*ROUTES[name])
+        link(*ports[name])
     after = dump()
     check_nodes(after, graph)
-    check_replaced(initial, capture_links(after, graph), routes)
+    check_replaced(initial, capture_links(after, graph, mic_port=mic_port), routes)
     end = time.monotonic_ns()
     return dict(routes=routes, disconnect_ns=confirmed-start, detached_ns=restore-confirmed,
                 reconnect_ns=end-restore)

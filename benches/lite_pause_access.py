@@ -37,16 +37,19 @@ def revoke(row, parent, wait, graph, dump, link, source, env, root, run, proc, p
     return folder, client
 
 
-def verify_session(original, replacement, before, after):
+def verify_session(original, replacement, before, after, new_mic=None):
+    expected = before["tone-mic"] if new_mic is None else new_mic
+    if (new_mic is not None and new_mic[1] == before["tone-mic"][1]) or after["tone-mic"] != expected:
+        raise ValueError("unexpected microphone identity after retry")
     if (original[0] == replacement[0] or original[1] != replacement[1]
-            or any(before[k] != after[k] for k in ("tone-mic", "test-output", "pw-play"))
+            or any(before[k] != after[k] for k in ("test-output", "pw-play"))
             or any(before[k][1] == after[k][1] for k in NODES)):
-        raise ValueError("expected the same Lite process and sources with a new readable client and streams")
+        raise ValueError("expected the same Lite process and playback with a new readable client and streams")
 
 
-def verify_reopened(original, before, after, objects, env):
+def verify_reopened(original, before, after, objects, env, new_mic=None):
     replacement, _ = owner(after, objects, env)
-    verify_session(original, replacement, before, after)
+    verify_session(original, replacement, before, after, new_mic)
 
 
 def read_clock(text, which, name):
@@ -63,13 +66,22 @@ def read_clock(text, which, name):
     return dict(rate=match[1], measured=measured, accepted=accepted, interrupted=lost, pending=pending)
 
 
-def compare_reports(text, before, after):
+FIXED = "Lite retried with the fixed microphone after source access loss."
+SWITCH = "Lite requested the default input after source access loss by explicit choice."
+
+
+def check_choice(text, switch):
     first, retry = text.split("Lite finished first attempt.")
-    choice = "Lite retried with the fixed microphone after source access loss."
+    choice, other = (SWITCH, FIXED) if switch else (FIXED, SWITCH)
     if (first.splitlines().count("Lite first failure: "+REASON) != 1
-            or retry.splitlines().count(choice) != 1 or choice in first or "Lite second failure:" in retry
-            or "requested the default input by explicit choice" in text):
-        raise ValueError("missing pinned microphone access failure or retry")
+            or retry.splitlines().count(choice) != 1 or choice in first or other in text
+            or "Lite second failure:" in retry or "requested the default input by explicit choice" in text):
+        raise ValueError("missing microphone access failure or wrong retry choice")
+    return first, retry
+
+
+def compare_reports(text, before, after, switch):
+    first, retry = check_choice(text, switch)
     mix = interrupted_coverage(first)
     for name in LABELS:
         old = before[name]
