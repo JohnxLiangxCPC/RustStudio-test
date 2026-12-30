@@ -1,7 +1,7 @@
-name: Collect intact and missing Lite capture intervals under the same load
+name: Repeat the dual-input Lite capture experiment independently on a new runner
 on:
   push:
-    branches: [probe/lite-intact-wake-controls-20261230]
+    branches: [probe/lite-wake-replication-20261230]
 permissions:
   contents: read
 env:
