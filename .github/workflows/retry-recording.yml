@@ -1,7 +1,7 @@
 name: Check restored app after a damaged Apple Silicon replacement
 on:
   push:
-    branches: [probe/lite-apple-install-restore-20261230]
+    branches: [probe/lite-apple-install-restore-15-20261230]
 permissions:
   contents: read
 env:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
