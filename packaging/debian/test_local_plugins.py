@@ -1,7 +1,9 @@
 """Exercise the opt-in Debian variant without installing it."""
 
 import io
+import os
 from pathlib import Path
+import shlex
 import subprocess
 import tarfile
 import tempfile
@@ -23,6 +25,17 @@ class LocalPlugins(unittest.TestCase):
 
     def package(self):
         build.package(self.program, "0.1.0", self.archive, 1798618804, plugin_sources=self.sources)
+
+    @patch.dict(os.environ, {"CFLAGS": "-Wall", "CXXFLAGS": "-O2 -Wextra"})
+    def test_map_both_compiler_paths_and_preserve_flags(self):
+        source = self.root / "source's copy"
+        env = local_plugins.compiler_environment(source, self.root / "a" / "b")
+        maps = [f"-ffile-prefix-map={base}/=gst-plugins-bad1.0/"
+                for base in (source, "../../source's copy")]
+        self.assertEqual(shlex.split(env["CFLAGS"]), ["-Wall", *maps])
+        self.assertEqual(shlex.split(env["CXXFLAGS"]), ["-O2", "-Wextra", *maps])
+        self.assertEqual(os.environ["CFLAGS"], "-Wall")
+        self.assertEqual(os.environ["CXXFLAGS"], "-O2 -Wextra")
 
     @patch("local_plugins.plugin_notices.inspect", return_value={"version": "unreviewed"})
     @patch("local_plugins.subprocess.run")

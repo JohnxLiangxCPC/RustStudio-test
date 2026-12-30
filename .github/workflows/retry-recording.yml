@@ -1,7 +1,7 @@
-name: Compare local module paths and timestamp effects
+name: Test opt-in private GStreamer modules with independent decoding
 on:
   push:
-    branches: [probe/lite-plugin-paths-20261230]
+    branches: [probe/lite-plugin-coexist-20261230]
 permissions:
   contents: read
 jobs:
@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Compare source and build locations with a fixed timestamp
+      - name: Verify reviewed inputs, package tests, encoders and decoded counts
         shell: bash
         run: |
           cat > test.sh <<'SH'
@@ -20,7 +20,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive LC_ALL=C
           sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
           apt-get update -qq
-          apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopenh264-dev libvo-aacenc-dev
+          apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad ffmpeg
           python3 -B -m unittest discover -s /project/packaging/debian -v 2>&1 | tee tests.log
           grep '^Ran ' tests.log | sed 's/^/::notice::/'
           mkdir -p sources
@@ -30,29 +30,26 @@ jobs:
           apt-get source --only-source "gst-plugins-bad1.0=$v"
           cd ..
           PYTHONPATH=/project/packaging/debian python3 -B - <<'PY'
-          import local_plugins, shutil, json, hashlib, os, subprocess, shlex
+          import local_plugins, codec_trial, shutil, json
           from pathlib import Path
           src,=Path("sources").glob("gst-plugins-bad1.0-*/")
           deb,=Path("sources").glob("*.deb")
-          alt=Path("other-origin")
+          plugins,notices=local_plugins.rebuild(deb,src,Path.cwd())
+          alt=Path("renamed source")
           shutil.copytree(src,alt,symlinks=True)
-          rows={}
-          os.environ["SOURCE_DATE_EPOCH"]="1798618804"
-          for i,(source,base) in enumerate([(src,"a"),(src,"nested/b"),(alt,"c"),(src,"d"),(alt,"nested/e")]):
-              work=Path(base).absolute()
-              work.mkdir(parents=True)
-              build=work/"plugin-build"
-              if i>=3:
-                  maps=[f"-ffile-prefix-map={p}=gst-plugins-bad1.0" for p in (source.resolve(),os.path.relpath(source,build))]
-                  os.environ["CFLAGS"]=os.environ["CXXFLAGS"]=shlex.join(maps)
-              plugins,_=local_plugins.rebuild(deb,source,work)
-              rows[i]={}
-              for name,p in sorted(plugins.items()):
-                  lines=subprocess.check_output(["strings",p],text=True,errors="replace").splitlines()
-                  paths=[s for s in lines if "/ext/" in s][:2]
-                  rows[i][name]=[hashlib.sha256(p.read_bytes()).hexdigest(),paths]
-              print("::notice::Build",i,json.dumps(rows[i]))
-          print("::notice::Equal",rows[0]==rows[1],rows[0]==rows[2],rows[3]==rows[4])
+          work=Path("other/location")
+          work.mkdir(parents=True)
+          repeat,extra=local_plugins.rebuild(deb,alt,work)
+          assert extra==notices
+          for name, path in plugins.items():
+              assert path.read_bytes()==repeat[name].read_bytes(),name
+          print("::notice::Both plugins and notices matched")
+          dest=Path("plugins")
+          dest.mkdir()
+          for name,path in plugins.items():
+              shutil.copyfile(path,dest/name)
+          print("::notice::Notices",len(notices))
+          print("::notice::Encoded",json.dumps(codec_trial.trial(dest,coexist=True)))
           PY
           SH
           docker run --rm -v "$PWD:/project:ro" -w /tmp debian:trixie-slim bash /project/test.sh 2>&1 | tee output.log || { tail -10 output.log | tac | sed 's/^/::error::/'; exit 1; }

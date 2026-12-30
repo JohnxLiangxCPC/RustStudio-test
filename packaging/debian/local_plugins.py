@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import shlex
 import subprocess
 
 import plugin_inputs
@@ -29,17 +31,29 @@ def review(deb, source):
     return inventory
 
 
+def compiler_environment(source, build):
+    # Ninja normally supplies relative paths to __FILE__. Other build layouts
+    # can use absolute names. Normalize both without changing source lookup.
+    roots = (source, os.path.relpath(source, build))
+    flags = shlex.join([f"-ffile-prefix-map={root}/=gst-plugins-bad1.0/" for root in roots])
+    env = os.environ.copy()
+    for name in ("CFLAGS", "CXXFLAGS"):
+        env[name] = f"{env.get(name, '')} {flags}".strip()
+    return env
+
+
 def rebuild(deb, source, work):
     """Use only a trusted source checkout extracted by APT in a disposable builder."""
     source = source.resolve(strict=True)
     inventory = review(deb, source)
-    build = work / "plugin-build"
+    build = work.resolve(strict=True) / "plugin-build"
     if build.exists():
         raise FileExistsError(build)
+    env = compiler_environment(source, build)
     subprocess.run(["meson", "setup", build, source, "--buildtype=release", "--wrap-mode=nodownload",
-                    "-Dauto_features=disabled", "-Dopenh264=enabled", "-Dvoaacenc=enabled"], check=True)
+                    "-Dauto_features=disabled", "-Dopenh264=enabled", "-Dvoaacenc=enabled"], check=True, env=env)
     targets = [Path("ext", name, f"libgst{name}.so") for name in NAMES]
-    subprocess.run(["ninja", "-C", build, *targets], check=True)
+    subprocess.run(["ninja", "-C", build, *targets], check=True, env=env)
     plugins = {}
     for name, target in zip(NAMES, targets):
         record = plugin_inputs.collect(build, source, name, inventory["plugins"][name])
