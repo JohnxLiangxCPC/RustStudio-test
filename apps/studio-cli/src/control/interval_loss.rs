@@ -94,6 +94,47 @@ impl IntervalLoss {
 }
 
 impl IntervalLoss {
+    // A host offset or an old cut can put a confirmed edge outside the
+    // picture history. Only intersect runs that account for every missing
+    // frame on their input and consist entirely of buffered holes.
+    pub fn outside_single_holes(
+        &self,
+        mixed: u64,
+        saved: Range<u64>,
+        gaps: [Option<Range<u64>>; 2],
+        missing: [u64; 2],
+        both: u64,
+    ) -> Option<[u64; 6]> {
+        if self.discontinuous
+            || mixed != self.through
+            || saved.start > saved.end
+            || saved.end > mixed
+        {
+            return None;
+        }
+        let [a, b] = gaps.map(|gap| gap.unwrap_or(0..0));
+        for (gap, count) in [(&a, missing[0]), (&b, missing[1])] {
+            if gap.end > mixed || gap.end.checked_sub(gap.start)? != count {
+                return None;
+            }
+        }
+        let shared = a.start.max(b.start)..a.end.min(b.end);
+        if shared.end.saturating_sub(shared.start) != both {
+            return None;
+        }
+        let outside = |gap: Range<u64>, total: u64| {
+            total
+                - gap
+                    .end
+                    .min(saved.end)
+                    .saturating_sub(gap.start.max(saved.start))
+        };
+        let left = outside(a, missing[0]);
+        let right = outside(b, missing[1]);
+        let common = outside(shared, both);
+        Some([left, right, common, common, left, right])
+    }
+
     // A confirmed file cut can fall inside the last mixer block. Never
     // infer an exact count from the number of submitted pictures alone.
     pub fn outside(&self, mixed: u64, saved: Range<u64>, step: u32) -> Option<[u64; 6]> {
@@ -181,6 +222,28 @@ mod tests {
             );
             assert_eq!(loss.outside(mixed, 0..oldest - u64::from(step), step), None);
         }
+    }
+
+    #[test]
+    fn single_holes_intersect_both_edges_without_rounding_to_a_picture() {
+        let mut history = IntervalLoss {
+            through: 1920,
+            ..Default::default()
+        };
+        let gaps = [Some(100..1700), Some(1600..1800)];
+        let read = |loss: &IntervalLoss, cut, totals, both| {
+            loss.outside_single_holes(1920, cut, gaps.clone(), totals, both)
+        };
+        // The first run loses 20 frames at the start and 50 at the end.
+        assert_eq!(
+            read(&history, 120..1650, [1600, 200], 100),
+            Some([70, 150, 50, 50, 70, 150])
+        );
+        assert_eq!(read(&history, 120..1650, [1601, 200], 100), None);
+        assert_eq!(read(&history, 120..1650, [1600, 200], 99), None);
+        assert_eq!(read(&history, 120..1921, [1600, 200], 100), None);
+        history.invalidate();
+        assert_eq!(read(&history, 120..1650, [1600, 200], 100), None);
     }
 
     #[test]

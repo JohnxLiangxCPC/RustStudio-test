@@ -48,7 +48,7 @@ impl Control {
     }
 
     /// Simultaneous buffered holes in the confirmed video prefix, before gain.
-    /// Unknown when preroll or an older cut prevents exact subtraction.
+    /// Outside picture history, require a single pure hole on each affected input.
     pub fn published_shared_buffer_holes(&self) -> Option<u64> {
         let (_, shared, [outside, ..]) = self.saved_counts_and_holes()?;
         let holes = self.shared_buffer_holes()?.checked_sub(outside)?;
@@ -71,22 +71,39 @@ impl Control {
         let mixed = self.0.mixed_frames.load(Ordering::Relaxed);
         let saved = self.published_mix_range()?;
         let step = self.mode().ticks_per_frame();
-        let [system, mic, both, holes, left, right] = self
-            .0
-            .diagnostics
-            .lock()
-            .ok()?
-            .as_ref()?
-            .intervals
-            .outside(mixed, saved.clone(), step)?;
         let [a, b] = self.missing_audio_frames();
+        let total_shared = self.both_missing_frames();
+        let [system, mic, both, holes, left, right] = {
+            let guard = self.0.diagnostics.lock().ok()?;
+            let data = guard.as_ref()?;
+            data.intervals
+                .outside(mixed, saved.clone(), step)
+                .or_else(|| {
+                    if a == 0 && b == 0 || data.shared_holes != total_shared {
+                        return None;
+                    }
+                    for (input, count) in data.inputs.iter().zip([a, b]) {
+                        let gaps = input.gaps;
+                        if gaps.expired != 0 || gaps.underrun != 0 || gaps.holes != count {
+                            return None;
+                        }
+                    }
+                    data.intervals.outside_single_holes(
+                        mixed,
+                        saved.clone(),
+                        self.longest_audio_gaps(),
+                        [a, b],
+                        total_shared,
+                    )
+                })?
+        };
         let inputs = [a.checked_sub(system)?, b.checked_sub(mic)?];
-        let shared = self.both_missing_frames().checked_sub(both)?;
+        let shared = total_shared.checked_sub(both)?;
         (holes <= both
             && holes <= left.min(right)
             && left <= system
             && right <= mic
-            && incomplete_frames(inputs, shared)? <= saved.end)
+            && incomplete_frames(inputs, shared)? <= saved.end - saved.start)
             .then_some((inputs, shared, [holes, left, right]))
     }
 

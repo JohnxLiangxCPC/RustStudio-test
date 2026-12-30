@@ -2433,6 +2433,46 @@ fn interrupted_holes_only_count_the_confirmed_segment_before_retry() {
         "Simultaneous buffer gaps (stereo frames): {inside} in published MP4s, {} outside",
         2400 - inside
     )));
+    // Record one isolated microphone hole. With a shifted start the
+    // confirmed file ends 120 frames into the 480-frame gap. Repeat
+    // beyond the history of unconfirmed pictures.
+    for blocks in [110, 330] {
+        let mut levels = Levels::default();
+        let current = levels.control.clone();
+        let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+        for block in 0..blocks {
+            let first = block * FRAMES as u64;
+            inputs[0].push(first, &[[0.; 2]; FRAMES], true).unwrap();
+            if block != 101 {
+                let next = if block == 100 { 48_480 } else { first };
+                inputs[1].push(next, &[[0.; 2]; FRAMES], true).unwrap();
+            }
+            levels.add(&mut inputs, first).unwrap();
+        }
+        current.submitted(33 - lead);
+        current.set_mix_preroll(120 + u64::from(lead) * 1600);
+        current.finish_audio(
+            &inputs,
+            None,
+            levels.activity,
+            levels.intervals,
+            &levels.shared,
+        );
+        assert_eq!(current.published_input_buffer_holes(), None);
+        current.track_publication(session.progress()).unwrap();
+        assert_eq!(current.published_input_buffer_holes(), Some([0, 120]));
+        assert!(current.interrupted_mix().unwrap().contains(
+            "Microphone buffer gaps (stereo frames): 120 in published MP4s, 360 outside"
+        ));
+        if blocks == 330 {
+            current.set_mix_preroll(0);
+            assert_eq!(current.published_input_buffer_holes(), Some([0, 0]));
+        }
+    }
+    // The earlier example includes a separate underrun. A shifted cut
+    // alone cannot resolve how many of its holes are in the file.
+    control.set_mix_preroll(120);
+    assert_eq!(control.published_input_buffer_holes(), None);
     let retry = control.next_attempt();
     assert_eq!(retry.shared_buffer_holes(), None);
     assert_eq!(retry.published_shared_buffer_holes(), None);
