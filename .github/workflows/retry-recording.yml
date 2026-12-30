@@ -1,7 +1,7 @@
-name: Validate delivery and recovery against shared block read times
+name: Check measured Lite delivery margins against each recovery block
 on:
   push:
-    branches: [probe/lite-mixer-read-clock-20261230]
+    branches: [probe/lite-mix-read-replay-20261230]
 permissions:
   contents: read
   checks: read
@@ -27,3 +27,77 @@ jobs:
         run: |
           python3 -B -m unittest -v test_lite_loss_lead test_lite_loss_onsets test_lite_callback_windows 2> "$RUNNER_TEMP/test" || { tail -20 "$RUNNER_TEMP/test" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
           grep "Ran .* tests" "$RUNNER_TEMP/test" | sed "s/^/::notice::/"
+      - name: Read connected observations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/check-runs/163070043036/annotations?per_page=100" > "$RUNNER_TEMP/results"
+      - name: Reconcile all mix windows and visible driver events
+        working-directory: benches
+        run: |
+          python3 -B - <<'PY' 2> "$RUNNER_TEMP/errors" || { tail -12 "$RUNNER_TEMP/errors" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
+          import base64, json, os, subprocess, sys, zlib
+          from pathlib import Path
+          chunks = {}
+          for annotation in json.loads((Path(os.environ["RUNNER_TEMP"])/"results").read_text()):
+              text = annotation["message"]
+              if text.startswith('{"chunk":'):
+                  item = json.loads(text)
+                  chunks.setdefault((item["low"], item["pair"]), []).append(item)
+          assert set(chunks) == {(n,p) for n in (1,2) for p in range(2,6)}
+          with open("takes.jsonl", "w") as out:
+              for key,pieces in sorted(chunks.items()):
+                  packed = ""
+                  for piece in sorted(pieces, key=lambda p:p["offset"]):
+                      assert len(packed) == piece["offset"]
+                      packed += piece["chunk"]
+                  assert len(packed) == pieces[0]["size"]
+                  row, = json.loads(zlib.decompress(base64.b64decode(packed, validate=True)))
+                  assert key == (row["low_priority"], row["pair"]) and len(row["attempts"]) == 2
+                  assert row["stage"] == "complete"
+                  print(json.dumps(row), file=out)
+          def execute(tool, *args):
+              output = subprocess.check_output([sys.executable,"-B",tool,"takes.jsonl",*args],text=True)
+              return list(map(json.loads,output.splitlines()))
+          from collections import Counter,defaultdict
+          from statistics import median
+          attempts=[json.loads(line)["attempts"] for line in Path("takes.jsonl").read_text().splitlines()]
+          observed=execute("lite_callback_windows.py")
+          counts=Counter()
+          grouped=defaultdict(list)
+          samples={}
+          for a,d in zip(execute("lite_loss_onsets.py","--details"),observed,strict=True):
+              assert all(a[k]==d[k] for k in ("source","row","take","start","nice","mode","rising"))
+              counts[d["source"],d["status"]]+=1
+              if d["status"]!="matched":
+                  continue
+              mix=attempts[d["row"]-1][d["take"]-1]["connected_mix"]
+              raw,=[g for g in mix["callbacks"][d["source"]]["gaps"] if g["start"]==d["start"] and g["frames"]==d["frames"]]
+              m=raw["mix"]
+              assert d["accepted"]==m["accepted"]
+              if not d["accepted"] or "block" not in m:
+                  counts[d["source"],"excluded"]+=1
+                  continue
+              assert m["block"]<=a["recovered_at"]<m["block"]+480
+              assert m["due_ns"]==d["receipt_to_due_ns"] and m["read_ns"]==d["receipt_to_read_ns"]
+              assert m["read_ns"]-m["due_ns"]==d["read_late_ns"]>=0
+              # 30 fps schedules each new 480-frame fetch on the first slot needing it.
+              slot=m["block"]//1600
+              for field,key in (("due_ns",slot),("read_ns",m["block"])):
+                  group=(d["row"],d["take"],field,key)
+                  lo,hi=[n+raw["delivery_lag_ns"]+m[field] for n in raw["callback_ns"]]
+                  x,y=samples.get(group,(lo,hi))
+                  samples[group]=max(lo,x),min(hi,y)
+                  assert max(lo,x)<=min(hi,y)
+              grouped[d["source"]].append(d)
+          print("::notice::"+str(counts))
+          print("::notice::"+str(Counter((d["mode"],d["nice"],d["source"],d["frames"]) for d in observed)))
+          print("::notice::"+str(Counter(k[2] for k in samples)))
+          for source,items in grouped.items():
+              values=dict(accepted=len(items), rising=sum(d["rising"] is True for d in items),
+                          past_due=sum(d["receipt_to_due_ns"]<0 for d in items))
+              for k in ("receipt_to_due_ns","receipt_to_read_ns","read_late_ns","delivery_lag_ns"):
+                  v=[d[k] for d in items]
+                  values[k]=[min(v),median(v),max(v)]
+              print("::notice::"+json.dumps([source,values]))
+              print("::notice::"+json.dumps(min(items,key=lambda d:d["receipt_to_due_ns"])))
+          PY
