@@ -916,7 +916,8 @@ mod tests {
         assert_eq!((only.ambiguous, both.ambiguous), (2, 1));
         assert_eq!((only.unknown, both.unknown), (4, 3));
         let mut out = Vec::new();
-        only.write(&mut out, "System audio", "single-input").unwrap();
+        only.write(&mut out, "System audio", "single-input")
+            .unwrap();
         both.write(&mut out, "System audio", "shared").unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("pauses marked gaps covering 4 of 10 single-input missing frames"));

@@ -1,7 +1,7 @@
 name: Verify stream pause diagnostics against second-cut link and process interruptions
 on:
   push:
-    branches: [probe/second-cut-stream-pause-format-20261230]
+    branches: [probe/second-cut-stream-checks-20261230]
 permissions:
   contents: read
 jobs:
@@ -55,7 +55,8 @@ jobs:
           getent passwd "$UID_RUNNER" >/dev/null || useradd --no-create-home --no-user-group --uid "$UID_RUNNER" --home-dir /tmp trial
           dbus-uuidgen --ensure
           as_runner dbus-run-session -- dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
-          as_runner rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/graph/recording_wait.rs backends/studio-platform/src/linux/audio/reasons.rs 2>&1 | tee /tmp/fmt.log || { head -18 /tmp/fmt.log | sed 's/^/::error::/'; exit 1; }
+          fmt_status=0
+          as_runner rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/graph/recording_wait.rs backends/studio-platform/src/linux/audio/reasons.rs 2>&1 | tee /tmp/fmt.log || { grep '^[+-]' /tmp/fmt.log | sed 's/^/::error::/'; fmt_status=1; }
           as_runner cargo build --locked --release -p studio-cli --bin studio-cli --features linux-pipewire,linux-codecs
           as_runner cargo build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
           as_runner cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- audio_probe::graph::raw_wait:: audio_probe::graph::recording_wait:: 2>&1 | tee /tmp/rust.log || { tail -18 /tmp/rust.log | sed 's/^/::error::/'; exit 1; }
@@ -111,6 +112,7 @@ jobs:
               print("::warning::Continuation",digest,i,packed[i:i+3450])
           raise SystemExit(bool(failures))
           PY
+          exit "$fmt_status"
           SH
           docker run --rm -v "$PWD:/project" -w /tmp -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" \
             -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup -e SOURCE_DATE_EPOCH=1798618804 \
