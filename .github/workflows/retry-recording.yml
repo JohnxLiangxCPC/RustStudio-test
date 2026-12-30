@@ -1,7 +1,7 @@
-name: Verify capture versus upstream xrun classification on identical edges
+name: Verify matched load controls on the connected worker
 on:
   push:
-    branches: [probe/lite-verified-route-counts-20261230]
+    branches: [probe/lite-wake-cohorts-20261230]
 permissions:
   contents: read
   checks: read
@@ -14,8 +14,8 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
-            benches/lite_callback_windows.py
-            benches/test_lite_callback_windows.py
+            benches/lite_wake_controls.py
+            benches/test_lite_wake_controls.py
             benches/lite_xrun_context.py
             benches/lite_loss_lead.py
             benches/lite_loss_onsets.py
@@ -25,5 +25,5 @@ jobs:
       - name: Test per-input transition and exact edge accounting
         working-directory: benches
         run: |
-          python3 -B -m unittest -v test_lite_loss_lead test_lite_loss_onsets test_lite_callback_windows 2> "$RUNNER_TEMP/test" || { tail -20 "$RUNNER_TEMP/test" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
+          python3 -B -m unittest -v test_lite_loss_lead test_lite_loss_onsets test_lite_wake_controls 2> "$RUNNER_TEMP/test" || { tail -20 "$RUNNER_TEMP/test" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
           grep "Ran .* tests" "$RUNNER_TEMP/test" | sed "s/^/::notice::/"
