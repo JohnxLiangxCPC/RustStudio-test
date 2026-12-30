@@ -1,10 +1,10 @@
 name: Verify callback clock bounds on connected PipeWire takes
 on:
   push:
-    branches: [probe/lite-callback-vs-mix-20261230]
+    branches: [probe/lite-callback-clock-log-20261230]
 permissions:
   contents: read
-  checks: read
+  actions: read
 jobs:
   onsets:
     runs-on: ubuntu-24.04
@@ -30,7 +30,37 @@ jobs:
       - name: Read connected observations
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/check-runs/163062632486/annotations?per_page=100" > "$RUNNER_TEMP/results"
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/163062632486/logs" > "$RUNNER_TEMP/observations"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, json, re
+          root = Path(os.environ["RUNNER_TEMP"])
+          decoder = json.JSONDecoder()
+          chunks = {}
+          for line in (root/"observations").read_text(errors="replace").splitlines():
+              start=line.find('{"chunk": "')
+              if start<0:
+                  continue
+              try:
+                  item,_=decoder.raw_decode(line[start:])
+              except ValueError:
+                  continue
+              if set(item)!={"chunk","pair","low","offset","size"} or not re.fullmatch("[A-Za-z0-9+/=]+",item["chunk"]):
+                  continue
+              key=item["pair"],item["low"],item["offset"]
+              assert chunks.setdefault(key,item)==item
+          print("::notice::Recovered complete chunks "+str(len(chunks)))
+          assert len(chunks)==10
+          (root/"results").write_text(json.dumps([dict(message=json.dumps(c)) for c in chunks.values()]))
+          for pair in range(2,6):
+              with (root/str(pair)).open("w") as out:
+                  for item in chunks.values():
+                      if pair!=item["pair"]:
+                          continue
+                      for i in range(0,len(item["chunk"]),3000):
+                          print("::notice::"+json.dumps(dict(item,chunk=item["chunk"][i:i+3000],offset=item["offset"]+i)),file=out)
+          PY
       - name: Reconcile all mix windows and visible driver events
         working-directory: benches
         run: |
@@ -112,3 +142,15 @@ jobs:
                       max_upper=max(d["callback_minus_recovery_ns"][1] for d in items), max_delivery=max(d["delivery_lag_ns"] for d in items))))
           print("::notice::"+str(Counter((d["nice"],d["mode"],d["status"]) for d in measured)))
           PY
+      - name: Save relative observations for pair 2
+        if: always()
+        run: cat "$RUNNER_TEMP/2"
+      - name: Save relative observations for pair 3
+        if: always()
+        run: cat "$RUNNER_TEMP/3"
+      - name: Save relative observations for pair 4
+        if: always()
+        run: cat "$RUNNER_TEMP/4"
+      - name: Save relative observations for pair 5
+        if: always()
+        run: cat "$RUNNER_TEMP/5"
