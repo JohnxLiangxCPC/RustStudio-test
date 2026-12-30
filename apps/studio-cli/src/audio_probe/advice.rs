@@ -282,6 +282,38 @@ fn silent_returns(
     Ok(())
 }
 
+fn buffered_jump(input: &EndpointStats, gap: &GapStats) -> bool {
+    gap.holes > 0
+        && input.stamps.gaps > 0
+        && input.stamps.packets >= 2
+        && input.shortest > 0
+        && input.shortest <= input.longest
+}
+
+// The most recent trace entries may be incomplete. Use the packet range
+// and mixer counters from the entire take, including earlier gaps.
+pub(super) fn playback_hints(
+    out: &mut impl Write,
+    request: AudioLatency,
+    stats: &[EndpointStats; 2],
+    gaps: &[GapStats; 2],
+) -> io::Result<()> {
+    for (index, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+        let input = &stats[index];
+        let gap = &gaps[index];
+        // A larger request cannot force other clients to use a longer period.
+        // Keep the measured maximum visible even at the highest setting.
+        if buffered_jump(input, gap) && input.longest < request as u64 {
+            writeln!(
+                out,
+                "{name}: longest packet was {} frames with a {}-frame request. Other PipeWire clients can affect packet size. Compare with low-latency playback paused.",
+                input.longest, request as u32
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn write(
     out: &mut impl Write,
     request: AudioLatency,
@@ -366,21 +398,7 @@ pub(super) fn write(
                 )?;
             }
         }
-        let buffered_jump = gap.holes > 0
-            && input.stamps.gaps > 0
-            && input.stamps.packets >= 2
-            && input.shortest > 0
-            && input.shortest <= input.longest;
-        // A larger request cannot force other clients to use a longer period.
-        // Keep the measured maximum visible even at the highest setting.
-        if buffered_jump && input.longest < request as u64 {
-            writeln!(
-                out,
-                "{name}: longest packet was {} frames with a {}-frame request. Other PipeWire clients can affect packet size. Compare with low-latency playback paused.",
-                input.longest, request as u32
-            )?;
-        }
-        if buffered_jump
+        if buffered_jump(input, gap)
             && !suggested
             && let Some(larger) = next
             && input.longest < larger as u64
@@ -393,7 +411,7 @@ pub(super) fn write(
             suggested = true;
         }
     }
-    Ok(())
+    playback_hints(out, request, stats, gaps)
 }
 
 #[cfg(test)]
@@ -576,6 +594,32 @@ mod tests {
         );
         assert!(render(buffer.gaps(), 1919).is_empty());
         assert!(render(buffer.gaps(), 1920).is_empty());
+    }
+
+    #[test]
+    fn recording_hints_use_whole_take_counters_and_never_offer_new_settings() {
+        let clean = GapStats::default();
+        let hole = GapStats {
+            holes: 128,
+            ..clean
+        };
+        let tracks = [input(128, 128), input(128, 128)];
+        for (gaps, expected) in [
+            ([hole, clean], vec!["System audio"]),
+            ([clean, hole], vec!["Microphone"]),
+            ([hole, hole], vec!["System audio", "Microphone"]),
+            ([clean, clean], vec![]),
+        ] {
+            let mut out = Vec::new();
+            playback_hints(&mut out, Frames960, &tracks, &gaps).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert_eq!(text.lines().count(), expected.len());
+            for (line, name) in text.lines().zip(expected) {
+                assert!(line.starts_with(&format!("{name}: longest packet was 128 frames")));
+                assert!(line.contains("960-frame request"));
+                assert!(line.ends_with("low-latency playback paused."));
+            }
+        }
     }
 
     const HOLE: u64 = 512;

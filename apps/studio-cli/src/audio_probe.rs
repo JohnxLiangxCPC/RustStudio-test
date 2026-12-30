@@ -457,7 +457,9 @@ impl AudioReport {
         }
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
         if levels.control.trace_recording_gaps() {
-            let _ = graph::recording_waits(&mut std::io::stderr().lock(), self);
+            let mut out = std::io::stderr().lock();
+            let _ = graph::recording_waits(&mut out, self);
+            let _ = advice::playback_hints(&mut out, levels.control.audio_latency(), stats, gaps);
         }
         println!("limited mix peak {:.4}", levels.master);
     }
