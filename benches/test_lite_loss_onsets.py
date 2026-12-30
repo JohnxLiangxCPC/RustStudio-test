@@ -19,6 +19,40 @@ def fixture():
 
 
 class OnsetTests(unittest.TestCase):
+    def test_system_only_loss_does_not_implicate_the_microphone(self):
+        # Isolate edge 119 of the fourth pressure pair's second recording.
+        window = dict(start=65449, frames=2399, missing=[512, 0, 0], edges=1,
+                      xruns=[1, 0], wait_ns=0, elapsed_ns=50000000)
+        edge = dict(edge=119, start=66858, frames=512, kind="within", missing=[512, 0, 0], xruns=[1, 0])
+        groups = dict(within=dict(edges=1, xruns=[1, 0]), boundary=dict(edges=0, xruns=[0, 0]))
+        mix = dict(windows=[window], groups=groups, events=[edge], skipped=0,
+                   loss_spans=dict(system=[[66858, 67370]], microphone=[]))
+        event, = locate(mix)
+        self.assertEqual((event["source"], event["peer_state"]), ("system", "solo"))
+        self.assertTrue(event["rising"])
+        self.assertFalse(event["peer_rising"])
+        results = summarize([dict(connected_mix=mix, nice=19)])
+        by_source = {r["source"]: r for r in results}
+        self.assertEqual(by_source["system"]["solo_own_rise_only"], 1)
+        self.assertNotIn("starts", by_source["microphone"])
+
+    def test_peer_state_uses_the_first_sample_instead_of_the_edge_total(self):
+        rows = {(r["source"], r["start"]): r for r in locate(fixture())}
+        # The peer has losses later on the same edge and its own counter rises.
+        a = rows["system", 121]
+        self.assertEqual((a["peer_state"], a["peer_rising"]), ("solo", True))
+        self.assertEqual(rows["microphone", 122]["peer_state"], "joined")
+        self.assertEqual(rows["system", 126]["peer_state"], "simultaneous")
+        self.assertEqual(rows["microphone", 126]["peer_state"], "simultaneous")
+        self.assertIsNone(rows["microphone", 138]["peer_rising"])
+
+    def test_peer_end_is_exclusive_even_when_same_edge_has_both_routes(self):
+        mix = fixture()
+        mix["loss_spans"]["system"][0] = [120, 125]
+        mix["events"][0]["missing"][0] += 1
+        first = next(locate(mix))
+        self.assertEqual((first["start"], first["peer_state"]), (120, "solo"))
+
     def test_read_before_first_missing_window_and_exact_edge_boundary(self):
         a, b, c = [r for r in locate(fixture()) if r["source"] == "system"]
         self.assertEqual((a["start"], a["window"], a["transition"]), (121, None, 1))

@@ -1,7 +1,7 @@
-name: Compare exact loss starts with driver edges and scheduler reads
+name: Separate input loss from peer xrun counters on shared edges
 on:
   push:
-    branches: [probe/lite-loss-onset-edges-20261230]
+    branches: [probe/lite-split-input-xrun-20261230]
 permissions:
   contents: read
   checks: read
@@ -66,6 +66,12 @@ jobs:
               assert all(a[k]==b[k] for k in ("source","nice","mode"))
               assert a.get("transitions",0)==b.get("lead",0)
               assert a.get("starts",0)==sum(a.get(k,0) for k in ("within","boundary","unobserved"))
+              assert a.get("starts",0)==sum(a.get(k,0) for k in ("solo","joined","simultaneous"))
           print("::notice::"+json.dumps(totals,separators=(",",":")))
-          print("::notice::"+json.dumps(lead,separators=(",",":")))
+          solo=[v for v in details if v["peer_state"]=="solo"]
+          assert len(solo)==1
+          event,=solo
+          assert event["source"]=="system" and event["edge"]==119 and event["start"]==66858
+          assert event["rising"] and event["peer_rising"] is False
+          print("::notice::"+json.dumps(event))
           PY

@@ -44,12 +44,17 @@ def locate(mix):
                 continue
             first = next(start for start, end in spans if end > window["start"])
             transitions[first] = j
-        for start, stop in spans:
+        for start, _ in spans:
             if not low <= start < high:
                 continue
             edge = next((e for e in mix["events"] if e["start"] <= start < e["start"]+e["frames"]), None)
             window = next((j for j, w in enumerate(windows) if w["start"] <= start < w["start"]+w["frames"]), None)
-            yield dict(source=("system", "microphone")[i], start=start, window=window,
+            # A peer can lose samples elsewhere on this same edge. Use the actual
+            # first missing sample here, independent of the profiler counters.
+            peer = next((a for a, b in tracks[1-i] if a <= start < b), None)
+            state = "solo" if peer is None else "simultaneous" if peer == start else "joined"
+            yield dict(peer_state=state, peer_rising=bool(edge["xruns"][1-i]) if edge else None,
+                       source=("system", "microphone")[i], start=start, window=window,
                        transition=transitions.get(start), edge=edge["edge"] if edge else None,
                        kind=edge["kind"] if edge else "unobserved",
                        rising=bool(edge["xruns"][i]) if edge else None)
@@ -65,6 +70,9 @@ def summarize(rows):
                 counts = totals[nice, mode, event["source"]]
                 kind = event["kind"]
                 counts["starts"] += 1
+                counts[event["peer_state"]] += 1
+                if event["peer_state"] == "solo" and event["rising"] and not event["peer_rising"]:
+                    counts["solo_own_rise_only"] += 1
                 counts[kind] += 1
                 if event["window"] is None:
                     counts["in_read"] += 1
