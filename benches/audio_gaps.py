@@ -499,3 +499,46 @@ def check_gap_publication(publication, frames, files):
                                      last=int(last["file"][:-4]), end=last["start"] + last["frames"])
     if publication != expected:
         raise ValueError("reported input gap disagrees with published audio tracks")
+
+
+def shared_publication(lines, total):
+    """Both inputs absent at the same mix position, counted once."""
+    return _publication(lines, total, "Simultaneous")
+
+
+def input_publications(lines, missing):
+    """Only affected inputs with a retained publication range emit a row."""
+    results = {}
+    for name in ("System", "Microphone"):
+        if bounds := _publication(lines, missing.get(name, 0), name):
+            results[name.lower()] = bounds
+    return results
+
+
+def _publication(lines, total, label):
+    rows = [line for line in lines if line.startswith(f"{label} input loss")]
+    if not rows:
+        return None
+    count = r"([0-9]+)(?: to ([0-9]+))?"
+    match = re.fullmatch(rf"{label} input loss \(stereo frames\): {count} in published MP4s, "
+                         rf"{count} outside( \(bounds\))?", rows[0])
+    if len(rows) != 1 or not match or not total:
+        raise ValueError(f"malformed {label.lower()} loss")
+    low, high = int(match[1]), int(match[2] or match[1])
+    outside = int(match[3]), int(match[4] or match[3])
+    if (not 0 <= low <= high <= total or outside != (total - high, total - low)
+            or any(bool(match[i]) != (low != high) for i in (2, 4, 5))):
+        raise ValueError(f"inconsistent {label.lower()} loss bounds")
+    return dict(minimum=low, maximum=high)
+
+
+def traced_ending_frames(trace, mixed):
+    """Join adjacent observed and unseen spans back from the final mixed frame."""
+    if not trace["complete"]:
+        return None
+    start = mixed
+    for span in reversed(trace["spans"]):
+        if span["start"] + span["frames"] != start:
+            break
+        start = span["start"]
+    return mixed - start

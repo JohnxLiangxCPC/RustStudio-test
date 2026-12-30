@@ -857,8 +857,9 @@ pub(super) fn retry_private(
         matches!(cmd, egui::OutputCommand::CopyText(text) if Some(text.as_str()) == first.to_str())));
     }
     println!("Lite first failure: {message}");
-    // The profiler checks only the first take against this failure.
-    desktop.recorder.trace_recording_gaps = false;
+    desktop.recorder.trace_recording_gaps = desktop.recorder.trace_preview
+        && std::env::var_os("RUSTSTUDIO_PRIVATE_TRACE_REPLACEMENT").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
     println!("Lite finished first attempt.");
     let original = super::repeat::snapshot(&first);
     if matches!(cause, Interruption::AudioServer) {

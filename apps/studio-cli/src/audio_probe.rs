@@ -1212,6 +1212,22 @@ impl Inputs {
             self.levels.control.frames(),
         )
         .ok()??;
+        if let (Some(masks), Some(origin)) = (&self.levels.input_masks, self.levels.origin) {
+            for (name, mask) in ["system", "microphone"].into_iter().zip(masks) {
+                let (ranges, omitted) = mask.trace().unwrap();
+                println!("{name} mix losses: unavailable");
+                if omitted == 0 {
+                    println!("{name} mix ranges: {} spans", ranges.len());
+                    for gap in ranges {
+                        println!(
+                            "{name} mix range: {} for {} frames",
+                            gap.start - origin,
+                            gap.end - gap.start
+                        );
+                    }
+                }
+            }
+        }
         Some((anchor, self.devices.take_scheduler_history()))
     }
 

@@ -1578,6 +1578,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         seconds = 2 if standalone else SECONDS
         if "lite_delays" in row:
             audio["RUSTSTUDIO_PRIVATE_LONG_RETRY"] = "1"
+            audio.update(RUSTSTUDIO_PRIVATE_TRACE_GAPS="1", RUSTSTUDIO_PRIVATE_TRACE_REPLACEMENT="1")
             scenario = "lite-retry-loss"
             folder.mkdir()
         options = [scenario, folder] if native_priority is None else ["trace-nice", folder, str(level)]
@@ -1717,7 +1718,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if profiler.wait(timeout=3):
                 raise RuntimeError("Lite profiler exit")
             raw.seek(0)
-            row["attempts"] = review_pair(attempts, log.read())
+            text = log.read()
+            row["trace_counts"] = [text.count("Interrupted deliveries: "), text.count("system mix ranges:"),
+                                   text.count("Microphone input loss (stereo frames):")]
+            row["attempts"] = review_pair(attempts, text, trace_loss=True)
             row["stage"] = "schedule"
             schedules = pair_schedules(json.load(raw), observations)
             for result, schedule in zip(row["attempts"], schedules, strict=True):

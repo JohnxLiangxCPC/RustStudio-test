@@ -84,7 +84,7 @@ def check_zero_location(part, positions):
     return bool(rows)
 
 
-def review_pair(folders, text):
+def review_pair(folders, text, *, trace_loss=False):
     """Measure an interrupted single-file take followed by two complete MP4s."""
     from audio_gaps import interrupted_coverage
     from lite_retry_schedule import copied_zeros
@@ -107,6 +107,9 @@ def review_pair(folders, text):
             raise ValueError("unexpected published video coverage")
         positions = terminal_files(mix, tail, decoded["weak_offsets"], copied_zeros(part))
         positions["copied_zero_range"] = check_zero_location(part, positions)
+        if trace_loss:
+            from lite_loss_split import loss_split
+            positions["loss_split"] = loss_split(part, mix, saved)
         attempts.append(dict(**positions, saved=saved, mixed=mixed, gap_start=start, saved_gap=saved-start,
                              system_loss=mix["missing"].get("System", 0),
                              other_mic_loss=mix["missing"]["Microphone"]-mic,
