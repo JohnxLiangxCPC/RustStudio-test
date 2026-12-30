@@ -1,7 +1,7 @@
-name: Verify measured audio duration and declared source
+name: Separate stopped and fresh audio probe evidence
 on:
   push:
-    branches: [probe/audio-hour-evidence-20261230]
+    branches: [probe/audio-recovery-evidence-20261230]
 permissions:
   contents: read
 jobs:
@@ -24,7 +24,7 @@ jobs:
           python3 -B - <<'PY'
           import json, subprocess, sys
           from pathlib import Path
-          from test_audio_device_review import fixture
+          from test_audio_device_review import fixture, prefix
           from test_pulse_trend import report
           row=fixture()
           row["pulses"], row["pulse_windows"] = report([6*min(i,3599-i)-1000 for i in range(3600)])
@@ -35,5 +35,17 @@ jobs:
           assert not summary["physical_hour_for_review"]
           pulse=summary["baseline"]["pulses"]
           assert pulse["change_frames"]==0 and pulse["peak_change_frames"]==10794
-          print("::notice::"+json.dumps(summary))
+          for name, data in (("p",prefix()),("r",fixture(6)),("u",prefix()),("s",fixture(7))):
+              Path(name).write_text(json.dumps(data))
+          cmd = [sys.executable,"-B","audio_device_review.py","generated.json","--origin","synthetic",
+                 "--permission","p","r","--hotplug","u","s"]
+          run = subprocess.run(cmd, capture_output=True,text=True)
+          assert run.returncode == 1
+          result = json.loads(run.stdout)
+          assert not result["physical_recovery_for_review"]
+          for key, n in (("permission",6),("hotplug",7)):
+              case = result["recovery"][key]
+              assert case["restarted"]["mixed_frames"] == n*48000
+              assert case["interrupted"]["mixed_frames"] == 48480
+          print("::notice::"+json.dumps(result["recovery"]["permission"]))
           PY
