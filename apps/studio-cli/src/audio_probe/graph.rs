@@ -1,5 +1,6 @@
 //! Compare the driver, monotonic cycle and delay-adjusted timestamps
 //! only in terms of elapsed 48 kHz frames. Their origins may differ.
+mod raw_wait;
 mod ready_pairs;
 mod recording_wait;
 pub(super) use recording_wait::recording_waits;
@@ -497,6 +498,7 @@ pub(super) struct Stats {
     driver_with_gap: u64,
     driver_matches: u64,
     gap_packets: crate::GapPackets,
+    raw_wait: raw_wait::Summary,
     unmarked: u64,
     unmapped: u64,
     cycle_matches: u64,
@@ -704,6 +706,7 @@ impl Stats {
         self.prior_late = None;
         self.trace = Some(Vec::with_capacity(MAX_GAPS));
         self.ready_pairs = Some(Box::default());
+        self.raw_wait = raw_wait::Summary::default();
         self.size_trace = sizes::Trace::enabled();
         self.zero_packets = ZeroTrace::enabled();
         self.controls = Vec::with_capacity(MAX_GAPS);
@@ -909,6 +912,17 @@ impl Stats {
         // The flag on the following packet describes the break. Count every
         // forward gap, including those beyond the optional interval trace.
         self.gap_packets.observe(length, timestamp - length);
+        let scheduler = if self.trace.is_some() {
+            let timing = current.scheduler_since(&prior);
+            self.raw_wait.observe(
+                length,
+                timestamp - length,
+                timing.map(|sample| sample.runnable_wait_ns),
+            );
+            timing
+        } else {
+            None
+        };
         self.unmarked += u64::from(!current.native.reasons.marked());
         if let Some(trace) = &mut self.trace
             && trace.len() < MAX_GAPS
@@ -925,7 +939,7 @@ impl Stats {
                 first_missing: first - (timestamp - length),
                 missing: timestamp - length,
                 prior_frames: length,
-                scheduler: current.scheduler_since(&prior),
+                scheduler,
                 worker_cpu: current
                     .scheduler
                     .zip(prior.scheduler)
@@ -1116,6 +1130,7 @@ impl Stats {
                 gaps - trace.len() as u64
             )?;
             writeln!(out, "{name} gap positions: {} from mix start", trace.len())?;
+            self.raw_wait.write(out, name, gaps)?;
             let packets = self.gap_packets;
             if packets.covers(gaps) {
                 writeln!(
@@ -2379,6 +2394,11 @@ mod tests {
         }
         assert_eq!(stats.snapshot().unmarked, 70);
         assert_eq!(stats.snapshot().gap_packets.one, 70);
+        let mut out = Vec::new();
+        stats.write_report(&mut out, "system", 70, 0).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains(
+            "system raw gap runnable wait: below prior duration 0 gaps 0 frames, at least prior duration 0 gaps 0 frames, unavailable 70 gaps 33600 frames"
+        ));
         let trace = stats.trace.unwrap();
         assert_eq!(trace.len(), MAX_GAPS);
         assert_eq!(
