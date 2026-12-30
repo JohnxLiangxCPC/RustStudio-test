@@ -61,14 +61,10 @@ impl Native {
         // substitute the first arriving packet for the common mix origin.
         let Some(origin) = self.origin else { return };
         let skip = origin.saturating_sub(first).min(samples.len() as u64) as usize;
-        let mut at = first.saturating_sub(origin);
-        for pair in &samples[skip..] {
-            if at >= (WINDOWS * FRAMES) as u64 {
-                break;
-            }
+        let positions = first.saturating_sub(origin)..(WINDOWS * FRAMES) as u64;
+        for (at, pair) in positions.zip(&samples[skip..]) {
             let index = at as usize / FRAMES;
             let offset = at as usize % FRAMES;
-            at += 1;
             let window = &mut self.windows[route][index];
             if !accepted || offset != window.next || !pair.iter().all(|v| v.is_finite()) {
                 window.invalid = true;
@@ -164,6 +160,19 @@ mod tests {
             output,
             b"Private native tones: 2 windows, system and microphone LR UUUUPHUU\n"
         );
+    }
+
+    #[test]
+    fn clip_native_packets_to_both_edges_without_wrapping() {
+        let t = Trace::new();
+        let mut n = Native::new();
+        n.freeze(20, t.coefficients);
+        for first in [18, 20 + (WINDOWS * FRAMES) as u64 - 1, u64::MAX] {
+            n.packet(0, first, &[[0.0; 2]; 4], true, &t.hann, t.coefficients[0]);
+        }
+        assert_eq!(n.windows[0][0].next, 2);
+        assert_eq!(n.windows[0][WINDOWS - 1].next, 1);
+        assert_eq!(n.frozen, [*b"UUUU"]);
     }
 
     #[test]

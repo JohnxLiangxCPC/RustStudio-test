@@ -1,7 +1,7 @@
-name: Verify PNG drop, deletion and red marker directly in saved MP4s
+name: Verify native trace clipping and compare busy CPU placement
 on:
   push:
-    branches: [probe/lite-png-red-marker-20261230]
+    branches: [probe/native-boundary-affinity-20261230]
 permissions:
   contents: read
 env:
@@ -17,15 +17,22 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Reject inconsistent copies and incomplete stereo recovery
+        working-directory: benches
+        shell: bash
+        run: |
+          python3 -B -m unittest test_lite_driver_steps test_lite_steady_tones test_lite_steady_order test_lite_steady_load test_lite_steady_placement test_lite_steady_encoder test_lite_steady test_lite_steady_window test_lite_steady_edges test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Check transition shape and program cost counters
+      - name: Check native spectra at the mixer boundary
         run: |
-          (cd benches; python3 -B -m unittest test_lite_overlay 2>&1 | tee "$RUNNER_TEMP/fade" || { tail -10 "$RUNNER_TEMP/fade" | sed 's/^/::error::/'; exit 1; })
-          python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- overlay
+          set -o pipefail
+          python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- private_tones:: 2>&1 | tee "$RUNNER_TEMP/tone" || { grep -A6 -E '^error|panicked at|^ *(left|right):' "$RUNNER_TEMP/tone" | cut -c1-200 | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 4 passed' "$RUNNER_TEMP/tone" | sed 's/^/::notice::/'
       - name: Build the release Lite session fixture
         run: |
           cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
@@ -36,8 +43,7 @@ jobs:
           RUNNER
           chmod +x "$RUNNER_TEMP/keep-test"
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
-          set -o pipefail
-          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording 2>&1 | tee "$RUNNER_TEMP/capture" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/capture" | cut -c1-285 | sed 's/^/::error::/'; exit 1; }
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording
 
           "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
           test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
@@ -61,26 +67,77 @@ jobs:
               /lite --exact lite_session --list | grep "^lite_session: test"
               cd /project/benches
               python3 -B - <<PYTEST
-          import json, traceback
-          from lite_overlay import image_trial
           from pathlib import Path
+          import json
+          import traceback, os
+          os.environ["RUSTSTUDIO_PRIVATE_NATIVE_TONES"]="1"
+          from lite_steady_placement import affinity_pair
           errors=0
-          for period in (128,512):
+          for attempt,route in [(3,"system"),(6,"microphone")]:
               try:
-                  row=image_trial(Path("/lite"),Path("/portal"),period)
-                  print(json.dumps(dict(period=period,stage=row["stage"],decoded={k:row["decoded"][k] for k in ("pictures","segments")},overlay=row["overlay"],cost=row["program_cost"],
-                      inputs={k:[v["gaps"],v["missing"]] for k,v in row["inputs"].items()})),flush=True)
+                  for r in affinity_pair(Path("/lite"),Path("/portal"),attempt,route):
+                      output=dict(route=route,mode=r["mode"],stage=r["stage"],allowed=len(r["allowed_cpus"]),
+                              final=r["worker_cpus_at_stop"],segments=r["decoded"]["segments"],
+                              frames=r["decoded"]["pictures"],worker=r["schedule"]["worker"],
+                              inputs={name:dict(missing=v["missing"],gaps=v["gaps"],
+                                  xrun=sum(r["returns"][name]["wide"]["xruns"]),tones=r["decoded"]["tone_path"][name],
+                                  native=r["decoded"]["tone_path"][name]["native"]["all"].get("P",0),
+                                  load=r["returns"][name]["load"],omitted=r["returns"][name]["omitted"]) for name,v in r["inputs"].items()})
+                      assert all(v.pop("native")>=4000 for v in output["inputs"].values())
+                      report=json.dumps(output,separators=(",",":"))
+                      assert len(report)<4050
+                      print(report,flush=True)
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,period=period,
-                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]],
-                      reason=str(error)[:190] if type(error) in (ValueError,NameError,KeyError,TypeError) else "")),flush=True)
+                  print(json.dumps(dict(failure=type(error).__name__,route=route,
+                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
+                      reason=str(error)[:200] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 7
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Verify placement rollback and bounded decoding
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-core --test scene_editor
+          python3 .github/cargo-check.py test --locked -p studio-cli --lib -- still::
+      - name: Check the scene editor and clipboard in headless egui
+        run: |
+          set -o pipefail
+          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording -- studio:: audio_report::comparison:: 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 12 passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
+      - name: Exercise remaining Lite interactions
+        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording
+
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check Linux desktop lints
+        run: python3 .github/cargo-check.py clippy --locked -p desktop --bin desktop --features linux-recording -- -D warnings
+      - name: Check Linux audio lints
+        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings
