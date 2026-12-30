@@ -1,6 +1,7 @@
 """Account for a local Lite .deb and a Debian amd64 APT simulation, offline."""
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -120,19 +121,24 @@ def estimate(archive, plan, index, installed=installed_versions, *, downloaded=N
     # Use the actual dpkg size for these and charge zero for the download.
     packages = {key: dict(version=version, direct=True, new=False, download_bytes=0,
                           installed_kib=size) for key, (version, size) in present.items()}
+    matches = Counter()
     for row in records(index):
         key = row["Package"]
         if key not in added or (row["Version"], row["Architecture"]) != added[key]:
             continue
-        if key in packages:
-            raise ValueError(f"ambiguous archive for {key}")
         size, installed_size = int(row["Size"]), int(row["Installed-Size"])
         if size <= 0 or installed_size < 0:
             raise ValueError(f"invalid package size for {key}")
-        packages[key] = dict(version=row["Version"], architecture=row["Architecture"], direct=key in direct, new=True,
-                             download_bytes=size, installed_kib=installed_size)
+        candidate = dict(version=row["Version"], architecture=row["Architecture"], direct=key in direct, new=True,
+                         download_bytes=size, installed_kib=installed_size)
         if downloaded is not None:
-            packages[key]["sha256"] = row.get("SHA256", "")
+            candidate["sha256"] = row.get("SHA256", "")
+        # The main and security indexes can list the same binary. Only merge
+        # matching records when the downloaded archive will also be verified.
+        if key in packages and (downloaded is None or candidate != packages[key]):
+            raise ValueError(f"ambiguous archive for {key}")
+        packages[key] = candidate
+        matches[key] += 1
     if missing := added.keys() - packages.keys():
         raise ValueError(f"missing exact package versions for {sorted(missing)}")
     with archive.open("rb") as source:
@@ -157,6 +163,7 @@ def estimate(archive, plan, index, installed=installed_versions, *, downloaded=N
                   new_by_group=groups, dependencies=packages)
     if downloaded is not None:
         report["verified_downloads"] = verify_downloads(downloaded, packages)
+        report["repeated_index_matches"] = {key: count for key, count in matches.items() if count > 1}
     return report
 
 

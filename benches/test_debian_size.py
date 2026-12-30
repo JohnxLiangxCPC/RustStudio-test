@@ -56,9 +56,38 @@ class PackageSize(unittest.TestCase):
                 self.assertEqual(report["verified_downloads"], dict(count=2, download_bytes=60))
                 self.assertEqual(report["cold_download_bytes"], 65)
                 self.assertNotIn("sha256", report["dependencies"]["a"])
+                self.assertEqual(report["repeated_index_matches"], {})
                 (cache / "c_4_all.deb").write_bytes(b"d" * 10)
                 with self.assertRaisesRegex(ValueError, "unexpected"):
                     main()
+
+    @patch("debian_size.subprocess.check_output")
+    def test_only_merge_identical_index_matches_with_verified_downloads(self, query):
+        fields = {"Package": "ruststudio-lite", "Version": "1", "Architecture": "amd64",
+                  "Depends": "b", "Installed-Size": "10"}
+        query.side_effect = lambda args, text: fields[args[-1]]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "app.deb"
+            archive.write_bytes(b"12345")
+            cache = root / "cache"
+            cache.mkdir()
+            records = []
+            for name, data, row in zip(("b", "c"), (b"b" * 50, b"c" * 10), index().strip().split("\n\n")[1:]):
+                (cache / f"{name}.deb").write_bytes(data)
+                records.append(f"{row}\nSHA256: {hashlib.sha256(data).hexdigest()}\n\n")
+            main = "".join(records)
+            security = records[0]
+            result = estimate(archive, PLAN, StringIO(main + security), downloaded=cache)
+            self.assertEqual(result["repeated_index_matches"], {"b": 2})
+            self.assertEqual(result["verified_downloads"], dict(count=2, download_bytes=60))
+            self.assertEqual(result["cold_download_bytes"], 65)
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                estimate(archive, PLAN, StringIO(main + security))
+            for conflict in (security.replace("SHA256: ", "SHA256: 0"), security.replace("Size: 50", "Size: 51"),
+                             security.replace("Installed-Size: 100", "Installed-Size: 99")):
+                with self.assertRaisesRegex(ValueError, "ambiguous"):
+                    estimate(archive, PLAN, StringIO(main + conflict), downloaded=cache)
 
     def test_downloads_require_a_unique_complete_set_of_regular_files(self):
         digest = hashlib.sha256(b"bytes").hexdigest()
