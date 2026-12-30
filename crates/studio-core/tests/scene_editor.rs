@@ -204,3 +204,84 @@ fn reject_ambiguous_ids_unresolved_sizes_and_invalid_transforms_before_publish()
     apply(20, LayerEdit::default()).unwrap();
     assert!(Arc::ptr_eq(&before, &editor.snapshot()));
 }
+
+#[test]
+fn new_and_duplicated_scenes_do_not_interrupt_the_active_snapshot() {
+    let mut draft = project();
+    draft.scenes[0].items[0].id = SceneItemId(60);
+    draft.scenes[1].items[1].locked = true;
+    draft.scenes[1].items[1].visible = false;
+    draft.scenes[1].custom_canvas = Canvas::new(3, 1);
+    let mut editor = SceneEditor::new(draft, 0).unwrap();
+    let original = editor.snapshot();
+    let blank = editor.add_scene("休息".into()).unwrap();
+    let duplicate = editor.duplicate_active("教學副本".into()).unwrap();
+    assert_eq!(
+        editor.draft().order,
+        [SceneId(1), SceneId(0), blank, duplicate]
+    );
+    let copy = &editor.draft().scenes[duplicate.0];
+    assert_eq!(copy.name, "教學副本");
+    assert_eq!(copy.custom_canvas, Canvas::new(3, 1));
+    assert_eq!(
+        editor.draft().sources[copy.source.0].kind,
+        SourceKind::Scene(duplicate)
+    );
+    assert_eq!(copy.items[0].source, Some(SourceId(2)));
+    assert_eq!(copy.items[0].id, SceneItemId(61));
+    assert_eq!(copy.items[1].id, SceneItemId(62));
+    assert!(copy.items[1].locked && !copy.items[1].visible);
+    assert!(Arc::ptr_eq(&original, &editor.snapshot()));
+    editor.cut_to(2).unwrap();
+    assert_eq!(
+        editor.snapshot().render_reference().unwrap().pixels,
+        [[0; 4]; 2]
+    );
+    editor.cut_to(3).unwrap();
+    assert_eq!(editor.snapshot().root().commands[0].item, SceneItemId(61));
+    editor
+        .edit(
+            duplicate,
+            SceneItemId(61),
+            LayerEdit {
+                visible: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(editor.snapshot().root().commands.is_empty());
+    editor.cut_to(0).unwrap();
+    assert_eq!(editor.snapshot().root().commands[0].item, SceneItemId(20));
+    assert_eq!(editor.draft().images.pixel_count(), 0);
+}
+
+#[test]
+fn scene_creation_never_reuses_an_item_or_resolves_a_dangling_source() {
+    let mut draft = project();
+    draft.scenes[0].items[0].id = SceneItemId(usize::MAX - 1);
+    let mut editor = SceneEditor::new(draft, 0).unwrap();
+    assert_eq!(
+        editor.duplicate_active("copy".into()),
+        Err(SceneCreationError::ItemIdExhausted)
+    );
+    let mut draft = editor.into_draft();
+    assert_eq!(
+        (draft.sources.len(), draft.scenes.len(), draft.order.len()),
+        (4, 2, 2)
+    );
+    draft.scenes[0].items[0].source = Some(SourceId(4));
+    let mut editor = SceneEditor::new(draft, 0).unwrap();
+    assert_eq!(
+        editor.add_scene("blank".into()),
+        Err(SceneCreationError::DanglingReference)
+    );
+    assert_eq!(editor.draft().sources.len(), 4);
+    let mut draft = project();
+    draft.scenes[1].custom_canvas = draft.canvas.take();
+    let mut editor = SceneEditor::new(draft, 0).unwrap();
+    assert_eq!(
+        editor.add_scene("blank".into()),
+        Err(SceneCreationError::CanvasRequired)
+    );
+    assert!(editor.duplicate_active("copy".into()).is_ok());
+}

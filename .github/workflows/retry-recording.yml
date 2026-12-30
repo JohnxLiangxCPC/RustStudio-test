@@ -1,7 +1,7 @@
-name: Check Studio layer edits and cuts across three systems
+name: Check new and copied scenes on three platforms
 on:
   push:
-    branches: [probe/studio-atomic-layer-edit-20261230]
+    branches: [probe/append-studio-scenes-20261230]
 permissions:
   contents: read
 env:

@@ -6,6 +6,9 @@ use super::{
 };
 use std::sync::Arc;
 
+mod collection;
+pub use collection::SceneCreationError;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LayerEdit {
     pub visible: Option<bool>,

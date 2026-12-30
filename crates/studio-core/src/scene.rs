@@ -268,7 +268,7 @@ impl ProjectDraft {
 }
 
 mod editor;
-pub use editor::{EditError, LayerEdit, SceneEditor};
+pub use editor::{EditError, LayerEdit, SceneCreationError, SceneEditor};
 
 mod images;
 pub use images::{BindingError, ImageBindings, MAX_BOUND_PIXELS, StaticImage};
