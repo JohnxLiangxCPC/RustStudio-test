@@ -1,13 +1,13 @@
-name: Check both Windows AAC marker phases in each native container
+name: Verify native Linux pulse reporting at 30 and 60 fps
 on:
   push:
-    branches: [probe/independent-pair-pulses-20261230]
+    branches: [probe/independent-linux-pair-pulses-20261230]
 permissions:
   contents: read
 jobs:
-  markers:
-    runs-on: windows-latest
-    timeout-minutes: 20
+  pulse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -15,52 +15,27 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check stereo thresholds and independent file errors
+      - name: Check media thresholds, timing, flashes and per-channel failures
         working-directory: benches
         shell: bash
         run: |
-          python -B -m unittest -v test_native_pulses 2>&1 | tee cases || { tail -14 cases | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest -v test_native_pulses test_media_probe 2>&1 | tee cases || { tail -14 cases | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' cases | sed 's/^/::notice::/'
-      - name: Verify independent decoder
+      - name: Install codecs and decoder
         run: |
-          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          ffmpeg -version
-          ffprobe -version
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
       - name: Build the native CLI
-        run: python .github/cargo-check.py build --locked -p studio-cli
-      - name: Check the one-frame lead and diagnose cold startup on both outputs
+        run: python3 .github/cargo-check.py build --locked -p studio-cli --features linux-codecs
+      - name: Compare independent GStreamer output decodes
         shell: bash
         run: |
-          python -B - <<'PY'
-          import re, subprocess, sys
-          failures = []
-          for phase, args in (("cold", []), ("lead", ["--with-lead"])):
-              proc = subprocess.run([sys.executable, "-B", "benches/media_probe.py", "--windows", *args,
-                                     "target/debug/studio-cli.exe"], capture_output=True, text=True, timeout=150)
-              print(proc.stdout, proc.stderr)
-              levels = re.findall(r"^(00001\.mp4|shared\.flv) (left|right) second=([01]) pulse=([0-9.]+) quiet=([0-9.]+)$", proc.stdout, re.M)
-              print(f"::notice::{phase} exit={proc.returncode} {levels}")
-              if len(levels) != 8 or len({tuple(row[:3]) for row in levels}) != 8:
-                  failures.append("incomplete measurements")
-              if proc.returncode:
-                  # A diagnostic negative control is valid only if both independent
-                  # files reject exactly the known weak first stereo pulse.
-                  errors = [f"{name} verification failed ({name}: invalid audio pulse on left at second 0, right at second 0)"
-                            for name in ("00001.mp4", "shared.flv")]
-                  if (phase != "cold" or proc.returncode != 1 or " | ".join(errors) not in proc.stderr
-                      or any((float(peak) < 0.1) != (sec == "0") or float(quiet) > 0.02 for _,_,sec,peak,quiet in levels)):
-                      failures.append(phase)
-                  else:
-                      print("::warning::Cold startup failed the original 0.1 threshold on both channels in both files.")
-              else:
-                  for line in proc.stdout.splitlines():
-                      if "offsets" in line or "matched" in line or "stereo PCM match" in line:
-                          print("::notice::"+line)
-              if failures:
-                  print("::error::"+" | ".join((proc.stdout+proc.stderr).splitlines()[-6:])[:800])
-          if failures:
-              sys.exit(1)
-          PY
+          failed=0
+          for profile in 720p30 720p60; do
+            python3 -B benches/media_probe.py target/debug/studio-cli --linux --profile "$profile" >"$profile.log" 2>&1 || {
+              tail -10 "$profile.log" | cut -c1-280 | paste -sd "|" | sed "s/^/::error::$profile /"
+              failed=1
+            }
+            grep -E 'second=|offsets|matched|stereo PCM|cmInitParaError' "$profile.log" | paste -sd "|" | sed "s/^/::notice::$profile /" || true
+          done
+          exit "$failed"
