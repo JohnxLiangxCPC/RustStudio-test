@@ -113,15 +113,15 @@ def tone_path(text, returns, audio, frames):
     for route, name in enumerate(("system", "microphone")):
         separate = _weak(audio["independent"][name], count)
         joined = _weak(audio["continuous"][name], count)
-        source = returns[name]
-        tail = source.get("tone_tail")
-        rows = source["rows"]
+        details = returns[name]
+        tail = details.get("tone_tail")
+        rows = details["rows"]
         if tail is not None:
-            if len(tail["rows"])+tail["omitted"] != source["omitted"]:
+            if len(tail["rows"])+tail["omitted"] != details["omitted"]:
                 raise ValueError("private gap tail disagrees with omitted count")
             rows = rows+tail["rows"]
         labels, rises = _gap_windows(rows, count)
-        outside = "unresolved" if (source if tail is None else tail).get("omitted") else "outside"
+        outside = "unresolved" if (details if tail is None else tail).get("omitted") else "outside"
         by_gap = {}
         totals = Counter(partial_input=0, rise_window=0, aac_partial_input=0, aac_partial_rise=0)
         for i in range(count):
@@ -159,7 +159,7 @@ def tone_path(text, returns, audio, frames):
                 raise ValueError("inconsistent weak window classification")
         result[name] = dict(totals, aac_by_gap={k: dict(v) for k, v in by_gap.items()})
         if tail is not None:
-            result[name]["tail"] = _correlation(source["rows"], tail, count, joined, labels, rises)
+            result[name]["tail"] = _correlation(details["rows"], tail, count, joined, labels, rises)
         if native is not None:
             result[name]["native"] = _native_summary(native, route, masks, labels, outside, joined, result[name])
     return result
