@@ -1,7 +1,7 @@
 name: Compare capture scheduling waits by longest overlapping loss
 on:
   push:
-    branches: [probe/lite-wait-by-run-20261230]
+    branches: [probe/lite-compare-wait-20261230]
 permissions:
   contents: read
   checks: read
@@ -76,11 +76,19 @@ jobs:
                           if record["longest"]==3072 and i==0:
                               print("::notice::"+json.dumps(record))
           assert sum(r["windows"] for r in grouped)==720
+          report=[]
           for r in grouped:
               members=[d for d in details if all(d[k]==r[k] for k in ("nice","mode","source","longest"))]
               assert len(members)==r["windows"]
               for key in ("elapsed_ns","wait_ns","missing"):
                   assert sum(d[key] for d in members)==r[key]
               if r["nice"]==19 and r["mode"]=="shared":
-                  print("::notice::"+json.dumps([r[k] for k in ("source","longest","windows","missing","wait_ns","elapsed_ns","wait_ms_per_s")]))
+                  report.append([r[k] for k in ("source","longest","windows","missing","wait_ns","elapsed_ns","wait_ms_per_s")])
+          for source in ("system","microphone"):
+              rows=[r for r in report if r[0]==source]
+              assert sum(r[2] for r in rows)==90
+              assert {r[1] for r in rows}=={0,512,1024,3072,None}
+              print("::notice::"+json.dumps(rows))
+              extreme, = (d for d in starts if d["source"]==source and d["observed_frames"]==3072)
+              print("::notice::"+json.dumps(extreme))
           PY
