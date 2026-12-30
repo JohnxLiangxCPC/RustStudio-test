@@ -1,7 +1,7 @@
-name: Check unique loss intervals outside repeated PipeWire clocks
+name: Verify Full HD AAC at shared mixer losses and decoder restarts
 on:
   push:
-    branches: [probe/hd-local-returns-20261230]
+    branches: [probe/hd-aac-mix-loss-20261230]
 permissions:
   contents: read
 env:
@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_native_dispatch test_full_hd_pairs test_worker_trace_pair 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_full_hd_audio test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_native_dispatch test_full_hd_pairs test_worker_trace_pair 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -59,8 +59,8 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               failed=0
               dpkg-query -W pipewire-bin
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --negotiated-quantum --player-frames 128 --trace-cycles --extra-encoder --extra-encoder-nice 0 || failed=1
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --negotiated-quantum --player-frames 128 --trace-cycles --trace-wakeups --extra-encoder --extra-encoder-nice 0 || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --trace-wakeups --quantum 256 --reference-pause --decode-audio-gaps || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --trace-wakeups --quantum 128 --reference-pause --decode-audio-gaps || failed=1
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           python3 - "$RUNNER_TEMP/results" <<'PYTHON'
@@ -74,7 +74,7 @@ jobs:
                       continue
                   index += 1
                   row = json.loads(line)
-                  report = {k:row[k] for k in ("node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
+                  report = {k:row[k] for k in ("aac_losses","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
                   parts = [body[i:i+3600] for i in range(0,len(body),3600)]

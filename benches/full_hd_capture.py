@@ -10,6 +10,7 @@ import re
 import signal
 import socket
 import subprocess as sp
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -39,7 +40,7 @@ def validate_tracks(info, frames):
     return segment
 
 
-def verify_files(folder):
+def verify_files(folder, *, decoded=None):
     files = inventory(folder, False)
     # The black VisualOn lead adds one picture after the last whole cut.
     expected = [SEGMENT * FPS] * (SECONDS // SEGMENT) + [1]
@@ -55,6 +56,10 @@ def verify_files(folder):
         pcm.frombytes(sp.check_output(cmd + ["-f", "f32le", "-"], timeout=15))
         if len(pcm) != 2 * segment["audio_packets"] * 1024:
             raise ValueError("incorrect decoded stereo length")
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        if decoded is not None:
+            decoded.extend(pcm)
         if frames > 1:
             # A mid-segment check is independent of AAC history at file starts.
             start = len(pcm)//4
@@ -226,7 +231,7 @@ def observe(records, graph, first, last, quantum):
 
 def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False,
           reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None,
-          trace_wakeups=False):
+          trace_wakeups=False, decode_audio_gaps=False):
     from cut_pressure import Load
     from native_priority import recorder_error
     with ExitStack() as stack:
@@ -407,7 +412,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         logs = (root / "audio.log", diagnostics) if trace_wakeups else None
         try:
             finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause,
-                   logs=logs)
+                   logs=logs, decode_audio_gaps=decode_audio_gaps)
         except ProfileBreak:
             if activity_rows is not None and "packets" in report:
                 from encoder_activity import activity
@@ -469,7 +474,8 @@ def clock_context(records, lower, upper, error):
         return dict(previous=step(index-1), failed=step(index), following=step(index+1))
 
 
-def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause, *, logs=None):
+def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause, *, logs=None,
+           decode_audio_gaps=False):
     """Check the files even when the profiler cannot prove cycle continuity."""
     report["stage"] = "profile"
     try:
@@ -553,7 +559,12 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         # context. A successful decode must not clear a failed profile.
         stage = report["stage"]
         report["stage"] = "decoding"
-        report["files"] = verify_files(folder)
+        decoded = array("f") if decode_audio_gaps else None
+        report["files"] = verify_files(folder, decoded=decoded)
+        tracks = report.get("cycles") or report.get("packets")
+        if decoded is not None and tracks is not None:
+            from full_hd_audio import decode_losses
+            report["aac_losses"] = decode_losses(folder, report["files"], decoded, text, tracks, SECONDS * RATE)
         report["stage"] = stage
     report["stage"] = "complete"
 
@@ -580,6 +591,8 @@ if __name__ == "__main__":
                         help="match individual mixer gaps to packet dispatch and driver cycles")
     parser.add_argument("--trace-wakeups", action="store_true",
                         help="compare private PipeWire node logs with profiler counter changes")
+    parser.add_argument("--decode-audio-gaps", action="store_true",
+                        help="compare independent and continuous AAC decodes at missing mixer frames")
     parser.add_argument("--trace-encoder", action="store_true",
                         help="sample the auxiliary FFmpeg CPU clock around final SPA waits")
     parser.add_argument("--reference-pause", action="store_true",
@@ -591,6 +604,8 @@ if __name__ == "__main__":
     enabled = args.encoder_fps is not None
     if args.trace_wakeups and not args.trace_cycles:
         parser.error("--trace-wakeups requires --trace-cycles")
+    if args.decode_audio_gaps and not args.trace_cycles:
+        parser.error("--decode-audio-gaps requires --trace-cycles")
     if args.extra_encoder_nice is not None and not enabled:
         parser.error("--extra-encoder-nice requires an extra encoder")
     if args.trace_encoder and (not enabled or not args.trace_cycles or args.reference_pause):
@@ -601,7 +616,8 @@ if __name__ == "__main__":
         trial(*(p.resolve(strict=True) for p in (args.cli, args.portal, args.pattern)),
               args.quantum, result, extra_encoder=enabled, encoder_fps=args.encoder_fps, trace_cycles=args.trace_cycles,
               reference_pause=args.reference_pause, player_frames=args.player_frames, trace_encoder=args.trace_encoder,
-              encoder_nice=args.extra_encoder_nice, trace_wakeups=args.trace_wakeups)
+              encoder_nice=args.extra_encoder_nice, trace_wakeups=args.trace_wakeups,
+              decode_audio_gaps=args.decode_audio_gaps)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:
