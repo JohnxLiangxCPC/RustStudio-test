@@ -18,6 +18,9 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):
     from pipewire_retry_recording import capture_links, capture_task
 
     take = first_partial(folder, wait)
+    wide = pressure is not None and pressure[0].get("wide")
+    if wide:
+        opened = time.monotonic_ns()
     phases = pressure is not None and pressure[0].get("phases")
     if pressure is not None and not phases:
         wait(lambda: (take/"00001.mp4").is_file())
@@ -74,6 +77,11 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):
     objects = dump()
     if task != capture_task(objects, graph) or links != capture_links(objects, graph):
         raise ValueError("capture thread or links changed in the steady window")
+    if wide:
+        # The external load has already stopped. Keep the timing and length
+        # of the scheduler sample independent of the larger profiler window.
+        wait(lambda: (take/"00022.mp4").is_file(), seconds=28)
+        row["_wide_bounds"] = opened, time.monotonic_ns()
     return take, points
 
 
@@ -331,8 +339,16 @@ def review_steady(row, take, text, records, graph, points):
         if phases:
             from lite_steady_phases import observe, partition
             clocks = observe(records, graph, phases, row["lite_steady"])
+        if row.get("wide"):
+            from lite_steady_window import extend, partition as partition_wide
+            clocks = extend(records, graph, row.pop("_wide_bounds"), row, cycles)
         row["returns"] = track_returns(row["inputs"], text, clocks, records)
         verify_runnable_comparison(text, row["inputs"], row["returns"])
+        if row.get("wide"):
+            for name, node in zip(INPUTS, NODES, strict=True):
+                source = row["returns"][name]
+                upstream = ("tone-mic",) if name == "microphone" else ("pw-play", "test-output")
+                source["wide"] = partition_wide(clocks[name], cycles[name], node, source, upstream)
         if phases:
             row["phases"] = partition(clocks, phases, row["returns"], held=row.get("defer_exit", False))
     for name, data in row["inputs"].items():
@@ -360,9 +376,13 @@ def pressure_case(attempt):
 
 def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False,
         separate_encoder=False, pause_encoder=None, phases=False, defer_exit=False,
-        second_driver=None, second_period=None, encoder_nice=None):
+        second_driver=None, second_period=None, encoder_nice=None, wide=False):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
+    if type(wide) is not bool or wide and (second_period is None or not trace or phases):
+        raise ValueError("wide observation requires traced dual periods without exit phases")
+    if wide:
+        row["wide"] = True
     if tones:
         if not trace or restart:
             raise ValueError("tone comparison requires a traced steady recording without restart replay")
