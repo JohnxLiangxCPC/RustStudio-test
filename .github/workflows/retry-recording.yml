@@ -1,7 +1,7 @@
-name: Locate Linux xrun changes and check both tones after mixer recovery
+name: Replay the same Linux AAC packets with zero to three prior units
 on:
   push:
-    branches: [probe/lite-cut-recovery-20261230]
+    branches: [probe/lite-cut-history-20261230]
 permissions:
   contents: read
 jobs:
@@ -70,6 +70,14 @@ jobs:
                           pattern=Path("/tmp/pattern"),audio=case)
                   row["case"]=case
                   row["trial"]=index
+                  # Keep only metrics for comparing output at the verified cut.
+                  row={k:row[k] for k in ("case","trial","verified_seeks","video_frames_by_file","audio_packets_by_file",
+                       "reported_missing_frames","weak_windows","reported_stop_us","request_to_exit_us","aac_history",
+                       "audio_trace","captured_frames","profile")}
+                  row["audio_trace"]={k:row["audio_trace"][k] for k in ("restart","ranges","recovery","system","microphone")}
+                  for source in ("system","microphone"):
+                      stats=row["audio_trace"][source]
+                      row["audio_trace"][source]={k:stats[k] for k in ("gaps","xruns","counter_groups")}
                   payload=json.dumps(row,separators=(",",":")).encode()
                   digest=hashlib.sha256(payload).hexdigest()
                   packed=base64.b64encode(zlib.compress(payload,9)).decode()

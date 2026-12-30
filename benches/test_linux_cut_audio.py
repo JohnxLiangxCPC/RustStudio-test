@@ -84,3 +84,61 @@ class WindowMap(unittest.TestCase):
         for mode in ("independent", "continuous"):
             self.assertEqual(b[mode]["delay"], dict(system=0, microphone=0, both=0))
             self.assertEqual(b[mode]["files"], [dict(file="00002.mp4", start=0, frames=2400)])
+
+
+class History(unittest.TestCase):
+    def setUp(self):
+        from array import array
+        self.reference = array("f", [0]) * (68 * 2048)
+        self.separate = self.reference[:]
+        self.separate[47 * 2048 + 1] = .25
+        self.pcm = dict(continuous=self.reference, independent=self.separate)
+        self.row = cut()
+        audio = dict(restart=46528, ranges=[dict(start=46000, frames=528)])
+        audio["recovery"] = recovery_windows(self.row, audio, self.pcm)
+        self.row["audio_trace"] = audio
+        self.calls = []
+
+    def decode(self, start, end):
+        self.calls.append((start, end))
+        source = self.separate if start == 47 else self.reference
+        pcm = source[start * 2048:end * 2048]
+        if 0 < start < 47:
+            pcm[0] = .9  # History must not shift the measured window.
+            pcm[-1] = .9  # Nor may final padding enter it.
+        return pcm
+
+    def test_history_covers_the_identical_recovery_window(self):
+        from linux_cut_audio import compare_history
+        results = compare_history(self.row, self.pcm, self.decode)
+        self.assertEqual(self.calls, [(i, 68) for i in (0, 47, 46, 45, 44)])
+        for i, result in enumerate(results):
+            self.assertEqual(result["history"], i)
+            self.assertEqual(result["cut"]["rest_peak"], 0)
+            check, = result["recovery"]
+            self.assertEqual(check["end"], 46528)
+            self.assertEqual(check["peak"], [0, 0 if i else .25])
+            self.assertIsNone(check["delay"]["both"])
+
+    def test_changed_packet_reference_or_independent_decode(self):
+        from linux_cut_audio import compare_history
+        for key in ("continuous", "independent"):
+            changed = self.pcm[key][:]
+            changed[102400] = .5
+            with self.assertRaisesRegex(ValueError, "disagrees"):
+                compare_history(self.row, {**self.pcm, key: changed}, self.decode)
+
+    def test_misaligned_or_wrong_history(self):
+        from linux_cut_audio import compare_history
+
+        def wrong(start, end):
+            samples = self.decode(start, end)
+            if start == 44:
+                samples[3 * 2048 + 4000] = .01
+            return samples
+
+        with self.assertRaisesRegex(ValueError, "tolerance"):
+            compare_history(self.row, self.pcm, wrong)
+        self.row["audio_trace"]["restart"] += 1
+        with self.assertRaisesRegex(ValueError, "restart"):
+            compare_history(self.row, self.pcm, self.decode)

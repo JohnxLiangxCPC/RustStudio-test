@@ -122,3 +122,53 @@ def correlate(row, text, records, pcm):
                                                      "counter_timeline")}
         result[name]["counter_groups"] = counter_groups(source)
     return result
+
+
+def compare_history(row, pcm, decode):
+    """Change only decoder history, never the AAC packets or the mix positions."""
+    from pipewire_retry_recording import replay_cuts
+
+    counts = row["audio_packets_by_file"]
+    frames = row["captured_frames"] * 1600
+    audio = row["audio_trace"]
+    reference = pcm["continuous"]
+    if len(counts) != 2 or audio["restart"] != counts[0] * 1024 - LEAD_IN:
+        raise ValueError("unexpected AAC restart position")
+    if decode(0, sum(counts)) != reference:
+        raise ValueError("packet replay disagrees with continuous audio")
+    trials = []
+    for history in range(4):
+        replay, (cut,) = replay_cuts(counts, frames, history, reference, decode)
+        if history == 0 and replay != pcm["independent"]:
+            raise ValueError("zero history disagrees with the independent MP4 decode")
+        if history == 3 and max(cut["first_peak"], cut["rest_peak"] or 0) > .001:
+            raise ValueError("three AAC history packets exceeded the edited playback tolerance")
+        recovery = recovery_windows(row, audio, dict(independent=replay, continuous=reference))
+        checks = []
+        for original, now in zip(audio["recovery"], recovery, strict=True):
+            if (original["end"] != now["end"] or original["continuous"] != now["continuous"]
+                    or history == 0 and original != now):
+                raise ValueError("changed reference recovery during AAC replay")
+            checks.append(dict(end=now["end"], peak=now.get("peak_difference"),
+                               delay=now["independent"]["delay"]))
+        trials.append(dict(history=history, cut=cut, recovery=checks))
+    return trials
+
+
+def replay_history(folder, row, pcm):
+    import hashlib
+    from aac_adts import packet_offsets
+    from pipewire_retry_recording import decode_packets
+    from segment_tools import joined_aac
+
+    segments = [dict(audio_packets=n) for n in row["audio_packets_by_file"]]
+    with joined_aac(folder, segments) as stream:
+        offsets = list(packet_offsets(stream, sum(row["audio_packets_by_file"])))
+        offsets.append(stream.tell())
+        stream.seek(0)
+        digest = hashlib.sha256(stream.read()).hexdigest()
+
+        def decode(start, end):
+            return decode_packets(stream, offsets, start, end)
+
+        return dict(adts_sha256=digest, trials=compare_history(row, pcm, decode))

@@ -1665,7 +1665,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         row["pause"] = pause_recorder(task, proc, portal, cli, 55)
                 pcm = stop_and_verify(row, folder, proc, log, wait, inspect)
                 if stop_audio is not None:
-                    from linux_cut_audio import correlate
+                    from linux_cut_audio import correlate, replay_history
 
                     row["stage"] = "audio-review"
                     profiler.send_signal(signal.SIGINT)
@@ -1674,6 +1674,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     raw.seek(0)
                     log.seek(0)
                     row["audio_trace"] = correlate(row, log.read(), json.load(raw), pcm)
+                    row["stage"] = "aac-history"
+                    row["aac_history"] = replay_history(folder, row, pcm)
                 if stop_pattern is not None:
                     row["stage"] = "markers"
                     verify_pattern(row, folder, producer, report, stop_pattern[1])
