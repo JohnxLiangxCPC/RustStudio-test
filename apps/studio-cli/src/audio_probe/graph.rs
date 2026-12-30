@@ -1304,6 +1304,18 @@ impl Stats {
                     interval.next.producer.as_nanos(),
                     interval.next.consumer.as_nanos(),
                 )?;
+                if after.reasons.stream_paused() {
+                    // Both events use the same monotonic bracket. Do not infer
+                    // their timing from the most recent profiler snapshot.
+                    let dequeued = interval.dispatch[1] - interval.next.producer - interval.next.hold;
+                    let delivered = interval.dispatch[1] + interval.next.consumer;
+                    let (a, b) = anchor.offset(dequeued, interval.after);
+                    let (c, d) = anchor.offset(delivered, interval.after);
+                    writeln!(
+                        out,
+                        "{name} pause return: {index} dequeue {a} to {b} ns, delivery {c} to {d} ns from cycle"
+                    )?;
+                }
                 write!(out, "{name} gap late: {index} packet {} ", interval.packet)?;
                 if let Some([prior, next]) = interval.late {
                     let [a, b] = interval.dispatch;
@@ -2199,6 +2211,35 @@ mod tests {
     }
 
     #[test]
+    fn pause_markers_trace_return_across_the_whole_handoff() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        let ns = Duration::from_nanos;
+        let base = Instant::now();
+        for i in 0..3 {
+            let mut edge = Stats::test_boundary(time(i * 960, i * 1920), i * 960, 480);
+            edge.dequeued = base + ns(100 * i);
+            edge.requeued = edge.dequeued + ns(7);
+            edge.dispatch = edge.requeued + ns(13);
+            edge.delivered = edge.dispatch + ns(23);
+            if i == 2 {
+                edge.native.reasons = GapReasons::PAUSE;
+            }
+            stats.observe_boundary(edge);
+        }
+        let mut report = Vec::new();
+        stats.write_report(&mut report, "system", 2, 0).unwrap();
+        let text = String::from_utf8(report).unwrap();
+        let mut lines = text.lines().filter(|s| s.starts_with("system pause return:"));
+        let parts: Vec<_> = lines.next().unwrap().split_whitespace().collect();
+        assert!(lines.next().is_none());
+        assert_eq!(parts[3], "1");
+        let [a, b, c, d] = [5, 7, 10, 12].map(|i| parts[i].parse::<i128>().unwrap());
+        assert!(a <= b);
+        assert_eq!((c - a, d - b), (43, 43));
+    }
+
+    #[test]
     fn pause_markers_survive_trace_limits_and_do_not_need_tracing() {
         for traced in [false, true] {
             let mut stats = Stats::default();
@@ -2230,6 +2271,10 @@ mod tests {
             let mut report = Vec::new();
             stats.write_report(&mut report, "system", 70, 0).unwrap();
             let text = String::from_utf8(report).unwrap();
+            assert_eq!(
+                text.matches("system pause return:").count(),
+                if traced { MAX_GAPS - 2 } else { 0 }
+            );
             assert!(text.contains("system pause markers: 68 of 70 forward gaps with a stream pause"));
             assert!(text.contains("system pause gap frames: 32880 raw frames before mixing"));
             assert_eq!(

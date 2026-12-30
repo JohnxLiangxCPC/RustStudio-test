@@ -93,7 +93,10 @@ def pause_edge(text, source, report, ticks, records, *, commands=None):
                      followers=follower_edges(records, ticks, before, after, source),
                      coverage=gap_coverage(ticks, before, after, raw, source, native["empty"]))
         if commands is not None:
+            from lite_pause_return import packet_return, return_signals
+            found["return"] = packet_return(text, source, i, after, ticks)
             found["commands"] = link_offsets(ticks, before, after, source, commands)
+            found["signals"] = return_signals(records, ticks, after, source, commands, found["return"])
     if report["marked"] != int(found is not None):
         raise ValueError("copied marker disagrees with native pause")
     return found

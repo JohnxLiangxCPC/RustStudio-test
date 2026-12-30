@@ -1,0 +1,84 @@
+"""Align the pause return with the exact profiled driver cycle."""
+import re
+
+from pipewire_cycles import cycle_reference_ns, native_poll_timing, ticks as frame
+
+
+def packet_return(text, source, index, end, ticks):
+    """All reported bounds share the same bracket and unrounded cycle origin."""
+    def read(label, pattern):
+        prefix = f"{source} {label}: {index} "
+        lines = [s for s in text.splitlines() if s.startswith(prefix)]
+        if len(lines) != 1 or not (m := re.fullmatch(pattern, lines[0][len(prefix):])):
+            raise ValueError(f"invalid {source} {label} for pause return")
+        return m
+
+    row = read("pause return", r"dequeue (-?\d+) to (-?\d+) ns, delivery (-?\d+) to (-?\d+) ns from cycle")
+    stamp, = [t["stamp"] for t in ticks if frame(t["stamp"]) == end]
+    offset = cycle_reference_ns(end) - stamp
+    a, b, c, d = [int(x)+offset for x in row.groups()]
+    buffer = read("gap buffer", r"prior \d+ frames held \d+ ns, next dequeue (\d+) ns after return")
+    handoff = read("gap handoff", r"prior producer (\d+) ns consumer \d+ ns, "
+                   r"next held (\d+) ns producer (\d+) ns consumer (\d+) ns")
+    producer, hold, send, receive = map(int, handoff.groups())
+    delay = hold+send+receive
+    elapsed = int(buffer[1])-producer
+    if a > b or c-a != delay or d-b != delay or elapsed < 0:
+        raise ValueError("inconsistent pause handoff bounds")
+    poll, = [s for s in text.splitlines() if s.startswith(f"{source} gap poll: {index} ")]
+    timing = native_poll_timing(poll, source, index, elapsed)
+    callback = None
+    if timing and "callback_cycle_ns" in timing:
+        low, high = timing["callback_cycle_ns"]
+        shift = offset+timing["process_to_dequeue_ns"]
+        if (low+shift, high+shift) != (a, b):
+            raise ValueError("callback and return clocks disagree")
+        if (delta := timing.get("input_to_dequeue_ns")) is not None:
+            callback = [a-delta, b-delta]
+    worker = read("gap dispatch", r"unavailable|elapsed (\d+) ns, CPU (\d+) ns, "
+                  r"runnable wait (\d+) ns, timeslices (\d+)")
+    keys = ("elapsed_ns", "cpu_ns", "wait_ns", "slices")
+    stats = dict(zip(keys, map(int, worker.groups()), strict=True)) if worker[1] else None
+    return dict(callback_ns=callback, dequeue_ns=[a, b], delivery_ns=[c, d], worker=stats)
+
+
+def return_signals(records, ticks, end, source, commands, packet):
+    """Compare three snapshots to the packet clock without assigning a callback by proximity."""
+    from pipewire_retry_recording import FOLLOWER, follower_edges
+
+    i, = [i for i, t in enumerate(ticks) if frame(t["stamp"]) == end]
+    lo = max(0, i-1)
+    hi = min(len(ticks)-1, i+1)
+    window = ticks[lo:hi+1]
+    for left, right in zip(window, window[1:]):
+        if (left["sequence"]+1 != right["sequence"] or left["duration"] <= 0
+                or frame(left["stamp"])+left["duration"] != frame(right["stamp"])):
+            raise ValueError("discontinuous return observation")
+    first = frame(window[0]["stamp"])
+    rows = follower_edges(records, window, first, frame(window[-1]["stamp"]), source)
+    by_frame = {k+first: (status, times) for k, status, times in rows}
+    origin = ticks[i]["stamp"]
+    start = min(a for a, _ in commands[1].values())-origin
+    done = max(b for _, b in commands[1].values())-origin
+    observations = []
+    for j in range(i-1, i+2):
+        if not lo <= j <= hi:
+            observations.append(None)
+            continue
+        tick = ticks[j]
+        clock = tick["stamp"]-origin
+        if FOLLOWER[source] not in tick["inputs"]:
+            observations.append(dict(cycle_ns=clock, state="absent"))
+            continue
+        state, times = by_frame[frame(tick["stamp"])]
+        item = dict(cycle_ns=clock, state=state)
+        if times is not None:
+            offset, wait, work = times
+            signal = clock+offset
+            phase = "before" if signal < start else "during" if signal < done else "after"
+            item.update(signal_ns=signal, wake_ns=signal+wait, finish_ns=signal+wait+work, relink=phase)
+            if packet["callback_ns"] is not None:
+                low, high = packet["callback_ns"]
+                item["callback_from_signal_ns"] = [low-signal, high-signal]
+        observations.append(item)
+    return observations
