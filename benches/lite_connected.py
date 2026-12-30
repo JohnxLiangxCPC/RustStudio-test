@@ -3,6 +3,7 @@ import re
 import time
 
 from audio_gaps import interrupted_coverage
+from lite_gap_callbacks import gap_callbacks
 from lite_loss_split import loss_ranges
 from probe_drivers import verify
 from worker_trace_pair import NODES, sample
@@ -150,6 +151,13 @@ def attach_windows(attempts, text, records, observations, readings):
             raise ValueError("expected a common driver")
         _, ranges = loss_ranges(part, interrupted_coverage(part))
         limit = min(attempt["gap_start"], attempt["saved"])
-        data = windows([first, *extra, last], cycles["system"], mix_origin(part), limit, ranges)
+        samples = [first, *extra, last]
+        data = windows(samples, cycles["system"], mix_origin(part), limit, ranges)
+        # Dropped windows would renumber the scheduler samples.
+        if not data["skipped"]:
+            data["callbacks"] = {name: gap_callbacks(part, samples, name, spans)
+                                 for name, spans in data["loss_spans"].items()}
+            for window, left in zip(data["windows"], samples[:-1], strict=True):
+                window["offset_ns"] = left[1] - first[1]
         check_edges(data, attempt["schedule"])
         attempt["connected_mix"] = data
