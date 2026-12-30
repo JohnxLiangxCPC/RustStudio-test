@@ -4,6 +4,7 @@ import argparse
 from array import array
 import sys
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -52,6 +53,26 @@ def check_aligned_pulses(samples, packets):
                 raise ValueError(f"misaligned pulse on channel {channel} at second {second}")
 
 
+def check_pulse_levels(samples, first, name):
+    """Report both seconds on both channels before failing a weak first marker."""
+    if not all(map(math.isfinite, samples)):
+        raise ValueError(f"{name}: non-finite decoded audio")
+    failures = []
+    for second in (0, 1):
+        start = 2 * (first + second * 48000)
+        for channel, side in enumerate(("left", "right")):
+            signal = samples[start + channel:start + 96000:2]
+            if len(signal) <= 1440:
+                raise ValueError(f"{name}: incomplete audio window at second {second}")
+            peak = max(map(abs, signal[:480]))
+            quiet = max(map(abs, signal[1440:47000]))
+            print(f"{name} {side} second={second} pulse={peak:.6f} quiet={quiet:.6f}")
+            if peak < 0.1 or quiet > 0.02:
+                failures.append(f"{side} at second {second}")
+    if failures:
+        raise ValueError(f"{name}: invalid audio pulse on " + ", ".join(failures))
+
+
 def verify(path, *, flashes=False, lead_in=0, profile="720p30", marker_shift=0):
     metadata = probe(path, "-count_frames", "-show_streams")["streams"]
     if len(metadata) != 2:
@@ -96,14 +117,9 @@ def verify(path, *, flashes=False, lead_in=0, profile="720p30", marker_shift=0):
     delay = round((float(video["start_time"]) - float(audio["start_time"])) * 48000)
     if not 0 <= delay <= 1100 or len(samples) < 2 * (delay + 96000):
         raise ValueError(f"{path.name}: unexpected audio duration or delay")
+    check_pulse_levels(samples, delay + mode.step * (lead_in + marker_shift), path.name)
     if lead_in or marker_shift:
         check_aligned_pulses(samples, (frames * mode.step + 1023) // 1024)
-    for second in (0, 1):
-        start = 2 * (delay + mode.step * (lead_in + marker_shift) + second * 48000)
-        for channel in (0, 1):
-            signal = samples[start + channel:start + 96000:2]
-            if max(map(abs, signal[:480])) < 0.1 or max(map(abs, signal[1440:47000])) > 0.02:
-                raise ValueError(f"{path.name}: invalid audio pulse at second {second}")
 
     packets = probe(path, "-show_packets", "-show_data_hash", "sha256",
                     "-show_entries", "packet=stream_index,pts_time,dts_time,flags,data_hash")["packets"]
@@ -179,8 +195,17 @@ def verify_native(output, backend, traced=None, *, profile="720p30", require=Non
     frames = 2 * mode.fps + lead_in
     check_native_files(output, (frames, (frames * mode.step + 1023) // 1024),
                        video_step=mode.step)
-    mp4 = verify(output / "00001.mp4", flashes=True, lead_in=lead_in, profile=profile, marker_shift=marker_shift)
-    flv = verify(output / "shared.flv", flashes=True, lead_in=lead_in, profile=profile, marker_shift=marker_shift)
+    tracks = []
+    failures = []
+    for name in ("00001.mp4", "shared.flv"):
+        try:
+            tracks.append(verify(output / name, flashes=True, lead_in=lead_in,
+                                 profile=profile, marker_shift=marker_shift))
+        except (ValueError, subprocess.CalledProcessError) as error:
+            failures.append(f"{name} verification failed ({error})")
+    if failures:
+        raise ValueError(" | ".join(failures))
+    mp4, flv = tracks
     compare(mp4, flv)
     check_sync(output, backend, fps=mode.fps)
     peak = compare_decoded(output / "00001.mp4", output / "shared.flv", lead_in, fps=mode.fps,
