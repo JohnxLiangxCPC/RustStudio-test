@@ -392,6 +392,14 @@ def review_steady(row, take, text, records, graph, points):
                 source = row["returns"][name]
                 upstream = ("tone-mic",) if name == "microphone" else ("pw-play", "test-output")
                 source["wide"] = partition_wide(clocks[name], cycles[name], node, source, upstream)
+                if bounds:
+                    from lite_steady_order import compare
+                    order = compare(clocks[name], node, source, upstream)
+                    if (sum(order["first"].values()) != row["inputs"][name]["gaps"]
+                            or any(sum(order["nodes"][k].values()) != sum(v)
+                                   for k, v in source["wide"]["upstream"].items())):
+                        raise ValueError("inconsistent upstream edge classification")
+                    source["order"] = order
         if phases:
             row["phases"] = partition(clocks, phases, row["returns"], held=row.get("defer_exit", False))
     for name, data in row["inputs"].items():
