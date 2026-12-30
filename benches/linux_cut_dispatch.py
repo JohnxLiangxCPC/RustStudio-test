@@ -38,8 +38,8 @@ def delivery_details(text, name, gaps, ranges):
         mix = mix_margin(index, end, read, late)
         # Mixer spans are split at every raw gap boundary by recording_xruns.
         # Do not give multiple overlapping timestamp jumps sole credit.
-        unique = ambiguous = 0
-        for span in ranges:
+        unique = ambiguous = None if ranges is None else 0
+        for span in ranges or ():
             if name not in span:
                 continue
             owners = span[name]["gaps"]

@@ -309,19 +309,21 @@ def gap_edges(text, name, counts, pairs):
     return edges
 
 
-def report(text, records):
+def report(text, records, *, allow_prefix=False):
     result = {}
     observed = profiles(records)
     for name, node in zip(("system", "microphone"), NODES, strict=True):
         cycles = observed[node]
         counts = {ticks(c["stamp"]): c["inputs"].get(node) for c in cycles}
         total = cycles[-1]["inputs"][node] - cycles[0]["inputs"][node]
-        pairs, _ = gap_history(text, name)
+        pairs, omitted = gap_history(text, name, allow_prefix=allow_prefix)
         edges = gap_edges(text, name, counts, pairs)
         timeline = counter_timeline(cycles, node, pairs, edges, total)
         samples, stats = follower_report(cycles, node, timeline["changes"])
         result[name] = dict(cycles=len(cycles), xruns=total, gaps=edges, counter_timeline=timeline,
                             follower_samples=samples, wake_stats=stats)
+        if omitted:
+            result[name]["omitted_gaps"] = omitted
     _, result["mix_loss"] = mixer_report(text, result)
     return result
 

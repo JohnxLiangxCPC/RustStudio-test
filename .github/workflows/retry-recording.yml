@@ -1,7 +1,7 @@
 name: Compare 128 and 512 frame capture periods under encoder contention
 on:
   push:
-    branches: [probe/second-cut-load-20261230]
+    branches: [probe/second-cut-bounded-load-20261230]
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,7 @@ jobs:
         shell: bash
         working-directory: benches
         run: |
-          python3 -B -m unittest test_linux_cut_stop test_linux_cut_load test_linux_cut_dispatch test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst test_linux_cut_carried -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_linux_cut_stop test_linux_cut_load test_recording_xruns test_recording_xrun_windows test_linux_cut_dispatch test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst test_linux_cut_carried -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' /tmp/tests.log | sed 's/^/::notice::/'
       - name: Build Linux CLI and verify both independent and continuous decoding
         shell: bash
@@ -88,7 +88,10 @@ jobs:
                               m=d["mix"]
                               data.append([g["start"],g["frames"],g["xrun_delta"],g["wait_ns"],d["unique_frames"],
                                   d["prior_frames"],m["accepted"],m.get("due_ns"),m.get("read_ns")])
-                          item[name]=dict(xruns=s["xruns"],groups=s["counter_groups"],gaps=data)
+                          omitted=s.get("omitted_gaps",0)
+                          if omitted:
+                              assert s["counter_groups"] is None and len(data)==64 and all(x[4] is None for x in data)
+                          item[name]=dict(xruns=s["xruns"],groups=s["counter_groups"],gaps=data,omitted=omitted)
                       batch.append(item)
                   except Exception as e:
                       traceback.print_exc()
@@ -97,8 +100,9 @@ jobs:
               payload=json.dumps(batch,separators=(",",":")).encode()
               digest=hashlib.sha256(payload).hexdigest()
               packed=base64.b64encode(zlib.compress(payload,9)).decode()
-              assert len(packed)<3900,len(packed)
-              print("::notice::Compressed",digest,packed)
+              print("::notice::Compressed",digest,packed[:3450])
+              for i in range(3450,len(packed),3450):
+                  print("::warning::Continuation",digest,i,packed[i:i+3450])
           raise SystemExit(bool(failures))
           PY
           SH

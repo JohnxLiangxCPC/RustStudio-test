@@ -1688,7 +1688,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     raw.seek(0)
                     log.seek(0)
                     records = json.load(raw)
-                    row["audio_trace"] = correlate(row, log.read(), records, pcm)
+                    row["audio_trace"] = correlate(row, log.read(), records, pcm,
+                                                   allow_prefix=stop_load is not None)
                     if stop_load is not None:
                         row["cut_load"] = summarize(config_load, points, records)
                     row["stage"] = "aac-history"

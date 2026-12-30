@@ -17,6 +17,28 @@ class CutLoad(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_config(self.row, audio, index, period)
 
+    def test_bounded_gap_evidence(self):
+        from recording_xruns import gap_history
+        from linux_cut_dispatch import delivery_details
+        from test_linux_cut_dispatch import TEXT
+
+        header = ("system gap trace: 64 intervals, 7 omitted\n"
+                  "system input: 500 packets, forward gaps 71,\n"
+                  "system gap positions: 64 from mix start\n")
+        text = header + "system gap cycles: 128 to 384, missing 128 input frames\n" * 64
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            gap_history(text, "system")
+        for bad in (text.replace("gaps 71", "gaps 72"), text.replace("64 intervals", "63 intervals")):
+            with self.assertRaises(ValueError):
+                gap_history(bad, "system", allow_prefix=True)
+        pairs, omitted = gap_history(text, "system", allow_prefix=True)
+        self.assertEqual((len(pairs), omitted), (64, 7))
+        gap = dict(start=92552, frames=2048, wait_ns=10666666)
+        item, = delivery_details(TEXT, "system", [gap], None)
+        self.assertIsNone(item["unique_frames"])
+        self.assertIsNone(item["ambiguous_frames"])
+        self.assertEqual(item["dispatch"]["wait_ns"], 10666666)
+
     @patch("linux_cut_load.profiles")
     def test_keep_rises_straddling_sample_reads_unassigned(self, profiles):
         profiles.return_value = {node: [dict(stamp=t, duration=128, inputs={node: x})
