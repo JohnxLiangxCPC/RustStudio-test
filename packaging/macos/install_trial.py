@@ -30,7 +30,19 @@ def extract(archive, destination, expected):
 
 def signature(app):
     return subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--verbose=4", app],
-                          capture_output=True, timeout=30)
+                          capture_output=True, timeout=30, env=dict(os.environ, LC_ALL="C", LANG="C"))
+
+
+def verify_rejection(app, result):
+    # codesign can put the summary on stderr and the changed file on stdout.
+    prefix = b"file modified: "
+    paths = [Path(os.fsdecode(line[len(prefix):]))
+             for stream in (result.stdout, result.stderr)
+             for line in stream.splitlines() if line.startswith(prefix)]
+    if (result.returncode != 1 or len(paths) != 1 or not paths[0].is_absolute()
+            or not paths[0].is_file() or not paths[0].samefile(app / build.RUST)):
+        raise ValueError(f"Expected codesign rejection for the modified notice "
+                         f"(status {result.returncode}, modified entries {len(paths)})")
 
 
 def check_payload(app, expected):
@@ -83,9 +95,7 @@ def exercise(root, archive, expected):
     try:
         move(candidate, app)
         moved = True
-        result = signature(app)
-        if result.returncode != 1 or build.CARGO.encode() not in result.stderr:
-            raise ValueError("Expected codesign rejection of the modified Cargo notice")
+        verify_rejection(app, signature(app))
     finally:
         if moved:
             move(app, root / "rejected")

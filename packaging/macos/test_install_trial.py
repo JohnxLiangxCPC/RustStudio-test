@@ -1,6 +1,7 @@
 """Exercise isolated app replacement checks with synthetic bundle files."""
 
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -31,7 +32,9 @@ class Installation(unittest.TestCase):
         self.run = self.enterContext(patch.object(subprocess, "run", side_effect=self.tools))
         self.launch = self.enterContext(patch.object(subprocess, "check_output",
                                                     return_value=b"RustStudio Lite 0.1.0 (macos aarch64) recording=enabled\n"))
-        self.rejection = subprocess.CompletedProcess([], 1, stderr=build.CARGO.encode())
+        self.diagnostic = b"file modified: " + os.fsencode(self.app / build.RUST) + b"\n"
+        self.rejection = subprocess.CompletedProcess([], 1, stdout=self.diagnostic,
+                                                    stderr=b"a sealed resource is missing or invalid\n")
 
     def tools(self, args, **kwargs):
         if args[0] == "/usr/bin/ditto":
@@ -56,17 +59,28 @@ class Installation(unittest.TestCase):
             self.assertEqual(call.kwargs["env"]["HOME"], str(self.home))
 
     def test_unexpected_signature_success_still_restores_backup(self):
-        self.rejection = subprocess.CompletedProcess([], 0, stderr=b"")
+        self.rejection = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
         with self.assertRaisesRegex(ValueError, "codesign rejection"):
             trial.exercise(self.root, self.archive, self.expected)
         self.assertEqual((self.app / build.RUST).read_bytes(), b"notice")
         self.assertEqual(self.launch.call_count, 1)
 
     def test_unrelated_verifier_failure_is_not_a_detected_modification(self):
-        self.rejection = subprocess.CompletedProcess([], 1, stderr=b"unavailable")
+        self.rejection = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"unavailable")
         with self.assertRaisesRegex(ValueError, "codesign rejection"):
             trial.exercise(self.root, self.archive, self.expected)
         self.assertEqual((self.app / build.RUST).read_bytes(), b"notice")
+
+    def test_require_exactly_one_matching_resource_on_either_channel(self):
+        shutil.copytree(self.origin, self.app)
+        trial.verify_rejection(self.app, self.rejection)
+        trial.verify_rejection(self.app, subprocess.CompletedProcess([], 1, b"", self.diagnostic))
+        wrong = b"file modified: " + os.fsencode(self.app / build.FONT) + b"\n"
+        other = b"file modified: " + os.fsencode(self.origin / build.RUST) + b"\n"
+        for status, output in ((1, wrong), (1, self.diagnostic + wrong), (1, other),
+                               (1, b"file modified: CARGO-NOTICES.txt"), (2, self.diagnostic)):
+            with self.subTest(status=status, output=output), self.assertRaisesRegex(ValueError, "codesign"):
+                trial.verify_rejection(self.app, subprocess.CompletedProcess([], status, output, b""))
 
     def test_changed_extraction_stops_before_launch(self):
         (self.origin / build.PROGRAM).write_bytes(b"changed")
