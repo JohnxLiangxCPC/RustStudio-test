@@ -1,4 +1,5 @@
 """Continuous Lite recordings on the private graph, without deliberate interruptions."""
+from contextlib import nullcontext
 import re
 
 from lite_connected import sample_connected
@@ -21,24 +22,33 @@ def measure(folder, wait, graph, dump, *, pressure=None):
     objects = dump()
     links = capture_links(objects, graph)
     task = capture_task(objects, graph)
+    window = nullcontext()
     if pressure is not None:
         row, load = pressure
         from pipewire_retry_recording import capture_priority, pressure_placement
         from worker_trace_pair import frame_count, stop
         _, progress, encoder = load
-        capture_priority(task, row["worker_nice"], apply=True)
-        pressure_placement(task, load, apply=True)
-        first = frame_count(progress)
-    with task.open("rb", buffering=0) as handle:
-        window_ms = 2000 if pressure is not None else 22_000
-        points = [sample(handle), *sample_connected(handle, window_ms), sample(handle)]
+        if "pause_encoder" in row:
+            from lite_steady_encoder import observe_encoder
+            window = observe_encoder(load, row)
+    with window:
+        if pressure is not None:
+            capture_priority(task, row["worker_nice"], apply=True)
+            pressure_placement(task, load, apply=True)
+            first = frame_count(progress)
+        with task.open("rb", buffering=0) as handle:
+            window_ms = 2000 if pressure is not None else 22_000
+            points = [sample(handle), *sample_connected(handle, window_ms), sample(handle)]
+        if pressure is not None:
+            frames = frame_count(progress)-first
+            capture_priority(task, row["worker_nice"])
+            pressure_placement(task, load)
+            if row.get("pause_encoder") is not True:
+                if frames <= 0:
+                    raise ValueError("no external encoding progress during connected sampling")
+                row["encoder_frames"] = frames
     if pressure is not None:
-        row["encoder_frames"] = frame_count(progress) - first
-        capture_priority(task, row["worker_nice"])
-        pressure_placement(task, load)
         stop(encoder)
-        if row["encoder_frames"] <= 0:
-            raise ValueError("no external encoding progress during connected sampling")
     objects = dump()
     if task != capture_task(objects, graph) or links != capture_links(objects, graph):
         raise ValueError("capture thread or links changed in the steady window")
@@ -249,13 +259,18 @@ def pressure_case(attempt):
     return recording_pressure(attempt)
 
 
-def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False, separate_encoder=False):
+def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False,
+        separate_encoder=False, pause_encoder=None):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
     if tones:
         if not trace or restart:
             raise ValueError("tone comparison requires a traced steady recording without restart replay")
         row["tones"] = True
+    if pause_encoder is not None:
+        if type(pause_encoder) is not bool or pressure is None or separate_encoder:
+            raise ValueError("pause comparison requires a shared external encoder")
+        row["pause_encoder"] = pause_encoder
     if type(separate_encoder) is not bool or (separate_encoder and pressure is None):
         raise ValueError("separate encoder placement requires a pressure trial")
     if pressure is not None:
