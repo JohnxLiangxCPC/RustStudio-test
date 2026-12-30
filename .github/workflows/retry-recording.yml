@@ -1,12 +1,12 @@
-name: Check adjacent xrun and loss observations
+name: Compare capture scheduling before missing input
 on:
   push:
-    branches: [probe/lite-xrun-neighbors-20261230]
+    branches: [probe/lite-before-missing-20261230]
 permissions:
   contents: read
   checks: read
 jobs:
-  context:
+  lead:
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -15,38 +15,53 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             benches/lite_xrun_context.py
-            benches/test_lite_xrun_context.py
+            benches/lite_loss_lead.py
+            benches/test_lite_loss_lead.py
           sparse-checkout-cone-mode: false
-      - name: Test input separation and contiguous edges
+      - name: Test per-input window accounting
         working-directory: benches
-        run: python3 -B -m unittest -v test_lite_xrun_context
-      - name: Read the eight existing connected capture observations
+        run: python3 -B -m unittest -v test_lite_loss_lead
+      - name: Read two sets of connected observations
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/163030178860/annotations?per_page=100" > "$RUNNER_TEMP/annotations"
-      - name: Classify adjacent driver edges across both inputs
+          for job in 163026606113 163030178860; do
+            gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/$job"
+          done
+      - name: Compare clean windows on each input
         working-directory: benches
         run: |
           python3 -B - <<'PY'
-          import base64, json, os, zlib
+          import base64, json, os, subprocess, sys, zlib
           from pathlib import Path
-          chunks = {}
-          for annotation in json.loads((Path(os.environ["RUNNER_TEMP"])/"annotations").read_text()):
-              if annotation["message"].startswith('{"chunk":'):
-                  item = json.loads(annotation["message"])
-                  chunks.setdefault((item["low"], item["pair"]), []).append(item)
-          assert set(chunks) == {(n,p) for n in (1,2) for p in range(2,6)}
-          with open("captures.jsonl", "w") as out:
-              for key, pieces in sorted(chunks.items()):
+          for job in (163026606113, 163030178860):
+              chunks, pairs = {}, {}
+              def add(packed):
+                  row, = json.loads(zlib.decompress(base64.b64decode(packed, validate=True)))
+                  key = row["low_priority"], row["pair"]
+                  assert key not in pairs and len(row["attempts"]) == 2 and row["stage"] == "complete"
+                  pairs[key] = row
+                  return key
+              for annotation in json.loads((Path(os.environ["RUNNER_TEMP"])/str(job)).read_text()):
+                  text = annotation["message"]
+                  if text.startswith('{"packed":'):
+                      add(json.loads(text)["packed"])
+                  if text.startswith('{"chunk":'):
+                      item = json.loads(text)
+                      chunks.setdefault((item["low"], item["pair"]), []).append(item)
+              for key,pieces in chunks.items():
                   packed = ""
                   for piece in sorted(pieces, key=lambda p:p["offset"]):
                       assert len(packed) == piece["offset"]
                       packed += piece["chunk"]
-                  assert len(packed) == pieces[0]["size"]
-                  row, = json.loads(zlib.decompress(base64.b64decode(packed, validate=True)))
-                  assert (row["low_priority"], row["pair"]) == key and len(row["attempts"]) == 2
-                  print(json.dumps(row), file=out)
+                  assert len(packed) == pieces[0]["size"] and add(packed) == key
+              assert set(pairs) == {(n,p) for n in (1,2) for p in range(2,6)}
+              Path("takes.jsonl").write_text("".join(json.dumps(x)+"\n" for x in pairs.values()))
+              output = subprocess.check_output([sys.executable,"-B","lite_loss_lead.py","takes.jsonl"],text=True)
+              rows = list(map(json.loads,output.splitlines()))
+              assert len(rows)==8
+              for r in rows:
+                  assert r["takes"] == 4 and r["windows"] == 90
+                  assert sum(r.get(k,0) for k in ("lead","clear","last_clean","missing"))==r["windows"]
+                  print("::notice::"+json.dumps(dict(job=job,**r)))
           PY
-          python3 -B lite_xrun_context.py captures.jsonl | sed 's/^/::notice::/'
-        shell: bash
