@@ -30,7 +30,31 @@ def boundary(ticks, before, after, prior, width, driver, source):
                 absent_frames=match["absent_frames"], outside=match["outside"], visible=visible)
 
 
-def pause_edge(text, source, report, ticks, records):
+def link_offsets(ticks, before, after, source, commands):
+    """Use the scheduled time of the last pre-gap packet as the local origin."""
+    from pipewire_retry_recording import FOLLOWER, command_timing
+
+    unlink, relink = commands
+    clock = {frame(t["stamp"]): t for t in ticks}
+    origin = clock[before]["stamp"]
+    result = {}
+    previous = None
+    for operation, spans in (("unlink", unlink), ("relink", relink)):
+        timing = command_timing(spans, origin)
+        if timing["overlap_ns"] or tuple(spans) != tuple(unlink):
+            raise ValueError("expected two serial commands in the requested channel order")
+        for start, end in spans.values():
+            if previous is not None and previous > start:
+                raise ValueError("reversed or overlapping link operations")
+            previous = end
+        result[operation] = timing["offsets_ns"]
+    result["next_ns"] = clock[after]["stamp"] - origin
+    result["interior_ns"] = [t["stamp"]-origin for c, t in clock.items()
+                             if before < c < after and FOLLOWER[source] in t["inputs"]]
+    return result
+
+
+def pause_edge(text, source, report, ticks, records, *, commands=None):
     from pipewire_retry_recording import follower_edges, gap_coverage, native_span
 
     count = report["gaps"]
@@ -61,6 +85,8 @@ def pause_edge(text, source, report, ticks, records):
         found.update(start=start, dequeue_ns=dequeue, delivery_ns=delivery, native=native,
                      followers=follower_edges(records, ticks, before, after, source),
                      coverage=gap_coverage(ticks, before, after, raw, source, native["empty"]))
+        if commands is not None:
+            found["commands"] = link_offsets(ticks, before, after, source, commands)
     if report["marked"] != int(found is not None):
         raise ValueError("copied marker disagrees with native pause")
     return found

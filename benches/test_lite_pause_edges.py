@@ -1,6 +1,6 @@
 import unittest
 
-from lite_pause_edges import boundary, pause_edge
+from lite_pause_edges import boundary, link_offsets, pause_edge
 from worker_trace_pair import NODES
 
 
@@ -35,6 +35,19 @@ class PauseEdges(unittest.TestCase):
             clocks[2][field] += 1000000
             with self.assertRaises(ValueError):
                 boundary(clocks, 480, 2400, 480, 1440, 1920, "system")
+
+    def test_command_times_use_packet_clock_and_preserve_right_first(self):
+        off = dict(FR=(9_000_000, 12_000_000), FL=(12_000_000, 15_000_000))
+        on = dict(FR=(36_000_000, 42_000_000), FL=(43_000_000, 53_000_000))
+        ticks = cycles([1, 4, 5])
+        got = link_offsets(ticks, 480, 2400, "system", [off, on])
+        self.assertEqual(got["unlink"]["FR"], [-1_000_000, 2_000_000])
+        self.assertEqual(got["relink"]["FL"], [33_000_000, 43_000_000])
+        self.assertEqual(got["interior_ns"], [30_000_000])
+        self.assertEqual(got["next_ns"], 40_000_000)
+        for bad in [[on, off], [off, dict(reversed(on.items()))], [off, dict(on, FR=(1, 44_000_000))]]:
+            with self.assertRaises(ValueError):
+                link_offsets(ticks, 480, 2400, "system", bad)
 
     def test_native_cause_and_copied_width_must_agree(self):
         report = dict(gaps=1, marked=1, widest=1440, pause_frames=1440)

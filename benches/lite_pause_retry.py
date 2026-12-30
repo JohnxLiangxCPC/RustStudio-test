@@ -143,10 +143,13 @@ def review(row, text, first, saved, inspect):
     row["saved"] = verify(saved, False, int(pictures), after)
 
 
-def run(lite, portal, case, *, profile=False, packet_edges=False):
+def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
+    if right_first and not packet_edges:
+        raise ValueError("right-first requires packet edge tracing")
     if packet_edges:
+        row["channel_order"] = ["FR", "FL"] if right_first else ["FL", "FR"]
         if CASES[case][0] != "lite-retry-source-hidden":
             raise ValueError("packet edges require an access or switch trial")
         row["packet_edges"] = True
@@ -167,5 +170,7 @@ if __name__ == "__main__":
     parser.add_argument("case", choices=CASES)
     parser.add_argument("--profile", action="store_true", help="sample worker and xrun counters in access and switch cases")
     parser.add_argument("--packet-edges", action="store_true", help="profile and match both traced capture clocks")
+    parser.add_argument("--right-first", action="store_true", help="reverse both stereo commands with --packet-edges")
     args = parser.parse_args()
-    print(json.dumps(run(args.lite, args.portal, args.case, profile=args.profile, packet_edges=args.packet_edges)))
+    print(json.dumps(run(args.lite, args.portal, args.case, profile=args.profile,
+                         packet_edges=args.packet_edges, right_first=args.right_first)))

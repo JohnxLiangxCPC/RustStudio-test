@@ -84,8 +84,9 @@ def _phases(records, graph, points, labels, interrupted, *, routes=False, trace=
                            unassigned=driver["xruns"]-sum(p["xruns"] or 0 for p in stages.values()))
         if trace is not None:
             from lite_pause_edges import pause_edge
-            text, inputs = trace
-            result[key]["packet_edge"] = pause_edge(text, key, inputs[key], ticks, records)
+            text, inputs, commands = trace
+            result[key]["packet_edge"] = pause_edge(
+                text, key, inputs[key], ticks, records, commands=commands if key == interrupted else None)
     return result
 
 

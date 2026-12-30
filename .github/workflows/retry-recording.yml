@@ -1,7 +1,7 @@
-name: Align packet delivery with the exact PipeWire cycles around a Lite pause
+name: Compare Lite pause packets to both stereo commands in each channel order
 on:
   push:
-    branches: [probe/lite-pause-packet-edges-20261230]
+    branches: [probe/lite-stereo-packet-commands-20261230]
 permissions:
   contents: read
 env:
@@ -69,21 +69,22 @@ jobs:
           from lite_pause_retry import run, CASES
           import traceback
           errors = 0
-          for case in ("access-clean", "access-mic", "access-system", "switch-clean", "switch-mic", "switch-system"):
+          for index, case in enumerate(("access-mic", "access-system")*4):
               try:
-                  row = run(Path("/lite"), Path("/portal"), case, packet_edges=True)
+                  row = run(Path("/lite"), Path("/portal"), case, packet_edges=True, right_first=index%4 >= 2)
               except Exception as error:
                   errors += 1
                   row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
                              where=[(frame.name,frame.lineno) for frame in traceback.extract_tb(error.__traceback__)[-5:]])
                   if isinstance(error,ValueError):
                       row["reason"] = str(error)[:220]
+              row["trial_index"] = index
               print(json.dumps(row,separators=(",",":")))
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 6 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

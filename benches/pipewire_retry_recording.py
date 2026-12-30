@@ -1695,12 +1695,25 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             def current_links():
                 return json.loads(run(audio, "pw-dump"))
 
+            operations = []
+
+            def record_link(source, target, *opts):
+                if not row.get("packet_edges"):
+                    return link(source, target, *opts)
+                if opts != (("-d",) if len(operations) % 2 == 0 else ()):
+                    raise ValueError("expected alternating unlink and relink")
+
+                def command(side):
+                    run(audio, "pw-link", *opts, source+"_"+side, target+"_"+side)
+
+                operations.append(connect_channels(row["channel_order"], command, False, 0))
+
             try:
                 graph = connect()
                 access = scenario == "lite-retry-source-hidden"
                 if access:
                     from lite_pause_access import revoke, verify_reopened
-                    folder, owner = revoke(row, parent, wait, graph, current_links, link, failed,
+                    folder, owner = revoke(row, parent, wait, graph, current_links, record_link, failed,
                                            audio, root, run, proc, portal, cli, observations)
                     if switch:
                         row["stage"] = "replace-after-access-loss"
@@ -1720,7 +1733,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     raise ValueError("retry reused a capture node")
                 if switch and retained != preserved:
                     raise ValueError("first recording changed during microphone replacement")
-                saved = save_retry(row, parent, wait, retry, current_links, link, replacement, mic_port, observations)
+                saved = save_retry(row, parent, wait, retry, current_links, record_link, replacement, mic_port, observations)
                 if access:
                     verify_reopened(owner, graph, retry, current_links(), audio, mic if switch else None)
                 if proc.wait(timeout=12) or snapshot(folder) != preserved:
@@ -1750,7 +1763,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 traces = (None, None)
                 if row.get("packet_edges"):
                     first, second = text.split("Lite finished first attempt.")
-                    traces = ((first, row["archived"]["inputs"]), (second, row["saved"]["inputs"]))
+                    if len(operations) != (4 if failed and replacement else 0):
+                        raise ValueError("wrong count of stereo operations")
+                    traces = ((first, row["archived"]["inputs"], operations[:2]),
+                              (second, row["saved"]["inputs"], operations[2:]))
                 row["schedules"] = access_schedules(records, observations, (failed, replacement), traces=traces)
             row["stage"] = "complete"
             return
