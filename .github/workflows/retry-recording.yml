@@ -1,7 +1,7 @@
-name: Check explicit mpv trims on continuous audio and short silent gaps
+name: Verify Linux edited MP4 sync over a complete AAC remainder cycle
 on:
   push:
-    branches: [probe/linux-mpv-results-by-profile-20261230]
+    branches: [probe/linux-sync-edits-20261230]
 permissions:
   contents: read
 jobs:
@@ -16,20 +16,22 @@ jobs:
         shell: bash
         working-directory: benches
         run: |
-          python3 -B -m unittest test_linux_cut_stop test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst test_linux_cut_carried -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_av_sync_edits test_av_sync -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' /tmp/tests.log | sed 's/^/::notice::/'
       - name: Build Linux CLI and verify both independent and continuous decoding
         shell: bash
         run: |
           rustup show active-toolchain
-          rustfmt --edition 2024 --check < apps/studio-cli/src/linux_record/short_rotation.rs || { echo "::error::Rust format check"; exit 1; }
+          for f in apps/studio-cli/src/linux_record/short_rotation{.rs,/sync.rs}; do
+            rustfmt --edition 2024 --check < "$f" 2>&1 | tee /tmp/fmt || { head -12 /tmp/fmt | sed 's/^/::error::/'; exit 1; }
+          done
           cargo fetch --locked --target x86_64-unknown-linux-gnu
           cat > test.sh <<'SH'
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive LC_ALL=C
           sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
           apt-get update -qq
-          apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad ffmpeg libclang-dev libpipewire-0.3-dev libspa-0.2-dev dbus-daemon dbus-bin passwd pipewire-bin libpipewire-0.3-modules libspa-0.2-modules util-linux gstreamer1.0-plugins-good mpv gstreamer1.0-libav
+          apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad ffmpeg libclang-dev libpipewire-0.3-dev libspa-0.2-dev dbus-daemon dbus-bin passwd pipewire-bin libpipewire-0.3-modules libspa-0.2-modules util-linux gstreamer1.0-plugins-good
           mkdir -p sources
           cd sources
           apt-get download gstreamer1.0-plugins-bad
@@ -54,25 +56,21 @@ jobs:
           export PATH="/cargo/bin:$PATH" HOME=/tmp
           as_runner() { setpriv --reuid="$UID_RUNNER" --regid="$GID_RUNNER" --clear-groups "$@"; }
           export GST_PLUGIN_PATH_1_0=/tmp/plugins GST_REGISTRY_1_0=/tmp/registry-private.bin
-          dpkg-query -W -f='${Package}=${Version} ' mpv gstreamer1.0-libav gstreamer1.0-plugins-good libavcodec61 | sed 's/^/::notice::Playback /'
+          dpkg-query -W -f='${Package}=${Version} ' ffmpeg libavcodec61 | sed 's/^/::notice::Playback /'
           echo
           as_runner cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- \
-            --ignored --exact linux_record::short_rotation::mpv_full_track_edits linux_record::short_rotation::recover_inside_carried_packet_tail --nocapture --test-threads=1 2>&1 | tee /tmp/carried.log || {
-            grep -E 'error|Error|panicked|No such|failed' /tmp/carried.log | tail -7 | sed 's/^/::error::/'
+            --ignored --exact linux_record::short_rotation::sync::edited_flash_and_stereo_pulses --nocapture --test-threads=1 2>&1 | tee /tmp/carried.log || {
+            tail -18 /tmp/carried.log | cut -c1-400 | sed 's/^/::error::/'
             exit 1
           }
           as_runner python3 -B -u - <<'PY'
           import json
           from pathlib import Path
-          rows=[json.loads(s.split("Carried ",1)[1]) for s in Path("/tmp/carried.log").read_text().splitlines() if "Carried {" in s]
-          assert len(rows)==32,len(rows)
-          for mode in ("720p30","720p60","1080p30","1080p60"):
-              matrix=[row for row in rows if row["profile"]==mode and "silence" in row]
-              assert [row["silence"] for row in matrix]==[0,128,512,1024,2048]
-              batch=[row for row in rows if row["profile"]==mode and "silence" not in row]
-              assert [row["offset"] for row in batch]==[0,64,127]
+          rows=[json.loads(s.split("Sync ",1)[1]) for s in Path("/tmp/carried.log").read_text().splitlines() if "Sync {" in s]
+          assert [row["profile"] for row in rows]==["720p30","720p60","1080p30","1080p60"]
+          for row in rows:
               import base64,zlib,hashlib
-              data=json.dumps([matrix,batch],separators=(",",":")).encode()
+              data=json.dumps(row,separators=(",",":")).encode()
               packed=base64.b64encode(zlib.compress(data,9)).decode()
               assert len(packed)<3500
               print("::notice::Profile",hashlib.sha256(data).hexdigest(),packed)

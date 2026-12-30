@@ -1,5 +1,6 @@
 //! Exercise both published audio timelines at the first one-second video cut.
 mod playback;
+mod sync;
 mod withdrawal;
 use super::segment_decode::decode;
 use super::*;
