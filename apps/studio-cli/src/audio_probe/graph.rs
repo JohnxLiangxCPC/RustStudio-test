@@ -1001,6 +1001,7 @@ impl Stats {
                 timestamp - length,
                 timing,
                 current.native.reasons.stream_paused().then_some(first),
+                poll.as_ref().and_then(recording_wait::final_event_wait_ns),
             );
             timing
         } else {

@@ -41,6 +41,10 @@ impl EventWait {
     }
 }
 
+pub(super) fn final_event_wait_ns(poll: &NativePollTiming) -> Option<u32> {
+    EventWait::read(poll).map(|event| event.wall_ns)
+}
+
 // SPA durations are accumulated by class. Only one intervening poll
 // identifies an individual wait without relying on those totals as a peak.
 fn peer_wait_ns(poll: &NativePollTiming) -> Option<u32> {
