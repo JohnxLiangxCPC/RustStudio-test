@@ -1,0 +1,74 @@
+"""Synthetic raw packet summaries, independent of mixer loss attribution."""
+import unittest
+
+from audio_probe_report import device_row
+
+
+def report():
+    text = """system: 48000/48000 aligned frames, missing 0, peak 0.25, discontinuities 0, resyncs 0, rejected 0, latest rate unavailable, missing runs 0, longest 0 frames
+system input: 100 packets, forward gaps 70, widest 512 frames, overlaps 1, repeated timestamps 0, backwards 0
+system missing frames: expired 0, holes 0, underrun 0
+system raw gap runnable wait: below prior duration 1 gaps 128 frames, at least prior duration 67 gaps 8576 frames, unavailable 2 gaps 1024 frames
+"""
+    for kind, short, long, unknown in (("contiguous", 28, 0, 0), ("gap", 1, 67, 2), ("other", 0, 0, 1)):
+        text += (f"system ready pairs: {kind} total {short+long+unknown}, measured 0, with positive results 0, "
+                 "polls 0, max result 0, elapsed 0 ns, CPU 0 ns, peak pair 0 ns\n"
+                 f"system pair runnable wait: {kind} below prior duration {short}, "
+                 f"at least prior duration {long}, unavailable {unknown}\n")
+    return text
+
+
+def timing(text):
+    return device_row(text, "system", 48000, recovery=False)[-1]
+
+
+class ProbeRunnable(unittest.TestCase):
+    def test_raw_counts_survive_the_detail_limit_without_inventing_mixer_loss(self):
+        row = timing(report())
+        self.assertEqual(row["runnable_waits"]["packets"], 100)
+        self.assertEqual(row["runnable_waits"]["gap"], dict(below=1, reached=67, unavailable=2))
+        self.assertEqual(row["runnable_waits"]["contiguous"]["below"], 28)
+        self.assertEqual(row["runnable_waits"]["other"]["unavailable"], 1)
+
+    def test_legacy_and_incomplete_reports_are_distinct(self):
+        text = report()
+        legacy = "\n".join(line for line in text.splitlines() if " pair runnable wait:" not in line)
+        self.assertNotIn("runnable_waits", timing(legacy))
+        for bad in (text.replace("system pair runnable", "microphone pair runnable"),
+                    text.replace("70, widest", "69, widest"), text.replace("100 packets", "99 packets"),
+                    text.replace("67 gaps", "66 gaps"), text.replace("contiguous below", "gap below")):
+            with self.assertRaises(ValueError):
+                timing(bad)
+
+    def test_review_rates_use_measured_pairs_and_preserve_unavailable(self):
+        from audio_device_review import track_summary
+
+        track = dict(missing=0, expired=0, holes=0, underrun=0, resyncs=0, clock=None)
+        self.assertNotIn("runnable_waits", track_summary(track, 48000))
+        track.update(timing(report()))
+        review = track_summary(track, 48000)["runnable_waits"]
+        self.assertEqual(review["gap"]["measured"], 68)
+        self.assertAlmostEqual(review["gap"]["reached_percent"], 100*67/68)
+        self.assertEqual(review["contiguous"]["reached_percent"], 0)
+        self.assertIsNone(review["other"]["reached_percent"])
+        self.assertEqual(review["other"]["unavailable"], 1)
+
+    def test_review_rejects_modified_counts(self):
+        from audio_device_review import track_summary
+
+        for bad in ("gap", "packets", "boolean", "negative", "large"):
+            track = dict(timing(report()), missing=0, expired=0, holes=0, underrun=0, resyncs=0, clock=None)
+            counts = track["runnable_waits"]
+            if bad == "gap":
+                track["timestamp_gaps"] += 1
+            elif bad == "packets":
+                counts["packets"] += 1
+            elif bad == "boolean":
+                counts["other"]["unavailable"] = True
+            elif bad == "negative":
+                counts["gap"].update(below=-1, reached=69)
+            else:
+                counts["packets"] += 2**64
+                counts["other"]["unavailable"] += 2**64
+            with self.assertRaises(ValueError):
+                track_summary(track, 48000)
