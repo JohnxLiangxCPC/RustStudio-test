@@ -68,12 +68,26 @@ pub struct DropoutWindow {
     pub loss: RecentLoss,
 }
 
+/// Sizes measured at the input before clock correction. Raw totals include
+/// rejected packets and can span more time than the published media.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputPacketSizes {
+    pub packets: u64,
+    pub raw_frames: u64,
+    pub rejected_frames: u64,
+    pub minimum: u64,
+    pub maximum: u64,
+    /// Adjacent packets with different lengths.
+    pub changes: u64,
+}
+
 /// Forward gaps between adjacent raw packet timestamps before clock
 /// correction. These can include pre-roll and need not equal mixed losses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InputTiming {
     pub gaps: u64,
     pub widest_frames: u64,
+    pub packet_sizes: Option<InputPacketSizes>,
     /// Only present for inputs with PipeWire graph clock measurements.
     pub graph: Option<GraphGaps>,
     /// Available only when the input reports native packet dequeue times.

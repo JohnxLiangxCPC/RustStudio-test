@@ -133,6 +133,8 @@ pub struct Recorder {
     pub missing: [u64; 2],
     pub saved_incomplete_gap: Option<std::ops::Range<u64>>,
     pub saved_shared_gap: Option<std::ops::Range<u64>>,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) take_latency: studio_platform::linux::audio::AudioLatency,
     pub saved_inputs: Option<[studio_recorder::InputDiagnostics; 2]>,
     pub(super) saved_mix_returns: Option<String>,
     pub saved_dropouts: [Option<studio_recorder::DropoutWindow>; 2],
@@ -530,6 +532,10 @@ impl Recorder {
         }
         if matches!(result, Ok(Outcome::Saved { .. })) {
             self.saved_clipping = job.control.submitted_clipping();
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            {
+                self.take_latency = job.control.audio_latency();
+            }
             self.saved_inputs = job.control.input_diagnostics();
             self.saved_mix_returns = job.control.mix_interruption_report();
             self.saved_dropouts = job.control.peak_audio_dropouts();

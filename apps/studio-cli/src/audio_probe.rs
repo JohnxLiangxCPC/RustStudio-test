@@ -716,6 +716,14 @@ impl EndpointStats {
         crate::InputTiming {
             gaps: self.stamps.gaps,
             widest_frames: self.stamps.widest,
+            packet_sizes: (self.raw_frames != 0).then_some(crate::InputPacketSizes {
+                packets: self.stamps.packets,
+                raw_frames: self.raw_frames,
+                rejected_frames: self.rejected_frames,
+                minimum: self.shortest,
+                maximum: self.longest,
+                changes: self.size_changes,
+            }),
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             graph: Some(self.dispatch.graph.snapshot()),
             #[cfg(not(all(target_os = "linux", feature = "linux-pipewire")))]

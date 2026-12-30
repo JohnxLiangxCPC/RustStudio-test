@@ -112,6 +112,8 @@ impl Desktop {
         for (i, name) in ["System audio", "Microphone"].iter().enumerate() {
             if let Some(inputs) = &take.saved_inputs {
                 append_input(&mut report, name, take.missing[i], &inputs[i]);
+                #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+                append_playback_hint(&mut report, name, &inputs[i], take.take_latency);
             }
             let Some(window) = &take.saved_dropouts[i] else {
                 continue;
@@ -221,6 +223,8 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
     }
     for (name, input) in ["System audio", "Microphone"].into_iter().zip(&inputs) {
         append_timing(&mut report, name, input);
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        append_playback_hint(&mut report, name, input, control.audio_latency());
     }
     append_activity(&mut report, &inputs);
     let length = u64::from(control.frames()) * u64::from(control.mode().ticks_per_frame());
@@ -301,6 +305,33 @@ fn append_input(
     append_timing(report, name, input);
 }
 
+// Use the request frozen for this take. Changing the next preview's latency
+// must not change the interpretation of an earlier input gap.
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn append_playback_hint(
+    report: &mut String,
+    name: &str,
+    input: &studio_recorder::InputDiagnostics,
+    request: studio_platform::linux::audio::AudioLatency,
+) {
+    if input.gaps.holes > 0
+        && let Some(timing) = input.timing
+        && let Some(sizes) = timing.packet_sizes
+        && timing.gaps > 0
+        && timing.gaps < sizes.packets
+        && sizes.minimum > 0
+        && sizes.minimum <= sizes.maximum
+        && sizes.maximum < request as u64
+    {
+        write!(
+            report,
+            "\nShort PipeWire packets  ·  {name}  ·  Longest {} frames, requested {}. Compare input gaps with other low-latency playback paused.",
+            sizes.maximum, request as u32
+        )
+        .unwrap();
+    }
+}
+
 fn append_timing(report: &mut String, name: &str, input: &studio_recorder::InputDiagnostics) {
     if let Some(timing) = input.timing {
         write!(
@@ -361,6 +392,77 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn playback_hint_uses_the_saved_request_and_only_the_affected_route() {
+        use studio_platform::linux::audio::AudioLatency::{Frames960, Frames2048};
+        use studio_recorder::{InputDiagnostics, InputPacketSizes, InputTiming};
+        let mut app = Desktop::new(false);
+        let mut mic = InputDiagnostics {
+            timing: Some(InputTiming {
+                gaps: 1,
+                widest_frames: 128,
+                packet_sizes: Some(InputPacketSizes {
+                    packets: 3,
+                    minimum: 128,
+                    maximum: 1024,
+                    changes: 1,
+                    raw_frames: 1280,
+                    rejected_frames: 0,
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let system = mic;
+        mic.gaps.holes = 128;
+        app.recorder.missing = [0, 128];
+        app.recorder.saved_inputs = Some([system, mic]);
+        app.recorder.take_latency = Frames960;
+        assert!(!app.audio_report().contains("Short PipeWire packets"));
+        app.recorder.take_latency = Frames2048;
+        let text = app.audio_report();
+        assert_eq!(text.matches("Short PipeWire packets").count(), 1);
+        assert!(text.contains("Microphone  ·  Longest 1024 frames, requested 2048."));
+        assert!(text.contains("low-latency playback paused"));
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert!(!app.audio_report().contains("Short PipeWire packets"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn playback_hint_requires_a_buffered_hole_and_valid_packet_range() {
+        use studio_platform::linux::audio::AudioLatency::Frames960;
+        use studio_recorder::{InputDiagnostics, InputPacketSizes, InputTiming};
+        for (holes, gaps, minimum, maximum, show) in [
+            (128, 1, 128, 128, true),
+            (0, 1, 128, 128, false),
+            (128, 0, 128, 128, false),
+            (128, 2, 128, 128, false),
+            (128, 1, 0, 128, false),
+            (128, 1, 512, 128, false),
+            (128, 1, 128, 960, false),
+        ] {
+            let mut input = InputDiagnostics::default();
+            input.gaps.holes = holes;
+            input.timing = Some(InputTiming {
+                gaps,
+                packet_sizes: Some(InputPacketSizes {
+                    packets: 2,
+                    minimum,
+                    maximum,
+                    changes: u64::from(minimum != maximum),
+                    raw_frames: minimum + maximum,
+                    rejected_frames: 0,
+                }),
+                ..Default::default()
+            });
+            let mut out = String::new();
+            append_playback_hint(&mut out, "System audio", &input, Frames960);
+            assert_eq!(out.contains("Short PipeWire packets  ·  System audio"), show);
+        }
+    }
 
     #[test]
     fn gap_packet_comparisons_require_complete_per_input_counts() {
@@ -463,6 +565,7 @@ mod tests {
             timing: Some(InputTiming {
                 gaps: 4,
                 widest_frames: 1024,
+                packet_sizes: None,
                 dequeue: Some(studio_recorder::DequeueTiming {
                     packets: 9,
                     late: 3,
