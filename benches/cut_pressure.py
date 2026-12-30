@@ -8,7 +8,7 @@ import subprocess as sp
 import tempfile
 
 from pipewire_pin_retry import trial
-from worker_trace_pair import ProfileBreak, frame_count, group_delta, group_sample, stop, wait_for
+from worker_trace_pair import ProfileBreak, check_encoder_nice, frame_count, group_delta, group_sample, stop, wait_for
 
 
 def cases():
@@ -31,9 +31,20 @@ def encoder_source(fps):
     return f"testsrc2=size=1920x1080:rate={fps}"
 
 
+def priority_prefix(target):
+    """Start FFmpeg at the requested nice value before it creates its threads."""
+    if target is None:
+        return []
+    if (type(target) is not int or target not in (0, 10, 19)
+            or os.getpriority(os.PRIO_PROCESS, 0) != 0 or os.sched_getscheduler(0) != os.SCHED_OTHER):
+        raise ValueError("invalid encoder priority comparison")
+    return ["nice", "-n", str(target)]
+
+
 class Load:
-    def __init__(self, stack, index, shared, quantum, *, unpinned=False, encoder_fps=30):
+    def __init__(self, stack, index, shared, quantum, *, unpinned=False, encoder_fps=30, encoder_nice=None):
         self.quantum = quantum
+        self.encoder_nice = encoder_nice
         self.allowed = os.sched_getaffinity(0)
         cpus = sorted(self.allowed)
         if len(cpus) < 2:
@@ -45,6 +56,8 @@ class Load:
             self.capture = self.external = self.allowed
             self.placement = f"allowed={len(cpus)}"
             if not shared:
+                if encoder_nice is not None:
+                    raise ValueError("priority comparison requires an encoder")
                 self.encoder = None
                 return
             prefix = []
@@ -55,7 +68,7 @@ class Load:
             prefix = ["taskset", "-c", str(external)]
         self.progress = stack.enter_context(tempfile.TemporaryFile())
         self.encoder = sp.Popen([
-            *prefix, "ffmpeg", "-nostdin", "-loglevel", "error",
+            *prefix, *priority_prefix(encoder_nice), "ffmpeg", "-nostdin", "-loglevel", "error",
             "-nostats", "-stats_period", "0.1", "-progress", "pipe:1", "-re",
             "-f", "lavfi", "-i", encoder_source(encoder_fps),
             "-an", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2",
@@ -79,6 +92,11 @@ class Load:
                 self.encoder.poll() is not None
                 or any(os.sched_getaffinity(int(t.name)) != self.external for t in self.handles)):
             raise ValueError("capture worker or external encoder placement changed")
+        if self.encoder_nice is not None:
+            for tid in (0, cli.pid, int(worker.name)):
+                if os.getpriority(os.PRIO_PROCESS, tid) != 0 or os.sched_getscheduler(tid) != os.SCHED_OTHER:
+                    raise ValueError("controller or recorder priority changed")
+            check_encoder_nice(self.encoder, self.handles, self.encoder_nice)
 
     def begin(self, cli, worker):
         if (worker.parent != Path(f"/proc/{cli.pid}/task") or int(worker.name) == cli.pid
@@ -103,6 +121,8 @@ class Load:
         totals = group_delta(self.initial, group_sample(self.tasks, self.handles))
         if frames <= 0 or totals["cpu_ns"] <= 0:
             raise ValueError("external encoder did not advance")
+        if self.encoder_nice is not None:
+            self.priority = dict(encoder_nice=self.encoder_nice, capture_nice=0, frames=frames, **totals)
         self.summary = (f"{self.placement} encoded={frames} "
                         f"load_us={totals['cpu_ns']//1000}")
 

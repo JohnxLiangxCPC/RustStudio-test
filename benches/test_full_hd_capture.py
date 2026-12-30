@@ -9,6 +9,48 @@ import full_hd_capture as hd
 
 
 class MinuteTests(unittest.TestCase):
+    def test_priority_prefix_requires_a_normal_controller_and_never_raises_priority(self):
+        from cut_pressure import Load, priority_prefix
+        with (patch("cut_pressure.os.getpriority", return_value=0) as nice,
+              patch("cut_pressure.os.sched_getscheduler", return_value=hd.os.SCHED_OTHER) as policy):
+            self.assertEqual(priority_prefix(None), [])
+            nice.assert_not_called()
+            for target in (0, 10, 19):
+                self.assertEqual(priority_prefix(target), ["nice", "-n", str(target)])
+            for target in (False, 10.0, "10", -1, 1, 20):
+                with self.assertRaises(ValueError):
+                    priority_prefix(target)
+            nice.return_value = 1
+            with self.assertRaises(ValueError):
+                priority_prefix(10)
+            nice.return_value = 0
+            policy.return_value = hd.os.SCHED_BATCH
+            with self.assertRaises(ValueError):
+                priority_prefix(0)
+            with patch("cut_pressure.os.sched_getaffinity", return_value={0, 1}):
+                with self.assertRaisesRegex(ValueError, "requires an encoder"):
+                    Load(None, 0, False, 128, unpinned=True, encoder_nice=0)
+
+    def test_priority_check_includes_capture_and_every_encoder_thread(self):
+        from cut_pressure import Load
+        load = Load.__new__(Load)
+        load.encoder_nice = 10
+        load.worker = hd.Path("/proc/21/task/22")
+        load.allowed = load.capture = load.external = {0, 1}
+        load.handles = {hd.Path(f"/proc/31/task/{i}"): None for i in (31, 32)}
+        load.encoder = hd.SimpleNamespace(pid=31, poll=lambda: None)
+        cli = hd.SimpleNamespace(pid=21, poll=lambda: None)
+        values = {0: 0, 21: 0, 22: 0, 31: 10, 32: 10}
+        with (patch("cut_pressure.os.sched_getaffinity", return_value=load.allowed),
+              patch("cut_pressure.os.sched_getscheduler", return_value=hd.os.SCHED_OTHER),
+              patch("cut_pressure.os.getpriority", side_effect=lambda _, tid: values[tid])):
+            load.check(cli, load.worker)
+            for tid in values:
+                values[tid] += 1
+                with self.assertRaisesRegex(ValueError, "priority"):
+                    load.check(cli, load.worker)
+                values[tid] -= 1
+
     def test_only_the_external_source_changes_cadence(self):
         from cut_pressure import encoder_source
         for fps in (25, 30):

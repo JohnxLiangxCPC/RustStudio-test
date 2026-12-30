@@ -225,7 +225,7 @@ def observe(records, graph, first, last, quantum):
 
 
 def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False,
-          reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False):
+          reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None):
     from cut_pressure import Load
     from native_priority import recorder_error
     with ExitStack() as stack:
@@ -292,7 +292,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         link("pw-play:output", "test-output:playback")
         # The extra encoder consumes only its private test pattern. The
         # baseline must exercise exactly the same affinity checks.
-        load = Load(stack, 0, extra_encoder, quantum, unpinned=True, encoder_fps=encoder_fps)
+        load = Load(stack, 0, extra_encoder, quantum, unpinned=True, encoder_fps=encoder_fps,
+                    encoder_nice=encoder_nice)
         raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, stdout=raw, stderr=sp.DEVNULL)
         folder = root / "segments"
@@ -359,6 +360,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                             report["cgroup"] = quota_report(quota_start, quota_sample(*members), points)
                             load.end(recorder, task.parent)
                             report["external"] = load.summary
+                            if encoder_nice is not None:
+                                report["priority"] = load.priority
                     else:
                         raise RuntimeError("early recorder exit")
             if proc.wait(timeout=18) or player.poll() is not None:
@@ -538,6 +541,8 @@ if __name__ == "__main__":
                       help="run a second synthetic 1080p30 x264 workload without pinning CPUs")
     load.add_argument("--extra-encoder-fps", dest="encoder_fps", type=int, choices=(25, 30),
                       help="enable the extra x264 workload at this frame rate, keeping capture at 30 fps")
+    parser.add_argument("--extra-encoder-nice", type=int, choices=(0, 10, 19),
+                        help="set and verify only the extra encoder's nice value")
     parser.add_argument("--trace-cycles", action="store_true",
                         help="match individual mixer gaps to packet dispatch and driver cycles")
     parser.add_argument("--trace-encoder", action="store_true",
@@ -549,6 +554,8 @@ if __name__ == "__main__":
     if args.player_frames is not None and args.quantum is not None:
         parser.error("--player-frames requires --negotiated-quantum")
     enabled = args.encoder_fps is not None
+    if args.extra_encoder_nice is not None and not enabled:
+        parser.error("--extra-encoder-nice requires an extra encoder")
     if args.trace_encoder and (not enabled or not args.trace_cycles or args.reference_pause):
         parser.error("--trace-encoder requires an extra encoder, --trace-cycles and no reference pause")
     result = dict(quantum=args.quantum, extra_encoder=enabled, extra_encoder_fps=args.encoder_fps,
@@ -556,7 +563,8 @@ if __name__ == "__main__":
     try:
         trial(*(p.resolve(strict=True) for p in (args.cli, args.portal, args.pattern)),
               args.quantum, result, extra_encoder=enabled, encoder_fps=args.encoder_fps, trace_cycles=args.trace_cycles,
-              reference_pause=args.reference_pause, player_frames=args.player_frames, trace_encoder=args.trace_encoder)
+              reference_pause=args.reference_pause, player_frames=args.player_frames, trace_encoder=args.trace_encoder,
+              encoder_nice=args.extra_encoder_nice)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:
