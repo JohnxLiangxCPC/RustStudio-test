@@ -129,3 +129,58 @@ class MixerClockTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "conflicting"):
                 list(compare(mix))
             second["mix"][field] -= 3
+
+
+def track(*changes):
+    return dict(xruns=list(changes), states=["ordered"]*(len(changes)+1),
+                wait_ns=[0]*(len(changes)+1))
+
+
+class RouteEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.mix = fixture()
+        self.route = dict(status="matched", first_edge=3, edges=2,
+                          capture=track(0, 2), player=track(0, 0), monitor=track(0, 0))
+        self.mix["callbacks"]["system"]["gaps"][0]["route"] = self.route
+
+    def route_result(self):
+        row, = compare(self.mix)
+        return row["route"]
+
+    def test_rise_edge_count_is_separate_from_counter_increment(self):
+        self.route["capture"]["states"][2] = "wake_before_signal"
+        self.route["capture"]["wait_ns"][2] = None
+        result = self.route_result()
+        self.assertEqual(result["status"], "capture_only")
+        self.assertEqual(result["capture_rises"], [4])
+        self.assertEqual(result["xruns"], dict(capture=2, player=0, monitor=0))
+        self.assertEqual(result["states_at_rise"]["capture"], ["wake_before_signal"])
+        self.route["monitor"]["xruns"][0] = 1
+        self.assertEqual(self.route_result()["status"], "both")
+
+    def test_upstream_unknown_and_unmatched_boundaries_are_not_zero(self):
+        self.route["player"] = dict(xruns=[None, None], states=["ordered", "absent", "ordered"],
+                                    wait_ns=[0, None, 1])
+        result = self.route_result()
+        self.assertEqual(result["status"], "unknown")
+        self.assertIsNone(result["xruns"]["player"])
+        self.route.clear()
+        self.route["status"] = "unmatched"
+        self.assertEqual(self.route_result(), dict(status="unmatched"))
+
+    def test_microphone_source_only_and_neither(self):
+        from lite_callback_windows import route_evidence
+
+        route = dict(status="matched", first_edge=4, edges=1, capture=track(0), source=track(1))
+        events = {4: self.mix["events"][0]}
+        self.assertEqual(route_evidence("microphone", route, events)["status"], "upstream_only")
+        route["source"] = track(0)
+        self.assertEqual(route_evidence("microphone", route, events)["status"], "neither")
+
+    def test_reject_mislabeled_edges_missing_or_invalid_snapshots(self):
+        for field, values in (("xruns", [1, 2]), ("xruns", [0, 1]), ("xruns", [None, 2]),
+                              ("wait_ns", [0, None, 0]), ("states", ["ordered"])):
+            self.route["capture"] = track(0, 2)
+            self.route["capture"][field] = values
+            with self.subTest(field=field, values=values), self.assertRaises(ValueError):
+                self.route_result()

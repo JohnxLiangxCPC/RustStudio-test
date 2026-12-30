@@ -76,12 +76,65 @@ def check_read(gap, blocks):
         blocks[block, key] = interval
 
 
+def route_evidence(source, route, events):
+    """Compare each upstream node with capture on the same raw packet interval."""
+    if route["status"] in ("incomplete", "unmatched", "ambiguous", "nonforward"):
+        return dict(status=route["status"])
+    if route["status"] != "matched":
+        raise ValueError("invalid route status")
+    first, count = route["first_edge"], route["edges"]
+    if type(first) is not int or first < 0 or type(count) is not int or count <= 0:
+        raise ValueError("invalid route interval")
+    roles = ("capture", "player", "monitor") if source == "system" else ("capture", "source")
+    totals = {}
+    for role in roles:
+        track = route[role]
+        changes, states, waits = (track[k] for k in ("xruns", "states", "wait_ns"))
+        if len(changes) != count or len(states) != count+1 or len(waits) != count+1:
+            raise ValueError("inconsistent route length")
+        for state, wait in zip(states, waits):
+            if state == "ordered":
+                if type(wait) is not int or wait < 0:
+                    raise ValueError("invalid follower wake time")
+            elif (state not in ("absent", "not_triggered", "unknown", "wake_before_signal", "finish_before_wake")
+                  or wait is not None):
+                raise ValueError("invalid follower state")
+        for j, change in enumerate(changes):
+            absent = "absent" in states[j:j+2]
+            if (change is None) != absent or not absent and (type(change) is not int or change < 0):
+                raise ValueError("invalid follower delta")
+        totals[role] = None if None in changes else sum(changes)
+
+    # The independent sparse trace omits only clean, non-rising edges
+    # between complete connected samples. Missing *followers* stay unknown.
+    index = 0 if source == "system" else 1
+    increases = []
+    for j, change in enumerate(route["capture"]["xruns"]):
+        event = events.get(first+j)
+        if change != (event["xruns"][index] if event else 0):
+            raise ValueError("capture delta disagrees with connected edge")
+        if change:
+            increases.append(j+1)
+    if None in totals.values():
+        category = "unknown"
+    else:
+        upstream = any(totals[role] for role in roles[1:])
+        if totals["capture"]:
+            category = "both" if upstream else "capture_only"
+        else:
+            category = "upstream_only" if upstream else "neither"
+    return dict(status=category, xruns=totals, first_edge=first, edges=count,
+                capture_rises=[first+i-1 for i in increases],
+                states_at_rise={role: [route[role]["states"][i] for i in increases] for role in roles})
+
+
 def compare(mix):
     windows = checked_windows(mix)
     if "callbacks" not in mix:
         raise ValueError("per-input callback measurements required")
     earliest, latest = frame_clock(windows)
     blocks = {}
+    events = {e["edge"]: e for e in mix["events"]}
     for name in ("system", "microphone"):
         trace = mix["callbacks"][name]
         if trace["omitted"]:
@@ -113,6 +166,8 @@ def compare(mix):
         if gap["start"] != start or gap["frames"] != end-start:
             yield dict(entry, status="partial")
             continue
+        if "route" in gap:
+            entry["route"] = route_evidence(source, gap["route"], events)
         if "mix" in gap:
             timing = gap["mix"]
             entry["accepted"] = timing["accepted"]

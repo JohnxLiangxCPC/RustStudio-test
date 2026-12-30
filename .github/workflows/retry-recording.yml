@@ -1,7 +1,7 @@
-name: Validate delivery and recovery against shared block read times
+name: Verify capture versus upstream xrun classification on identical edges
 on:
   push:
-    branches: [probe/lite-mixer-read-clock-20261230]
+    branches: [probe/lite-verified-route-counts-20261230]
 permissions:
   contents: read
   checks: read
