@@ -1,6 +1,6 @@
 """Join independently decoded tone windows to mixer positions during a short stop."""
 from audio_gaps import file_ranges
-from recording_content import LEAD_IN, SHORT, decoded_recovery
+from recording_content import LEAD_IN, SHORT, decoded_recovery, joined_aac
 from recording_xruns import report
 
 INPUTS = ("system", "microphone")
@@ -159,7 +159,6 @@ def replay_history(folder, row, pcm):
     import hashlib
     from aac_adts import packet_offsets
     from pipewire_retry_recording import decode_packets
-    from segment_tools import joined_aac
 
     segments = [dict(audio_packets=n) for n in row["audio_packets_by_file"]]
     with joined_aac(folder, segments) as stream:
