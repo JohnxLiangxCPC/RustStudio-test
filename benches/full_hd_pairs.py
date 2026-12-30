@@ -78,7 +78,24 @@ def raw_gap_waits(text, name, gaps):
     return buckets
 
 
-def ready_pairs(text, name, gaps):
+def check_ready_prefix(total, retained, omitted):
+    """Allow a peak outside the retained prefix only if the residual can contain it."""
+    count = total["pairs"] - retained["pairs"]
+    measured = total["measured"] - retained["measured"]
+    positive = total["positive"] - retained["positive"]
+    polls = total["polls"] - retained["polls"]
+    wall = total["wall_ns"] - retained["wall_ns"]
+    cpu = total["cpu_ns"] - retained["cpu_ns"]
+    peak = total["peak_ns"]
+    if (count != omitted or not 0 <= positive <= measured <= count or polls < positive
+            or bool(polls) != bool(positive) or not 0 <= cpu <= wall <= peak*positive
+            or peak < retained["peak_ns"] or peak > retained["peak_ns"] and wall < peak
+            or total["max_result"] < retained["max_result"]
+            or not positive and total["max_result"] != retained["max_result"]):
+        raise ValueError("ready pairs disagree with the recorded gaps")
+
+
+def ready_pairs(text, name, gaps, *, omitted=0):
     prefix = f"{name} ready pairs:"
     lines = [line[len(prefix):].strip() for line in text.splitlines() if line.startswith(prefix)]
     groups = {}
@@ -97,6 +114,5 @@ def ready_pairs(text, name, gaps):
     packets, = re.findall(rf"^{name} input: (\d{{1,20}}) packets, forward gaps ", text, re.M)
     if not 0 < int(packets) < 2**64 or sum(t["pairs"] for t in groups.values()) != int(packets)-1:
         raise ValueError("packet count disagrees with ready-pair totals")
-    if groups["gap"] != gap_totals(gaps):
-        raise ValueError("ready pairs disagree with the recorded gaps")
+    check_ready_prefix(groups["gap"], gap_totals(gaps), omitted)
     return groups

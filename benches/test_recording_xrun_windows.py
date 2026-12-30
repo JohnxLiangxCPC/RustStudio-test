@@ -160,6 +160,37 @@ class WindowReports(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 windows.report(text.replace(old, new), self.rows)
 
+    def test_ready_counts_and_maxima_must_fit_omitted_pairs(self):
+        from full_hd_pairs import check_ready_prefix
+        kept = dict(pairs=64, measured=62, positive=2, polls=3, wall_ns=12, cpu_ns=6, peak_ns=8, max_result=1)
+        total = dict(pairs=66, measured=63, positive=3, polls=4, wall_ns=22, cpu_ns=7, peak_ns=10, max_result=2)
+        check_ready_prefix(total, kept, 2)
+        check_ready_prefix(kept, kept, 0)
+        for bad in (dict(measured=62), dict(positive=2), dict(wall_ns=21), dict(peak_ns=9),
+                    dict(cpu_ns=17), dict(polls=3), dict(pairs=65), dict(max_result=0)):
+            with self.assertRaises(ValueError):
+                check_ready_prefix(dict(total, **bad), kept, 2)
+        with self.assertRaises(ValueError):
+            check_ready_prefix(dict(kept, max_result=2), kept, 0)
+
+    def test_ready_observations_require_a_positive_result_on_the_same_gap(self):
+        poll = ("system gap poll: 0 1 intervening, before final poll 3000000 ns, until dequeue 100 ns, "
+                "intervening time 3000000 ns, intervening work 0 callbacks 0 timeouts 7 ns CPU "
+                "(callback polls 0 ns, timeout polls 0 ns), elapsed callback polls 0 ns (before first 0 ns), "
+                "timeout polls 0 ns, interrupted 0, intervening SPA before/wait 0/0 0/0 2/2666667 ns")
+        line = ("\nsystem gap ready: 0 1 polls without audio callback, max result 2, "
+                "elapsed 3000000 ns, CPU 7 ns, wait 2666667 ns")
+        def classify(text):
+            polls, ready, _ = windows.poll_observations(text, "system", [3000100], 0)
+            return windows.earlier_event(polls[0], 128, ready[0])
+        self.assertEqual(classify(poll+line), ("ready", "reached"))
+        self.assertEqual(classify(poll), ("other", "reached"))
+        self.assertEqual(classify(poll.replace("interrupted 0", "interrupted 1")), ("interrupted", "reached"))
+        for bad in (poll+line*2, poll+line.replace("wait 2666667", "wait 2666666"),
+                    poll.replace("interrupted 0", "interrupted 1")+line, poll+"\nsystem ready pairs: gap"):
+            with self.assertRaises(ValueError):
+                classify(bad)
+
     def test_earlier_event_requires_exactly_one_poll_and_an_explicit_route(self):
         for n, kind in ((0, "none"), (1, "unknown"), (2, "multiple")):
             self.assertEqual(windows.earlier_event(dict(intervening_polls=n), 128), (kind, None))

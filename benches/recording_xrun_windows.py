@@ -163,7 +163,30 @@ def wait_buckets(prefix, lines):
     return total, pending
 
 
-def earlier_event(poll, prior):
+def poll_observations(text, name, elapsed, omitted):
+    """Match optional positive iterate results to the same retained gap indices."""
+    from full_hd_dispatch import attach_ready
+    from full_hd_pairs import ready_pairs
+    from pipewire_cycles import earlier_polls, native_poll_timing
+
+    lines = [line for line in text.splitlines() if line.startswith(f"{name} gap poll:")]
+    polls = []
+    rows = []
+    for i, (span, line) in enumerate(zip(elapsed, lines, strict=True)):
+        poll = native_poll_timing(line, name, i, span)
+        polls.append(poll)
+        rows.append(dict(dispatch=dict(earlier=earlier_polls(poll) if poll else None)))
+    attach_ready(text, name, rows)
+    others = [(r["dispatch"]["earlier"] or {}).get("other", {}) for r in rows]
+    groups = None
+    if f"{name} ready pairs:" in text:
+        if any(other and other["count"] != other["interrupted"] and "ready" not in other for other in others):
+            raise ValueError("missing ready poll observation")
+        groups = ready_pairs(text, name, rows, omitted=omitted)
+    return polls, [o.get("ready") for o in others], groups
+
+
+def earlier_event(poll, prior, ready=None):
     """Classify just one intervening iteration. Totals cannot identify individual waits."""
     from pipewire_cycles import earlier_polls
     count = poll["intervening_polls"]
@@ -187,21 +210,23 @@ def earlier_event(poll, prior):
     else:
         kind = "other"
         label = "interrupted" if work.get("interrupted") else "other"
-    ns = elapsed[kind].get("wait_ns") if elapsed else None
+    if ready is not None:
+        if label != "other" or ready["count"] != 1:
+            raise ValueError("ready event cannot be attributed to a single poll")
+        label, ns = "ready", ready["wait_ns"]
+    else:
+        ns = elapsed[kind].get("wait_ns") if elapsed else None
     return label, ("unavailable" if ns is None else "reached" if ns*RATE >= prior*10**9 else "below")
 
 
-def event_coverage(text, name, lines, gaps, timings, elapsed, short, widest):
+def event_coverage(name, lines, gaps, timings, polls, ready, short, widest):
     """Partition the short runnable waits without assigning a time to omitted events."""
-    from pipewire_cycles import native_poll_timing
     prefix = f"{name} raw gap final event wait with short runnable wait"
     total, pending = wait_buckets(prefix, lines)
     if not short["gaps"] or any(sum(b[key] for b in total.values()) != short[key] for key in short):
         raise ValueError("final event counts disagree with short runnable waits")
     earlier = {}
-    polls = [line for line in text.splitlines() if line.startswith(f"{name} gap poll:")]
-    for i, (gap, timing, span, line) in enumerate(zip(gaps, timings, elapsed, polls, strict=True)):
-        poll = native_poll_timing(line, name, i, span)
+    for gap, timing, poll, event in zip(gaps, timings, polls, ready, strict=True):
         threshold = timing[0]*10**9
         if gap["wait_ns"] is None or gap["wait_ns"]*RATE >= threshold:
             continue
@@ -209,10 +234,17 @@ def event_coverage(text, name, lines, gaps, timings, elapsed, short, widest):
         if poll and (phases := poll.get("spa_phases")):
             key = "reached" if phases["wait"]["wall_ns"]*RATE >= threshold else "below"
         if key == "below":
-            label, duration = earlier_event(poll, timing[0])
+            label, duration = earlier_event(poll, timing[0], event)
             group = earlier.setdefault(label, dict(gaps=0, frames=0))
             group["gaps"] += 1
             group["frames"] += gap["frames"]
+            if label == "ready":
+                group["max_result"] = max(group.get("max_result", 0), event["max_result"])
+                for field in ("wall_ns", "cpu_ns"):
+                    group[field] = group.get(field, 0) + event[field]
+                if gap.get("xrun_delta") is not None:
+                    key_name = "rise" if gap["xrun_delta"] else "flat"
+                    group[key_name] = group.get(key_name, 0) + 1
             if duration:
                 group[duration] = group.get(duration, 0) + 1
         pending[key]["gaps"] -= 1
@@ -262,8 +294,12 @@ def raw_wait_coverage(text, name, gaps, omitted):
     if sum(r["gaps"] for r in pending.values()) != omitted:
         raise ValueError("unaccounted raw gaps")
     result = dict(total=total, omitted=pending)
-    if events:
-        result["final_events"] = event_coverage(text, name, events, gaps, timings, elapsed, total["below"], widest)
+    if events or f"{name} ready pairs:" in text:
+        polls, ready, groups = poll_observations(text, name, elapsed, omitted)
+        if groups is not None:
+            result["ready_pairs"] = groups
+        if events:
+            result["final_events"] = event_coverage(name, events, gaps, timings, polls, ready, total["below"], widest)
     if pauses:
         result["stream_pauses"] = pause_totals(text, name, pauses, gaps, omitted)
     remaining = pending.copy()

@@ -166,8 +166,15 @@ def track_returns(inputs, text, clocks, records):
             from recording_xrun_windows import raw_wait_coverage
             from recording_xruns import gap_edges
             edges = gap_edges(text, name, {}, [(a, b) for a, b, _ in cycles])
+            for edge, row in zip(edges, rows, strict=True):
+                edge["xrun_delta"] = row.get("xruns")
             waits = raw_wait_coverage(text, name, edges, omitted)
+            if "ready_pairs" in waits:
+                result[name]["ready_pairs"] = waits["ready_pairs"]
             result[name]["short_total"] = waits["total"]["below"]
             if "final_events" in waits:
                 result[name]["final_events"] = waits["final_events"]
+        elif not count and f"{name} ready pairs:" in text:
+            from full_hd_pairs import ready_pairs
+            result[name]["ready_pairs"] = ready_pairs(text, name, [])
     return result
