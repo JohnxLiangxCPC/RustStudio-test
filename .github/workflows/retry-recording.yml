@@ -1,7 +1,7 @@
-name: Check saved gap duration and packet intervals in Lite
+name: Account for late poll outcomes beyond the trace limit
 on:
   push:
-    branches: [probe/lite-saved-gap-times-20261230]
+    branches: [probe/late-polls-after-limit-20261230]
 permissions:
   contents: read
 env:
@@ -26,10 +26,14 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Exercise the saved recording tooltip
+      - name: Inspect measured and partial poll counts after 64 gaps
         run: |
           set -o pipefail
-          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording -- saved_gap_hover_ playback_hint_ stream_pauses_prioritize_ 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A2 'panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 6 passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
-      - name: Exercise remaining Lite interactions
-        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording
+          python3 .github/cargo-check.py test --locked -p studio-cli --lib --all-features -- other_waits_preserve_ before_wait_ late_dequeue_phases_ 2>&1 | tee "$RUNNER_TEMP/cli" || { grep -A3 -E 'panicked at|^error' "$RUNNER_TEMP/cli" | cut -c1-285 | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. ' "$RUNNER_TEMP/cli" | sed 's/^/::notice::Selected /'
+      - name: Check the complete CLI and workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Lint the CLI
+        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --all-features -- -D warnings

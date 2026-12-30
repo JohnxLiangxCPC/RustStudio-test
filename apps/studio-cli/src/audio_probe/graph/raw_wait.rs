@@ -33,15 +33,18 @@ pub(super) struct FinalEvent {
     // Earlier waits grouped by poll class, other time in those polls,
     // time between polls, and final poll setup. No partial attribution.
     before: Option<[u128; 6]>,
+    other: Option<OtherWait>,
 }
 
 impl FinalEvent {
     pub(super) fn read(poll: &NativePollTiming) -> Option<Self> {
         let (wait, after) = super::recording_wait::final_event_ns(poll)?;
+        let before = Self::before(poll);
         Some(Self {
             wait,
             after,
-            before: Self::before(poll),
+            before,
+            other: before.and_then(|parts| OtherWait::read(poll, parts[2])),
         })
     }
 
@@ -67,21 +70,106 @@ impl FinalEvent {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct OtherWait {
+    ready: u64,
+    interrupted: u64,
+    ready_ns: u32,
+}
+
+impl OtherWait {
+    fn read(poll: &NativePollTiming, total: u128) -> Option<Self> {
+        if poll.intervening_polls == 0 {
+            return (total == 0).then_some(Self::default());
+        }
+        let work = poll.intervening_work?;
+        let count = poll
+            .intervening_polls
+            .checked_sub(work.with_callback)?
+            .checked_sub(work.timeouts)?;
+        if work.ready_polls.checked_add(work.interrupted)? != count {
+            return None;
+        }
+        let ready_ns = if work.ready_polls == 0 {
+            0
+        } else {
+            work.ready_wait_ns()?
+        };
+        if u128::from(ready_ns) > total || (work.interrupted == 0 && u128::from(ready_ns) != total)
+        {
+            return None;
+        }
+        Some(Self {
+            ready: work.ready_polls,
+            interrupted: work.interrupted,
+            ready_ns,
+        })
+    }
+}
+
+#[derive(Default)]
+struct OtherTotals {
+    measured: u64,
+    // Positive only, EINTR only, and both in the same packet interval.
+    groups: [u64; 3],
+    polls: [u128; 2],
+    ns: [u128; 2],
+    reached: [u64; 2],
+}
+
+impl OtherTotals {
+    fn observe(&mut self, prior: u64, total: u128, split: OtherWait) {
+        self.measured += 1;
+        let group = match (split.ready > 0, split.interrupted > 0) {
+            (false, false) => return,
+            (true, false) => 0,
+            (false, true) => 1,
+            (true, true) => 2,
+        };
+        self.groups[group] += 1;
+        self.polls[0] += u128::from(split.ready);
+        self.polls[1] += u128::from(split.interrupted);
+        let ready = u128::from(split.ready_ns);
+        for (i, ns) in [ready, total - ready].into_iter().enumerate() {
+            self.ns[i] += ns;
+            self.reached[i] += u64::from(
+                ns * u128::from(studio_media::SAMPLE_RATE) >= u128::from(prior) * 1_000_000_000,
+            );
+        }
+    }
+
+    fn write(&self, out: &mut impl Write, name: &str, count: u64) -> io::Result<()> {
+        let [a, b, c] = self.groups;
+        let [r, i] = self.polls;
+        let [rn, intr] = self.ns;
+        let [rc, ic] = self.reached;
+        writeln!(
+            out,
+            "{name} late dequeue other waits: measured {} of {count}, ready/interrupted/mixed gaps {a}/{b}/{c}, ready/interrupted polls {r}/{i}, wait {rn}/{intr} ns, at least prior duration {rc}/{ic}",
+            self.measured
+        )
+    }
+}
+
 #[derive(Default)]
 struct BeforeWait {
+    other: OtherTotals,
     measured: u64,
     ns: [u128; 7],
     reached: [u64; 7],
 }
 
 impl BeforeWait {
-    fn observe(&mut self, prior: u64, before: u128, parts: [u128; 6]) {
+    fn observe(&mut self, prior: u64, before: u128, parts: [u128; 6], other: Option<OtherWait>) {
         // The preceding packet was dequeued before its dispatch. Account
         // for it by subtracting every interval from dispatch to wait entry.
         let Some(previous) = parts.iter().try_fold(before, |n, &v| n.checked_sub(v)) else {
             return;
         };
         self.measured += 1;
+        if let Some(split) = other {
+            self.other.observe(prior, parts[2], split);
+        }
         for (i, ns) in std::iter::once(previous).chain(parts).enumerate() {
             self.ns[i] += ns;
             self.reached[i] += u64::from(
@@ -97,7 +185,8 @@ impl BeforeWait {
             out,
             "{name} late dequeue before final wait: measured {} of {eligible}, prior packet {p} ns, intervening waits callback/timeout/other {c}/{t}/{o} ns, other poll work {r} ns, between polls {b} ns, setup {s} ns, at least prior duration {pc}/{cc}/{tc}/{oc}/{rc}/{bc}/{sc}",
             self.measured
-        )
+        )?;
+        self.other.write(out, name, self.measured)
     }
 }
 
@@ -128,7 +217,7 @@ impl DequeuePhases {
         };
         self.measured += 1;
         if let Some(parts) = event.before {
-            self.prefix.observe(prior, before, parts);
+            self.prefix.observe(prior, before, parts, event.other);
         }
         for (i, ns) in [before, wait, after].into_iter().enumerate() {
             self.ns[i] += ns;
@@ -433,7 +522,7 @@ fn event(wait: u32, after: u128) -> Option<FinalEvent> {
     Some(FinalEvent {
         wait,
         after,
-        before: None,
+        ..Default::default()
     })
 }
 
@@ -448,6 +537,7 @@ fn before_wait_preserves_class_totals_after_the_detail_limit() {
         wait: 500_000,
         after: 100_000,
         before: Some([2_666_666, 2_666_667, 17, 31, 18, 1]),
+        other: None,
     };
     summary.record(128, 256, short, None, Some(complete), [9_000_000, 0]);
     // Impossible prefix must not invalidate the independently timed final wait.
@@ -458,6 +548,62 @@ fn before_wait_preserves_class_totals_after_the_detail_limit() {
     assert!(text.contains("short runnable wait: measured 66 of 66,"));
     assert!(text.contains(
         "system late dequeue before final wait: measured 1 of 66, prior packet 3066600 ns, intervening waits callback/timeout/other 2666666/2666667/17 ns, other poll work 31 ns, between polls 18 ns, setup 1 ns, at least prior duration 1/0/1/0/0/0/0\n"
+    ));
+}
+
+#[test]
+fn other_waits_preserve_mixed_intervals_and_partial_coverage_beyond_64() {
+    let mut summary = Summary::default();
+    let short = sample(0, 10_000_000);
+    for _ in 0..64 {
+        summary.record(128, 128, short, None, event(0, 0), [0, 0]);
+    }
+    for (total, other) in [
+        (
+            5_303_151,
+            Some(OtherWait {
+                ready: 1,
+                interrupted: 0,
+                ready_ns: 5_303_151,
+            }),
+        ),
+        (
+            2_666_666,
+            Some(OtherWait {
+                ready: 0,
+                interrupted: 1,
+                ready_ns: 0,
+            }),
+        ),
+        (
+            5_333_333,
+            Some(OtherWait {
+                ready: 2,
+                interrupted: 1,
+                ready_ns: 2_666_666,
+            }),
+        ),
+        (91, None),
+        (0, Some(OtherWait::default())),
+        (
+            0,
+            Some(OtherWait {
+                ready: 1,
+                ..Default::default()
+            }),
+        ),
+    ] {
+        let e = FinalEvent {
+            before: Some([0, 0, total, 0, 0, 0]),
+            other,
+            ..Default::default()
+        };
+        summary.record(128, 128, short, None, Some(e), [9_000_000, 0]);
+    }
+    let mut out = Vec::new();
+    summary.write(&mut out, "system", 70).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains(
+        "system late dequeue other waits: measured 5 of 6, ready/interrupted/mixed gaps 2/1/1, ready/interrupted polls 4/2, wait 7969817/5333333 ns, at least prior duration 1/1\n"
     ));
 }
 
@@ -485,6 +631,22 @@ fn before_wait_distinguishes_no_intervening_poll_from_missing_work() {
     let observed = FinalEvent::read(&poll).unwrap();
     assert_eq!((observed.wait, observed.after), (10, 11));
     assert_eq!(observed.before, Some([0, 0, 0, 0, 15, 3]));
+    assert!(observed.other.is_some());
+    poll.intervening_polls = 1;
+    let mut work = studio_platform::linux::audio::EarlierPolls::default();
+    work.interrupted = 1;
+    poll.intervening_work = Some(work);
+    assert_eq!(OtherWait::read(&poll, 18).unwrap().interrupted, 1);
+    work.ready_polls = 1;
+    poll.intervening_work = Some(work);
+    assert!(OtherWait::read(&poll, 18).is_none());
+    poll.intervening_polls = 2;
+    assert!(OtherWait::read(&poll, 18).is_none());
+    work.max_ready = 1;
+    poll.intervening_work = Some(work);
+    assert_eq!(OtherWait::read(&poll, 18).unwrap().ready_ns, 0);
+    poll.intervening_work = None;
+    poll.intervening_polls = 0;
     poll.intervening_time = Some(ns(1));
     assert!(FinalEvent::read(&poll).unwrap().before.is_none());
     poll.intervening_polls = 1;
