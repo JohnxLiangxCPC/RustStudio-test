@@ -1,7 +1,7 @@
 name: Compare final audio worker CPU counts with observed native masks
 on:
   push:
-    branches: [probe/lite-worker-cpu-count-20261230]
+    branches: [probe/lite-paired-cpu-width-20261230]
 permissions:
   contents: read
 env:
@@ -80,7 +80,8 @@ jobs:
                               frames=r["decoded"]["pictures"],worker=r["schedule"]["worker"],
                               inputs={name:dict(missing=v["missing"],gaps=v["gaps"],
                                   xrun=sum(r["returns"][name]["wide"]["xruns"]),tones=r["decoded"]["tone_path"][name],
-                                  ambiguous=r["returns"][name]["steps"]["ambiguous"]) for name,v in r["inputs"].items()})
+                                  ambiguous=r["returns"][name]["steps"]["ambiguous"],
+                                  load=r["returns"][name]["load"],omitted=r["returns"][name]["omitted"]) for name,v in r["inputs"].items()})
                       print(json.dumps(output,separators=(",",":")),flush=True)
               except Exception as error:
                   errors+=1

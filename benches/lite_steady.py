@@ -77,7 +77,8 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):
         if phases:
             closing = checkpoint()
     if pressure is not None:
-        track_load = row.get("sustained") and "inherited_load" in row
+        # Use identical observation boundaries for pinned and inherited CPU masks.
+        track_load = row.get("sustained")
         if track_load:
             stopping = time.monotonic_ns()
         if until_saved is None and encoder is not None:
