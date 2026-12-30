@@ -160,6 +160,35 @@ class WindowReports(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 windows.report(text.replace(old, new), self.rows)
 
+    def test_earlier_event_requires_exactly_one_poll_and_an_explicit_route(self):
+        for n, kind in ((0, "none"), (1, "unknown"), (2, "multiple")):
+            self.assertEqual(windows.earlier_event(dict(intervening_polls=n), 128), (kind, None))
+        work = dict(with_callback=1, timeouts=0, cpu_ns=0)
+        poll = dict(intervening_polls=1, intervening_ns=3_000_000, intervening_work=work)
+        self.assertEqual(windows.earlier_event(poll, 128), ("unknown_callback", "unavailable"))
+        for route, label in (("peer", "unknown_callback"), ("peer_pcm", "peer_pcm"),
+                             ("peer_empty", "peer_empty"), ("no_buffer", "local_skip"),
+                             ("no_buffer+peer_pcm", "local_skip_with_peer_pcm")):
+            self.assertEqual(windows.earlier_event(dict(poll, route_callbacks=[route]), 128), (label, "unavailable"))
+        work.update(with_callback=0, timeouts=1)
+        self.assertEqual(windows.earlier_event(poll, 128), ("timeout", "unavailable"))
+        work.update(timeouts=0)
+        self.assertEqual(windows.earlier_event(poll, 128), ("other", "unavailable"))
+
+    def test_earlier_spa_wait_uses_the_input_period_and_preserves_zero(self):
+        work = dict(with_callback=1, timeouts=0, cpu_ns=0, callback_poll_cpu_ns=0, timeout_cpu_ns=0,
+                    callback_poll_ns=3_000_000, before_callback_ns=2_900_000, timeout_ns=0, interrupted=0,
+                    callback_before_wait_ns=0, timeout_before_wait_ns=0, timeout_wait_ns=0,
+                    other_before_wait_ns=0, other_wait_ns=0)
+        poll = dict(intervening_polls=1, intervening_ns=3_000_000, intervening_work=work,
+                    route_callbacks=["peer_pcm"])
+        for ns, label in ((0, "below"), (2_666_666, "below"), (2_666_667, "reached")):
+            work["callback_wait_ns"] = ns
+            self.assertEqual(windows.earlier_event(poll, 128), ("peer_pcm", label))
+        work["callback_wait_ns"] = 2_900_001
+        with self.assertRaises(ValueError):
+            windows.earlier_event(poll, 128)
+
     def test_final_events_subtract_only_retained_short_runnable_waits(self):
         base = self.bounded_wait_log().replace("dequeue 10 ns", "dequeue 3000001 ns")
         measured = ("0 intervening, before final poll 0 ns, until dequeue 3000000 ns, "
@@ -173,6 +202,10 @@ class WindowReports(unittest.TestCase):
             return windows.report(text, self.rows)["system"]["raw_gap_waits"]["final_events"]
         self.assertEqual(events(base+line)["omitted"]["below"], dict(gaps=1, frames=128))
         self.assertEqual(events(base+line)["omitted"]["reached"], dict(gaps=0, frames=0))
+        self.assertEqual(events(base+line)["retained_earlier"], {})
+        fast = base.replace("0/2666667/0", "0/2666666/1")
+        both = line.replace("1 gaps 128", "2 gaps 608").replace("1 gaps 480", "0 gaps 0")
+        self.assertEqual(events(fast+both)["retained_earlier"], {"none": dict(gaps=1, frames=480)})
         unknown = line.replace("1 gaps 480 frames, unavailable 0 gaps 0", "0 gaps 0 frames, unavailable 1 gaps 480")
         self.assertEqual(events(base.replace(measured, "unavailable")+unknown)["total"]["unavailable"]["frames"], 480)
         for bad in (base+line*2, self.bounded_log()+line, base+unknown, base+line.replace("128 frames", "129 frames"),

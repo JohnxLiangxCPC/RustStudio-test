@@ -1,7 +1,7 @@
-name: Check full raw gap event waits against retained Lite returns
+name: Compare earlier poll activity with normal and lower external encoder priority
 on:
   push:
-    branches: [probe/lite-dual-event-verify-20261230]
+    branches: [probe/lite-dual-earlier-polls-20261230]
 permissions:
   contents: read
 env:
@@ -69,14 +69,13 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from lite_steady_placement import run_pair
+          from lite_steady_encoder import priority_pair
           errors = 0
-          for attempt in (3,4,5,6):
+          for index,attempt in enumerate((3,6,6,3)):
               try:
-                  pair=run_pair(Path("/lite"),Path("/portal"),attempt,second_driver="system" if attempt in (3,4) else "microphone",second_period=128)
-                  for i,row in enumerate(pair["takes"]):
-                      for v in row["inputs"].values():
-                          v.pop("clock")
+                  pair=priority_pair(Path("/lite"),Path("/portal"),attempt,"system" if index in (0,2) else "microphone")
+                  for i,row in enumerate(pair):
+                      row["inputs"]={k:{"missing":v["missing"],"gaps":v["gaps"]} for k,v in row["inputs"].items()}
                       for name,v in row["returns"].items():
                           if row["inputs"][name]["gaps"] and "short_total" not in v:
                               raise ValueError("missing raw wait totals")
@@ -90,9 +89,7 @@ jobs:
                       dec=row["decoded"]
                       row["decoded"]=dict(pictures=dec["pictures"],segments=dec["segments"],
                               tone_path={k:{"aac":v["aac"]} for k,v in dec["tone_path"].items()})
-                      row.update(trial_index=(attempt-3)*2+i)
-                      if i:
-                          row.update(shared_minus_separate=pair["shared_minus_separate"])
+                      row.update(trial_index=index*2+i)
                       output=json.dumps(row,separators=(",",":"))
                       if len(output)>4050:
                           raise ValueError("oversized summary")
@@ -113,29 +110,3 @@ jobs:
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 7
-        run: |
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
-          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Compile and test default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Compile and test with all features
-        if: always() && !cancelled()
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast

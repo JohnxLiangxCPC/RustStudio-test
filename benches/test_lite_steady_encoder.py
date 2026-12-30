@@ -41,6 +41,29 @@ class EncoderPause(unittest.TestCase):
         with self.assertRaises(ValueError):
             run(None, None, 512, trace=True, pressure=3, pause_encoder=0)
 
+    def test_priority_probe_changes_only_the_shared_active_encoder(self):
+        for pressure, target, options in ((4, 10, {}), (3, 0, dict(pause_encoder=True)),
+                                          (3, 10, dict(separate_encoder=True)), (3, -1, {}), (3, False, {})):
+            with self.assertRaises(ValueError):
+                run(None, None, 512, trace=True, pressure=pressure, encoder_nice=target, **options)
+
+    def test_priority_pair_reverses_order_and_requires_the_same_capture_cpu(self):
+        from lite_steady_encoder import priority_pair
+
+        def trial(*args, pressure, encoder_nice, second_driver, second_period, **kwargs):
+            return dict(take("shared", 1), attempt=pressure, worker_nice=0, encoder_nice=encoder_nice,
+                        second_driver=second_driver, second_period=second_period, pause_encoder=False,
+                        encoder=dict(cpu_ns=100))
+        with patch("lite_steady.run", side_effect=trial):
+            a, b = priority_pair(None, None, 3, "system")
+            self.assertEqual([a["encoder_nice"], b["encoder_nice"]], [0, 10])
+            pair = priority_pair(None, None, 6, "microphone")
+            self.assertEqual([r["encoder_nice"] for r in pair], [10, 0])
+        for changed in (dict(encoder_nice=0), dict(capture_cpu=3, encoder_cpu=3), dict(encoder_frames=0),
+                        dict(worker_nice=19), dict(second_driver="microphone"), dict(encoder=dict(cpu_ns=0))):
+            with patch("lite_steady.run", side_effect=[a, dict(b, **changed)]), self.assertRaises(ValueError):
+                priority_pair(None, None, 3, "system")
+
     def test_defer_requires_full_pause_and_phase_measurements(self):
         for kw in (dict(pause_encoder=False, phases=True), dict(pause_encoder=True)):
             with self.assertRaises(ValueError):

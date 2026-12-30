@@ -3,7 +3,7 @@ from contextlib import contextmanager, ExitStack
 from pathlib import Path
 import signal
 
-from worker_trace_pair import frame_count, group_delta, group_sample, wait_for
+from worker_trace_pair import check_encoder_nice, frame_count, group_delta, group_sample, wait_for
 
 
 def stopped(tasks):
@@ -43,11 +43,15 @@ def observe_encoder(load, row):
     paused = row["pause_encoder"]
     with hold_child(encoder, tasks, paused), ExitStack() as stack:
         handles = {t: stack.enter_context((t/"schedstat").open("rb", buffering=0)) for t in tasks.iterdir()}
+        if "encoder_nice" in row:
+            check_encoder_nice(encoder, handles, row["encoder_nice"])
         before = group_sample(tasks, handles)
         first = frame_count(progress)
         yield
         frames = frame_count(progress)-first
         counters = group_delta(before, group_sample(tasks, handles))
+        if "encoder_nice" in row:
+            check_encoder_nice(encoder, handles, row["encoder_nice"])
         check_progress(paused, frames, counters["cpu_ns"])
         row.update(encoder_frames=frames, encoder=counters)
 
@@ -78,6 +82,27 @@ def compare(attempt, takes):
     delta["wait_ms_per_s"] = round(active["wait_ms_per_s"]-paused["wait_ms_per_s"], 3)
     delta["holes"] = active["holes"]-paused["holes"]
     return delta
+
+
+def priority_pair(lite, portal, attempt, second_driver):
+    """Change only the external encoder's nice value on the shared CPU."""
+    from lite_steady import run
+    if attempt not in (3, 6) or second_driver not in ("system", "microphone"):
+        raise ValueError("expected a normal capture priority and one short-period input")
+    order = (0, 10) if attempt == 3 else (10, 0)
+    takes = []
+    for target in order:
+        take = run(lite, portal, 512, trace=True, pressure=attempt, tones=True, encoder_nice=target,
+                   second_driver=second_driver, second_period=128)
+        if (take["stage"] != "complete" or take["mode"] != "shared" or take["worker_nice"] != 0
+                or take["attempt"] != attempt or take["encoder_nice"] != target or take["pause_encoder"]
+                or take["capture_cpu"] != take["encoder_cpu"] or take["second_driver"] != second_driver
+                or take["second_period"] != 128 or take["lite_steady"] != 512
+                or (takes and takes[0]["capture_cpu"] != take["capture_cpu"])):
+            raise ValueError("unexpected priority comparison conditions")
+        check_progress(False, take["encoder_frames"], take["encoder"]["cpu_ns"])
+        takes.append(take)
+    return takes
 
 
 def run_pair(lite, portal, attempt, *, phases=False):

@@ -337,7 +337,7 @@ def pressure_case(attempt):
 
 def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False,
         separate_encoder=False, pause_encoder=None, phases=False, defer_exit=False,
-        second_driver=None, second_period=None):
+        second_driver=None, second_period=None, encoder_nice=None):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
     if tones:
@@ -364,6 +364,11 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
         if type(pause_encoder) is not bool or pressure is None or separate_encoder:
             raise ValueError("pause comparison requires a shared external encoder")
         row["pause_encoder"] = pause_encoder
+    if encoder_nice is not None:
+        if (type(encoder_nice) is not int or encoder_nice not in (0, 10)
+                or pressure not in (3, 6) or separate_encoder or pause_encoder is not None):
+            raise ValueError("encoder priority requires active shared pressure and normal capture priority")
+        row.update(encoder_nice=encoder_nice, pause_encoder=False)
     if type(separate_encoder) is not bool or (separate_encoder and pressure is None):
         raise ValueError("separate encoder placement requires a pressure trial")
     if pressure is not None:
