@@ -1747,6 +1747,9 @@ fn lite_session() {
     let mut saw_warning = false;
     let mut started = false;
     let mut stop = None;
+    let adjust_mix = steady && env::var_os("RUSTSTUDIO_PRIVATE_LOUD_MIX").is_some();
+    let mut adjusted_at = None;
+    let mut settled_clips = None;
     let mut draft = (steady && env::var_os("RUSTSTUDIO_PRIVATE_DRAFT").is_some())
         .then(studio::live::Trial::default);
     while desktop.recorder.control().is_some() {
@@ -1760,6 +1763,19 @@ fn lite_session() {
             "Lite took too long at {} frames, hidden {hid_preview}, resumed {resumed}, sampled peak {sampled_peak}",
             desktop.recorder.frames
         );
+        if adjust_mix && stop.is_none() && desktop.recorder.frames >= 2 * fps {
+            let signal = desktop.recorder.control().unwrap().clone();
+            if adjusted_at.is_none() {
+                assert_eq!(desktop.gains(), [100; 2]);
+                assert!(signal.mix_clipped() && signal.submitted_clipping().is_some());
+                retry::click_text(&ctx, &mut desktop, "Use system 50% and mic 50%");
+                assert_eq!(desktop.gains(), [50; 2]);
+                adjusted_at = Some(desktop.recorder.frames);
+            } else if desktop.recorder.frames >= 5 * fps && settled_clips.is_none() {
+                assert!(!signal.mix_clipped());
+                settled_clips = signal.submitted_clipping();
+            }
+        }
         let ready = desktop.texture.is_some() && desktop.peaks.iter().all(|&p| p > 0.02);
         let key = if monitored.is_none() && ready {
             assert_eq!(desktop.recorder.frames, 0);
@@ -2333,6 +2349,16 @@ fn lite_session() {
         }
         let saved = result.unwrap();
         let signal = monitored.unwrap();
+        if adjust_mix {
+            let settled = settled_clips.unwrap();
+            assert_eq!(signal.submitted_clipping(), Some(settled));
+            assert_eq!(desktop.recorder.saved_clipping, Some(settled));
+            assert_eq!(desktop.gains(), [50; 2]);
+            println!(
+                "Lite reduced mix at frame {}, stable after 5 s, first clip {}, total {}",
+                adjusted_at.unwrap(), settled.first, settled.frames
+            );
+        }
         let report = desktop.recorder.encoder_report.as_deref().unwrap();
         assert!(report.starts_with(&format!("Saved take  ·  {}", signal.mode().name())));
         if let Some(n) = signal.audio_cpus_at_open() {

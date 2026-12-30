@@ -426,7 +426,31 @@ def review_steady(row, take, text, records, graph, points):
         from lite_overlay import check, costs
         row["overlay"] = check(take, text)
         row["program_cost"] = costs(text, int(count))
-    if row.get("tones"):
+    if row.get("loud_mix"):
+        from recording_content import LEAD_IN, tone_level
+
+        timing, = re.findall(r"^Lite reduced mix at frame (\d+), stable after 5 s, first clip (\d+), total (\d+)$",
+                             text, re.M)
+        click, first, total = map(int, timing)
+        if not 60 <= click < 120 or not 0 <= first < click*1600 or not 0 < total <= 5*48000:
+            raise ValueError("unexpected mix adjustment timing")
+
+        def levels(_segments, _lengths, _separate, pcm):
+            samples = {}
+            for label, second in (("before", 1), ("after", 6), ("end", 22)):
+                start = 2*(LEAD_IN + second*48000)
+                samples[label] = [[round(tone_level(pcm[start+side:start+9600:2], hz), 5)
+                                   for hz in (660, 440)] for side in (0, 1)]
+            for side in (0, 1):
+                for route in (0, 1):
+                    prior = samples["before"][side][route]
+                    for label in ("after", "end"):
+                        if not 0.02 < samples[label][side][route] < prior:
+                            raise ValueError("expected two audible, attenuated tones on each channel")
+            row["mix_adjustment"] = dict(click=click, first=first, clipped=total, levels=samples)
+
+        row["decoded"] = inspect(take, 30, int(count), on_decode=levels)
+    elif row.get("tones"):
         from lite_steady_tones import tone_path
         row["decoded"] = inspect(take, 30, int(count), on_audio=lambda audio, frames:
                                  tone_path(text, row["returns"], audio, frames))

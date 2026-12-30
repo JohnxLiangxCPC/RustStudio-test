@@ -1583,7 +1583,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         def write_tone(path, hz):
             with wave.open(str(path), "wb") as out:
                 out.setparams((2, 2, 48000, 0, "NONE", ""))
-                period = b"".join(struct.pack("<h", round(4096*math.sin(math.tau*hz*n/48000)))*2
+                period = b"".join(struct.pack("<h", round((31000 if row.get("loud_mix") else 4096)*math.sin(math.tau*hz*n/48000)))*2
                                   for n in range(2400))
                 out.writeframes(period * (20*45))
 
@@ -1700,6 +1700,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     str(period))
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_STEADY"] = "1"
+            audio.pop("RUSTSTUDIO_PRIVATE_LOUD_MIX", None)
+            if row.get("loud_mix"):
+                audio["RUSTSTUDIO_PRIVATE_LOUD_MIX"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_DRAFT", None)
             if row.get("draft"):
                 audio["RUSTSTUDIO_PRIVATE_DRAFT"] = "1"
