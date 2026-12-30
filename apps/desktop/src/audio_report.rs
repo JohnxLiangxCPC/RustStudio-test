@@ -127,13 +127,7 @@ impl Desktop {
         result: &std::io::Result<studio_recorder::Outcome>,
     ) -> Option<String> {
         use studio_recorder::Outcome;
-        // A recording can fail before the first submitted frame. Once the user
-        // has pressed Record, even a zero-frame error belongs to that attempt.
-        if !signal.waiting()
-            || signal.frames() != 0
-            || signal.completed_segments() != 0
-            || snapshot.missing == [0, 0]
-        {
+        if !super::session::preview_only(signal) || snapshot.missing == [0, 0] {
             return None;
         }
         let state = match result {

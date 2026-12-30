@@ -126,7 +126,12 @@ impl Desktop {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Recording failed").strong().color(CORAL));
+                    let title = if self.recorder.failed_during_recording {
+                        "Recording failed"
+                    } else {
+                        "Preview failed"
+                    };
+                    ui.label(RichText::new(title).strong().color(CORAL));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Copy details").clicked() {
                             ui.ctx().copy_text(message.to_owned());

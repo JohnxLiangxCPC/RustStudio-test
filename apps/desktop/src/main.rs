@@ -1238,6 +1238,46 @@ fn shorter_split_requires_an_explicit_idle_click() {
 }
 
 #[test]
+fn failure_title_follows_record_start_even_before_the_first_frame() {
+    let ctx = egui::Context::default();
+    let mut desktop = Desktop::new(false);
+    let check = |app: &mut Desktop, started: bool| {
+        let (frame, _) = draw(&ctx, app, None, false);
+        let visible = |title: &str| {
+            frame.shapes.iter().any(|item| {
+                matches!(&item.shape, egui::Shape::Text(t) if t.galley.text() == title
+                    && item.clip_rect.contains_rect(t.visual_bounding_rect()))
+            })
+        };
+        assert_eq!(visible("Preview failed"), !started);
+        assert_eq!(visible("Recording failed"), started);
+        assert!(frame.platform_output.commands.is_empty());
+        let message = app.recorder.result.clone().unwrap().unwrap_err();
+        let copy = retry::click_text(&ctx, app, "Copy details");
+        assert!(matches!(copy.platform_output.commands.as_slice(),
+            [egui::OutputCommand::CopyText(text)] if text == &message));
+    };
+    for started in [false, true, false, true] {
+        desktop.recorder.launch("test".into(), [100; 2], move |signal| {
+            if started {
+                signal.start();
+            }
+            Err(std::io::Error::other("Microphone stopped"))
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while desktop.recorder.control().is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            desktop.recorder.poll();
+            std::thread::yield_now();
+        }
+        assert_eq!(desktop.recorder.frames, 0);
+        check(&mut desktop, started);
+    }
+    desktop.recorder.select("", false, 1, 60, [100; 2]);
+    check(&mut desktop, false);
+}
+
+#[test]
 fn failure_details_are_visible_and_copy_only_on_request() {
     let ctx = egui::Context::default();
     let mut desktop = Desktop::new(false);

@@ -134,6 +134,7 @@ pub struct Recorder {
     // A failed preflight or a cancelled preview must not replace this report.
     pub previous_failure: Option<FailedTake>,
     preflight_failed: bool,
+    pub(super) failed_during_recording: bool,
     pub(super) deadline: Option<studio_recorder::PlayoutDeadline>,
     pub retry_hint: Option<&'static str>,
     pub(super) folder_recovery: Option<super::folder::Recovery>,
@@ -153,6 +154,12 @@ pub struct Recorder {
     pub saved_dropouts: [Option<studio_recorder::DropoutWindow>; 2],
     pub saved_gaps: [Option<std::ops::Range<u64>>; 2],
     pub(super) saved_clipping: Option<studio_core::audio::Clipping>,
+}
+
+// Record can be pressed before the encoder submits a single frame. Use the
+// joined worker's start flag and keep published output on the recording path.
+pub(super) fn preview_only(signal: &Control) -> bool {
+    signal.waiting() && signal.frames() == 0 && signal.completed_segments() == 0
 }
 
 impl Recorder {
@@ -370,6 +377,7 @@ impl Recorder {
     fn reset_attempt(&mut self) {
         self.archive_failure();
         self.preflight_failed = false;
+        self.failed_during_recording = false;
         self.result = None;
         self.encoder_report = None;
         self.interrupted_audio = None;
@@ -576,6 +584,7 @@ impl Recorder {
             ))
         });
         self.frames = job.control.frames();
+        self.failed_during_recording = result.is_err() && !preview_only(&job.control);
         if !matches!(result, Ok(Outcome::Cancelled)) {
             self.preflight_failed = result
                 .as_ref()
