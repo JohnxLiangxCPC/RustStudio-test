@@ -337,6 +337,7 @@ mod tests {
     fn studio_draft_edits_are_local_and_survive_returning_to_lite() {
         let mut app = crate::Desktop::new(false);
         let ctx = egui::Context::default();
+        let signal = studio_recorder::Control::with_preview();
         let draw = |app: &mut crate::Desktop, events| {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(510., 750.));
             let mut output = ctx.run_ui(
@@ -347,7 +348,7 @@ mod tests {
                 },
                 |ui| {
                     app.studio.toggle(ui);
-                    app.studio.show(ui, None);
+                    app.studio.show(ui, Some(&signal));
                 },
             );
             output.textures_delta.clear();
@@ -393,6 +394,9 @@ mod tests {
         let current = |app: &crate::Desktop| app.studio.draft.as_ref().unwrap().editor.snapshot();
         let pixels = |app: &crate::Desktop| current(app).render_reference().unwrap().pixels;
         assert_eq!(pixels(&app)[0], COLORS[2].1);
+        assert!(!signal.overlay_active());
+        click(&mut app, "Apply overlay");
+        assert!(signal.overlay_active());
         let copy = current(&app);
         click(&mut app, "Studio draft");
         assert!(!app.studio.open);
@@ -402,6 +406,12 @@ mod tests {
         assert_eq!(pixels(&app)[0], COLORS[1].1);
         click(&mut app, "New scene");
         assert!(current(&app).root().commands.is_empty());
+        click(&mut app, "Apply overlay");
+        assert!(signal.overlay_active());
+        assert!(app.studio.draft.as_ref().unwrap().error.is_some());
+        click(&mut app, "Clear overlay");
+        assert!(!signal.overlay_active());
+        assert!(app.studio.draft.as_ref().unwrap().error.is_none());
         click(&mut app, "Coral");
         click(&mut app, "Center");
         assert_eq!(pixels(&app)[0], [0; 4]);
