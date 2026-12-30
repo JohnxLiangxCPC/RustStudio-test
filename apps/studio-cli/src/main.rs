@@ -1053,6 +1053,9 @@ fn report_interruption(control: &Control) {
 fn audio_restart_advice(error: &io::Error) -> Option<&'static str> {
     use studio_platform::linux::audio::AudioFailure;
     match AudioFailure::from_error(error)? {
+        AudioFailure::FixedMicrophone => Some(
+            "Restore microphone access and check the default input. Run record-linux again with a new directory and select a screen or window. A new command does not retain the previous microphone pin.",
+        ),
         AudioFailure::Connect(_)
         | AudioFailure::AccessDenied(_)
         | AudioFailure::Service

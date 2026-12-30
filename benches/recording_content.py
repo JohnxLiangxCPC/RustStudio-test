@@ -277,7 +277,7 @@ def recovery_edges(pcm, frames, ends):
     return result
 
 
-def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None):
+def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, on_decode=None):
     """Decode the presented prefix, retaining only full analysis windows."""
     if type(frames) is not int or not SHORT <= frames <= 60 * 48000:
         raise ValueError("expected a short private audio prefix")
@@ -302,9 +302,12 @@ def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None):
     independent = weak_stereo_windows(separate, frames)
     if recovery_ends is not None:
         edges = recovery_edges(separate, frames, recovery_ends)
-    del separate
+    if on_decode is None:
+        del separate
     with joined_aac(folder, segments) as packets:
         continuous = decode(["-f", "aac", "-i", "pipe:0"], sum(counts), packets)
+    if on_decode is not None:
+        on_decode(segments, [n*1024 for n in counts], separate, continuous)
     result = dict(windows=frames // SHORT, independent=independent, continuous=weak_stereo_windows(continuous, frames))
     if recovery_ends is not None:
         result["edges"] = dict(independent=edges, continuous=recovery_edges(continuous, frames, recovery_ends))

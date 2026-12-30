@@ -51,7 +51,7 @@ def compare_segments(separate, continuous, lengths):
     return result
 
 
-def decode(folder, frames, segments, step, ends):
+def decode(folder, frames, segments, step, ends, *, on_decode=None):
     def pcm(source, stream=None):
         values = array("f", subprocess.check_output(
             ["ffmpeg", "-nostdin", "-v", "error", "-xerror", *source,
@@ -72,6 +72,8 @@ def decode(folder, frames, segments, step, ends):
     if len(continuous) != 2048*sum(s["audio_packets"] for s in segments):
         raise ValueError("edited AAC packet count after deduplication")
     report = compare_segments(separate, continuous, lengths)
+    if on_decode is not None:
+        on_decode(segments, lengths, separate, continuous)
     for row, s in zip(report, segments, strict=True):
         row.update({k: s[k] for k in ("leading", "padding", "audio_packets", "seeks")})
     # The window reader expects complete packets, but analyzes only presented frames.

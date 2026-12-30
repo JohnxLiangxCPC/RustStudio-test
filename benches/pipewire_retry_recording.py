@@ -356,6 +356,19 @@ def capture_priority(task, nice, *, apply=False):
         raise ValueError("unexpected recording priority")
 
 
+def verify_recorder(task, session, portal, cli):
+    recorder = task.parents[2]
+
+    def parent(process):
+        return int(re.search(r"^PPid:\s+(\d+)$", (process / "status").read_text(), re.M)[1])
+
+    service = recorder.parent / str(parent(recorder))
+    if (parent(service) != session.pid or session.poll() is not None
+            or not (service / "exe").samefile(portal) or not (recorder / "exe").samefile(cli)
+            or (task.parent / "comm").read_bytes().strip() != b"pipewire-audio"):
+        raise ValueError("unexpected recording process tree")
+
+
 def pause_recorder(task, session, portal, cli, milliseconds):
     """Pause only the private recorder child. The PipeWire daemons keep running."""
     if milliseconds not in (55, 95):
@@ -364,14 +377,7 @@ def pause_recorder(task, session, portal, cli, milliseconds):
     pid = int(recorder.name)
     fd = os.pidfd_open(pid)
     try:
-        def parent(process):
-            return int(re.search(r"^PPid:\s+(\d+)$", (process / "status").read_text(), re.M)[1])
-
-        service = recorder.parent / str(parent(recorder))
-        if (parent(service) != session.pid or session.poll() is not None
-                or not (service / "exe").samefile(portal) or not (recorder / "exe").samefile(cli)
-                or (task.parent / "comm").read_bytes().strip() != b"pipewire-audio"):
-            raise ValueError("unexpected recording process tree")
+        verify_recorder(task, session, portal, cli)
         start = time.monotonic_ns()
         try:
             signal.pidfd_send_signal(fd, signal.SIGSTOP)
@@ -1094,7 +1100,7 @@ def stereo_bookends(audio, gaps):
 
 
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
-            retry=False, history=False, edited=False, shared=None):
+            retry=False, history=False, edited=False, shared=None, on_decode=None):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -1137,9 +1143,11 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
             raise ValueError("both input recovery references required")
         ends = {key: g["start"] + g["length"] for key, g in sources.items()}
     if edited:
-        audio = retry_edits.decode(folder, pictures * step, segments, step, ends)
+        audio = retry_edits.decode(folder, pictures * step, segments, step, ends,
+                                   on_decode=on_decode)
     else:
-        audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends)
+        audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends,
+                                     on_decode=on_decode)
     weak = {}
     for mode in ("independent", "continuous"):
         weak[mode] = [[len(audio[mode][src][side]) for side in ("left", "right")]
@@ -1542,7 +1550,6 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         run(audio, "pw-cli", "set-param", str(source[0]), "PortConfig", PORTS.replace("Input", "Output"))
         link("pw-play:output", "test-output:playback")
         folder = root / "first"
-        log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         edited = row.get("aac_edits", False)
         scenario = "trace-segments" if standalone else "retry-fixed-mic"
         if edited:
@@ -1556,8 +1563,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             scenario += "-cancel"
         seconds = 2 if standalone else SECONDS
         options = [scenario, folder] if native_priority is None else ["trace-nice", folder, str(level)]
-        proc = start(["dbus-run-session", "--", portal, cli, str(pattern), str(seconds),
-                      *options, "1", f"720p{fps}"], audio, log, stdin=sp.PIPE if early or cancel else sp.DEVNULL)
+
+        def launch(duration, args, output, stdin=sp.DEVNULL):
+            return start(["dbus-run-session", "--", portal, cli, str(pattern), str(duration),
+                          *args, "1", f"720p{fps}"], audio, output, stdin=stdin)
 
         def wait(read, seconds=10):
             end = time.monotonic() + seconds
@@ -1594,6 +1603,23 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             run(video, "pw-link", source, target)
             return graph
 
+        if row.get("manual_recovery"):
+            from pipewire_manual_recovery import exercise
+            if fps != 30 or set(row) != {"manual_recovery", "aac_edits", "stage"}:
+                raise ValueError("expected an isolated manual recovery trial")
+
+            def record(mode, directory, duration):
+                nonlocal proc
+                output = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+                proc = launch(duration, [mode, directory], output)
+                graph = connect()
+                return proc, output, graph, wait
+
+            exercise(row, folder, record, audio, run, portal, cli)
+            return
+
+        log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+        proc = launch(seconds, options, log, sp.PIPE if early or cancel else sp.DEVNULL)
         try:
             row["stage"] = "first"
             serial = None
