@@ -75,6 +75,36 @@ class SteadyTones(unittest.TestCase):
                 short=0, unknown=0, without_rise=1-overlap, without_gap=1-overlap))
             self.assertEqual(row["tail"]["long"], 0)
 
+    def test_split_mixed_clocks_and_never_credit_the_following_rise(self):
+        self.returns["microphone"] = dict(rows=[], omitted=3, tone_tail=dict(omitted=0, rows=[
+            dict(start=480, frames=100, scope="matched", xruns=0, next_xruns=1),
+            dict(start=610, frames=100, scope="ambiguous"),
+            dict(start=810, frames=100, scope="ambiguous")]))
+        text = self.text+"\nPrivate native tones: 3 windows, system and microphone LR PPPPPPXXPPPP"
+        def check():
+            return tone_path(text, self.returns, self.audio, 1440)["microphone"]
+
+        reason = "ambiguous+flat_then_rise"
+        result = check()
+        self.assertEqual(result["exceptions"], dict(counts={reason: 1}, samples=[
+            dict(bin=1, reason=reason, native="XX", weak=1)]))
+        self.assertEqual(result["partial_wait"]["without_rise"], 1)
+        row = self.returns["microphone"]["tone_tail"]["rows"][0]
+        row.update(xruns=2, wait_class="S")
+        self.assertEqual(check()["exceptions"]["counts"], {"ambiguous+short": 1})
+        row["wait_class"] = "L"
+        self.assertEqual(check()["exceptions"], dict(counts={}, samples=[]))
+
+    def test_exception_counts_include_all_windows_but_keep_eight_samples(self):
+        from lite_steady_tones import _exceptions
+
+        partial = dict(short=0, unknown=1, without_rise=9)
+        for label in ("unresolved", "outside"):
+            report = _exceptions([1]*10, {1: {"unknown"}}, label, None, 0, [0]*10, partial)
+            self.assertEqual(report["counts"], {label: 9, "unknown": 1})
+            self.assertEqual([s["bin"] for s in report["samples"]], list(range(8)))
+            self.assertIsNone(report["samples"][0]["native"])
+
     def test_zero_weak_bins_and_half_open_packet_boundary(self):
         self.returns["system"]["rows"] = [dict(start=-1, frames=481, scope="matched", xruns=0),
                                            dict(start=480, frames=480, scope="matched", xruns=1)]

@@ -174,10 +174,10 @@ def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame):
             edge["scope"] = match
         else:
             a, b = match
-            delta = ticks[b]["inputs"][node]-ticks[a]["inputs"][node]
-            if delta < 0:
+            left, right, following = (ticks[i]["inputs"][node] for i in (a, b, b+1))
+            if not left <= right <= following:
                 raise ValueError("decreasing private xrun counter")
-            edge.update(scope="matched", xruns=delta)
+            edge.update(scope="matched", xruns=right-left, next_xruns=following-right)
         edges.append(edge)
     return dict(rows=edges, omitted=remaining)
 

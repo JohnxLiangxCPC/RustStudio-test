@@ -18,7 +18,7 @@ def _weak(channels, count):
     return masks
 
 
-def _gap_windows(rows, count):
+def _gap_windows(rows, count, evidence=None):
     """Classify each touched bin once, retaining the original rise indicator."""
     labels = {}
     rises = {}
@@ -43,6 +43,15 @@ def _gap_windows(rows, count):
         if start < end:
             for i in range(start//SHORT, (end-1)//SHORT+1):
                 labels[i] = "multiple" if i in labels else label
+                if evidence is not None:
+                    # A rise after return may be shared with the next gap.
+                    # Describe it separately and never count it as in-range.
+                    detail = label
+                    if label == "flat" and row.get("next_xruns"):
+                        detail = "flat_then_rise"
+                    elif label == "rise":
+                        detail = {"S": "short", "L": "long", "U": "unknown"}[wait_class]
+                    evidence.setdefault(i, set()).add(detail)
                 if label == "rise":
                     # A shared bin counts once. A confirmed long wait takes
                     # priority. A missing wait rules out a short-only claim.
@@ -102,6 +111,27 @@ def _correlation(rows, tail, count, masks, labels, rises):
                 **{key: counts[key] for key in ("located", "new_rise", "long", "short", "unknown")})
 
 
+def _exceptions(missing, evidence, outside, native, route, joined, partial):
+    """Keep a disjoint histogram and a bounded set of examples on the mix clock."""
+    counts = Counter()
+    samples = []
+    for i, gap in enumerate(missing):
+        if not gap:
+            continue
+        tags = evidence.get(i, {outside})
+        if "long" in tags:
+            continue
+        reason = "+".join(sorted(tags))
+        counts[reason] += 1
+        if len(samples) < 8:
+            start = i*4+route*2
+            codes = None if native is None else native[start:start+2]
+            samples.append(dict(bin=i, reason=reason, native=codes, weak=joined[i]))
+    if sum(counts.values()) != partial["short"]+partial["unknown"]+partial["without_rise"]:
+        raise ValueError("inconsistent incomplete window evidence")
+    return dict(counts=dict(counts), samples=samples)
+
+
 def tone_path(text, returns, audio, frames):
     """One bit per speaker, one time bin per source. Exclude any partial final bin."""
     count = frames//SHORT
@@ -120,7 +150,8 @@ def tone_path(text, returns, audio, frames):
             if len(tail["rows"])+tail["omitted"] != details["omitted"]:
                 raise ValueError("private gap tail disagrees with omitted count")
             rows = rows+tail["rows"]
-        labels, rises = _gap_windows(rows, count)
+        evidence = {} if tail is not None else None
+        labels, rises = _gap_windows(rows, count, evidence)
         outside = "unresolved" if (details if tail is None else tail).get("omitted") else "outside"
         by_gap = {}
         totals = Counter(partial_input=0, rise_window=0, aac_partial_input=0, aac_partial_rise=0)
@@ -168,6 +199,8 @@ def tone_path(text, returns, audio, frames):
             partial["without_rise"] = totals["partial_input"]-matched
             partial["without_gap"] = totals["rise_window"]-matched
             result[name]["partial_wait"] = partial
+            result[name]["exceptions"] = _exceptions(missing, evidence, outside, native, route,
+                                                     joined, partial)
         if native is not None:
             result[name]["native"] = _native_summary(native, route, masks, labels, outside, joined, result[name])
     return result

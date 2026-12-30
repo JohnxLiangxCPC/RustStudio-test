@@ -139,8 +139,12 @@ class ToneTail(unittest.TestCase):
 
         self.assertIsNone(read(""))
         self.assertEqual(read(text), dict(omitted=0, rows=[
-            dict(start=-1, frames=128, wait_class="L", scope="matched", xruns=2),
+            dict(start=-1, frames=128, wait_class="L", scope="matched", xruns=2, next_xruns=1),
             dict(start=480, frames=128, wait_class="U", scope="outside")]))
+        changed = cycles()
+        changed[-1]["inputs"][NODES[0]] = 1
+        with self.assertRaisesRegex(ValueError, "decreasing"):
+            tone_tail(text, "system", source, rows, 2, changed, NODES[0], by)
         for bad in (text+text, text[:-1], text.replace("64 65", "64 64"),
                     text.replace("65 66", "65 67"), text.replace("65 66", "64 66"),
                     text.replace("128", "96"), text.replace("0 omitted", "1 omitted"),

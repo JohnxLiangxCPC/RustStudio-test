@@ -1,7 +1,7 @@
-name: Measure incomplete mix windows against xrun intervals independently of decoded strength
+name: Check short waits and unresolved input gaps across CPU masks
 on:
   push:
-    branches: [probe/lite-mixer-waits-20261230]
+    branches: [probe/lite-gap-observation-reasons-20261230]
 permissions:
   contents: read
 env:
@@ -86,9 +86,13 @@ jobs:
                           assert common+mix["without_rise"]==t["partial_input"]
                           assert common+mix["without_gap"]==t["rise_window"]
                           assert 0<=mix["new_rise"]<=common<=min(t["partial_input"],t["rise_window"])
+                          e=t["exceptions"]
+                          assert sum(e["counts"].values())+mix["long"]==t["partial_input"]
+                          assert len(e["samples"])==min(8,sum(e["counts"].values()))
                           extra=v["tones"]["tail"]
                           assert extra["edges"]==v["omitted"] and not extra["omitted"]
                           assert extra["long"]+extra["short"]+extra["unknown"]<=v["tones"]["aac"]
+                          v["tones"]={k:t[k] for k in ("partial_input","partial_wait","exceptions","aac","aac_partial_rise","tail")}
                       report=json.dumps(output,separators=(",",":"))
                       assert len(report)<4050
                       print(report,flush=True)
