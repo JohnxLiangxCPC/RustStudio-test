@@ -101,6 +101,8 @@ class NativeInstall(unittest.TestCase):
                     self.shortcut.unlink()
                 if fault == "user data":
                     (self.folder / "使用者資料.txt").write_bytes(b"changed")
+                if fault == "remove empty":
+                    self.folder.rmdir()
                 self.registry.return_value = {}
             else:
                 self.fail("unexpected process")
@@ -138,6 +140,17 @@ class NativeInstall(unittest.TestCase):
         self.assertEqual(self.exercise(), self.report.rstrip())
         self.assertFalse(self.folder.exists())
         self.assertEqual([c.args[0][1] for c in self.run.call_args_list], ["/i", "--version", "/x"])
+
+    def test_second_removal_must_remove_the_empty_lite_folder(self):
+        self.simulate(self.report)
+        args = self.msi, self.folder, self.shortcut, self.settings, "0.1.0"
+        with self.assertRaisesRegex(ValueError, "only the empty Lite"):
+            trial.transaction(*args, with_user_data=False)
+        self.folder.rmdir()
+        self.simulate(self.report, fault="remove empty")
+        self.assertEqual(trial.transaction(*args, with_user_data=False), self.report.rstrip())
+        self.assertFalse(self.folder.exists())
+        self.assertTrue(self.folder.parent.is_dir())
 
     def test_program_does_not_search_compiler_directories(self):
         self.install()

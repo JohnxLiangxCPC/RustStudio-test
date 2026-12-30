@@ -101,7 +101,7 @@ def verify_program(work, folder, shortcut, version):
     return result.stdout.rstrip()
 
 
-def transaction(msi, folder, shortcut, settings, version):
+def transaction(msi, folder, shortcut, settings, version, *, with_user_data=True):
     if any(os.path.lexists(path) for path in (folder, shortcut, settings)) or registry():
         raise FileExistsError("Expected an unused Lite profile and installation directory")
     args = [msi, "/qn", "/norestart"]
@@ -111,16 +111,20 @@ def transaction(msi, folder, shortcut, settings, version):
         report = verify_program(msi.parent, folder, shortcut, version)
         if settings.exists():
             raise ValueError("Version query created preferences")
-        with marker.open("xb") as stream:
-            stream.write(b"preserve")
+        if with_user_data:
+            with marker.open("xb") as stream:
+                stream.write(b"preserve")
     finally:
         subprocess.run(["msiexec.exe", "/x", *args], check=True, timeout=120)
     if registry() or any(os.path.lexists(p) for p in (shortcut, settings, *(folder / n for n in FILES))):
         raise ValueError("Uninstallation left managed files or registration")
-    if marker.read_bytes() != b"preserve":
-        raise ValueError("Uninstallation modified user data")
-    marker.unlink()
-    folder.rmdir()
+    if with_user_data:
+        if marker.read_bytes() != b"preserve":
+            raise ValueError("Uninstallation modified user data")
+        marker.unlink()
+        folder.rmdir()
+    elif os.path.lexists(folder) or not folder.parent.is_dir():
+        raise ValueError("Expected removal of only the empty Lite directory")
     return report
 
 
@@ -134,11 +138,15 @@ def trial(program, notices, version):
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         msi = make_installer(work, program, notices, version)
-        report = transaction(msi, local / "Programs" / NAME, menu / (NAME + ".lnk"),
-                             local / "RustStudio/lite.json", version)
-        return dict(report=report, msi_bytes=msi.stat().st_size, program_bytes=program.stat().st_size,
-                    program_sha256=hashlib.sha256(program.read_bytes()).hexdigest(),
-                    notices_bytes=notices.stat().st_size, removed=True, user_data_preserved=True)
+        paths = (local / "Programs" / NAME, menu / (NAME + ".lnk"), local / "RustStudio/lite.json")
+        report = transaction(msi, *paths, version)
+        transaction(msi, *paths, version, with_user_data=False)
+        staged = work / FILES[0]
+        cargo = work / FILES[2]
+        return dict(report=report, msi_bytes=msi.stat().st_size, program_bytes=staged.stat().st_size,
+                    program_sha256=hashlib.sha256(staged.read_bytes()).hexdigest(),
+                    notices_bytes=cargo.stat().st_size, notices_sha256=hashlib.sha256(cargo.read_bytes()).hexdigest(),
+                    removed=True, user_data_preserved=True, empty_lite_removed=True, programs_preserved=True)
 
 
 if __name__ == "__main__":
