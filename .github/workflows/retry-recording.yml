@@ -1,55 +1,165 @@
-name: Test opt-in private GStreamer modules with independent decoding
+name: Check reproducible Lite archives and Debian plugin coexistence
 on:
   push:
-    branches: [probe/lite-plugin-coexist-20261230]
+    branches: [probe/lite-plugin-upgrade-20261230]
 permissions:
   contents: read
 jobs:
-  codecs:
+  installed:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify reviewed inputs, package tests, encoders and decoded counts
+      - name: Rebuild notices from locked normal dependencies
         shell: bash
         run: |
-          cat > test.sh <<'SH'
+          cargo fetch --locked
+          rev=d36b805dbd7dd65f2df947235c5bcc573afe2c76
+          license=packaging/upstream-licenses/rust-bakery/cookie-factory/LICENSES/MIT.txt
+          curl -fsSL --retry 3 --create-dirs -o "$license" "https://raw.githubusercontent.com/rust-bakery/cookie-factory/$rev/LICENSES/MIT.txt"
+          echo "d09216dc1ea5f273997667935a8d6514d80f00b89fb6954ecc3a43e0a6e360de  $license" | sha256sum -c -
+          PYTHONPATH=packaging python3 -B - <<'PY' 2>&1 | tee notice.log || { tail -6 notice.log | sed 's/^/::error::/'; exit 1; }
+          import hashlib, json, cargo_notices as n
+          from pathlib import Path
+          p = Path("packaging/upstream-licenses/sources.json")
+          manifest = json.loads(p.read_text())
+          manifest["d36b805dbd7dd65f2df947235c5bcc573afe2c76"] = dict(
+              files={"LICENSES/MIT.txt": "d9e66dc90589bbf32cdf66d1431c03434d65bdf3"},
+              packages=[["cookie-factory", "0.3.3"]], repo="rust-bakery/cookie-factory", status="text")
+          p.write_text(json.dumps(manifest))
+          graphs, checksums, _ = n.locked_graphs(profile="Debian")
+          normal, full = graphs["Debian"]
+          evidence = n.load_evidence({"Debian": (normal, normal)}, checksums, n.archives())
+          body = n.notices("Debian", normal, evidence, n.reconcile(evidence, complete=False))
+          digest = hashlib.sha256(body).hexdigest()
+          print("::notice::Cargo",len(normal), len(full)-len(normal), len(body), digest)
+          assert len(normal) == 178 and len(body) == 481606 and digest == "9fcf290df3ce2f7f858dccd4a9578245439bd4176f0d253bcec041bbec81934a"
+          Path("notice.txt").write_bytes(body)
+          PY
+      - name: Test accounting and build the recording package
+        shell: bash
+        run: |
+          python3 -B -m unittest discover -s benches -p test_debian_size.py -v 2>&1 | tee unit.log || { tail -12 unit.log | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' unit.log | sed 's/^/::notice::/'
+          cat > trial.py <<'PY'
+          from pathlib import Path
+          import build, os, hashlib
+          build.cargo_notices = Path("notice.txt").read_bytes
+          binary, version = build.build()
+          archive = Path("lite.deb").resolve()
+          import codec_trial, local_plugins, json, subprocess, tempfile
+          source,=Path("sources").glob("gst-plugins-bad1.0-*/")
+          upstream,=Path("sources").glob("*.deb")
+          epoch=int(os.environ["SOURCE_DATE_EPOCH"])
+          default=Path("default.deb").resolve()
+          build.package(binary,version,default,epoch)
+          digest=hashlib.sha256(default.read_bytes()).hexdigest()
+          print("::notice::Default",digest)
+          assert digest=="e332681d4dbf597002bba4d97f0ac4ae98c315163fe77f742e86e99a2655977a"
+          build.package(binary,version,archive,epoch,plugin_sources=(upstream,source))
+          import shutil
+          with tempfile.TemporaryDirectory() as second:
+              alternate=Path(second)/"renamed source"
+              shutil.copytree(source,alternate,symlinks=True)
+              other=Path(second)/"more"/"depth"/"again.deb"
+              other.parent.mkdir(parents=True)
+              build.package(binary,version,other,epoch,plugin_sources=(upstream,alternate))
+              assert archive.read_bytes()==other.read_bytes()
+              print("::notice::Identical packages after moving source and output")
+          with tempfile.TemporaryDirectory() as tmp:
+              subprocess.run(["dpkg-deb","-x",archive,tmp],check=True)
+              enc=codec_trial.trial(Path(tmp)/local_plugins.DIRECTORY)
+              print("::notice::Encoded",json.dumps(enc))
+              Path("encoded.json").write_text(json.dumps(enc))
+          print("::notice::Package",version,archive.stat().st_size,hashlib.sha256(archive.read_bytes()).hexdigest())
+          PY
+          docker run --rm -v "$PWD:/project" -w /project -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" \
+            -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup -e SOURCE_DATE_EPOCH=1798618804 \
+            -e UID_RUNNER="$(id -u)" -e GID_RUNNER="$(id -g)" debian:trixie-slim bash -ec '
+            export PATH="/cargo/bin:$PATH"
+            sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
+            apt-get update -qq
+            apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev util-linux meson ninja-build libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base ffmpeg
+            mkdir -p sources
+            cd sources
+            apt-get download gstreamer1.0-plugins-bad
+            v=$(dpkg-deb -f ./*.deb Version)
+            apt-get source --only-source "gst-plugins-bad1.0=$v"
+            cd ..
+            export CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_NET_OFFLINE=true HOME=/tmp
+            as_runner() { setpriv --reuid="$UID_RUNNER" --regid="$GID_RUNNER" --clear-groups "$@"; }
+            echo "::notice::Debian $(cat /etc/debian_version) $(dpkg-query -W dpkg) epoch $SOURCE_DATE_EPOCH"
+            export PYTHONPATH=packaging/debian
+            as_runner python3 -B -m unittest discover -s packaging/debian -v 2>&1 | tee /tmp/tests.log
+            grep "^OK$" /tmp/tests.log
+            grep "^Ran " /tmp/tests.log | sed "s/^/::notice::/"
+            as_runner python3 -B trial.py
+          ' 2>&1 | tee "$RUNNER_TEMP/debian" || { tail -10 "$RUNNER_TEMP/debian" | tac | sed 's/^/::error::/'; exit 1; }
+      - name: Upgrade and purge both variants with the distribution plugins already installed
+        shell: bash
+        run: |
+          cat > before.sh <<'SH'
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-          sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
           apt-get update -qq
-          apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad ffmpeg
-          python3 -B -m unittest discover -s /project/packaging/debian -v 2>&1 | tee tests.log
-          grep '^Ran ' tests.log | sed 's/^/::notice::/'
-          mkdir -p sources
-          cd sources
-          apt-get download gstreamer1.0-plugins-bad
-          v=$(dpkg-deb -f ./*.deb Version)
-          apt-get source --only-source "gst-plugins-bad1.0=$v"
-          cd ..
-          PYTHONPATH=/project/packaging/debian python3 -B - <<'PY'
-          import local_plugins, codec_trial, shutil, json
-          from pathlib import Path
-          src,=Path("sources").glob("gst-plugins-bad1.0-*/")
-          deb,=Path("sources").glob("*.deb")
-          plugins,notices=local_plugins.rebuild(deb,src,Path.cwd())
-          alt=Path("renamed source")
-          shutil.copytree(src,alt,symlinks=True)
-          work=Path("other/location")
-          work.mkdir(parents=True)
-          repeat,extra=local_plugins.rebuild(deb,alt,work)
-          assert extra==notices
-          for name, path in plugins.items():
-              assert path.read_bytes()==repeat[name].read_bytes(),name
-          print("::notice::Both plugins and notices matched")
-          dest=Path("plugins")
-          dest.mkdir()
-          for name,path in plugins.items():
-              shutil.copyfile(path,dest/name)
-          print("::notice::Notices",len(notices))
-          print("::notice::Encoded",json.dumps(codec_trial.trial(dest,coexist=True)))
-          PY
+          apt-get install -y --no-install-recommends python3 gstreamer1.0-tools ffmpeg /project/default.deb
           SH
-          docker run --rm -v "$PWD:/project:ro" -w /tmp debian:trixie-slim bash /project/test.sh 2>&1 | tee output.log || { tail -10 output.log | tac | sed 's/^/::error::/'; exit 1; }
+          cat > after.sh <<'SH'
+          set -euo pipefail
+          export HOME=/tmp/test-user LC_ALL=C
+          test "$(ls /sys/class/net)" = lo
+          mkdir -p "$HOME/Videos" "$HOME/.config/ruststudio"
+          echo video > "$HOME/Videos/test.mp4"
+          echo preference > "$HOME/.config/ruststudio/preferences"
+          sys=/usr/lib/x86_64-linux-gnu/gstreamer-1.0
+          sha256sum "$HOME/Videos/test.mp4" "$HOME/.config/ruststudio/preferences" "$sys/libgstopenh264.so" "$sys/libgstvoaacenc.so" > original
+          private=/usr/lib/ruststudio-lite
+          program=/usr/bin/ruststudio-lite
+          check() {
+            dpkg --audit > audit
+            test ! -s audit
+            apt-get check
+            sha256sum --check original
+            if [ "$1" = absent ]; then
+              test ! -e "$program"
+              test ! -e "$private"
+              test ! -e /usr/share/doc/ruststudio-lite
+              test ! -e /usr/share/applications/ruststudio-lite.desktop
+            else
+              test "$("$program" --version)" = "RustStudio Lite 0.1.0 (linux x86_64) recording=enabled"
+              if [ "$1" = stock ]; then
+                test ! -e "$private"
+                sha256sum "$program" | cut -d' ' -f1 > stock
+              else
+                test "$(sha256sum "$private/desktop"|cut -d' ' -f1)" = "$(cat stock)"
+                python3 -B /project/packaging/debian/codec_trial.py --coexist "$private/gstreamer-1.0" > codec.json
+                python3 -B - <<'PY'
+          from pathlib import Path
+          import json
+          result=json.loads(Path("codec.json").read_bytes())
+          previous=json.loads(Path("/project/encoded.json").read_bytes())
+          for key in ("video","audio"):
+              assert result[key]["plugin_sha256"] == previous[key]["plugin_sha256"]
+          print("::notice::Coexist",json.dumps(result))
+          PY
+              fi
+            fi
+            echo "::notice::Checked $1"
+          }
+          check stock
+          dpkg -i /project/lite.deb
+          check local
+          dpkg -i /project/default.deb
+          check stock
+          dpkg -i /project/lite.deb
+          check local
+          dpkg --purge ruststudio-lite
+          check absent
+          SH
+          docker run -d --name runtime --rm -v "$PWD:/project:ro" -w /tmp debian:trixie-slim sleep infinity
+          trap 'docker stop -t 1 runtime >/dev/null' EXIT
+          docker exec runtime bash /project/before.sh 2>&1 | tee install.log || { tail -8 install.log | tac | sed 's/^/::error::/'; exit 1; }
+          docker network disconnect bridge runtime
+          docker exec runtime bash -x /project/after.sh 2>&1 | tee checks.log || { tail -8 checks.log | tac | sed 's/^/::error::/'; exit 1; }
