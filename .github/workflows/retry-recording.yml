@@ -1,7 +1,7 @@
 name: Check Lite dependency downloads on Debian GNOME and Plasma baselines
 on:
   push:
-    branches: [probe/lite-desktop-downloads-20261230]
+    branches: [probe/lite-offline-runtime-20261230]
 permissions:
   contents: read
 jobs:
@@ -87,7 +87,13 @@ jobs:
           ls -l archives/*.deb || true
           python3 -B /project/benches/debian_size.py --downloaded archives /project/lite.deb plan indexes/* > report.json
           cat report.json
-          apt-get -y --no-download "${args[@]}"
+          grep -E '"cold_download_bytes"|"dependency_download_bytes"|"within_download_limit"' report.json | sed 's/^/::notice::/'
+          SH
+          cat > offline.sh <<'SH'
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+          test "$(ls /sys/class/net)" = lo
+          apt-get -y --no-install-recommends -o Dir::Cache::archives=/tmp/archives install /project/lite.deb
           dpkg --audit > audit
           test ! -s audit
           apt-get check
@@ -100,7 +106,7 @@ jobs:
               return hashlib.sha256(p.read_bytes()).hexdigest()
           r=json.loads(Path("report.json").read_bytes())
           for name,row in r["dependencies"].items():
-              v=subprocess.check_output(["dpkg-query","-W","-f=${Version} ${db:Status-Status}",name],text=True)
+              v=subprocess.check_output(["dpkg-query","-W","--showformat=${Version} ${db:Status-Status}",name],text=True)
               assert v == row["version"] + " installed", (name,v)
           print("::notice::Summary",os.environ["PROFILE"],r["verified_downloads"],r["cold_download_bytes"],r["within_download_limit"])
           r["baseline"]=dict(debian=Path("/etc/debian_version").read_text().strip(), packages=dict(line.split() for line in Path("baseline").read_text().splitlines()),
@@ -123,10 +129,20 @@ jobs:
               print("::notice::Receipt",os.environ["PROFILE"],i,data[i:i+3000])
           PY
           SH
+          cat > run_trial.sh <<'SH'
+          set -euo pipefail
+          name="$1"
+          shift
+          docker run -d --rm --name "$name" -e PROFILE="$name" -v "$PWD:/project:ro" -w /tmp debian:trixie-slim sleep infinity
+          trap 'docker stop -t 1 "$name" >/dev/null' EXIT
+          docker exec "$name" bash /project/baseline.sh "$@"
+          docker network disconnect bridge "$name"
+          docker exec "$name" bash /project/offline.sh
+          SH
           docker image inspect debian:trixie-slim --format '{{index .RepoDigests 0}}' | sed 's/^/::notice::Image /'
-          docker run --rm -e PROFILE=gnome -v "$PWD:/project:ro" -w /tmp debian:trixie-slim bash /project/baseline.sh gnome-shell gnome-session xdg-desktop-portal-gnome 2>&1 | tee "$RUNNER_TEMP/gnome" || { tail -8 "$RUNNER_TEMP/gnome" | tac | sed 's/^/::error::/'; exit 1; }
+          bash run_trial.sh gnome gnome-shell gnome-session xdg-desktop-portal-gnome 2>&1 | tee "$RUNNER_TEMP/gnome" || { tail -8 "$RUNNER_TEMP/gnome" | tac | sed 's/^/::error::/'; exit 1; }
       - name: Repeat from a clean KDE Plasma runtime
         if: ${{ !cancelled() && hashFiles('lite.deb') != '' }}
         shell: bash
         run: |
-          docker run --rm -e PROFILE=plasma -v "$PWD:/project:ro" -w /tmp debian:trixie-slim bash /project/baseline.sh plasma-workspace kwin-wayland xdg-desktop-portal-kde 2>&1 | tee "$RUNNER_TEMP/plasma" || { tail -8 "$RUNNER_TEMP/plasma" | tac | sed 's/^/::error::/'; exit 1; }
+          bash run_trial.sh plasma plasma-workspace kwin-wayland xdg-desktop-portal-kde 2>&1 | tee "$RUNNER_TEMP/plasma" || { tail -8 "$RUNNER_TEMP/plasma" | tac | sed 's/^/::error::/'; exit 1; }
