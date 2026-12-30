@@ -17,11 +17,11 @@ CASES = {
 }
 
 
-def marker_counts(text, order, action):
+def marker_counts(text, order, action, *, traced=False):
     prefix = f"Lite {action} Input timestamp gaps"
     rows = [line for line in text.splitlines() if line.startswith(prefix)]
-    if len(rows) != 2 or " gap trace:" in text:
-        raise ValueError("expected two copied sources without tracing")
+    if len(rows) != 2 or (" gap trace:" in text) != traced:
+        raise ValueError("expected two copied sources and the requested trace mode")
     result = {}
     for name, label in LABELS.items():
         prefix = f"Lite {action} Input timestamp gaps  ·  {label}  ·  "
@@ -40,8 +40,8 @@ def marker_counts(text, order, action):
     return result
 
 
-def copied(text, order):
-    result = marker_counts(text, order, "copied")
+def copied(text, order, *, traced=False):
+    result = marker_counts(text, order, "copied", traced=traced)
     for name, entry in result.items():
         missing, = re.findall(rf"^Lite {name} missing (\d+) frames$", text, re.M)
         longest = re.findall(rf"^Lite {name} longest (\d+) frames from (\d+)$", text, re.M)

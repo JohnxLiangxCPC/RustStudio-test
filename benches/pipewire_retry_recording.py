@@ -1682,6 +1682,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             parent.mkdir()
             audio.pop("RUSTSTUDIO_PRIVATE_TRACE_GAPS", None)
             audio["RUSTSTUDIO_PRIVATE_PAUSE_RETRY"] = "1"
+            if row.get("packet_edges"):
+                if not profile:
+                    raise ValueError("missing packet edge profiler")
+                audio.update(RUSTSTUDIO_PRIVATE_TRACE_GAPS="1", RUSTSTUDIO_PRIVATE_TRACE_REPLACEMENT="1")
             switch = row["lite_pause_retry"].startswith("switch-")
             if switch:
                 audio["RUSTSTUDIO_PRIVATE_SWITCH_MIC"] = "1"
@@ -1738,8 +1742,16 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if profiler.wait(timeout=3):
                     raise RuntimeError("Lite access profiler exit")
                 raw.seek(0)
-                row["schedules"] = access_schedules(json.load(raw), observations, (failed, replacement))
-            review(row, log.read(), folder, saved, inspect)
+                records = json.load(raw)
+            text = log.read()
+            review(row, text, folder, saved, inspect)
+            if profile:
+                row["stage"] = "match-packet-clocks"
+                traces = (None, None)
+                if row.get("packet_edges"):
+                    first, second = text.split("Lite finished first attempt.")
+                    traces = ((first, row["archived"]["inputs"]), (second, row["saved"]["inputs"]))
+                row["schedules"] = access_schedules(records, observations, (failed, replacement), traces=traces)
             row["stage"] = "complete"
             return
 

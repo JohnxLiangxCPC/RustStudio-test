@@ -44,7 +44,7 @@ def route_counters(ticks, middle, key, capture):
     return result
 
 
-def _phases(records, graph, points, labels, interrupted, *, routes=False):
+def _phases(records, graph, points, labels, interrupted, *, routes=False, trace=None):
     from pipewire_retry_recording import worker_intervals
 
     phases = worker_intervals(points)
@@ -82,6 +82,10 @@ def _phases(records, graph, points, labels, interrupted, *, routes=False):
         result[key] = dict(phases=stages, xruns=driver["xruns"], irregular=driver["other_steps"],
                            skipped_cycles=sum(delta-1 for delta in steps),
                            unassigned=driver["xruns"]-sum(p["xruns"] or 0 for p in stages.values()))
+        if trace is not None:
+            from lite_pause_edges import pause_edge
+            text, inputs = trace
+            result[key]["packet_edge"] = pause_edge(text, key, inputs[key], ticks, records)
     return result
 
 
@@ -97,15 +101,15 @@ def pair_schedules(records, observations):
     return [capture_phases(records, graph, points) for graph, points in observations]
 
 
-def access_schedules(records, observations, sources):
+def access_schedules(records, observations, sources, *, traces=(None, None)):
     """Separate stable phases from the entire stereo relink, including both commands."""
     _check_pair(observations)
     result = []
-    for (graph, points), source in zip(observations, sources, strict=True):
+    for (graph, points), source, trace in zip(observations, sources, traces, strict=True):
         if len(points) != 4 or source not in (None, "microphone", "system"):
             raise ValueError("expected one optional stereo relink per take")
         labels = ("connected", "transition" if source else "steady", "restored")
-        result.append(_phases(records, graph, points, labels, source, routes=True))
+        result.append(_phases(records, graph, points, labels, source, routes=True, trace=trace))
     return result
 
 

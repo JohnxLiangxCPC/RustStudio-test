@@ -1,0 +1,66 @@
+"""Locate a single pause-marked packet pair on one observed Lite capture clock."""
+import re
+
+from pipewire_cycles import ticks as frame
+from probe_relink import trace_intervals
+
+
+def boundary(ticks, before, after, prior, width, driver, source):
+    from pipewire_retry_recording import FOLLOWER, match_cycles
+
+    match = match_cycles(ticks, before, after, source)
+    span = [t for t in ticks if before <= frame(t["stamp"]) <= after]
+    if any(b["sequence"] != a["sequence"]+1 for a, b in zip(span, span[1:])):
+        raise ValueError("missing profiler sequence within pause")
+    # Neither driver visibility nor a timestamp jump proves that the
+    # matching duration reached the mixer. Partition only aligned spans.
+    aligned = driver == after-before == prior+width and span[0]["duration"] == prior
+    visible = [dict(offset=frame(span[i]["stamp"])-before-prior, frames=span[i]["duration"])
+               for i in match["visible"]] if aligned else None
+    if aligned and sum(v["frames"] for v in visible)+match["absent_frames"] != width:
+        raise ValueError("interior cycle coverage disagrees with pause width")
+    node = FOLLOWER[source]
+    absent = [i for i, t in enumerate(span[1:-1], 1) if node not in t["inputs"]]
+    if visible is not None:
+        for item, i in zip(visible, match["visible"], strict=True):
+            item["side"] = ("no_absence" if not absent else "before" if i < absent[0]
+                            else "after" if i > absent[-1] else "between")
+    return dict(prior_frames=prior, raw_frames=width, clock_step=after-before, driver_step=driver,
+                prior_period=span[0]["duration"], endpoints=match["endpoints"], xruns=match["xruns"],
+                absent_frames=match["absent_frames"], outside=match["outside"], visible=visible)
+
+
+def pause_edge(text, source, report, ticks, records):
+    from pipewire_retry_recording import follower_edges, gap_coverage, native_span
+
+    count = report["gaps"]
+    headers = [s for s in text.splitlines() if s.startswith(f"{source} gap trace:")]
+    if headers != [f"{source} gap trace: {count} intervals, 0 omitted"] or count > 64:
+        raise ValueError(f"incomplete {source} input gap trace")
+    clocks = re.findall(rf"^{source} gap cycles: (\d+) to (\d+), missing (\d+) input frames$", text, re.M)
+    positions = re.findall(rf"^{source} gap position: (\d+) starts (-?\d+) for (\d+) frames$", text, re.M)
+    if len(clocks) != count or len(positions) != count:
+        raise ValueError("incomplete packet boundaries")
+    _, spans = trace_intervals(text, source, count)
+    found = None
+    for i, (clock, position, timing) in enumerate(zip(clocks, positions, spans, strict=True)):
+        before, after, width = map(int, clock)
+        index, start, length = map(int, position)
+        prior, dequeue, delivery = timing
+        if index != i or length != width or not 96 < width <= report["widest"]:
+            raise ValueError("inconsistent raw interval")
+        step, = re.findall(rf"^{source} gap native: {i} packet \d+ driver (unknown|\d+),", text, re.M)
+        driver = None if step == "unknown" else int(step)
+        raw = dict(frames=width, prior=prior, driver=driver, timestamp=prior+width)
+        native = native_span(text, i, raw, source)
+        if "pause" not in native["reasons"][1]:
+            continue
+        if found is not None or report["pause_frames"] != width:
+            raise ValueError("expected a unique pause matching the copied width")
+        found = boundary(ticks, before, after, prior, width, driver, source)
+        found.update(start=start, dequeue_ns=dequeue, delivery_ns=delivery, native=native,
+                     followers=follower_edges(records, ticks, before, after, source),
+                     coverage=gap_coverage(ticks, before, after, raw, source, native["empty"]))
+    if report["marked"] != int(found is not None):
+        raise ValueError("copied marker disagrees with native pause")
+    return found
