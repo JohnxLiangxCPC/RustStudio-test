@@ -1,7 +1,7 @@
-name: Check offline PipeWire wait measurements
+name: Check the dual-input baseline and recovery reports
 on:
   push:
-    branches: [probe/lite-offline-pair-review-20261230]
+    branches: [probe/lite-dual-wait-coverage-20261230]
 permissions:
   contents: read
 jobs:
@@ -16,6 +16,6 @@ jobs:
         working-directory: benches
         run: |
           set -o pipefail
-          python3 -B -m unittest -v test_probe_runnable test_full_hd_pairs test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/out" || { tail -15 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest -v test_probe_runnable test_audio_device_review 2>&1 | tee "$RUNNER_TEMP/out" || { tail -15 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
-          grep '^test_.*(test_probe_runnable.* ok$' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
+          grep '^test_.*(test_audio_device_review.* ok$' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'

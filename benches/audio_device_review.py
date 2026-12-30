@@ -1,6 +1,14 @@
-"""Selected offline device checks for the synthetic wait-count fixture."""
+"""Summarize saved audio_probe_report JSON for review without opening a device."""
+import argparse
+import json
 import math
-from mix_buckets import RATE
+from pathlib import Path
+
+from mix_buckets import RATE, check_intersection
+from pulse_pairs import MAX_TRACE_SECONDS, checked_pulses, pulse_excursion
+
+INPUTS = ("system", "microphone")
+HOUR = 3600 * RATE
 
 
 def integer(row, key, minimum=0):
@@ -8,6 +16,15 @@ def integer(row, key, minimum=0):
     if type(value) is not int or value < minimum:
         raise ValueError(f"invalid {key}")
     return value
+
+
+def bounds(report):
+    seconds = integer(report, "requested_seconds", 1)
+    frames = integer(report, "mixed_frames", 1)
+    # Host callbacks may overlap the end of the wall-clock request.
+    if seconds > MAX_TRACE_SECONDS or frames % 480 or frames > (seconds+1)*RATE:
+        raise ValueError("invalid mix duration")
+    return seconds, frames
 
 
 def runnable_summary(track):
@@ -62,3 +79,155 @@ def track_summary(track, mixed):
         result["coverage"] = dict(accepted=accepted, interrupted=interrupted, pending=pending,
                                   measured_percent=100*measured/accepted)
     return result
+
+
+def comparison(pulses, seconds, frames):
+    """Recheck the signed endpoints and extrema using the same rules as the probe reader."""
+    keys = ("pairs", "system_first", "system_last", "first_frames", "last_frames",
+            "min_frames", "max_frames", "change_frames")
+    values = [integer(pulses, k, -RATE) for k in keys]
+    verified = checked_pulses(seconds, frames, *values)
+    return dict(verified, peak_change_frames=pulse_excursion(verified)["frames"])
+
+
+def capture(report, *, baseline):
+    if report.get("interrupted", False) is not False:
+        raise ValueError("expected a completed probe")
+    seconds, frames = bounds(report)
+    if report.get("report_type") not in (None, "offline_clock_replay"):
+        raise ValueError("unknown probe type")
+    needs = []
+    if report.get("report_type") == "offline_clock_replay":
+        needs.append("offline_replay")
+    if baseline and (seconds < 3600 or frames < HOUR):
+        needs.append("short_mix")
+    tracks = {name: track_summary(report[name], frames) for name in INPUTS}
+    # Both PipeWire inputs share the trace setting within one take. A new
+    # selection can have a different setting from the original baseline.
+    traced = [name for name in INPUTS if "runnable_waits" in tracks[name]]
+    if traced and (len(traced) != len(INPUTS) or report.get("report_type") == "offline_clock_replay"):
+        raise ValueError("expected a complete dual-input scheduler trace from a live capture")
+    system, mic = (tracks[k]["missing"] for k in INPUTS)
+    both = integer(report, "both_missing")
+    if not max(0, system+mic-frames) <= both <= min(system, mic):
+        raise ValueError("impossible simultaneous loss")
+    if baseline:
+        for name, track in tracks.items():
+            if track["clock"] is None:
+                needs.append(name+"_clock_unavailable")
+            if track["coverage"] is None:
+                needs.append(name+"_coverage_unavailable")
+    pulses = None
+    if "pulses" in report:
+        pulses = comparison(report["pulses"], seconds, frames)
+    else:
+        needs.append("no_pulse_comparison")
+    return dict(requested_seconds=seconds, mixed_frames=frames, any_missing=system+mic-both,
+                both_missing=both, tracks=tracks, pulses=pulses, limitations=needs)
+
+
+def stopped(report):
+    """Keep only the measured prefix. It cannot identify what stopped the device."""
+    seconds, frames = bounds(report)
+    rows = report.get("seconds")
+    if (report.get("interrupted") is not True or report.get("report_type") is not None
+            or not isinstance(rows, list) or seconds < 3 or frames >= seconds*RATE
+            or len(rows) != (frames+RATE-1)//RATE):
+        raise ValueError("invalid interruption prefix")
+    ending = None
+    if "ending_frames" in report:
+        ending = {k: integer(report["ending_frames"], k) for k in (*INPUTS, "both")}
+        if (max(ending.values()) > frames
+                or ending["both"] != min(ending["system"], ending["microphone"])):
+            raise ValueError("invalid terminal missing interval")
+    missing = dict.fromkeys(INPUTS, 0)
+    markers = dict.fromkeys(INPUTS, 0)
+    shared = "both_missing" in report
+    both = 0
+    for i, row in enumerate(rows):
+        size = min(RATE, frames-i*RATE)
+        losses = row["missing"]
+        if integer(row, "frames") != size or ("both" in losses) != shared:
+            raise ValueError("incomplete interruption bucket")
+        for name in INPUTS:
+            lost = integer(losses, name)
+            count = integer(row["markers"], name)
+            # A final marker may finish its quiet guard in the next second,
+            # but never inside the known missing tail.
+            available_end = frames - (ending[name] if ending else 0)
+            overhang = min(671, max(0, available_end-i*RATE-size))
+            required = max(0, count*672-overhang) + (240 if i == 0 and count else 0)
+            if lost+required > size:
+                raise ValueError("invalid interruption counts")
+            if ending is not None:
+                start = frames-ending[name]-i*RATE
+                if lost < size-max(0, start) or (0 < start <= size and lost == size):
+                    raise ValueError("terminal loss differs from measured seconds")
+            missing[name] += lost
+            markers[name] += count
+        if shared:
+            overlap = integer(losses, "both")
+            check_intersection(losses["system"], losses["microphone"], overlap, size)
+            if ending and overlap < size-max(0, frames-ending["both"]-i*RATE):
+                raise ValueError("missing shared terminal loss")
+            both += overlap
+    if shared and both != integer(report, "both_missing"):
+        raise ValueError("shared interruption totals disagree")
+    return dict(requested_seconds=seconds, mixed_frames=frames, missing=missing, markers=markers,
+                both_missing=both if shared else None, ending_frames=ending)
+
+
+def review(baseline, origin, *, permission=None, hotplug=None):
+    hour = capture(baseline, baseline=True)
+    recovery = {}
+    for event, reports in (("permission", permission), ("hotplug", hotplug)):
+        if reports is None:
+            continue
+        prefix, restart = reports
+        recovery[event] = dict(interrupted=stopped(prefix), restarted=capture(restart, baseline=False))
+    complete = len(recovery) == 2 and all(not item["restarted"]["limitations"] for item in recovery.values())
+    return dict(declared_origin=origin, baseline=hour, recovery=recovery,
+                physical_hour_for_review=origin == "physical" and not hour["limitations"],
+                physical_recovery_for_review=origin == "physical" and complete)
+
+
+def unique_fields(pairs):
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("duplicate report field")
+    return row
+
+
+def read(path):
+    with path.open(encoding="utf-8-sig") as file:
+        return json.load(file, object_pairs_hook=unique_fields)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path, help="one complete audio_probe_report JSON")
+    parser.add_argument("--origin", choices=("physical", "synthetic", "unknown"), default="unknown",
+                        help="operator declaration for the supplied observations")
+    for name in ("permission", "hotplug"):
+        parser.add_argument("--"+name, nargs=2, type=Path, metavar=("STOPPED", "RESTARTED"),
+                            help="separate interrupted and fresh probe JSON files for "+name)
+    args = parser.parse_args()
+    try:
+        pairs = {name: getattr(args, name) for name in ("permission", "hotplug") if getattr(args, name)}
+        paths = [args.baseline, *(path for pair in pairs.values() for path in pair)]
+        for i, path in enumerate(paths):
+            if any(path.samefile(other) for other in paths[:i]):
+                raise ValueError("reused observation")
+        observations = {name: [read(path) for path in pair] for name, pair in pairs.items()}
+        result = review(read(args.baseline), args.origin, **observations)
+        print(json.dumps(result, indent=2, allow_nan=False))
+    except (OSError, KeyError, ValueError, OverflowError, TypeError, AttributeError, RecursionError):
+        parser.error("invalid or unreadable dual-input evidence")
+    if not result["physical_hour_for_review"]:
+        parser.exit(1, "physical hour evidence incomplete\n")
+    if pairs and not result["physical_recovery_for_review"]:
+        parser.exit(1, "physical recovery evidence incomplete\n")
+
+
+if __name__ == "__main__":
+    main()

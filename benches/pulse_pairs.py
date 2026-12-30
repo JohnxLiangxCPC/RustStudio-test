@@ -17,9 +17,14 @@ def one(text, prefix, pattern):
 
 def pulse_report(text, seconds, mixed):
     """Signed relative positions on the corrected mix timeline, in stereo frames."""
-    pairs, start, end, first, last, minimum, maximum, change = one(
+    values = one(
         text, "Input pulses", r": (\d+) pairs at 48000 Hz, system (\d+)\.\.(\d+), "
         r"mic minus system first (-?\d+), last (-?\d+), min (-?\d+), max (-?\d+), change (-?\d+) frames")
+    return checked_pulses(seconds, mixed, *values)
+
+
+def checked_pulses(seconds, mixed, pairs, start, end, first, last, minimum, maximum, change):
+    """Validate the same signed measurements in raw logs and saved numeric reports."""
     if (not 3 <= seconds <= MAX_TRACE_SECONDS or pairs < 2 or abs(pairs - mixed // RATE) > 1
             or not -RATE // 4 <= minimum <= min(first, last) <= max(first, last) <= maximum <= RATE // 4
             or change != last - first or len({minimum, maximum} - {first, last}) > pairs - 2):

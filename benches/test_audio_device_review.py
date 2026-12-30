@@ -1,0 +1,214 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from audio_device_review import HOUR, RATE, review
+from pulse_pairs import pulse_report
+
+
+def fixture(seconds=3600):
+    total = RATE*seconds
+    line = (f"Input pulses: {seconds} pairs at 48000 Hz, system 24000..{total-24000}, "
+            "mic minus system first -4, last 2, min -100, max 6, change 6 frames")
+    row = dict(requested_seconds=seconds, mixed_frames=total, both_missing=0,
+               pulses=pulse_report(line, seconds, total))
+    for name in ("system", "microphone"):
+        row[name] = dict(missing=0, expired=0, holes=0, underrun=0, resyncs=0,
+                         clock=dict(mean_ppm=0.0, windows=seconds, elapsed_ticks=total,
+                                    input_frames=total, outside_limit=0),
+                         coverage=dict(accepted=total+480, measured=total, pending=480, interrupted=0))
+    return row
+
+
+class DeviceReview(unittest.TestCase):
+    def test_completed_report_does_not_prove_hardware_origin(self):
+        row = fixture()
+        for origin in ("unknown", "synthetic"):
+            self.assertFalse(review(row, origin)["physical_hour_for_review"])
+        row["report_type"] = "offline_clock_replay"
+        result = review(row, "physical")
+        self.assertFalse(result["physical_hour_for_review"])
+        self.assertIn("offline_replay", result["baseline"]["limitations"])
+
+    def test_peak_change_can_exceed_signed_endpoint_change(self):
+        result = review(fixture(), "physical")
+        self.assertTrue(result["physical_hour_for_review"])
+        pulses = result["baseline"]["pulses"]
+        self.assertEqual((pulses["change_frames"], pulses["peak_change_frames"]), (6, 96))
+        self.assertGreater(pulses["relative_ppm"], 0)
+
+    def test_one_block_short_on_common_clock(self):
+        row = fixture()
+        row["mixed_frames"] = HOUR-480
+        self.assertIn("short_mix", review(row, "physical")["baseline"]["limitations"])
+
+    def test_incomplete_observations_are_not_clean_zeros(self):
+        row = fixture()
+        del row["pulses"], row["microphone"]["coverage"]
+        row["microphone"]["clock"] = None
+        result = review(row, "physical")
+        self.assertFalse(result["physical_hour_for_review"])
+        self.assertEqual(result["baseline"]["limitations"],
+                         ["microphone_clock_unavailable", "microphone_coverage_unavailable", "no_pulse_comparison"])
+
+    def test_count_shared_frames_once(self):
+        row = fixture()
+        row["system"].update(missing=100, holes=100)
+        row["microphone"].update(missing=80, expired=80)
+        row["both_missing"] = 60
+        self.assertEqual(review(row, "physical")["baseline"]["any_missing"], 120)
+
+    def test_corrupt_clock_loss_or_pulse_is_rejected(self):
+        for key in ("pending", "ppm", "pulses", "mix", "bool", "loss", "joint", "interrupted"):
+            row = fixture()
+            if key == "pending":
+                row["system"]["coverage"]["pending"] = 42
+            elif key == "ppm":
+                row["microphone"]["clock"]["mean_ppm"] = 10.0
+            elif key == "pulses":
+                row["pulses"]["change_frames"] = 0
+            elif key == "mix":
+                row["mixed_frames"] -= 1
+            elif key == "bool":
+                row["system"]["missing"] = False
+            elif key == "loss":
+                row["microphone"]["holes"] = 1
+            elif key == "joint":
+                row["both_missing"] = 1
+            else:
+                row["interrupted"] = True
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                review(row, "physical")
+
+    def test_cli_withholds_private_fields_and_rejects_duplicate_keys(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"private.json"
+            cmd = [sys.executable, "-B", str(Path(__file__).with_name("audio_device_review.py")), str(path)]
+            row = fixture()
+            row["system"]["device"] = "PRIVATE"
+            row["pulses"]["raw_log"] = "PRIVATE"
+            path.write_text(json.dumps(row), encoding="utf-8")
+            result = subprocess.run(cmd, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(json.loads(result.stdout)["declared_origin"], "unknown")
+            self.assertNotIn("PRIVATE", result.stdout)
+            path.write_text('{"both_missing":0,'+json.dumps(row)[1:], encoding="utf-8")
+            result = subprocess.run(cmd, text=True, capture_output=True)
+            self.assertEqual((result.returncode, result.stdout), (2, ""))
+            self.assertNotIn(str(path), result.stderr)
+
+
+def prefix():
+    return dict(interrupted=True, requested_seconds=6, mixed_frames=RATE+480, both_missing=240,
+                seconds=[dict(frames=RATE, missing=dict(system=0, microphone=120, both=0),
+                              markers=dict(system=1, microphone=1)),
+                         dict(frames=480, missing=dict(system=240, microphone=480, both=240),
+                              markers=dict(system=0, microphone=0))],
+                ending_frames=dict(system=240, microphone=600, both=240))
+
+
+class RecoveryReview(unittest.TestCase):
+    def test_scheduler_counts_belong_to_one_dual_input_take(self):
+        def with_waits(seconds):
+            row = fixture(seconds)
+            for name, size in (("system", 128), ("microphone", 512)):
+                packets = (row[name]["coverage"]["accepted"] + size - 1) // size
+                row[name].update(timestamp_gaps=1, runnable_waits=dict(
+                    packets=packets, gap=dict(below=0, reached=1, unavailable=0),
+                    contiguous=dict(below=packets-3, reached=0, unavailable=1),
+                    other=dict(below=0, reached=0, unavailable=0)))
+            return row
+
+        baseline, restart = with_waits(3600), with_waits(6)
+        result = review(baseline, "synthetic", permission=(prefix(), restart), hotplug=(prefix(), fixture(7)))
+        self.assertFalse(result["physical_hour_for_review"])
+        self.assertFalse(result["physical_recovery_for_review"])
+        for name in ("system", "microphone"):
+            initial = result["baseline"]["tracks"][name]["runnable_waits"]
+            resumed = result["recovery"]["permission"]["restarted"]["tracks"][name]["runnable_waits"]
+            self.assertGreater(initial["packets"], resumed["packets"])
+            self.assertEqual(resumed["gap"]["reached_percent"], 100)
+            self.assertNotIn("runnable_waits", result["recovery"]["hotplug"]["restarted"]["tracks"][name])
+
+        for name in ("system", "microphone"):
+            broken = with_waits(6)
+            del broken[name]["runnable_waits"]
+            with self.assertRaises(ValueError):
+                review(baseline, "synthetic", permission=(prefix(), broken))
+        baseline["report_type"] = "offline_clock_replay"
+        with self.assertRaises(ValueError):
+            review(baseline, "synthetic")
+
+
+    def test_prefix_ends_on_a_partial_second_and_never_extends_the_hour(self):
+        result = review(fixture(3599), "physical", permission=(prefix(), fixture(6)),
+                        hotplug=(prefix(), fixture(7)))
+        self.assertFalse(result["physical_hour_for_review"])
+        self.assertTrue(result["physical_recovery_for_review"])
+        item = result["recovery"]["permission"]
+        self.assertEqual(item["interrupted"]["mixed_frames"], 48480)
+        self.assertEqual(item["interrupted"]["missing"], dict(system=240, microphone=600))
+        self.assertEqual(item["restarted"]["any_missing"], 0)
+        self.assertEqual(result["recovery"]["hotplug"]["restarted"]["pulses"]["pairs"], 7)
+
+    def test_missing_event_or_offline_restart_keeps_recovery_open(self):
+        args = dict(permission=(prefix(), fixture(6)))
+        self.assertFalse(review(fixture(), "physical", **args)["physical_recovery_for_review"])
+        for reason in ("offline", "no_markers"):
+            restart = fixture(5)
+            if reason == "offline":
+                restart["report_type"] = "offline_clock_replay"
+            else:
+                del restart["pulses"]
+            result = review(fixture(), "physical", hotplug=(prefix(), restart), **args)
+            self.assertFalse(result["physical_recovery_for_review"])
+            self.assertTrue(result["physical_hour_for_review"])
+
+    def test_unknown_intersection_and_unknown_suffix_remain_unknown(self):
+        old = prefix()
+        del old["both_missing"], old["ending_frames"]
+        for bucket in old["seconds"]:
+            del bucket["missing"]["both"]
+        result = review(fixture(), "unknown", permission=(old, fixture(6)))
+        stopped = result["recovery"]["permission"]["interrupted"]
+        self.assertIsNone(stopped["both_missing"])
+        self.assertIsNone(stopped["ending_frames"])
+
+    def test_invalid_partial_second_or_reused_completed_report(self):
+        for error in ("complete", "short", "shared", "terminal", "markers", "length", "mixed", "full"):
+            original = prefix()
+            if error == "complete":
+                original = fixture()
+            elif error == "short":
+                original["seconds"].pop()
+            elif error == "shared":
+                original["seconds"][1]["missing"]["both"] = 0
+            elif error == "terminal":
+                original["ending_frames"]["microphone"] += 1
+            elif error == "markers":
+                original["seconds"][1]["markers"]["system"] = 1
+            elif error == "length":
+                original["seconds"][0]["frames"] = 1
+            elif error == "mixed":
+                del original["seconds"][1]["missing"]["both"]
+            else:
+                original["mixed_frames"] = 6*RATE
+            with self.subTest(error=error), self.assertRaises(ValueError):
+                review(fixture(), "physical", permission=(original, fixture(6)))
+
+    def test_cli_requires_distinct_files_and_hides_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            for index, data in enumerate((fixture(), prefix(), fixture(6), prefix(), fixture(7))):
+                (path/str(index)).write_text(json.dumps(data), encoding="utf-8")
+            runner = str(Path(__file__).with_name("audio_device_review.py"))
+            cmd = [sys.executable, "-B", runner, "0", "--origin", "physical", "--permission", "1", "2"]
+            for args, code in [([], 1), (["--hotplug", "3", "4"], 0), (["--hotplug", "./1", "4"], 2)]:
+                run = subprocess.run(cmd+args, cwd=path, text=True, capture_output=True)
+                self.assertEqual(run.returncode, code, run.stderr)
+                if code != 2:
+                    self.assertEqual(json.loads(run.stdout)["physical_recovery_for_review"], code == 0)
+                self.assertNotIn(folder, run.stdout+run.stderr)
