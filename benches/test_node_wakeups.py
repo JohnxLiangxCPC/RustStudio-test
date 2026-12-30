@@ -1,0 +1,38 @@
+"""Verify one-to-one links between PipeWire target logs and profiler signals."""
+import unittest
+
+from node_wakeups import NODES, collect, logging_env, match_signals
+
+GRAPH = {NODES[0]: (7, 11), NODES[1]: (8, 12)}
+EVENT = ("[I] pw.node: (ruststudio-system-7) xrun state:0x1234 pending:1/1 s:101 a:99 f:100 "
+         "waiting:0 process:1 status:triggered (0 suppressed)")
+MISSED = "[I] pw.node: (ruststudio-system-32) client missed 3 wakeups"
+
+
+class Wakeups(unittest.TestCase):
+    def test_private_logger_leaves_parent_unchanged(self):
+        env = dict(PIPEWIRE_LOG="file", PIPEWIRE_DEBUG="0", PIPEWIRE_REMOTE="private")
+        self.assertEqual(logging_env(env, 4), dict(PIPEWIRE_REMOTE="private", PIPEWIRE_DEBUG="1,pw.node:4",
+                                                    PIPEWIRE_LOG_COLOR="false"))
+        self.assertEqual(env["PIPEWIRE_LOG"], "file")
+
+    def test_count_messages_and_coalesced_wakeups_separately(self):
+        daemon = "\n".join((EVENT, EVENT.replace("-7)", "-9)"), EVENT.replace("triggered", "awake"),
+                            "(ruststudio-mic-8) running -> idle", MISSED))
+        client = "\n".join((MISSED, MISSED.replace("3 wakeups", "1 wakeups"), EVENT))
+        report, signals = collect(daemon, client, GRAPH)
+        self.assertEqual(report["system"], dict(target=dict(triggered=1, awake=1), client=dict(messages=2, missed=4)))
+        self.assertEqual(report["microphone"], dict(target=dict(triggered=0, awake=0), client=None))
+        self.assertEqual(signals, dict(system=[101, 101], microphone=[]))
+        self.assertIsNone(collect("", "", GRAPH)[1]["system"])
+
+    def test_unknown_format_does_not_imply_zero(self):
+        for server, client in [(EVENT.replace(" s:", " time:"), ""), ("", MISSED.replace("3 wakeups", "0 wakeups"))]:
+            with self.assertRaises(ValueError):
+                collect(server, client, GRAPH)
+
+    def test_only_unique_signals_at_paired_rises_match(self):
+        cycles = [dict(followers={"n": dict(signal=s)}) for s in (0, 100, 101, 101, 102, 103, 104)]
+        rises = [dict(last=i, signal="previous") for i in range(2, 7)] + [dict(last=7), dict(last=8, signal="early")]
+        result = match_signals(cycles, "n", 2, [0, 100, 101, 102, 102, 103, 104, 105], rises)
+        self.assertEqual(result, dict(rise_cycles=[3], unmatched=7))

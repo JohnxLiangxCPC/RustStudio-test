@@ -225,7 +225,8 @@ def observe(records, graph, first, last, quantum):
 
 
 def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False,
-          reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None):
+          reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None,
+          trace_wakeups=False):
     from cut_pressure import Load
     from native_priority import recorder_error
     with ExitStack() as stack:
@@ -248,7 +249,12 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         def server(directory, config, remote):
             env = dict(os.environ, XDG_RUNTIME_DIR=str(directory), XDG_CONFIG_HOME=str(directory),
                        PIPEWIRE_REMOTE=remote, PIPEWIRE_RUNTIME_DIR=str(directory), LC_ALL="C")
-            daemon = start(["pipewire", "-c", config], env, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            daemon_env, sink = env, sp.DEVNULL
+            if trace_wakeups and remote == REMOTE:
+                from node_wakeups import logging_env
+                daemon_env = logging_env(env, 4)
+                sink = stack.enter_context((root / "audio.log").open("wb"))
+            daemon = start(["pipewire", "-c", config], daemon_env, stdout=sp.DEVNULL, stderr=sink)
             wait_for(daemon, (directory / remote).is_socket)
             return env, daemon.pid
 
@@ -300,6 +306,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         errors = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         report["stage"] = "links"
+        if trace_wakeups:
+            from node_wakeups import logging_env
+            client = logging_env(client, 3)
         proc = start(["dbus-run-session", "--", portal, cli, str(node), str(SECONDS),
                       "trace-segments", folder, str(SEGMENT), "1080p30"], client, stdout=log, stderr=errors)
         try:
@@ -395,8 +404,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if profiler.wait(timeout=5):
             raise RuntimeError("profiler failed")
         raw.seek(0)
+        logs = (root / "audio.log", diagnostics) if trace_wakeups else None
         try:
-            finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause)
+            finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause,
+                   logs=logs)
         except ProfileBreak:
             if activity_rows is not None and "packets" in report:
                 from encoder_activity import activity
@@ -458,10 +469,14 @@ def clock_context(records, lower, upper, error):
         return dict(previous=step(index-1), failed=step(index), following=step(index+1))
 
 
-def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause):
+def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause, *, logs=None):
     """Check the files even when the profiler cannot prove cycle continuity."""
     report["stage"] = "profile"
     try:
+        signals = None
+        if logs is not None:
+            from node_wakeups import collect
+            report["node_logs"], signals = collect(logs[0].read_text(), logs[1], graph)
         records = json.load(raw)
         worker = observe(records, graph, *points, quantum)
         report["worker"] = worker
@@ -470,7 +485,7 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             from full_hd_dispatch import verify_recorder
             report["stage"] = "cycles"
             report["cycles"] = summarize(text, records, worker, points[0][1], points[1][0],
-                                         SECONDS * RATE, graph["Dummy-Driver"][0], pause=pause)
+                                         SECONDS * RATE, graph["Dummy-Driver"][0], pause=pause, signals=signals)
             verify_recorder(text, report["cycles"])
             if "input_sizes" in report:
                 from clock_rejections import correlate
@@ -556,6 +571,8 @@ if __name__ == "__main__":
                         help="set and verify only the extra encoder's nice value")
     parser.add_argument("--trace-cycles", action="store_true",
                         help="match individual mixer gaps to packet dispatch and driver cycles")
+    parser.add_argument("--trace-wakeups", action="store_true",
+                        help="compare private PipeWire node logs with profiler counter changes")
     parser.add_argument("--trace-encoder", action="store_true",
                         help="sample the auxiliary FFmpeg CPU clock around final SPA waits")
     parser.add_argument("--reference-pause", action="store_true",
@@ -565,6 +582,8 @@ if __name__ == "__main__":
     if args.player_frames is not None and args.quantum is not None:
         parser.error("--player-frames requires --negotiated-quantum")
     enabled = args.encoder_fps is not None
+    if args.trace_wakeups and not args.trace_cycles:
+        parser.error("--trace-wakeups requires --trace-cycles")
     if args.extra_encoder_nice is not None and not enabled:
         parser.error("--extra-encoder-nice requires an extra encoder")
     if args.trace_encoder and (not enabled or not args.trace_cycles or args.reference_pause):
@@ -575,7 +594,7 @@ if __name__ == "__main__":
         trial(*(p.resolve(strict=True) for p in (args.cli, args.portal, args.pattern)),
               args.quantum, result, extra_encoder=enabled, encoder_fps=args.encoder_fps, trace_cycles=args.trace_cycles,
               reference_pause=args.reference_pause, player_frames=args.player_frames, trace_encoder=args.trace_encoder,
-              encoder_nice=args.extra_encoder_nice)
+              encoder_nice=args.extra_encoder_nice, trace_wakeups=args.trace_wakeups)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

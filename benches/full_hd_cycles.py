@@ -74,7 +74,7 @@ def split_loss(part, name, gaps, spans, cycles, node, base):
     return pieces
 
 
-def summarize(text, records, worker, lower, upper, expected_frames, driver, *, pause=None):
+def summarize(text, records, worker, lower, upper, expected_frames, driver, *, pause=None, signals=None):
     # profiles trims each track at its own first and last observation.
     # Rebase both on the same sequence of observed driver cycles.
     clocks = profiles(records)
@@ -116,6 +116,9 @@ def summarize(text, records, worker, lower, upper, expected_frames, driver, *, p
                     gap["return_window"] = return_window(cycles, node, timeline["spans"], k, lower, upper)
         tracks[name] = dict(gaps=gaps, xruns=total, worker_xruns=bounds["worker"]["xruns"],
                             xrun_intervals=bounds, rises=rises, flat_wake=stats["flat"], losses=[])
+        if signals is not None and signals[name] is not None:
+            from node_wakeups import match_signals
+            tracks[name]["target_signals"] = match_signals(cycles, node, base, signals[name], rises)
     match_mixer(text, tracks, expected_frames, clocks, intervals, shared)
     if pause is not None:
         window = pause_window(shared, pause, lower, upper)
