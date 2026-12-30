@@ -222,6 +222,24 @@ fn report(previous: Saved, current: Saved) -> String {
     }
     previous.append(&mut text, "Previous");
     current.append(&mut text, "Latest");
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    if previous.request != current.request {
+        for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+            // Equal ranges need not have the same distribution. Only report
+            // a fixed packet length observed on a route with saved holes.
+            if (previous.holes[i] > 0 || current.holes[i] > 0)
+                && let Some((lo, hi)) = current.packets[i]
+                && lo == hi
+                && previous.packets[i] == current.packets[i]
+            {
+                write!(
+                    text,
+                    "\n{name} used {lo}-frame packets in both takes despite the change in requested latency."
+                )
+                .unwrap();
+            }
+        }
+    }
     text.push_str("\nShared frames count toward both inputs. Expired frames and waits for input are excluded. Check that the sources and load were similar.");
     text
 }
@@ -303,6 +321,49 @@ mod tests {
         assert!(!text.contains("launcher"));
         lost.worker_cpus = Some(1);
         assert_eq!(report(clean, lost).matches("launcher").count(), 1);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn changed_request_requires_fixed_packets_and_a_gap_on_that_input() {
+        let mut a = take(48_000, [128, 0], 0);
+        a.packets = [Some((128, 128)), Some((512, 512))];
+        let mut b = a;
+        b.holes = [0, 0];
+        let note = "packets in both takes";
+        assert!(!report(a, b).contains(note));
+        b.request = 2048;
+        for text in [report(a, b), report(b, a)] {
+            assert!(text.contains("System audio used 128-frame packets in both takes"));
+            assert_eq!(text.matches(note).count(), 1);
+        }
+        for size in [None, Some((64, 128)), Some((512, 512))] {
+            b.packets[0] = size;
+            assert!(!report(a, b).contains(note));
+            assert!(!report(b, a).contains(note));
+        }
+        a.packets[0] = Some((128, 256));
+        b.packets[0] = a.packets[0];
+        assert!(!report(a, b).contains(note));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn changed_request_uses_the_two_saved_takes_in_the_comparison_clipboard() {
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        let mut a = take(48_000, [128, 0], 0);
+        a.packets = [Some((128, 128)), Some((512, 512))];
+        let mut b = take(96_000, [0, 512], 0);
+        b.request = 1024;
+        b.packets = a.packets;
+        app.recorder.gap_comparison.push(Some(a));
+        app.recorder.gap_comparison.push(Some(b));
+        let text = copy_comparison(&mut app, egui::vec2(400.0, 800.0));
+        assert_eq!(text, report(a, b));
+        assert_eq!(text.matches("packets in both takes").count(), 2);
+        assert!(text.contains("Microphone used 512-frame packets"));
+        assert!(!app.audio_report().contains("packets in both takes"));
     }
 
     #[test]
