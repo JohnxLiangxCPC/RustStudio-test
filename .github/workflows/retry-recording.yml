@@ -1,23 +1,41 @@
-name: Verify peak wait coverage in long recording traces
+name: Verify rejected input packet timing
 on:
   push:
-    branches: [probe/window-wait-peak-20261230]
+    branches: [probe/trace-clock-rejections-20261230]
 permissions:
   contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  checks:
+  workspace:
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check retained and omitted wait coverage
-        shell: bash
+      - name: Install Linux development libraries
+        timeout-minutes: 7
         run: |
-          cd benches
-          python3 -B -m unittest test_recording_xrun_windows test_recording_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
-            tail -15 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Check default Linux workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace
+      - name: Check all Linux features
+        if: success() || failure()
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features
+
+      - name: Check Rust formatting for the measured code
+        run: |
+          rustfmt --edition 2024 --config skip_children=true --check apps/studio-cli/src/audio_probe/graph/rejections.rs > "$RUNNER_TEMP/fmt" || {
+            head -65 "$RUNNER_TEMP/fmt" | split -l 8 - "$RUNNER_TEMP/frag"; for file in "$RUNNER_TEMP"/frag*; do paste -sd "|" "$file" | sed "s/^/::error::/"; done
             exit 1
           }
-          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'

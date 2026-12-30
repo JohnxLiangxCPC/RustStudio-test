@@ -3,6 +3,7 @@
 mod raw_wait;
 mod ready_pairs;
 mod recording_wait;
+mod rejections;
 pub(super) use recording_wait::recording_waits;
 mod sizes;
 use std::collections::VecDeque;
@@ -488,6 +489,7 @@ pub(super) struct Stats {
     ready_pairs: Option<Box<ready_pairs::Summary>>,
     size_trace: sizes::Trace,
     prior_late: Option<(u64, LatePacket)>,
+    rejections: rejections::Trace,
     previous: Option<Boundary>,
     pending_video: VideoWindow,
     total_hold: Duration,
@@ -687,6 +689,11 @@ impl Stats {
         let Some(trace) = &mut self.trace else {
             return;
         };
+        if let Some(edge) = &self.previous
+            && self.packets.checked_sub(1) == Some(sequence)
+        {
+            self.rejections.observe(sequence, accepted, edge);
+        }
         // On consecutive jumps the same push can complete the latest pair
         // and follow the preceding one. At capacity only the latter remains.
         for gap in trace.iter_mut().rev().take(2) {
@@ -707,6 +714,7 @@ impl Stats {
         self.trace = Some(Vec::with_capacity(MAX_GAPS));
         self.ready_pairs = Some(Box::default());
         self.raw_wait = raw_wait::Summary::default();
+        self.rejections = rejections::Trace::enabled();
         self.size_trace = sizes::Trace::enabled();
         self.zero_packets = ZeroTrace::enabled();
         self.controls = Vec::with_capacity(MAX_GAPS);
@@ -1131,6 +1139,7 @@ impl Stats {
             )?;
             writeln!(out, "{name} gap positions: {} from mix start", trace.len())?;
             self.raw_wait.write(out, name, gaps)?;
+            self.rejections.write(out, name, origin)?;
             let packets = self.gap_packets;
             if packets.covers(gaps) {
                 writeln!(
