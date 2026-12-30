@@ -6,6 +6,7 @@ use studio_core::scene::{
     SceneItemId, SolidColor, SourceId, SourceKind,
 };
 
+mod caption;
 mod still;
 mod transform;
 
@@ -26,6 +27,7 @@ struct Draft {
     selected: Option<SceneItemId>,
     deleting: Option<SceneId>,
     loading: Option<still::Loading>,
+    caption: caption::Caption,
     texture: Option<egui::TextureHandle>,
     error: Option<String>,
 }
@@ -84,6 +86,7 @@ impl Draft {
             selected: None,
             deleting: None,
             loading: None,
+            caption: Default::default(),
             texture: None,
             error: None,
         }
@@ -153,6 +156,7 @@ impl Draft {
             ui.add_enabled_ui(self.loading.is_none(), |ui| self.scenes(ui));
             if self.deleting.is_none() {
                 self.image_drop(ui);
+                self.caption_controls(ui);
                 self.layers(ui);
             }
             let current = self.editor.snapshot();

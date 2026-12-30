@@ -131,6 +131,25 @@ impl SceneEditor {
         scene: SceneId,
         image: StaticImage,
     ) -> Result<SceneItemId, EditError> {
+        self.place_static(scene, image, "Image")
+    }
+
+    /// Place the final glyph pixels. Do not put the user's text in a layer
+    /// label or resolve the system font again on subsequent frames.
+    pub fn place_caption(
+        &mut self,
+        scene: SceneId,
+        image: StaticImage,
+    ) -> Result<SceneItemId, EditError> {
+        self.place_static(scene, image, "Text")
+    }
+
+    fn place_static(
+        &mut self,
+        scene: SceneId,
+        image: StaticImage,
+        label: &str,
+    ) -> Result<SceneItemId, EditError> {
         let active = self.plan.root();
         if active.scene != scene {
             return Err(EditError::InactiveScene(scene));
@@ -149,7 +168,7 @@ impl SceneEditor {
             .min(active.canvas.width.get() as f32 / size.width.get() as f32)
             .min(active.canvas.height.get() as f32 / size.height.get() as f32);
         self.draft.sources.push(DraftSource {
-            name: Some("Image".into()),
+            name: Some(label.into()),
             kind: SourceKind::Image {
                 hint: ImageHint::Missing,
                 linear_alpha: false,
