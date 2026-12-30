@@ -1,7 +1,7 @@
-name: Check CPU activity at matching phases without timestamp gaps
+name: Measure encoder activity during peer-only audio polls
 on:
   push:
-    branches: [probe/hd-aux-matched-20261230]
+    branches: [probe/hd-peer-activity-20261230]
 permissions:
   contents: read
 env:

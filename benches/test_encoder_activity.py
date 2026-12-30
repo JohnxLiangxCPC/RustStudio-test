@@ -41,6 +41,44 @@ class ActivityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(self.rows, 0, d | dict(callback_cycle_ns=[4, 3]), 40)
 
+    def test_peer_wait_includes_unknown_time_between_polls(self):
+        # Rebase a 128-frame system gap to the one-second tick. Keep the
+        # 2,966 ns final wait independent of the earlier microphone poll.
+        rows = [Reading(i*500_000, i*500_000+1, i*20) for i in range(1800, 2200)]
+        cb = dict(count=1, routes=["peer_pcm"], wall_ns=5291859, before_ns=4559,
+                  wait_ns=5260901, after_ns=26399)
+        parts = dict(intervening=5291859, between_polls=17563, before=2725, wait=2966, after=4217)
+        d = dict(poll_ns=parts, callback_cycle_ns=[56163, 56223], intervening=1, earlier=dict(callback=cb))
+        data = compare(rows, 48000, d, 20_000_000, phase=80_000_000, gaps=[(44160, 44200)])
+        self.assertIsNone(data["wait"]["inner_ns"])
+        peer = data["peer"]
+        self.assertEqual(peer["uncertainty_ns"], 17623)
+        self.assertEqual(peer["wait"], bounds(rows, (994741392, 994759015), (1000002293, 1000019916)))
+        self.assertEqual(peer["wait"]["inner_ns"], 200)
+        self.assertEqual(peer["earlier"], peer["later"])
+        self.assertNotIn("prior_phase", peer)
+        self.assertEqual(peer["next_phase"], peer["wait"])
+        parts["wait"] = 0
+        self.assertEqual(set(compare(rows, 48000, d, 20_000_000)), {"peer"})
+
+    def test_peer_wait_requires_one_complete_identifiable_iteration(self):
+        cb = dict(count=1, routes=["peer_pcm"], wall_ns=37, before_ns=5, wait_ns=30, after_ns=2)
+        parts = dict(intervening=37, between_polls=8, before=3, wait=5, after=2)
+        d = dict(poll_ns=parts, callback_cycle_ns=[109, 112], intervening=1, earlier=dict(callback=cb))
+        self.assertEqual(set(compare(self.rows, 0, d, 40)["peer"]), {"wait", "uncertainty_ns"})
+        final = compare(self.rows, 0, d | dict(earlier=None), 40)
+        for other in (dict(intervening=2), dict(earlier=dict(callback=cb | dict(count=2))),
+                      dict(poll_ns={k: v for k, v in parts.items() if k != "between_polls"}),
+                      dict(earlier=dict(callback={k: v for k, v in cb.items() if k != "wait_ns"}))):
+            self.assertEqual(compare(self.rows, 0, d | other, 40), final)
+        for route in ("peer_empty", "peer", "no_buffer+peer_pcm", "no_buffer"):
+            cb["routes"] = [route]
+            self.assertEqual(compare(self.rows, 0, d, 40), final)
+        cb["routes"] = ["peer_pcm"]
+        cb["after_ns"] += 1
+        with self.assertRaises(ValueError):
+            compare(self.rows, 0, d, 40)
+
     def test_same_phase_control_excludes_contact_on_either_tick(self):
         rows = [Reading(i*10**6, i*10**6+100, i*100) for i in range(900, 1101)]
         data = dict(poll_ns=dict(wait=5_000_000, after=0), callback_cycle_ns=[0, 40])
