@@ -1,7 +1,7 @@
 name: Check Lite interrupted and archived audio tail copies against both MP4s
 on:
   push:
-    branches: [probe/lite-tail-verify-20261230]
+    branches: [probe/lite-tail-runner-20261230]
 permissions:
   contents: read
 env:
@@ -24,13 +24,17 @@ jobs:
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
       - name: Build the release Lite session fixture
         run: |
+          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
+          #!/bin/bash
+          set -e
+          install -m755 "$1" "$RUNNER_TEMP/lite"
+          exec "$@"
+          RUNNER
+          chmod +x "$RUNNER_TEMP/keep-test"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
           python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::tests::
-          mapfile -t tests < <(find target/release/deps -type f -executable -name 'desktop-*')
-          if test "${#tests[@]}" != 1; then
-            echo "::error::Found ${#tests[@]} Lite test binaries"
-            exit 1
-          fi
-          cp "${tests[0]}" "$RUNNER_TEMP/lite"
+          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
+          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
