@@ -172,12 +172,19 @@ def routing_hint(text, name, row, action):
     if not sizes:
         return dict(route=needed, packets=None)
     size, = sizes
+    suffix = " All buffer gaps for this input were outside saved video."
+    excluded = size.endswith(suffix)
+    if excluded:
+        size = size.removesuffix(suffix)
     match = re.fullmatch(r"Longest (\d+) frames, requested (\d+)\."
                          r"( Compare input gaps with other low-latency playback paused\.)?", size)
     if (not match or not 0 < int(match[1]) < int(match[2]) or not row["missing"] or not row["gaps"]
-            or bool(match[3]) != (row["marked"] < row["gaps"])):
+            or bool(match[3]) != (not excluded and row["marked"] < row["gaps"])):
         raise ValueError("inconsistent short packet comparison")
-    return dict(route=needed, packets=[int(match[1]), int(match[2])], compare=bool(match[3]))
+    result = dict(route=needed, packets=[int(match[1]), int(match[2])], compare=bool(match[3]))
+    if excluded:
+        result["outside"] = True
+    return result
 
 
 def compare_reports(text, before, after, switch):

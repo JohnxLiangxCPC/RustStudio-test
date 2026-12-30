@@ -48,6 +48,11 @@ class LitePauseAccess(unittest.TestCase):
         got = routing_hint(text, "system", row, "copied")
         self.assertEqual(got, dict(route=True, packets=[512, 960], compare=False))
         self.assertTrue(routing_hint(text+extra, "system", mixed, "copied")["compare"])
+        outside = " All buffer gaps for this input were outside saved video."
+        self.assertEqual(routing_hint(text+outside, "system", mixed, "copied"),
+                         dict(route=True, packets=[512, 960], compare=False, outside=True))
+        with self.assertRaises(ValueError):
+            routing_hint(text+extra+outside, "system", mixed, "copied")
         for bad in [text+extra, text.replace("copied", "archived"), text.replace("512", "960"),
                     text.replace("System audio", "Microphone"), text+"\n"+text]:
             with self.assertRaises(ValueError):

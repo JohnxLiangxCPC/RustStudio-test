@@ -147,7 +147,7 @@ impl Desktop {
                             ui.label(text);
                         }
                         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-                        playback_guidance(ui, take.missing, inputs, take.take_latency);
+                        playback_guidance(ui, take.missing, inputs, take.take_latency, take.published_input_holes);
                     }
                 });
             if let Some(gap) = &take.saved_incomplete_gap
@@ -225,7 +225,7 @@ impl Desktop {
             if let Some(inputs) = &take.saved_inputs {
                 append_input(&mut report, name, take.missing[i], &inputs[i]);
                 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-                append_playback_hint(&mut report, name, &inputs[i], take.take_latency);
+                append_playback_hint(&mut report, name, &inputs[i], take.take_latency, take.published_input_holes.map(|pair| pair[i]));
             }
             let Some(window) = &take.saved_dropouts[i] else {
                 continue;
@@ -371,15 +371,14 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
         write!(report, "\n{returns}").unwrap();
     }
     let positions = control.pre_gap_zero_publications();
-    for ((name, input), position) in ["System audio", "Microphone"]
-        .into_iter()
-        .zip(&inputs)
-        .zip(positions)
-    {
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    let published = control.published_input_buffer_holes();
+    for ((i, input), position) in inputs.iter().enumerate().zip(positions) {
+        let name = ["System audio", "Microphone"][i];
         append_before_gap(&mut report, name, input.before_gap_zeros, position);
         append_timing(&mut report, name, input);
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-        append_playback_hint(&mut report, name, input, control.audio_latency());
+        append_playback_hint(&mut report, name, input, control.audio_latency(), published.map(|pair| pair[i]));
     }
     append_activity(&mut report, &inputs);
     let length = u64::from(control.frames()) * u64::from(control.mode().ticks_per_frame());
@@ -512,10 +511,12 @@ fn playback_guidance(
     missing: [u64; 2],
     inputs: &[studio_recorder::InputDiagnostics; 2],
     request: studio_platform::linux::audio::AudioLatency,
+    published_holes: Option<[u64; 2]>,
 ) {
     let mut compare = false;
     for (i, (name, _)) in PAUSE_ROUTES.into_iter().enumerate() {
         if missing[i] > 0
+            && published_holes.is_none_or(|pair| pair[i] > 0)
             && let Some(packets) = short_packets(&inputs[i], request)
             && packets.compare_playback
         {
@@ -541,6 +542,7 @@ fn append_playback_hint(
     name: &str,
     input: &studio_recorder::InputDiagnostics,
     request: studio_platform::linux::audio::AudioLatency,
+    published_holes: Option<u64>,
 ) {
     let Some(timing) = input.timing else { return };
     let gaps = input.gaps;
@@ -562,7 +564,9 @@ fn append_playback_hint(
             packets.maximum, request as u32
         )
         .unwrap();
-        if packets.compare_playback {
+        if published_holes == Some(0) {
+            report.push_str(" All buffer gaps for this input were outside saved video.");
+        } else if packets.compare_playback {
             report.push_str(" Compare input gaps with other low-latency playback paused.");
         }
     }
@@ -761,6 +765,13 @@ mod tests {
         assert_eq!(text.matches("Short PipeWire packets").count(), 1);
         assert!(text.contains("Microphone  ·  Longest 1024 frames, requested 2048."));
         assert!(text.contains("low-latency playback paused"));
+        app.recorder.published_input_holes = Some([0, 0]);
+        let excluded = app.audio_report();
+        assert!(excluded.contains("Microphone  ·  Longest 1024 frames, requested 2048."));
+        assert!(excluded.contains("All buffer gaps for this input were outside saved video."));
+        assert!(!excluded.contains("low-latency playback paused"));
+        app.recorder.published_input_holes = Some([0, 1]);
+        assert_eq!(app.audio_report(), text);
         app.recorder.select("", true, 1, 1, [100; 2]);
         assert!(!app.audio_report().contains("Short PipeWire packets"));
     }
@@ -791,7 +802,7 @@ mod tests {
                 ..Default::default()
             });
             let mut text = String::new();
-            append_playback_hint(&mut text, name, &input, request);
+            append_playback_hint(&mut text, name, &input, request, None);
             text
         };
         let all = render("Microphone", 960, 2, Frames1024);
@@ -817,7 +828,7 @@ mod tests {
             ..Default::default()
         });
         let mut text = String::new();
-        append_playback_hint(&mut text, "Microphone", &waiting, Frames960);
+        append_playback_hint(&mut text, "Microphone", &waiting, Frames960, None);
         assert!(text.contains("Check the microphone connection and routing."));
         assert!(!text.contains("Short PipeWire packets"));
         for paused in [0, 3] {
@@ -856,7 +867,7 @@ mod tests {
                 ..Default::default()
             });
             let mut out = String::new();
-            append_playback_hint(&mut out, "System audio", &input, Frames960);
+            append_playback_hint(&mut out, "System audio", &input, Frames960, None);
             assert_eq!(
                 out.contains("Short PipeWire packets  ·  System audio"),
                 show
@@ -1162,6 +1173,17 @@ mod tests {
         assert!(both.contains("Microphone  ·  Up to 512 frames per packet (1024 requested)."));
         assert_eq!(both.matches("low-latency playback").count(), 1);
         assert!(both.contains("Check the playback routing."));
+        app.recorder.published_input_holes = Some([0, 1]);
+        let one = hints(&mut app, 1.12);
+        assert!(one.contains("Check the playback routing."));
+        assert!(!one.contains("System audio  ·  Up to"));
+        assert!(one.contains("Microphone  ·  Up to"));
+        assert_eq!(one.matches("low-latency playback").count(), 1);
+        app.recorder.published_input_holes = Some([0, 0]);
+        let excluded = hints(&mut app, 1.15);
+        assert!(!excluded.contains("low-latency playback"));
+        assert!(excluded.contains("Check the playback routing."));
+        app.recorder.published_input_holes = None;
         app.recorder.take_latency = Frames960;
         app.recorder.saved_inputs = Some([input(960, 0), input(512, 2)]);
         let paused = hints(&mut app, 1.2);
