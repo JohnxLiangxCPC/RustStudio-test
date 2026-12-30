@@ -2350,6 +2350,9 @@ fn lite_session() {
         let signal = monitored.unwrap();
         let report = desktop.recorder.encoder_report.as_deref().unwrap();
         assert!(report.starts_with(&format!("Saved take  ·  {}", signal.mode().name())));
+        if let Some(n) = signal.audio_cpus_at_stop() {
+            println!("Lite audio worker CPUs at stop {n}");
+        }
         let worker = signal.encoder_report().unwrap();
         let pictures = signal.picture_use().unwrap();
         assert_eq!(pictures.submitted, signal.frames());

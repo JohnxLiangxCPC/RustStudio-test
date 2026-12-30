@@ -280,6 +280,8 @@ struct Commands {
 struct Shared {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     trace_preview: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    audio_cpus_at_stop: OnceLock<u32>,
     mode: crate::RecordingMode,
     #[cfg(all(
         target_os = "linux",
@@ -402,6 +404,19 @@ impl Control {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub fn audio_latency(&self) -> AudioLatency {
         self.0.commands.audio_latency
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn finish_audio_cpus(&self, count: Option<u32>) {
+        if let Some(n) = count.filter(|&n| n > 0) {
+            let _ = self.0.audio_cpus_at_stop.set(n);
+        }
+    }
+
+    /// Number of logical CPUs in the audio worker's mask when it stopped.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn audio_cpus_at_stop(&self) -> Option<u32> {
+        self.0.audio_cpus_at_stop.get().copied()
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
@@ -2523,4 +2538,20 @@ fn linux_preview_preserves_sixty_fps_across_start_and_reselection() {
             assert!(retry.waiting());
         }
     }
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+fn audio_cpu_count_is_optional_and_local_to_the_attempt() {
+    let control = Control::with_preview();
+    control.finish_audio_cpus(None);
+    control.finish_audio_cpus(Some(0));
+    assert_eq!(control.audio_cpus_at_stop(), None);
+    control.finish_audio_cpus(Some(1));
+    control.finish_audio_cpus(Some(8));
+    let retry = control.next_attempt();
+    assert_eq!(retry.audio_cpus_at_stop(), None);
+    retry.finish_audio_cpus(Some(4));
+    assert_eq!(control.audio_cpus_at_stop(), Some(1));
+    assert_eq!(retry.audio_cpus_at_stop(), Some(4));
 }

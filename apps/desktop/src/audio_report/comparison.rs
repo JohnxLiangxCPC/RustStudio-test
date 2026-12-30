@@ -13,6 +13,8 @@ struct Saved {
     packets: [Option<(u64, u64)>; 2],
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     request: u32,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    worker_cpus: Option<u32>,
 }
 
 // Packet lengths describe the whole raw input, including rejected packets.
@@ -53,6 +55,8 @@ impl Saved {
                 .map(|input| input.timing.and_then(packet_range)),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: control.audio_latency() as u32,
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            worker_cpus: control.audio_cpus_at_stop(),
         };
         for (i, input) in take.saved_inputs.as_ref()?.iter().enumerate() {
             super::unmatched_waiting_frames(take.missing[i], input)?;
@@ -80,6 +84,13 @@ impl Saved {
         .unwrap();
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         write!(text, "  ·  {} frames requested", self.request).unwrap();
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        if let Some(n) = self.worker_cpus {
+            write!(text, "\nAudio worker at stop  ·  Allowed logical CPUs {n}").unwrap();
+            if n == 1 && self.holes != [0, 0] {
+                text.push_str(". If your launcher restricts CPUs, compare a take with normal desktop settings.");
+            }
+        }
         if self.packets.iter().any(Option::is_some) {
             text.push_str("\nRaw packet sizes (frames)");
             for (name, range) in ["System", "Mic"].into_iter().zip(self.packets) {
@@ -215,7 +226,25 @@ mod tests {
             packets: [None; 2],
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: 960,
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            worker_cpus: None,
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn final_affinity_hint_requires_one_allowed_cpu_and_saved_holes_on_that_take() {
+        let mut lost = take(48000, [128, 0], 0);
+        let mut clean = take(48000, [0, 0], 0);
+        assert!(!report(lost, clean).contains("Audio worker"));
+        clean.worker_cpus = Some(1);
+        lost.worker_cpus = Some(4);
+        let text = report(lost, clean);
+        assert!(text.contains("Allowed logical CPUs 4"));
+        assert!(text.contains("Allowed logical CPUs 1"));
+        assert!(!text.contains("launcher"));
+        lost.worker_cpus = Some(1);
+        assert_eq!(report(clean, lost).matches("launcher").count(), 1);
     }
 
     #[test]

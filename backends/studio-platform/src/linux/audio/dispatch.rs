@@ -1595,6 +1595,7 @@ struct Pending {
     ready: Condvar,
     stop: AtomicBool,
     trace_scheduler: AtomicBool,
+    cpus_at_stop: std::sync::OnceLock<u32>,
 }
 
 /// The native streams may take time to close. Stop delivery and wake the
@@ -1608,6 +1609,11 @@ impl Drop for EndDispatch<'_> {
         // Serialize with the consumer's predicate check and entry into wait.
         drop(pending.queue.lock());
         pending.ready.notify_one();
+        // Only the audio thread can sample its own final mask here. Keep
+        // the count, never CPU identities. Failure must not affect shutdown.
+        if let Ok(mask) = rustix::thread::sched_getaffinity(None) {
+            let _ = pending.cpus_at_stop.set(mask.count());
+        }
     }
 }
 
@@ -1630,6 +1636,7 @@ impl Pending {
             ready: Condvar::new(),
             stop: AtomicBool::new(false),
             trace_scheduler: AtomicBool::new(false),
+            cpus_at_stop: Default::default(),
         }
     }
 
@@ -2227,6 +2234,11 @@ impl DualInput {
     /// Discard both queued preview packets and any dispatch already in progress.
     pub fn reset_timeline(&mut self) {
         self.pending.reset_timeline();
+    }
+
+    /// Final worker affinity width, without inferring its history or CPU quota.
+    pub fn worker_cpus_at_stop(&self) -> Option<u32> {
+        self.pending.cpus_at_stop.get().copied().filter(|&n| n > 0)
     }
 
     /// Stop native dispatch and surface a concurrent failure before a new

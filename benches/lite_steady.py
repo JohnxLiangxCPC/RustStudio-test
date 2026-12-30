@@ -336,6 +336,12 @@ def review_steady(row, take, text, records, graph, points):
     from pipewire_retry_recording import inspect
 
     row["stage"] = "steady-reports"
+    if "allowed_cpus" in row or "capture_cpus" in row:
+        cpus, = re.findall(r"^Lite audio worker CPUs at stop (\d+)$", text, re.M)
+        expected = len(row["capture_cpus"]) if row.get("mode") == "inherited" else 1
+        if int(cpus) != expected:
+            raise ValueError("final audio affinity disagrees with the external worker observation")
+        row["worker_cpus_at_stop"] = expected
     count, = re.findall(r"^Lite saved (\d+) frames$", text, re.M)
     if not 720 <= int(count) < 810:
         raise ValueError("unexpected steady duration")

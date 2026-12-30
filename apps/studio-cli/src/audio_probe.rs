@@ -1223,6 +1223,15 @@ impl Inputs {
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub fn shutdown(&mut self) -> std::io::Result<()> {
+        let result = self.stop_dispatch();
+        self.levels
+            .control
+            .finish_audio_cpus(self.devices.worker_cpus_at_stop());
+        result
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    fn stop_dispatch(&mut self) -> std::io::Result<()> {
         self.devices.shutdown()
     }
 
