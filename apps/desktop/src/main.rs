@@ -9,6 +9,7 @@ mod live_activity;
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 mod live_files;
 mod local_keys;
+mod mix_warning;
 mod preferences;
 mod preview_latency;
 mod preview_poll;
@@ -658,7 +659,12 @@ impl Desktop {
                     }
                 }
                 if let Some(signal) = self.recorder.control() {
-                    mix_warning(ui, signal.mix_clipped(), signal.stop_requested());
+                    if let Some(levels) = mix_warning::show(
+                        ui, signal.mix_clipped(), signal.stop_requested(), self.gains()
+                    ) {
+                        self.volume = levels;
+                        ui.ctx().request_repaint();
+                    }
                     if let Some(text) = self.alternating_loss_hint(
                         signal.current_incomplete_frames(), hints.iter().any(Option::is_some)
                     ) {
@@ -999,39 +1005,6 @@ fn dbfs(amplitude: f32) -> String {
         "silent".into()
     } else {
         format!("{:.1} dBFS", 20.0 * amplitude.log10())
-    }
-}
-
-fn mix_warning(ui: &mut Ui, clipped: bool, stopping: bool) {
-    if clipped && !stopping {
-        ui.add(egui::Label::new(
-            RichText::new("Mix clipped. Lower one or both volumes.").color(CORAL).size(12.0)
-        ).wrap())
-        .on_hover_text("The combined audio exceeded 0 dBFS in the last second, even if each input stayed below it.");
-    }
-}
-
-#[test]
-fn mix_warning_wraps_and_clears_on_recovery_or_stop() {
-    let ctx = egui::Context::default();
-    for (clipped, stopping) in [(true, false), (false, false), (true, true)] {
-        let mut output = ctx.run_ui(Default::default(), |ui| {
-            ui.set_width(150.0);
-            mix_warning(ui, clipped, stopping);
-        });
-        output.textures_delta.clear();
-        let message = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) => Some(text),
-            _ => None,
-        });
-        if clipped && !stopping {
-            let label = message.unwrap();
-            assert!(label.galley.text().contains("Lower one or both volumes"));
-            assert!(label.galley.rows.len() > 1);
-            assert_eq!(label.galley.job.sections[0].format.color, CORAL);
-        } else {
-            assert!(message.is_none());
-        }
     }
 }
 
