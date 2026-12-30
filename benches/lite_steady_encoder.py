@@ -88,3 +88,27 @@ def run_pair(lite, portal, attempt, *, phases=False):
     takes = [run(lite, portal, 512, trace=True, pressure=attempt, tones=True, pause_encoder=paused, phases=phases)
              for paused in order]
     return dict(takes=takes, active_minus_paused=compare(attempt, takes))
+
+
+def run_exit_pair(lite, portal, attempt, *, reverse=False):
+    """Compare the same paused load released at two different points in a take."""
+    from lite_steady import run
+
+    if attempt not in (4, 5):
+        raise ValueError("expected the two low-priority shared trials")
+    order = (False, True) if (attempt == 4) != reverse else (True, False)
+    takes = []
+    for deferred in order:
+        row = run(lite, portal, 512, trace=True, pressure=attempt, tones=True,
+                  pause_encoder=True, phases=True, defer_exit=deferred)
+        check_progress(True, row["encoder_frames"], row["encoder"]["cpu_ns"])
+        duration = row["encoder"]["inner_ns"]
+        if (row["stage"] != "complete" or row["worker_nice"] != 19
+                or row["capture_cpu"] != row["encoder_cpu"]
+                or row.get("defer_exit", False) != deferred
+                or (duration < 18_000_000_000 if deferred else not 2_000_000_000 <= duration < 4_000_000_000)):
+            raise ValueError("unexpected pause duration or placement")
+        takes.append(row)
+    if takes[0]["capture_cpu"] != takes[1]["capture_cpu"]:
+        raise ValueError("capture CPU changed between exit trials")
+    return takes

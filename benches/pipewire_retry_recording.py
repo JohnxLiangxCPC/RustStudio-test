@@ -1692,11 +1692,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             try:
                 graph = connect()
                 row["stage"] = "sample-steady"
-                take, points = measure(folder, wait, graph, lambda: json.loads(run(audio, "pw-dump")),
-                                       pressure=(row, load) if pressure else None)
-                row["stage"] = "stop-steady"
-                if proc.wait(timeout=34 if pressure else 12):
-                    raise ValueError("Lite did not save the steady recording")
+                with ExitStack() as until_saved:
+                    take, points = measure(folder, wait, graph, lambda: json.loads(run(audio, "pw-dump")),
+                                           pressure=(row, load) if pressure else None,
+                                           until_saved=until_saved if row.get("defer_exit") else None)
+                    row["stage"] = "stop-steady"
+                    if proc.wait(timeout=34 if pressure else 12):
+                        raise ValueError("Lite did not save the steady recording")
+                if row.get("defer_exit"):
+                    stop(encoder)
             except Exception:
                 log.seek(0)
                 panic = re.search(r"panicked at ([a-zA-Z0-9/_.:-]+)", log.read())

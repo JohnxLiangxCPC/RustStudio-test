@@ -40,3 +40,27 @@ class EncoderPause(unittest.TestCase):
                 run(None, None, 512, trace=True, pause_encoder=True, **kw)
         with self.assertRaises(ValueError):
             run(None, None, 512, trace=True, pressure=3, pause_encoder=0)
+
+    def test_defer_requires_full_pause_and_phase_measurements(self):
+        for kw in (dict(pause_encoder=False, phases=True), dict(pause_encoder=True)):
+            with self.assertRaises(ValueError):
+                run(None, None, 512, trace=True, pressure=4, defer_exit=True, **kw)
+
+    def test_mirror_the_pause_order_and_check_extent(self):
+        from lite_steady_encoder import run_exit_pair
+
+        def trial(*args, defer_exit, **kwargs):
+            return dict(stage="complete", worker_nice=19, capture_cpu=1, encoder_cpu=1,
+                        defer_exit=defer_exit, encoder_frames=0,
+                        encoder=dict(cpu_ns=0, inner_ns=(20 if defer_exit else 2)*10**9))
+
+        with patch("lite_steady.run", side_effect=trial):
+            for n in (4, 5):
+                for reverse in (False, True):
+                    a, b = run_exit_pair(None, None, n, reverse=reverse)
+                    self.assertEqual(a["defer_exit"], (n == 5) != reverse)
+                    self.assertNotEqual(a["defer_exit"], b["defer_exit"])
+        short = trial(defer_exit=True)
+        short["encoder"]["inner_ns"] = 2*10**9
+        with patch("lite_steady.run", return_value=short), self.assertRaises(ValueError):
+            run_exit_pair(None, None, 5)

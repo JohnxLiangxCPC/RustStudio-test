@@ -13,14 +13,15 @@ def classify(bounds, start, end):
     return "boundary"
 
 
-def partition(ticks, points, returns):
+def partition(ticks, points, returns, *, held=False):
     """Keep reads, edges spanning phases and missing observations out of local counts."""
     from pipewire_retry_recording import worker_intervals
 
+    names = ["held" if held and k == "shutdown" else k for k in PHASES]
     stats = worker_intervals(points)
-    bounds = dict(zip(PHASES, ((a[1], b[0]) for a, b in zip(points, points[1:])), strict=True))
+    bounds = dict(zip(names, ((a[1], b[0]) for a, b in zip(points, points[1:])), strict=True))
     worker = {k: dict(elapsed_ns=elapsed, wait_ns=wait)
-              for k, (elapsed, cpu, wait, slices) in zip(PHASES, stats, strict=True)}
+              for k, (elapsed, cpu, wait, slices) in zip(names, stats, strict=True)}
     rises = {}
     for left, right in zip(ticks, ticks[1:]):
         step = right["sequence"]-left["sequence"]

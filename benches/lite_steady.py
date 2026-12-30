@@ -13,7 +13,7 @@ INPUTS = ("system", "microphone")
 UPSTREAM = ("pw-play", "test-output", "tone-mic")
 
 
-def measure(folder, wait, graph, dump, *, pressure=None):
+def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):
     from lite_pause_retry import first_partial
     from pipewire_retry_recording import capture_links, capture_task
 
@@ -41,7 +41,10 @@ def measure(folder, wait, graph, dump, *, pressure=None):
         _, progress, encoder = load
         if "pause_encoder" in row:
             from lite_steady_encoder import observe_encoder
-            window = observe_encoder(load, row)
+            if until_saved is None:
+                window = observe_encoder(load, row)
+            else:
+                until_saved.enter_context(observe_encoder(load, row))
     with window:
         if pressure is not None:
             capture_priority(task, row["worker_nice"], apply=True)
@@ -61,7 +64,8 @@ def measure(folder, wait, graph, dump, *, pressure=None):
         if phases:
             closing = checkpoint()
     if pressure is not None:
-        stop(encoder)
+        if until_saved is None:
+            stop(encoder)
         if phases:
             after = checkpoint()
             time.sleep(16)
@@ -262,7 +266,7 @@ def review_steady(row, take, text, records, graph, points):
             ticks = observe(records, graph, phases, row["lite_steady"])
         row["returns"] = track_returns(row["inputs"], text, ticks, records)
         if phases:
-            row["phases"] = partition(ticks, phases, row["returns"])
+            row["phases"] = partition(ticks, phases, row["returns"], held=row.get("defer_exit", False))
     for name, data in row["inputs"].items():
         data["runs"] = gap_runs(text, name, data["gaps"], row.get("returns", {}).get(name))
     row["stage"] = "steady-decode"
@@ -287,7 +291,7 @@ def pressure_case(attempt):
 
 
 def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False,
-        separate_encoder=False, pause_encoder=None, phases=False):
+        separate_encoder=False, pause_encoder=None, phases=False, defer_exit=False):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
     if tones:
@@ -298,6 +302,10 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
         if pause_encoder is None:
             raise ValueError("capture phases require an encoder comparison")
         row["phases"] = True
+    if defer_exit:
+        if not phases or pause_encoder is not True:
+            raise ValueError("deferred exit requires paused capture phases")
+        row["defer_exit"] = True
     if pause_encoder is not None:
         if type(pause_encoder) is not bool or pressure is None or separate_encoder:
             raise ValueError("pause comparison requires a shared external encoder")

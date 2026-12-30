@@ -1,7 +1,7 @@
-name: Locate steady packet gaps before and after encoder shutdown
+name: Compare pausing the test load through save against immediate shutdown
 on:
   push:
-    branches: [probe/lite-locate-encoder-exit-20261230]
+    branches: [probe/lite-defer-encoder-exit-20261230]
 permissions:
   contents: read
 env:
@@ -69,20 +69,18 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from lite_steady_encoder import run_pair
+          from lite_steady_encoder import run_exit_pair
           errors = 0
-          for attempt in (3,4,5,6):
+          for index,attempt in enumerate((4,5,5,4)):
               try:
-                  pair=run_pair(Path("/lite"),Path("/portal"),attempt,phases=True)
-                  for i,row in enumerate(pair["takes"]):
+                  pair=run_exit_pair(Path("/lite"),Path("/portal"),attempt,reverse=index>=2)
+                  for i,row in enumerate(pair):
                       row["inputs"]={k:{"missing":v["missing"]} for k,v in row["inputs"].items()}
                       row.pop("returns")
                       dec=row["decoded"]
                       row["decoded"]=dict(pictures=dec["pictures"],segments=dec["segments"],
                               tone_path={k:{"aac":v["aac"]} for k,v in dec["tone_path"].items()})
-                      row.update(trial_index=(attempt-3)*2+i)
-                      if i:
-                          row.update(active_minus_paused=pair["active_minus_paused"])
+                      row.update(trial_index=index*2+i)
                       output=json.dumps(row,separators=(",",":"))
                       if len(output)>4050:
                           raise ValueError("oversized summary")
