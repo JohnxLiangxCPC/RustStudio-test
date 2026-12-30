@@ -1101,7 +1101,7 @@ def stereo_bookends(audio, gaps):
 
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
             retry=False, history=False, edited=False, shared=None, on_decode=None, microphone_marker=None, lite_gap=None,
-            system_hz=660):
+            system_hz=660, on_audio=None):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -1159,6 +1159,8 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
             if sum(n < 50 for n in indices) >= 25 or (not interrupted and len(indices)*2 >= audio["windows"]):
                 raise ValueError(f"expected both tones on each speaker, weak windows {weak}")
     result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
+    if on_audio is not None:
+        result["tone_path"] = on_audio(audio, pictures*step)
     if lite_gap is not None:
         from lite_aac_tail import weak_offsets
         result["weak_offsets"] = weak_offsets(audio, [s["audio_packets"] for s in segments],
@@ -1676,6 +1678,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 str(period))
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_STEADY"] = "1"
+            audio.pop("RUSTSTUDIO_PRIVATE_TONES", None)
+            if row.get("tones"):
+                audio["RUSTSTUDIO_PRIVATE_TONES"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_TRACE_GAPS", None)
             if row.get("trace"):
                 audio["RUSTSTUDIO_PRIVATE_TRACE_GAPS"] = "1"

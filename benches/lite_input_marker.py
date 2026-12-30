@@ -10,8 +10,14 @@ def _read(text, label, fields, alphabet, submitted):
     pattern = rf"{prefix}([1-9][0-9]{{0,3}}) windows, {fields} ([{alphabet}]{{2,12000}})"
     if (len(rows) != 1 or not (match := re.fullmatch(pattern, rows[0]))
             or int(match[1]) != submitted//SHORT or len(match[2]) != 2*(submitted//SHORT)):
-        raise ValueError(f"inconsistent private {label} coverage for microphone switch")
+        raise ValueError(f"inconsistent private {label} coverage for private recording")
     return match[2]
+
+
+def read_trace(text, submitted):
+    masks = _read(text, "tones", "input and limited", "0-9a-f", submitted)
+    activity = _read(text, "activity", "system and microphone", "SZMG", submitted)
+    return masks, activity
 
 
 def original_marker(text, submitted, frames, separate, continuous):
@@ -19,8 +25,7 @@ def original_marker(text, submitted, frames, separate, continuous):
     if (not SHORT <= frames <= submitted <= 60*48000 or len(separate) != len(continuous)
             or len(separate) != 2*((LEAD_IN+frames+1023)//1024)*1024):
         raise ValueError("invalid microphone marker coverage")
-    masks = _read(text, "tones", "input and limited", "0-9a-f", submitted)
-    activity = _read(text, "activity", "system and microphone", "SZMG", submitted)
+    masks, activity = read_trace(text, submitted)
     rows = []
     for i in range(frames//SHORT):
         # The Rust trace uses weak flags in the high two bits. Lower bits

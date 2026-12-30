@@ -175,7 +175,11 @@ def review_steady(row, take, text, records, graph, points):
     for name, data in row["inputs"].items():
         data["runs"] = gap_runs(text, name, data["gaps"], row.get("returns", {}).get(name))
     row["stage"] = "steady-decode"
-    if row.get("restart"):
+    if row.get("tones"):
+        from lite_steady_tones import tone_path
+        row["decoded"] = inspect(take, 30, int(count), on_audio=lambda audio, frames:
+                                 tone_path(text, row["returns"], audio, frames))
+    elif row.get("restart"):
         from lite_steady_cuts import summarize
         if int(count) % 3:
             raise ValueError("expected a whole number of 10 ms windows for AAC replay")
@@ -191,9 +195,13 @@ def pressure_case(attempt):
     return recording_pressure(attempt)
 
 
-def run(lite, portal, period, *, trace=False, restart=False, pressure=None):
+def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
+    if tones:
+        if not trace or restart:
+            raise ValueError("tone comparison requires a traced steady recording without restart replay")
+        row["tones"] = True
     if pressure is not None:
         row.update(pressure_case(pressure))
         if not trace or restart or period != 512:

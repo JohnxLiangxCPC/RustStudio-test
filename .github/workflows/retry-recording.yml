@@ -1,7 +1,7 @@
-name: Measure unique missing audio frames during steady dual input recording
+name: Trace weak tones from mixer inputs through both decoder paths
 on:
   push:
-    branches: [probe/lite-steady-coverage-20261230]
+    branches: [probe/lite-steady-tone-path-20261230]
 permissions:
   contents: read
 env:
@@ -20,7 +20,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_lite_steady_coverage test_lite_input_marker test_lite_marker_context test_lite_steady_cuts test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_steady_tones test_lite_steady_coverage test_lite_input_marker test_lite_marker_context test_lite_steady_cuts test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -72,11 +72,11 @@ jobs:
           errors = 0
           for i,(period,attempt) in enumerate(((512,None),(128,None),(512,3),(512,4),(512,5),(512,6))):
               try:
-                  row=run(Path("/lite"),Path("/portal"),period,trace=True,pressure=attempt)
+                  row=run(Path("/lite"),Path("/portal"),period,trace=True,pressure=attempt,tones=True)
                   for src,info in row["returns"].items():
                       details=info.pop("rows")
                       info["matched"]=info["summary"]["scopes"].get("matched",0)
-                      info["timing"]={k:info["summary"][k] for k in ("xruns","wait_ns")}
+                      info.pop("adjacency")
                       info["scope"]=info.pop("summary")["scopes"]
                       info["states"]=sorted(set(v["empty"]["status"] for v in details))
                   if row["stage"]!="complete":
