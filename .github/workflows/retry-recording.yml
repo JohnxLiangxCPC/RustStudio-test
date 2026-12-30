@@ -1,7 +1,7 @@
 name: Check native interruption at an exact input cut
 on:
   push:
-    branches: [probe/mac-interrupted-cut-20261230]
+    branches: [probe/mac-input-cut-20261230]
 permissions:
   contents: read
 env:
@@ -11,7 +11,7 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '14.0'
 jobs:
   mac:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -19,8 +19,10 @@ jobs:
           persist-credentials: false
       - name: Test native codecs and two host-clock alignments
         run: |
+          set -o pipefail
           echo "::notice::$(sw_vers -productVersion) $(uname -m) $(rustup show active-toolchain)"
           python3 .github/cargo-check.py test --locked -p studio-cli --lib --features macos-capture,macos-codecs -- native_interrupted_cut_ native_encoders_rotate_ host_gap_straddles_ --test-threads=1 | tee "$RUNNER_TEMP/out"
           grep '^test result: ok. 3 passed' "$RUNNER_TEMP/out" | sed 's/^/::notice::Selected /'
       - name: Exercise the macOS recording module
-        run: python3 .github/cargo-check.py test --locked -p studio-cli --lib --features macos-capture,macos-codecs -- macos_av:: --test-threads=1
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-cli --lib --features macos-capture,macos-codecs -- macos_av:: --test-threads=1
