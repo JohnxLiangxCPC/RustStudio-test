@@ -253,6 +253,24 @@ impl PreviewImage {
 #[derive(Clone, Default)]
 pub struct Control(Arc<Shared>);
 
+/// Linux input policy shared by all attempts of one recording.
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+#[derive(Clone, Default)]
+pub struct LinuxAudio {
+    pub microphone: Option<Arc<MicrophonePin>>,
+    pub latency: AudioLatency,
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+impl From<Option<Arc<MicrophonePin>>> for LinuxAudio {
+    fn from(microphone: Option<Arc<MicrophonePin>>) -> Self {
+        Self {
+            microphone,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Default)]
 struct Commands {
     overlay: Mutex<overlay::Track>,
@@ -652,12 +670,14 @@ impl Control {
     pub fn linux_preview(
         mode: impl Into<crate::RecordingMode>,
         required: Option<studio_platform::linux_codecs::hardware::Backend>,
-        microphone: Option<Arc<MicrophonePin>>,
+        audio: impl Into<LinuxAudio>,
     ) -> Self {
+        let audio = audio.into();
         Self(Arc::new(Shared {
             required,
             commands: Arc::new(Commands {
-                microphone,
+                microphone: audio.microphone,
+                audio_latency: audio.latency,
                 ..Default::default()
             }),
             ..Shared::preview(mode)

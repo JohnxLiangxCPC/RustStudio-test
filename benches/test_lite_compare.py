@@ -52,6 +52,18 @@ class CompareSaved(unittest.TestCase):
         self.assertEqual(folder, {30: "a", 60: "b"}[submitted])
         return dict(pictures=submitted)
 
+    def test_changed_request_only_reports_equal_fixed_lengths_for_affected_inputs(self):
+        text = REPORT.replace("2.000 s  ·  960", "2.000 s  ·  1024")
+        text = text.replace("packets 256 512", "packets 512 512").replace("Mic 256–512", "Mic 512")
+        note = "Microphone used 512-frame packets in both takes despite the change in requested latency."
+        line = "Lite comparison "+note+"\n"
+        text = text.replace("Lite comparison Shared", line+"Lite comparison Shared")
+        result = check(text, ["a", "b"], self.inspect, second_request=1024)
+        self.assertEqual(result[1]["fixed_notes"], [note])
+        for replacement in ("", line+line, line.replace("Microphone", "System audio"), line.replace("512", "256")):
+            with self.assertRaises(ValueError):
+                check(text.replace(line, replacement), ["a", "b"], self.inspect, second_request=1024)
+
     def test_overlap_is_in_both_and_the_second_take_can_be_clear(self):
         result = check(REPORT, ["a", "b"], self.inspect)
         self.assertEqual([r["holes"] for r in result], [[48, 96, 24], [0, 0, 0]])

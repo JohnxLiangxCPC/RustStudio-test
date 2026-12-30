@@ -10,7 +10,7 @@ from lite_pause_retry import first_partial
 from worker_trace_pair import NODES
 
 
-def check(text, folders, inspect, *, expected_cpus=None):
+def check(text, folders, inspect, *, expected_cpus=None, second_request=960):
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
     packets = re.findall(r"^Lite saved packets (\d+) (\d+)$", text, re.M)
@@ -23,7 +23,7 @@ def check(text, folders, inspect, *, expected_cpus=None):
         raise ValueError("saved CPU count differs from the native mask")
     if cpus and (len(cpus) != 2 or min(cpus) < 1):
         raise ValueError("incomplete CPU comparison")
-    if len(counts) != 2 or len(inputs) != 2 or len(lines) != 13+len(cpus) or len(packets) != 4:
+    if len(counts) != 2 or len(inputs) != 2 or not 13+len(cpus) <= len(lines) <= 15+len(cpus) or len(packets) != 4:
         raise ValueError("incomplete saved comparison")
     if "Buffer gaps per minute" not in lines[0] or "Shared frames" not in lines[-1]:
         raise ValueError("missing gap comparison context")
@@ -33,7 +33,8 @@ def check(text, folders, inspect, *, expected_cpus=None):
         decoded = inspect(folders[index], 30, counts[index])
         frames = decoded["pictures"] * 1600
         offset = 2 + (6 if cpus else 5) * index
-        if lines[offset] != f"{label}  ·  720p30  ·  {frames/48000:.3f} s  ·  960 frames requested":
+        request = second_request if index else 960
+        if lines[offset] != f"{label}  ·  720p30  ·  {frames/48000:.3f} s  ·  {request} frames requested":
             raise ValueError("wrong saved duration, mode or latency request")
         holes = list(map(int, inputs[index]))
         if cpus:
@@ -75,6 +76,16 @@ def check(text, folders, inspect, *, expected_cpus=None):
             outputs[-1]["rates"] = single[index]
         if cpus:
             outputs[-1]["worker_cpus_at_stop"] = cpus[index]
+    notes = []
+    if second_request != 960:
+        for i, name in enumerate(("System audio", "Microphone")):
+            a, b = packets[i], packets[i+2]
+            if a == b and a[0] == a[1] and any(take["holes"][i] for take in outputs):
+                notes.append(f"{name} used {a[0]}-frame packets in both takes despite the change in requested latency.")
+    if lines[12+len(cpus):-1] != notes:
+        raise ValueError("comparison disagrees with fixed packet lengths")
+    if second_request != 960:
+        outputs[1].update(request=second_request, fixed_notes=notes)
     previous, latest = combined
 
     def display(amount):
@@ -115,14 +126,17 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli):
         raise
     second, = set(folder.iterdir())-{first}
     log.seek(0)
-    row["takes"] = check(log.read(), [first, second], inspect, expected_cpus=cpus)
+    row["takes"] = check(log.read(), [first, second], inspect, expected_cpus=cpus,
+                         second_request=row.get("second_request", 960))
 
 
-def run(lite, portal, period):
+def run(lite, portal, period, *, second_request=960):
     from pipewire_retry_recording import trial
 
     if period not in (128, 512):
         raise ValueError("expected the private 128 or 512 frame driver")
-    row = dict(lite_compare=period)
+    if second_request not in (960, 1024, 2048):
+        raise ValueError("unsupported PipeWire request")
+    row = dict(lite_compare=period, second_request=second_request)
     trial(Path(lite).resolve(strict=True), Path(portal).resolve(strict=True), 30, row, profile=True)
     return row

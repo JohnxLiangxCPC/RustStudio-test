@@ -121,6 +121,15 @@ pub(super) fn check(
     };
     if compare {
         print_holes(app);
+        if let Ok(frames) = std::env::var("RUSTSTUDIO_PRIVATE_REPEAT_FRAMES") {
+            use studio_platform::linux::audio::AudioLatency;
+            assert!(app.recorder.control().is_none());
+            app.recorder.audio_latency = match frames.as_str() {
+                "1024" => AudioLatency::Frames1024,
+                "2048" => AudioLatency::Frames2048,
+                _ => panic!("invalid repeat latency"),
+            };
+        }
     }
     assert!(app.can_repeat());
     println!("Lite repeat requested after {first}");
@@ -138,6 +147,7 @@ pub(super) fn check(
     assert_eq!(app.recorder.published_folder(), None);
     assert!(app.recording_action().is_none());
     let control = app.recorder.control().unwrap().clone();
+    assert_eq!(control.audio_latency(), app.recorder.audio_latency);
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut saw_preview = false;
     let mut stopped = false;

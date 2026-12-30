@@ -141,6 +141,8 @@ pub struct Recorder {
     pub(super) gap_comparison: super::audio_report::comparison::Comparison,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) take_latency: studio_platform::linux::audio::AudioLatency,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) audio_latency: studio_platform::linux::audio::AudioLatency,
     pub saved_inputs: Option<[studio_recorder::InputDiagnostics; 2]>,
     pub(super) saved_mix_returns: Option<String>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -263,7 +265,11 @@ impl Recorder {
                     self.microphone.clone(),
                 );
             }
-            Control::linux_preview(self.mode, self.hardware, self.microphone.clone())
+            let audio = studio_recorder::LinuxAudio {
+                microphone: self.microphone.clone(),
+                latency: self.audio_latency,
+            };
+            Control::linux_preview(self.mode, self.hardware, audio)
         }
         #[cfg(not(all(target_os = "linux", feature = "linux-recording")))]
         Control::preview_for(self.profile())

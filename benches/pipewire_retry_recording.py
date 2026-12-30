@@ -1683,6 +1683,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["stage"] = "compare-saves"
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_COMPARE"] = "1"
+            audio.pop("RUSTSTUDIO_PRIVATE_REPEAT_FRAMES", None)
+            if row.get("second_request", 960) != 960:
+                audio["RUSTSTUDIO_PRIVATE_REPEAT_FRAMES"] = str(row["second_request"])
             log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
             proc = launch(2, ["lite-repeat", folder], log)
             exercise(row, folder, proc, log, connect, wait, lambda: run(audio, "pw-dump"), inspect, portal, cli)
