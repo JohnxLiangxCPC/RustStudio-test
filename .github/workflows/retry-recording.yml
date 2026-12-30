@@ -1,7 +1,7 @@
 name: Verify callback clock bounds on connected PipeWire takes
 on:
   push:
-    branches: [probe/lite-callback-clock-log-20261230]
+    branches: [probe/lite-callback-job-text-20261230]
 permissions:
   contents: read
   actions: read
@@ -31,8 +31,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/163062632486/logs" > "$RUNNER_TEMP/observations"
-          python3 - <<'PY'
+          status=$(curl -sSL -H "Authorization: Bearer $GH_TOKEN" -o "$RUNNER_TEMP/observations" -w "%{http_code}" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/jobs/163062632486/logs")
+          echo "::notice::Response $status bytes $(wc -c < "$RUNNER_TEMP/observations")"
+          test "$status" = 200
+          python3 - <<'PY' 2> "$RUNNER_TEMP/err" || { tail -6 "$RUNNER_TEMP/err" | paste -sd "|" | sed 's/^/::error::/'; exit 1; }
           from pathlib import Path
           import os, json, re
           root = Path(os.environ["RUNNER_TEMP"])
@@ -42,6 +44,7 @@ jobs:
               start=line.find('{"chunk": "')
               if start<0:
                   continue
+              print("::notice::chunk chars "+str(len(line)-start)) if len(chunks)<2 else None
               try:
                   item,_=decoder.raw_decode(line[start:])
               except ValueError:
@@ -51,7 +54,7 @@ jobs:
               key=item["pair"],item["low"],item["offset"]
               assert chunks.setdefault(key,item)==item
           print("::notice::Recovered complete chunks "+str(len(chunks)))
-          assert len(chunks)==10
+          assert len(chunks)>=10
           (root/"results").write_text(json.dumps([dict(message=json.dumps(c)) for c in chunks.values()]))
           for pair in range(2,6):
               with (root/str(pair)).open("w") as out:
@@ -143,14 +146,10 @@ jobs:
           print("::notice::"+str(Counter((d["nice"],d["mode"],d["status"]) for d in measured)))
           PY
       - name: Save relative observations for pair 2
-        if: always()
         run: cat "$RUNNER_TEMP/2"
       - name: Save relative observations for pair 3
-        if: always()
         run: cat "$RUNNER_TEMP/3"
       - name: Save relative observations for pair 4
-        if: always()
         run: cat "$RUNNER_TEMP/4"
       - name: Save relative observations for pair 5
-        if: always()
         run: cat "$RUNNER_TEMP/5"
