@@ -84,7 +84,7 @@ def compare(attempt, takes):
     return delta
 
 
-def priority_pair(lite, portal, attempt, second_driver, *, wide=False):
+def priority_pair(lite, portal, attempt, second_driver, *, wide=False, sustained=False):
     """Change only the external encoder's nice value on the shared CPU."""
     from lite_steady import run
     if attempt not in (3, 6) or second_driver not in ("system", "microphone"):
@@ -93,13 +93,19 @@ def priority_pair(lite, portal, attempt, second_driver, *, wide=False):
     takes = []
     for target in order:
         take = run(lite, portal, 512, trace=True, pressure=attempt, tones=True, encoder_nice=target,
-                   second_driver=second_driver, second_period=128, wide=wide)
+                   second_driver=second_driver, second_period=128, wide=wide, sustained=sustained)
         if (take["stage"] != "complete" or take["mode"] != "shared" or take["worker_nice"] != 0
                 or take["attempt"] != attempt or take["encoder_nice"] != target or take["pause_encoder"]
                 or take["capture_cpu"] != take["encoder_cpu"] or take["second_driver"] != second_driver
                 or take["second_period"] != 128 or take["lite_steady"] != 512
                 or (takes and takes[0]["capture_cpu"] != take["capture_cpu"])):
             raise ValueError("unexpected priority comparison conditions")
+        if sustained:
+            # Allow one second of scheduling slack but keep the endpoints
+            # inside the wider driver sample verified by sample_indices().
+            elapsed = take["schedule"]["worker"]["elapsed_ns"]
+            if not take.get("sustained") or not 18_000_000_000 <= elapsed < 19_000_000_000:
+                raise ValueError("incomplete sustained load sample")
         check_progress(False, take["encoder_frames"], take["encoder"]["cpu_ns"])
         takes.append(take)
     return takes

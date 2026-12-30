@@ -59,7 +59,9 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):
                 row.update(capture_cpu=None, capture_cpus=sorted(allowed), mode="inherited")
             first = frame_count(progress) if encoder is not None else None
         with task.open("rb", buffering=0) as handle:
-            window_ms = 2000 if pressure is not None else 22_000
+            window_ms = 22_000
+            if pressure is not None:
+                window_ms = 18_000 if row.get("sustained") else 2000
             points = [sample(handle), *sample_connected(handle, window_ms), sample(handle)]
         if pressure is not None:
             frames = frame_count(progress)-first if encoder is not None else None
@@ -403,9 +405,15 @@ def pressure_case(attempt):
 
 def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False,
         separate_encoder=False, pause_encoder=None, phases=False, defer_exit=False,
-        second_driver=None, second_period=None, encoder_nice=None, wide=False, inherited_load=None):
+        second_driver=None, second_period=None, encoder_nice=None, wide=False, inherited_load=None,
+        sustained=False):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
+    if type(sustained) is not bool or sustained and (
+            not wide or encoder_nice is None or second_period != 128 or not tones):
+        raise ValueError("sustained load requires a wide mixed-period encoder comparison with tones")
+    if sustained:
+        row["sustained"] = True
     if inherited_load is not None:
         if (inherited_load not in ("active", "idle") or not wide or pressure not in (3, 6)
                 or separate_encoder or pause_encoder is not None or encoder_nice is not None):

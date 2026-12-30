@@ -65,6 +65,29 @@ class EncoderPause(unittest.TestCase):
             with patch("lite_steady.run", side_effect=[a, dict(b, **changed)]), self.assertRaises(ValueError):
                 priority_pair(None, None, 3, "system")
 
+    def test_sustained_sample_requires_both_measured_threads_and_wide_clocks(self):
+        from lite_steady_encoder import priority_pair
+
+        args = dict(trace=True, pressure=3, encoder_nice=0, second_driver="system",
+                    second_period=128, wide=True, sustained=True, tones=True)
+        for invalid in (dict(wide=False), dict(tones=False), dict(encoder_nice=None),
+                        dict(second_period=512), dict(sustained=1)):
+            with self.assertRaises(ValueError):
+                run(None, None, 512, **(args | invalid))
+
+        def trial(*args, pressure, encoder_nice, second_driver, second_period, sustained, **kwargs):
+            return dict(take("shared", 1), attempt=pressure, worker_nice=0, encoder_nice=encoder_nice,
+                        second_driver=second_driver, second_period=second_period, pause_encoder=False,
+                        encoder=dict(cpu_ns=100), schedule=dict(worker=dict(elapsed_ns=duration)),
+                        sustained=sustained)
+        with patch("lite_steady.run", side_effect=trial):
+            duration = 18_000_000_000
+            pair = priority_pair(None, None, 6, "microphone", wide=True, sustained=True)
+            self.assertEqual([r["encoder_nice"] for r in pair], [10, 0])
+            for duration in (17_999_999_999, 19_000_000_000):
+                with self.assertRaisesRegex(ValueError, "incomplete sustained"):
+                    priority_pair(None, None, 6, "microphone", wide=True, sustained=True)
+
     def test_defer_requires_full_pause_and_phase_measurements(self):
         for kw in (dict(pause_encoder=False, phases=True), dict(pause_encoder=True)):
             with self.assertRaises(ValueError):
