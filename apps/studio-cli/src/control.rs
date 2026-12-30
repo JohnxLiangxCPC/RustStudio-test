@@ -102,6 +102,10 @@ pub struct DequeueTiming {
     /// Adjacent dequeue intervals exceeding the previous packet by over 2 ms.
     pub late: u64,
     pub late_with_gap: u64,
+    /// Adjacent mixer delivery intervals exceeding the previous packet by over 2 ms.
+    pub delivery_late: u64,
+    /// Timestamp gaps where the mixer received adjacent packets over 2 ms late.
+    pub delivery_late_with_gap: u64,
     pub max_excess: Duration,
     /// Elapsed time from dequeue to consumption on the mixing thread.
     pub max_handoff: Duration,

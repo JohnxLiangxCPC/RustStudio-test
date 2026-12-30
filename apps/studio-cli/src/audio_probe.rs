@@ -643,11 +643,13 @@ struct Dispatch {
 
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 impl Dispatch {
-    fn timing(&self) -> crate::DequeueTiming {
+    fn timing(&self, delivery: &InputStamps) -> crate::DequeueTiming {
         crate::DequeueTiming {
             packets: self.native.packets,
             late: self.native.late,
             late_with_gap: self.native.late_gaps,
+            delivery_late: delivery.late,
+            delivery_late_with_gap: delivery.late_gaps,
             max_excess: self.native.max_excess,
             max_handoff: self.longest,
             backlog_packets: self.backlog,
@@ -731,7 +733,7 @@ impl EndpointStats {
             #[cfg(not(all(target_os = "linux", feature = "linux-pipewire")))]
             graph: None,
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-            dequeue: Some(self.dispatch.timing()),
+            dequeue: Some(self.dispatch.timing(&self.stamps)),
             #[cfg(not(all(target_os = "linux", feature = "linux-pipewire")))]
             dequeue: None,
         }
@@ -2324,7 +2326,8 @@ fn audio_handoff_is_distinct_from_dequeue_lateness() {
             scheduler: None,
             available,
         };
-        let now = start + Duration::from_millis(35);
+        // Delay the second delivery without delaying its dequeue.
+        let now = start + Duration::from_millis(if sample == 0 { 35 } else { 50 });
         dispatch.observe(&packet, now);
         dispatch.native.observe(sample, 480, packet.dequeued);
         delivered.observe(sample, 480, now);
@@ -2332,7 +2335,7 @@ fn audio_handoff_is_distinct_from_dequeue_lateness() {
     assert_eq!(dispatch.native.late_gaps, 1);
     assert_eq!(dispatch.native.max_excess, Duration::from_millis(10));
     assert_eq!(delivered.late_gaps, 0);
-    assert_eq!(dispatch.longest, Duration::from_millis(35));
+    assert_eq!(dispatch.longest, Duration::from_millis(40));
     assert_eq!((dispatch.backlog, dispatch.peak_available), (1, 1));
     let stats = EndpointStats {
         dispatch,
@@ -2345,8 +2348,10 @@ fn audio_handoff_is_distinct_from_dequeue_lateness() {
             packets: 3,
             late: 1,
             late_with_gap: 1,
+            delivery_late: 1,
+            delivery_late_with_gap: 0,
             max_excess: Duration::from_millis(10),
-            max_handoff: Duration::from_millis(35),
+            max_handoff: Duration::from_millis(40),
             backlog_packets: 1,
             peak_buffers: 1,
         })

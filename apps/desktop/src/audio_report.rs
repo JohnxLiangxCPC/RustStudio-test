@@ -615,23 +615,34 @@ fn append_before_gap(
 
 // Use the same raw packet population for both rates. The complement of
 // a forward jump includes overlaps and repeated timestamps.
-fn late_dequeue_comparison(name: &str, timing: &studio_recorder::InputTiming) -> Option<String> {
-    let t = timing.dequeue?;
+fn append_late_comparisons(report: &mut String, name: &str, timing: &studio_recorder::InputTiming) {
+    let Some(t) = timing.dequeue else { return };
     let gaps = timing.gaps;
-    let others = t.packets.checked_sub(1)?.checked_sub(gaps)?;
-    let late_other = t.late.checked_sub(t.late_with_gap)?;
-    if gaps == 0
-        || others == 0
-        || t.late_with_gap > gaps
-        || late_other > others
-        || timing.packet_sizes.is_some_and(|s| s.packets != t.packets)
-    {
-        return None;
+    let Some(others) = t.packets.checked_sub(1).and_then(|n| n.checked_sub(gaps)) else {
+        return;
+    };
+    if gaps == 0 || others == 0 || timing.packet_sizes.is_some_and(|s| s.packets != t.packets) {
+        return;
     }
-    Some(format!(
-        "Late packet retrieval  ·  {name}  ·  {} of {gaps} intervals with a timestamp gap, {late_other} of {others} without (over 2 ms late)",
-        t.late_with_gap
-    ))
+    for (label, total, during) in [
+        ("Late packet retrieval", t.late, t.late_with_gap),
+        (
+            "Late mixer delivery",
+            t.delivery_late,
+            t.delivery_late_with_gap,
+        ),
+    ] {
+        let Some(other) = total.checked_sub(during) else {
+            continue;
+        };
+        if during <= gaps && other <= others {
+            write!(
+                report,
+                "\n{label}  ·  {name}  ·  {during} of {gaps} intervals with a timestamp gap, {other} of {others} without (over 2 ms late)"
+            )
+            .unwrap();
+        }
+    }
 }
 
 fn append_timing(report: &mut String, name: &str, input: &studio_recorder::InputDiagnostics) {
@@ -737,9 +748,7 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                 t.backlog_packets, t.peak_buffers
             )
             .unwrap();
-            if let Some(line) = late_dequeue_comparison(name, &timing) {
-                write!(report, "\n{line}").unwrap();
-            }
+            append_late_comparisons(report, name, &timing);
         }
     }
     let clock = input.clock;
@@ -1552,6 +1561,43 @@ mod tests {
         }
         app.recorder.select("", true, 1, 1, [100; 2]);
         assert!(!app.audio_report().contains(label));
+    }
+
+    #[test]
+    fn late_delivery_uses_separate_counts_for_the_same_packet_intervals() {
+        use studio_recorder::{DequeueTiming, InputDiagnostics, InputTiming};
+
+        let render = |gaps, total, during| {
+            let input = InputDiagnostics {
+                timing: Some(InputTiming {
+                    gaps,
+                    dequeue: Some(DequeueTiming {
+                        packets: 11,
+                        late: 4,
+                        late_with_gap: 1,
+                        delivery_late: total,
+                        delivery_late_with_gap: during,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let mut text = String::new();
+            append_timing(&mut text, "Microphone", &input);
+            text
+        };
+        let valid = render(3, 3, 2);
+        assert!(valid.contains("Late packet retrieval  ·  Microphone  ·  1 of 3 intervals with a timestamp gap, 3 of 7 without"));
+        assert!(valid.contains("Late mixer delivery  ·  Microphone  ·  2 of 3 intervals with a timestamp gap, 1 of 7 without (over 2 ms late)"));
+        for (total, during) in [(4, 4), (1, 2), (9, 1), (u64::MAX, 0)] {
+            let bad = render(3, total, during);
+            assert!(!bad.contains("Late mixer delivery"));
+            assert!(bad.contains("Late packet retrieval"));
+        }
+        for gaps in [0, 10, 11, u64::MAX] {
+            assert!(!render(gaps, 0, 0).contains("Late mixer delivery"));
+        }
     }
 
     #[test]

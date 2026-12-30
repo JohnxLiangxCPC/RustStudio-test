@@ -13,12 +13,22 @@ POINTS = [(0, 1, (0, 0, 1)), (20, 22, (1, 0, 4)), (40, 42, (3, 8, 5))]
 
 class Steady(unittest.TestCase):
     def test_copied_retrieval_needs_two_consistent_groups_even_without_tracing(self):
-        from lite_steady import late_retrieval
+        from functools import partial
+        from lite_steady import late_intervals
+
+        late_retrieval = partial(late_intervals, stage="dequeue")
 
         raw = "system dequeue: 12 late intervals, 4 with timestamp gaps, max excess 9012 us\n"
         copy = ("Lite copied Late packet retrieval  ·  System audio  ·  4 of 5 intervals with a timestamp gap, "
                 "8 of 24 without (over 2 ms late)\n")
         self.assertEqual(late_retrieval(raw+copy, "system", 30, 5), dict(gap=[4, 5], other=[8, 24]))
+        delivery = raw.replace("dequeue", "delivery").replace("12 late", "7 late")
+        delivered = copy.replace("packet retrieval", "mixer delivery").replace("8 of", "3 of")
+        self.assertEqual(late_intervals(raw+copy+delivery+delivered, "system", 30, 5, "delivery"),
+                         dict(gap=[4, 5], other=[3, 24]))
+        for bad in ("", delivered+delivered, delivered.replace("3 of", "8 of")):
+            with self.assertRaises(ValueError):
+                late_intervals(raw+copy+delivery+bad, "system", 30, 5, "delivery")
         for bad in ("", copy+copy, copy.replace("System audio", "Microphone"),
                     copy.replace("8 of 24", "8 of 25"), copy.replace("4 of 5", "4 of 4")):
             with self.assertRaises(ValueError):

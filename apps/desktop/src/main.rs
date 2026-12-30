@@ -2545,6 +2545,7 @@ fn lite_session() {
                 } else if row.starts_with("Input timestamp gaps  ·")
                     || row.starts_with("Gaps without a discontinuity flag  ·")
                     || row.starts_with("Late packet retrieval  ·")
+                    || row.starts_with("Late mixer delivery  ·")
                     || row.starts_with("Buffer gaps by input  ·")
                     || row.starts_with("Simultaneous buffer gaps  ·")
                     || row.starts_with("PipeWire stream pause  ·")
