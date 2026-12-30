@@ -950,7 +950,7 @@ impl Stats {
                 length,
                 timestamp - length,
                 timing,
-                current.native.reasons.stream_paused(),
+                current.native.reasons.stream_paused().then_some(first),
             );
             timing
         } else {

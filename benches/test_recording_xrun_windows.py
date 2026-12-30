@@ -94,6 +94,16 @@ class WindowReports(unittest.TestCase):
         with self.assertRaises(ValueError):
             windows.report(self.text.replace("0 omitted", "1 omitted"), self.rows)
 
+    def test_profiler_rejects_clock_and_driver_faults_separately(self):
+        for i, change, reason in ((12, dict(id=7), "mismatched driver"),
+                                  (11, dict(rate="1/96000"), "driver rate"),
+                                  (11, dict(duration=0), "zero driver duration"),
+                                  (11, dict(nsec=self.rows[1]["nsec"]), "non-increasing driver clock")):
+            rows = self.rows.copy()
+            rows[i] = dict(rows[i], **change)
+            with self.assertRaisesRegex(ValueError, reason):
+                windows.report(self.text, rows)
+
     def bounded_log(self):
         rows = ["system input: 300 packets, forward gaps 67, widest 480 frames, overlaps 0",
                 "system gap trace: 64 intervals, 3 omitted", "system gap positions: 64 from mix start"]

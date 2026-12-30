@@ -3,6 +3,7 @@ import argparse
 from itertools import groupby
 import json
 from pathlib import Path
+import re
 import time
 
 from linux_cut_relink import interrupt
@@ -102,6 +103,26 @@ def check_trace(text, track, target, spans):
     return markers
 
 
+def last_pause(text, label, track, span, frames):
+    """Check the final raw marker against the last independent stereo dropout."""
+    lines = [line for line in text.splitlines() if "last pause-marked raw gap" in line]
+    pattern = (rf"{label} last pause-marked raw gap (\d+) starts (\d+) frames \((\d+) ms\) "
+               r"from mix start, width (\d+) frames\. Verify in playback\.")
+    if len(lines) != 1 or not (match := re.fullmatch(pattern, lines[0])):
+        raise ValueError("expected a single raw pause playback hint")
+    index, start, ms, width = map(int, match.groups())
+    size = len(track["gaps"])
+    if (not size + track["raw_gap_waits"]["stream_pauses"]["omitted"] - 1 <= index < size+track["omitted_gaps"]
+            or ms != start//48 or not width or start+width > frames):
+        raise ValueError("invalid raw pause position or index")
+    # The 10 ms tone analysis grid does not resolve individual PCM frames.
+    head = start - span[0]*SHORT
+    tail = start+width - span[1]*SHORT
+    if max(abs(head), abs(tail)) > 2*SHORT:
+        raise ValueError("last pause does not align with decoded stereo loss")
+    return dict(index=index, start=start, width=width, ms=ms, start_error=head, end_error=tail)
+
+
 def review(row, text, raw):
     row["stage"] = "series-review"
     target = row["pause_series"]
@@ -109,6 +130,8 @@ def review(row, text, raw):
     spans = decoded(row)
     row["marked_indices"] = check_trace(text, measured[target], target, spans)
     row["decoded_bins"] = spans
+    label = "System audio" if target == "system" else "Microphone"
+    row["last_pause"] = last_pause(text, label, measured[target], spans[-1], row["captured_frames"]*1600)
     row["audio"] = {}
     for name in ROUTES:
         track = measured[name]

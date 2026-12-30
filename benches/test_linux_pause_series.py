@@ -60,3 +60,20 @@ class PauseSeries(unittest.TestCase):
         self.track["gaps"][-1]["start"] += 48000
         with self.assertRaisesRegex(ValueError, "outside retained"):
             check(self.text)
+
+    def test_playback_hint_checks_time_index_and_both_decoded_edges(self):
+        from linux_pause_series import last_pause
+
+        text = ("Microphone last pause-marked raw gap 66 starts 48000 frames (1000 ms) "
+                "from mix start, width 9600 frames. Verify in playback.")
+
+        def check(s):
+            return last_pause(s, "Microphone", self.track, (101, 119), 58000)
+
+        result = check(text)
+        self.assertEqual((result["start_error"], result["end_error"]), (-480, 480))
+        for bad in ("", text+"\n"+text, text.replace("66", "65"), text.replace("66", "67"),
+                    text.replace("1000 ms", "999 ms"), text.replace("9600", "10240"),
+                    text.replace("9600", "7200"), text.replace("Microphone", "System audio")):
+            with self.assertRaises(ValueError):
+                check(bad)

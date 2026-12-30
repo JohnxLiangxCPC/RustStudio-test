@@ -474,11 +474,10 @@ pub(in crate::audio_probe) fn recording_waits(
                 "{name} capture wait overlap unavailable (incomplete trace)."
             )?;
             let source = &report.stats[i];
-            source
-                .dispatch
-                .graph
-                .raw_wait
-                .write_fallback(out, name, source.stamps.gaps)?;
+            let raw = &source.dispatch.graph.raw_wait;
+            let gaps = source.stamps.gaps;
+            raw.write_fallback(out, name, gaps)?;
+            raw.write_last_pause(out, name, gaps, report.levels.origin, report.expected)?;
             continue;
         };
         write_empty(out, name, &counts)?;
@@ -996,11 +995,12 @@ mod tests {
             let graph = &mut source.dispatch.graph;
             graph.enable_trace();
             for _ in 0..64 {
-                graph.raw_wait.observe(128, 128, None, false);
+                graph.raw_wait.observe(128, 128, None, None);
             }
             for wait in [2_666_667, 0] {
                 let timing = timed(0..128, 6_000_000, wait).timing;
-                graph.raw_wait.observe(128, 128, timing, wait == 0);
+                let end = (wait == 0).then_some(480);
+                graph.raw_wait.observe(128, 128, timing, end);
             }
         }
         let mut out = Vec::new();
@@ -1012,6 +1012,7 @@ mod tests {
         assert!(text.contains("Check CPU contention"));
         assert!(text.contains("despite short runnable wait at 1 of 66"));
         assert!(text.contains("returning packet at 1 of 66 raw timestamp gaps"));
+        assert!(text.contains("last pause-marked raw gap 65 starts 352 frames"));
         assert!(!text.contains("Microphone"));
         assert!(!text.contains("missing frames"));
 

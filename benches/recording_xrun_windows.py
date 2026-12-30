@@ -234,7 +234,7 @@ class Track:
         self.counts = {}
         self.clock = None
         self.previous = None
-        self.invalid = False
+        self.invalid = None
         self.latest_signal = 0
         self.baseline = None
         self.last = None
@@ -259,9 +259,16 @@ class Track:
         frame = ticks(cycle["stamp"])
         prior = self.previous
         self.previous = cycle
-        if (cycle["driver"] != clock or not cycle["duration"] or cycle["rate"] != "1/48000"
-                or (prior and frame <= ticks(prior["stamp"]))):
-            self.invalid = True
+        if not self.invalid:
+            if cycle["driver"] != clock:
+                self.invalid = "missing or mismatched driver"
+            elif not cycle["duration"]:
+                self.invalid = "zero driver duration"
+            elif cycle["rate"] != "1/48000":
+                self.invalid = "unsupported driver rate"
+            elif prior and frame <= ticks(prior["stamp"]):
+                delta = frame - ticks(prior["stamp"])
+                self.invalid = f"non-increasing driver clock ({delta} frames)"
         # Ignore unrelated trailing observations after the last visible node.
         # A reappearance makes every intervening driver observation relevant.
         if value is None:
@@ -270,7 +277,7 @@ class Track:
                 self.counts.setdefault(frame, None)
             return
         if self.invalid:
-            raise ValueError("invalid driver or discontinuous profiler clock")
+            raise ValueError(f"{self.name} profiler: {self.invalid}")
         if self.baseline is None:
             self.origin = frame
             self.baseline = self.last = value
