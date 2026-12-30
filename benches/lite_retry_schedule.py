@@ -66,17 +66,17 @@ def _phases(records, graph, points, labels, interrupted, *, routes=False, trace=
         for label, (start, end) in zip(labels, bounds, strict=True):
             inside = [t for t in ticks if start <= t["stamp"] <= end]
             counts = [t["inputs"][node] for t in inside if node in t["inputs"]]
-            if label in ("connected", "single", "restored") and (len(counts) < 2 or len(counts) != len(inside)):
+            if label in ("connected", "single", "between", "restored") and (len(counts) < 2 or len(counts) != len(inside)):
                 raise ValueError(f"incomplete {label} phase")
             if label in ("unlink", "relink") and len(counts) != len(inside):
                 raise ValueError("capture follower disappeared during link change")
-            if label in ("disconnected", "transition", "steady") and len(inside) < 2:
+            if label in ("disconnected", "transition", "second_transition", "steady") and len(inside) < 2:
                 raise ValueError("missing driver cycles during observation")
             # Do not bridge absent observations. An increase over such an
             # edge remains unassigned even if both endpoints are in a phase.
             stages[label] = dict(visible=len(counts), absent=len(inside)-len(counts),
                                  **_adjacent(inside, node))
-            if routes and label in ("steady", "transition"):
+            if routes and label in ("steady", "transition", "second_transition"):
                 stages[label]["route"] = route_counters(ticks, inside, key, node)
         driver = options["drivers"][key]
         result[key] = dict(phases=stages, xruns=driver["xruns"], irregular=driver["other_steps"],
@@ -102,14 +102,22 @@ def pair_schedules(records, observations):
     return [capture_phases(records, graph, points) for graph, points in observations]
 
 
-def access_schedules(records, observations, sources, *, traces=(None, None)):
-    """Separate stable phases from the entire stereo relink, including both commands."""
+def access_schedules(records, observations, sources, *, traces=(None, None), repeat=None):
+    """Bracket each complete stereo relink separately on the same capture thread."""
     _check_pair(observations)
+    if repeat not in (None, "first", "retry", "both"):
+        raise ValueError("unknown repeat selection")
     result = []
-    for (graph, points), source, trace in zip(observations, sources, traces, strict=True):
-        if len(points) != 4 or source not in (None, "microphone", "system"):
-            raise ValueError("expected one optional stereo relink per take")
-        labels = ("connected", "transition" if source else "steady", "restored")
+    for take, (graph, points), source, trace in zip(("first", "retry"), observations, sources, traces, strict=True):
+        twice = repeat in (take, "both")
+        if len(points) != (6 if twice else 4) or source not in (None, "microphone", "system"):
+            raise ValueError("unexpected stereo relink observations")
+        if twice:
+            if source is None or trace is not None:
+                raise ValueError("repeated stereo relinks require a source and no packet edge trace")
+            labels = ("connected", "transition", "between", "second_transition", "restored")
+        else:
+            labels = ("connected", "transition" if source else "steady", "restored")
         result.append(_phases(records, graph, points, labels, source, routes=True, trace=trace))
     return result
 

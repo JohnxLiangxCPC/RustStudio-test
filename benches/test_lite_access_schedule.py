@@ -93,3 +93,52 @@ class AccessSchedule(unittest.TestCase):
         records.pop()
         with self.assertRaises(ValueError):
             access_schedules(records, self.pair, ("system", "microphone"))
+
+    def test_two_transitions_keep_separate_visibility_and_counter_edges(self):
+        graph, _ = self.pair[0]
+        points = [(t, t+1, (i*8, i*i, i)) for i, t in enumerate(range(0, 151, 30))]
+        pair = [(graph, points), self.pair[1]]
+        records = [*ticks(0), *ticks(200)]
+        # Omit the microphone only on cycles 4, 9 and 10 of the first take.
+        i = -1
+        kept = []
+        for row in records:
+            if row["type"] == "clock":
+                i += 1
+            if row.get("name") != NODES[1] or i not in (4, 9, 10):
+                kept.append(row)
+        a, b = access_schedules(kept, pair, ("microphone", "system"), repeat="first")
+        phases = a["microphone"]["phases"]
+        self.assertEqual([phases[k]["route"]["absent_frames"] for k in ("transition", "second_transition")],
+                         [480, 960])
+        self.assertEqual(phases["between"]["xruns"], 2)
+        self.assertEqual(phases["between"]["edges"], 2)
+        self.assertIsNone(phases["second_transition"]["xruns"])
+        self.assertEqual(a["microphone"]["unassigned"], 1)
+        self.assertEqual(a["worker"]["between"]["wait_ns"], 5)
+        self.assertEqual(a["worker"]["second_transition"]["wait_ns"], 7)
+        self.assertNotIn("between", b["worker"])
+        for repeat in (None, "both", "retry", "unknown"):
+            with self.assertRaises(ValueError):
+                access_schedules(kept, pair, ("microphone", "system"), repeat=repeat)
+        with self.assertRaisesRegex(ValueError, "between"):
+            access_schedules([*ticks(0, NODES[1]), *ticks(200)], pair, ("microphone", "system"), repeat="first")
+
+    def test_repeated_profile_samples_both_sides_of_the_recovery_wait(self):
+        from unittest.mock import MagicMock, call, patch
+        from lite_pause_access import observe_link
+
+        events = []
+        observed = []
+        def sample(_):
+            events.append("read")
+            return len(events)
+        with patch("lite_pause_access.capture_task", return_value=MagicMock()), \
+             patch("lite_pause_access.sample", side_effect=sample), \
+             patch("lite_pause_access.interrupt", side_effect=lambda *a, **k: events.append("change")), \
+             patch("lite_pause_access.time.sleep", side_effect=events.append) as sleep:
+            observe_link(dict(repeat="retry"), {}, dict, None, "system", None, observed, first=False)
+            self.assertEqual(sleep.call_args_list, [call(.30), call(.15), call(.20)])
+        self.assertEqual(events, ["read", .30, "read", "change", "read", .15, "read", "change",
+                                  "read", .20, "read"])
+        self.assertEqual(observed, [({}, [1, 3, 5, 7, 9, 11])])

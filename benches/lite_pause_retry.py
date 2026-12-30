@@ -235,9 +235,9 @@ def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=Fa
         row.update(system_hz=system_hz, retry_delay_ms=retry_delay_ms)
     if repeat is not None:
         scenario, source, retry = CASES[case]
-        if (scenario != "lite-retry-source-hidden" or not source or not retry or profile or packet_edges
+        if (scenario != "lite-retry-source-hidden" or not source or not retry or packet_edges
                 or repeat not in ("first", "retry", "both")):
-            raise ValueError("repeat requires an unprofiled access or switch interruption pair")
+            raise ValueError("repeat requires an access or switch interruption pair without packet edges")
         row["repeat"] = repeat
     if right_first and not packet_edges:
         raise ValueError("right-first requires packet edge tracing")
