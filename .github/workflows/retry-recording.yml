@@ -1,7 +1,7 @@
 name: Compare capture scheduling before missing input
 on:
   push:
-    branches: [probe/lite-loss-lead-by-input-20261230]
+    branches: [probe/lite-loss-lead-summary-20261230]
 permissions:
   contents: read
   checks: read
@@ -65,5 +65,5 @@ jobs:
               for r in rows:
                   assert r["takes"] == 4 and r["windows"] == 90
                   assert sum(r.get(k,0) for k in ("lead","clear","last_clean","missing"))==r["windows"]
-                  print("::notice::"+json.dumps(dict(job=job,**r)))
+              print("::notice::"+json.dumps([dict(job=job,**r) for r in rows],separators=(",",":")))
           PY
