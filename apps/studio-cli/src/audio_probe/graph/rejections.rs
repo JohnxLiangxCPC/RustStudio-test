@@ -121,14 +121,60 @@ mod tests {
             text.contains("packet 1 starts -32 for 128 frames, cycle 500, steps start 0 cycle 0")
         );
         assert!(
-            text.contains("packet 2 starts -64 for 128 frames, cycle 628, steps start -32 cycle 128")
+            text.contains(
+                "packet 2 starts -64 for 128 frames, cycle 628, steps start -32 cycle 128"
+            )
         );
+    }
+
+    #[test]
+    fn rejected_duplicate_keeps_old_pcm_and_does_not_fill_a_later_empty_span() {
+        use super::super::super::EndpointStats;
+        use studio_core::audio::{ClockedInput, FRAMES};
+
+        for skip in [false, true] {
+            let mut endpoint = EndpointStats::default();
+            endpoint.dispatch.graph.enable_trace();
+            let mut input = ClockedInput::default();
+            for (i, start) in [0, 0, 128, 256, 384].into_iter().enumerate() {
+                if skip && start == 128 {
+                    continue;
+                }
+                let mut edge = Stats::test_boundary(clock(start), start, 128);
+                let marked = skip && start == 256;
+                if marked {
+                    edge.native.reasons = super::GapReasons::EMPTY_SIZED;
+                    edge.native.empty_span = EmptySpan::Positioned {
+                        first: 128,
+                        frames: 128,
+                        chunks: 1,
+                    };
+                }
+                endpoint.dispatch.graph.observe_boundary(edge);
+                let sample = if i == 1 { -0.5 } else { 0.5 };
+                endpoint.observe(&mut input, start, &[[sample; 2]; 128], marked);
+            }
+            let trace = &endpoint.dispatch.graph.rejections;
+            assert_eq!(endpoint.rejected_frames, 128);
+            assert_eq!(trace.rows.len(), 1);
+            assert_eq!(trace.rows[0].packet, 1);
+            assert_eq!(trace.rows[0].first, 0);
+            assert_eq!(trace.rows[0].empty, EmptySpan::None);
+            let mut output = [[0.0; 2]; FRAMES];
+            let received = input.read(0, &mut output);
+            assert_eq!(received, if skip { FRAMES - 128 } else { FRAMES });
+            for (i, frame) in output.iter().enumerate() {
+                let missing = skip && (128..256).contains(&i);
+                assert_eq!(*frame, if missing { [0.0; 2] } else { [0.5; 2] });
+            }
+        }
     }
 
     #[test]
     fn rejection_trace_has_its_own_limit_and_signed_empty_offsets() {
         let mut trace = Trace::enabled();
         let mut edge = Stats::test_boundary(clock(900), 512, 128);
+        edge.native.reasons = super::GapReasons::EMPTY_SIZED;
         edge.native.empty_span = EmptySpan::Positioned {
             first: 384,
             frames: 128,
