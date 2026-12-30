@@ -80,7 +80,7 @@ impl Desktop {
         }
     }
 
-    fn audio_report(&self) -> String {
+    pub(super) fn audio_report(&self) -> String {
         let mut report = String::from(
             "Saved take input coverage (48 kHz stereo, before volume)\n\
              Time starts at the first mixed block across all segments. Frame ranges exclude the end.\n\

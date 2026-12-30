@@ -1,7 +1,7 @@
-name: Bound non-pause callback timing and gap-adjacent xrun rises in sustained Lite recordings
+name: Verify Lite saved reports and sustained capture on alternating trace modes
 on:
   push:
-    branches: [probe/lite-sustained-packet-signals-20261230]
+    branches: [probe/steady-reports-and-returns-20261230]
 permissions:
   contents: read
 env:
@@ -69,16 +69,17 @@ jobs:
           from lite_steady import run
           import traceback
           errors = 0
-          for index, case in enumerate((512,128,128,512)):
+          for index, case in enumerate((512,512,128,128,128,128,512,512)):
+              trace=index%4 in (1,2)
               try:
-                  row = run(Path("/lite"), Path("/portal"), case, trace=True)
+                  row = run(Path("/lite"), Path("/portal"), case, trace=trace)
               except Exception as error:
                   errors += 1
                   row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
                              where=[(frame.name,frame.lineno) for frame in traceback.extract_tb(error.__traceback__)[-5:]])
                   if isinstance(error,ValueError):
                       row["reason"] = str(error)[:220]
-              if row["stage"] == "complete":
+              if trace and row["stage"] == "complete":
                   for name, r in row["returns"].items():
                       r["examples"] = []
                       for event in r.pop("rows"):
@@ -95,13 +96,16 @@ jobs:
                       row["inputs"][name] = {k:row["inputs"][name][k] for k in ("missing","loss","packets","gaps","widest","repeats","overlaps","hint")}
               row["trial_index"] = index
               if len(json.dumps(row,separators=(",",":"))) > 4050:
-                  raise ValueError("observation too large for the check annotation")
-              print(json.dumps(row,separators=(",",":")))
+                  for r in row["returns"].values():
+                      r.pop("examples",None)
+              print(json.dumps(row,separators=(",",":")),flush=True)
+              if errors >= 3:
+                  break
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
