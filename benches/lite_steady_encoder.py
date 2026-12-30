@@ -80,11 +80,11 @@ def compare(attempt, takes):
     return delta
 
 
-def run_pair(lite, portal, attempt):
+def run_pair(lite, portal, attempt, *, phases=False):
     from lite_steady import run
 
     # Reverse the order on the other CPU for each capture priority.
     order = (False, True) if attempt in (3, 5) else (True, False)
-    takes = [run(lite, portal, 512, trace=True, pressure=attempt, tones=True, pause_encoder=paused)
+    takes = [run(lite, portal, 512, trace=True, pressure=attempt, tones=True, pause_encoder=paused, phases=phases)
              for paused in order]
     return dict(takes=takes, active_minus_paused=compare(attempt, takes))

@@ -1,6 +1,7 @@
 """Continuous Lite recordings on the private graph, without deliberate interruptions."""
 from contextlib import nullcontext
 import re
+import time
 
 from lite_connected import sample_connected
 from lite_pause_access import read_clock, routing_hint
@@ -17,11 +18,21 @@ def measure(folder, wait, graph, dump, *, pressure=None):
     from pipewire_retry_recording import capture_links, capture_task
 
     take = first_partial(folder, wait)
-    if pressure is not None:
+    phases = pressure is not None and pressure[0].get("phases")
+    if pressure is not None and not phases:
         wait(lambda: (take/"00001.mp4").is_file())
     objects = dump()
     links = capture_links(objects, graph)
     task = capture_task(objects, graph)
+
+    def checkpoint():
+        with task.open("rb", buffering=0) as handle:
+            return sample(handle)
+
+    if phases:
+        initial = checkpoint()
+        wait(lambda: (take/"00001.mp4").is_file())
+        before = checkpoint()
     window = nullcontext()
     if pressure is not None:
         row, load = pressure
@@ -47,8 +58,15 @@ def measure(folder, wait, graph, dump, *, pressure=None):
                 if frames <= 0:
                     raise ValueError("no external encoding progress during connected sampling")
                 row["encoder_frames"] = frames
+        if phases:
+            closing = checkpoint()
     if pressure is not None:
         stop(encoder)
+        if phases:
+            after = checkpoint()
+            time.sleep(16)
+            tail = checkpoint()
+            row["_phase_points"] = [initial, before, points[0], points[-1], closing, after, tail]
     objects = dump()
     if task != capture_task(objects, graph) or links != capture_links(objects, graph):
         raise ValueError("capture thread or links changed in the steady window")
@@ -238,7 +256,13 @@ def review_steady(row, take, text, records, graph, points):
     if row["trace"]:
         from lite_steady_edges import track_returns
         row["stage"] = "steady-returns"
+        phases = row.pop("_phase_points", None)
+        if phases:
+            from lite_steady_phases import observe, partition
+            ticks = observe(records, graph, phases, row["lite_steady"])
         row["returns"] = track_returns(row["inputs"], text, ticks, records)
+        if phases:
+            row["phases"] = partition(ticks, phases, row["returns"])
     for name, data in row["inputs"].items():
         data["runs"] = gap_runs(text, name, data["gaps"], row.get("returns", {}).get(name))
     row["stage"] = "steady-decode"
@@ -263,13 +287,17 @@ def pressure_case(attempt):
 
 
 def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False,
-        separate_encoder=False, pause_encoder=None):
+        separate_encoder=False, pause_encoder=None, phases=False):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
     if tones:
         if not trace or restart:
             raise ValueError("tone comparison requires a traced steady recording without restart replay")
         row["tones"] = True
+    if phases:
+        if pause_encoder is None:
+            raise ValueError("capture phases require an encoder comparison")
+        row["phases"] = True
     if pause_encoder is not None:
         if type(pause_encoder) is not bool or pressure is None or separate_encoder:
             raise ValueError("pause comparison requires a shared external encoder")
