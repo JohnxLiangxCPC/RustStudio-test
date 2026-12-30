@@ -1318,6 +1318,11 @@ impl Stats {
             "{name} gap markers: {} of {gaps} forward gaps without a discontinuity flag",
             self.unmarked
         )?;
+        writeln!(
+            out,
+            "{name} pause markers: {} of {gaps} forward gaps with a stream pause",
+            self.pause_marked
+        )?;
         let first = describe(self.first);
         writeln!(out, "{name} widest graph gap: {}", describe(self.widest))?;
         writeln!(
@@ -2138,6 +2143,14 @@ mod tests {
             let summary = stats.snapshot();
             assert_eq!(summary.pause_marked, 68);
             assert_eq!(summary.unmarked, 1);
+            let mut report = Vec::new();
+            stats.write_report(&mut report, "system", 70, 0).unwrap();
+            let text = String::from_utf8(report).unwrap();
+            assert!(text.contains("system pause markers: 68 of 70 forward gaps with a stream pause"));
+            assert_eq!(
+                text.contains("system raw gap stream pauses: 68 of 70 gaps"),
+                traced
+            );
         }
     }
 

@@ -121,6 +121,12 @@ def capture(row, folder, proc, log, wait, graph, dump, link, inspect):
     stop, = re.findall(r"^Lite stop to final MP4: (\d+) us$", text, re.M)
     row.update(stage="lite-report", stop_us=int(stop), pictures=int(saved))
     row["inputs"] = copied(text, order)
+    from pipewire_audio import graph_markers
+    for name, details in row["inputs"].items():
+        counts = graph_markers(text, name, details["gaps"])
+        if counts.get("pause_marked") != details["marked"]:
+            raise ValueError(f"{name} pause markers disagree with the Lite clipboard")
+        details["unmarked"] = counts["unmarked"]
     row["stage"] = "lite-decode"
 
     def compare(segments, counts, separate, continuous):

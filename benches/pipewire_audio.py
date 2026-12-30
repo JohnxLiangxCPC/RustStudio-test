@@ -19,3 +19,34 @@ def verify_private(env, directory):
             or env.get("XDG_RUNTIME_DIR") != str(root) or (root / REMOTE).is_symlink()
             or not (root / REMOTE).is_socket()):
         raise ValueError("expected a dedicated PipeWire socket")
+
+
+def graph_markers(output, name, gaps):
+    """Keep per-input counts independent of optional packet and scheduler traces."""
+    result = {}
+    if re.search(r"^(system|microphone) gap markers:", output, re.M):
+        rows = [line for line in output.splitlines() if line.startswith(f"{name} gap markers:")]
+        pattern = rf"{name} gap markers: (\d+) of {gaps} forward gaps without a discontinuity flag"
+        marker = re.fullmatch(pattern, rows[0]) if len(rows) == 1 else None
+        if not marker or int(marker[1]) > gaps:
+            raise ValueError(f"inconsistent {name} gap markers")
+        result["unmarked"] = int(marker[1])
+    if re.search(r"^(system|microphone) empty markers:", output, re.M):
+        rows = [line for line in output.splitlines() if line.startswith(f"{name} empty markers:")]
+        pattern = rf"{name} empty markers: (\d+) of {gaps} forward gaps with an EMPTY chunk"
+        empty = re.fullmatch(pattern, rows[0]) if len(rows) == 1 else None
+        if not empty or "unmarked" not in result or int(empty[1]) > gaps - result["unmarked"]:
+            raise ValueError(f"inconsistent {name} empty markers")
+        result["empty_marked"] = int(empty[1])
+    if re.search(r"^(system|microphone) pause markers", output, re.M):
+        rows = [line for line in output.splitlines() if line.startswith(f"{name} pause markers")]
+        pattern = rf"{name} pause markers: (\d+) of {gaps} forward gaps with a stream pause"
+        pause = re.fullmatch(pattern, rows[0]) if len(rows) == 1 else None
+        if not pause or "unmarked" not in result or int(pause[1]) > gaps - result["unmarked"]:
+            raise ValueError(f"inconsistent {name} pause markers")
+        count = int(pause[1])
+        trace = [line for line in output.splitlines() if line.startswith(f"{name} raw gap stream pauses")]
+        if trace and trace != [f"{name} raw gap stream pauses: {count} of {gaps} gaps"]:
+            raise ValueError(f"{name} pause markers disagree with trace")
+        result["pause_marked"] = count
+    return result
