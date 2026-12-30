@@ -23,6 +23,7 @@ pub(super) struct Workspace {
 struct Draft {
     editor: SceneEditor,
     selected: Option<SceneItemId>,
+    deleting: Option<SceneId>,
     texture: Option<egui::TextureHandle>,
     error: Option<String>,
 }
@@ -41,6 +42,11 @@ impl Workspace {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui) {
+        if !self.open
+            && let Some(draft) = &mut self.draft
+        {
+            draft.deleting = None;
+        }
         if self.open {
             self.draft.get_or_insert_with(Draft::new).show(ui);
         }
@@ -76,6 +82,7 @@ impl Draft {
         Self {
             editor: SceneEditor::new(project, 0).unwrap(),
             selected: None,
+            deleting: None,
             texture: None,
             error: None,
         }
@@ -89,7 +96,9 @@ impl Draft {
             );
             let before = self.editor.snapshot();
             self.scenes(ui);
-            self.layers(ui);
+            if self.deleting.is_none() {
+                self.layers(ui);
+            }
             let current = self.editor.snapshot();
             if !std::sync::Arc::ptr_eq(&before, &current) {
                 self.texture = None;
@@ -141,7 +150,29 @@ impl Draft {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            let name = format!("Scene {}", self.editor.draft().order.len() + 1);
+            let id = self.editor.snapshot().root().scene;
+            let project = self.editor.draft();
+            if self.deleting == Some(id) {
+                ui.label(format!(
+                    "Delete {} and all its layers?",
+                    project.scenes[id.0].name
+                ));
+                if ui.button("Cancel").clicked() {
+                    self.deleting = None;
+                } else if ui.button("Confirm delete").clicked() {
+                    self.deleting = None;
+                    if self.editor.remove_active().is_ok() {
+                        self.selected = None;
+                    } else {
+                        self.error = Some(
+                            "Could not delete this scene. Check for shared scene references."
+                                .into(),
+                        );
+                    }
+                }
+                return;
+            }
+            let name = format!("Scene {}", project.scenes.len() + 1);
             let change = if ui.button("New scene").clicked() {
                 Some(self.editor.add_scene(name))
             } else if ui.button("Duplicate scene").clicked() {
@@ -149,6 +180,16 @@ impl Draft {
             } else {
                 None
             };
+            if ui
+                .add_enabled(
+                    self.editor.draft().order.len() > 1,
+                    egui::Button::new("Delete scene"),
+                )
+                .on_disabled_hover_text("Keep at least one scene.")
+                .clicked()
+            {
+                self.deleting = Some(id);
+            }
             if let Some(result) = change {
                 if result.is_ok() {
                     switch = Some(self.editor.draft().order.len() - 1);
@@ -158,6 +199,7 @@ impl Draft {
             }
         });
         if let Some(i) = switch {
+            self.deleting = None;
             if self.editor.cut_to(i).is_ok() {
                 self.selected = None;
             } else {
@@ -353,6 +395,26 @@ mod tests {
         assert_eq!(pixels(&app)[0], COLORS[2].1);
         click(&mut app, "Remove");
         assert!(current(&app).root().commands.is_empty());
+        let empty = current(&app);
+        click(&mut app, "Delete scene");
+        click(&mut app, "Cancel");
+        assert!(std::sync::Arc::ptr_eq(&empty, &current(&app)));
+        click(&mut app, "Delete scene");
+        click(&mut app, "Scene 2");
+        assert!(app.studio.draft.as_ref().unwrap().deleting.is_none());
+        click(&mut app, "Delete scene");
+        click(&mut app, "Confirm delete");
+        assert_eq!(current(&app).root().scene, SceneId(2));
+        click(&mut app, "New scene");
+        click(&mut app, "Scene 4");
+        assert_eq!(current(&app).root().scene, SceneId(3));
+        for _ in 0..2 {
+            click(&mut app, "Delete scene");
+            click(&mut app, "Confirm delete");
+        }
+        click(&mut app, "Delete scene");
+        assert!(app.studio.draft.as_ref().unwrap().deleting.is_none());
+        assert_eq!(pixels(&app)[0], COLORS[1].1);
         assert!(app.recorder.control().is_none());
         assert_eq!(app.recorder.mode(), mode);
     }

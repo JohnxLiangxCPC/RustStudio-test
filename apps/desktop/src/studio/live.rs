@@ -74,6 +74,13 @@ impl Trial {
             1 => {
                 edit(ctx, app, "Duplicate scene");
                 edit(ctx, app, "Mint");
+                edit(ctx, app, "Center");
+                edit(ctx, app, "Rotate 90°");
+                let scene = app.studio.draft.as_ref().unwrap().editor.snapshot();
+                let frame = scene.render_reference().unwrap();
+                assert_eq!(frame.pixels[0], COLORS[0].1);
+                assert_eq!(frame.pixels[90 * 320 + 160], COLORS[1].1);
+                edit(ctx, app, "Reset layer");
             }
             2 => {
                 edit(ctx, app, "Scene 1");
@@ -82,12 +89,25 @@ impl Trial {
             _ => {
                 retry::click_text(ctx, app, "Studio draft");
                 edit(ctx, app, "Scene 2");
+                edit(ctx, app, "Delete scene");
+                edit(ctx, app, "Confirm delete");
+                assert_eq!(
+                    app.studio
+                        .draft
+                        .as_ref()
+                        .unwrap()
+                        .editor
+                        .draft()
+                        .order
+                        .len(),
+                    1
+                );
             }
         }
         assert_eq!(app.studio.open, self.step != 2);
         let draft = app.studio.draft.as_ref().unwrap();
         let image = draft.editor.snapshot().render_reference().unwrap();
-        assert_eq!(image.pixels[0], COLORS[self.step % 2].1);
+        assert_eq!(image.pixels[0], COLORS[usize::from(self.step == 1)].1);
         visible(&draw(ctx, app, None, false).0, "Stop    F9");
         assert!(!signal.stop_requested() && !signal.waiting());
         assert_eq!(app.recorder.mode(), mode);
