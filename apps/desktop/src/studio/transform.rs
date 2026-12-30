@@ -179,7 +179,7 @@ mod tests {
     fn typed_values_apply_to_the_selected_color_and_leave_a_visible_pixel() {
         use egui::Event;
         let ctx = egui::Context::default();
-        ctx.style_mut(|style| style.animation_time = 0.);
+        ctx.global_style_mut(|style| style.animation_time = 0.);
         let size = Canvas::new(80, 45).unwrap();
         let mut layer = initial();
         let mut opacity = 255;
@@ -202,7 +202,7 @@ mod tests {
                 .into_iter()
                 .rev()
                 .find_map(|shape| match shape.shape {
-                    egui::Shape::Text(t) if t.galley.text().trim() == label => {
+                    egui::Shape::Text(t) if t.galley.text().contains(label) => {
                         Some(t.visual_bounding_rect().center())
                     }
                     _ => None,

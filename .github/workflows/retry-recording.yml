@@ -1,7 +1,7 @@
 name: Check every opacity value, typed edits and the workspace after scene deletion
 on:
   push:
-    branches: [probe/lite-layer-values-20261230]
+    branches: [probe/lite-editable-percent-20261230]
 permissions:
   contents: read
 env:
