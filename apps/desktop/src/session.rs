@@ -238,8 +238,12 @@ impl Recorder {
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         {
             #[cfg(test)]
-            if self.trace_preview && self.hardware.is_none() && self.microphone.is_none() {
-                return Control::timed_preview(self.mode, self.trace_recording_gaps);
+            if self.trace_preview && self.hardware.is_none() {
+                return Control::timed_preview_with_pin(
+                    self.mode,
+                    self.trace_recording_gaps,
+                    self.microphone.clone(),
+                );
             }
             Control::linux_preview(self.mode, self.hardware, self.microphone.clone())
         }

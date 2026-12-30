@@ -704,9 +704,22 @@ impl Control {
         mode: impl Into<crate::RecordingMode>,
         trace_recording_gaps: bool,
     ) -> Self {
+        Self::timed_preview_with_pin(mode, trace_recording_gaps, None)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn timed_preview_with_pin(
+        mode: impl Into<crate::RecordingMode>,
+        trace_recording_gaps: bool,
+        microphone: Option<Arc<MicrophonePin>>,
+    ) -> Self {
         Self(Arc::new(Shared {
             trace_preview: true,
             trace_recording_gaps,
+            commands: Arc::new(Commands {
+                microphone,
+                ..Default::default()
+            }),
             ..Shared::preview(mode)
         }))
     }
