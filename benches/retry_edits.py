@@ -6,7 +6,7 @@ import sys
 
 import seek_frames
 from segment_tools import verify_edit_line
-from recording_content import LEAD_IN, SHORT, joined_aac, recovery_edges, weak_stereo_windows
+from recording_content import LEAD_IN, SHORT, joined_aac, recovery_edges, report_marker, weak_stereo_windows
 from windows_segments import check_edit, inspect_packets
 
 
@@ -81,6 +81,7 @@ def decode(folder, frames, segments, step, ends, *, on_decode=None, microphone_m
     result = dict(windows=frames//SHORT, edits=report,
                   independent=weak_stereo_windows(separate, frames, microphone_marker=microphone_marker),
                   continuous=weak_stereo_windows(continuous, frames, microphone_marker=microphone_marker))
+    report_marker(result, frames, microphone_marker)
     if ends is not None:
         result["edges"] = dict(independent=recovery_edges(separate, frames, ends),
                                continuous=recovery_edges(continuous, frames, ends))

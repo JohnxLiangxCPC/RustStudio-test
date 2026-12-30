@@ -100,3 +100,25 @@ class Recovery(unittest.TestCase):
             samples[-959+i*2] += .1*math.sin(math.tau*440*i/48000)
         with self.assertRaisesRegex(ValueError, "440 Hz microphone on right"):
             manual.edges(samples, 9600, manual.ALTERNATE_MIC)
+
+    def test_packet_cut_uses_the_original_mix_grid(self):
+        samples = [0.] * (2*(144000+manual.LEAD_IN))
+        samples[2*(142800+manual.LEAD_IN)+1] = .5
+        rows = manual.cut_levels(samples, 144000, [142784])
+        self.assertEqual([r["frame"] for r in rows], [142080, 142560, 143040])
+        self.assertEqual(rows[1]["old"][0], 0)
+        self.assertGreater(rows[1]["old"][1], 0)
+        with self.assertRaises(ValueError):
+            manual.cut_levels(samples, 144000, [144000])
+
+    def test_restart_checks_exclude_unpublished_tail(self):
+        points = manual.cut_levels([0.] * 12000, 4160, [3968])
+        self.assertEqual([r["frame"] for r in points], [3360])
+
+    def test_unaligned_presentation_keeps_both_final_marker_readings(self):
+        from recording_content import report_marker
+        result = {name: dict(excluded_peak=1, excluded_tail=2, system=[], microphone=[])
+                  for name in ("independent", "continuous")}
+        report_marker(result, 142400, 440)
+        self.assertEqual(result["marker"]["tail"], dict(extra_frames=320, independent=2, continuous=2))
+        self.assertEqual(set(result["continuous"]), {"system", "microphone"})

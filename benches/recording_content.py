@@ -309,6 +309,19 @@ def recovery_edges(pcm, frames, ends):
     return result
 
 
+def report_marker(result, frames, microphone_marker):
+    """Keep the alternate frequency evidence separate from weak-window counts."""
+    if microphone_marker is None:
+        return
+    modes = ("independent", "continuous")
+    result["marker"] = dict(expected_hz=microphone_marker)
+    for mode in modes:
+        result["marker"][mode] = result[mode].pop("excluded_peak")
+    if frames % SHORT:
+        tail = {mode: result[mode].pop("excluded_tail") for mode in modes}
+        result["marker"]["tail"] = dict(extra_frames=frames % SHORT, **tail)
+
+
 def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, on_decode=None,
                          microphone_marker=None):
     """Decode the presented prefix, retaining only full analysis windows."""
@@ -332,18 +345,24 @@ def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, on_dec
     separate = array("f")
     for index, count in enumerate(counts, 1):
         separate.extend(decode(["-i", folder / f"{index:05d}.mp4"], count))
+
+    def decode_joined():
+        with joined_aac(folder, segments) as packets:
+            return decode(["-f", "aac", "-i", "pipe:0"], sum(counts), packets)
+
+    if on_decode is not None:
+        continuous = decode_joined()
+        on_decode(segments, [n*1024 for n in counts], separate, continuous)
     independent = weak_stereo_windows(separate, frames, microphone_marker=microphone_marker)
     if recovery_ends is not None:
         edges = recovery_edges(separate, frames, recovery_ends)
+    del separate
     if on_decode is None:
-        del separate
-    with joined_aac(folder, segments) as packets:
-        continuous = decode(["-f", "aac", "-i", "pipe:0"], sum(counts), packets)
-    if on_decode is not None:
-        on_decode(segments, [n*1024 for n in counts], separate, continuous)
+        continuous = decode_joined()
     result = dict(windows=frames // SHORT, independent=independent, continuous=weak_stereo_windows(continuous, frames, microphone_marker=microphone_marker))
     if recovery_ends is not None:
         result["edges"] = dict(independent=edges, continuous=recovery_edges(continuous, frames, recovery_ends))
+    report_marker(result, frames, microphone_marker)
     return result
 
 

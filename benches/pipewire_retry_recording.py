@@ -1152,16 +1152,13 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
     for mode in ("independent", "continuous"):
         weak[mode] = [[len(audio[mode][src][side]) for side in ("left", "right")]
                       for src in ("system", "microphone")]
-    for src in ("system", "microphone"):
-        pair = audio["continuous"][src]
+    for pair in audio["continuous"].values():
         for indices in pair.values():
             if sum(n < 50 for n in indices) >= 25 or (not interrupted and len(indices)*2 >= audio["windows"]):
                 raise ValueError(f"expected both tones on each speaker, weak windows {weak}")
     result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
     if microphone_marker is not None:
-        result["marker_hz"] = microphone_marker
-        result["excluded"] = {mode: {k: v for k, v in audio[mode].items() if k.startswith("excluded_")}
-                              for mode in ("independent", "continuous")}
+        result["marker"] = audio["marker"]
     if shared is not None:
         if interrupted:
             raise ValueError("expected a complete continuous take")

@@ -104,11 +104,60 @@ def edges(samples, frames, marker=None):
             for key, start in (("first", 0), ("last", frames-width))}
 
 
-def decoded(folder, *, interrupted=False, edited=False, marker=None):
+def cut_levels(samples, frames, starts):
+    """Measure the same 10 ms windows before, across and after each AAC restart."""
+    from recording_content import tone_level, tone_window
+
+    if len(samples) < 2*(LEAD_IN+frames) or not starts:
+        raise ValueError("incomplete restart reference")
+    levels = []
+    for cut in starts:
+        if not 0 < cut < frames:
+            raise ValueError("invalid AAC restart position")
+        center = cut//SHORT*SHORT
+        for offset in range(center-SHORT, center+2*SHORT, SHORT):
+            if offset < 0 or offset+SHORT > frames:
+                continue
+            channels = [tone_window(samples, offset, i) for i in (0, 1)]
+            row = dict(cut=cut, frame=offset)
+            for name, hz in (("old", ORIGINAL_MIC), ("new", ALTERNATE_MIC), ("system", 660)):
+                row[name] = [tone_level(channel, hz) for channel in channels]
+            levels.append(row)
+    return levels
+
+
+def restart_evidence(folder, segments, frames, edited, separate, reference):
+    from aac_adts import packet_offsets
+    from pipewire_retry_recording import decode_packets, replay_cuts
+    from recording_content import joined_aac
+
+    counts = [s["audio_packets"] for s in segments]
+    with joined_aac(folder, segments, edited=edited) as stream:
+        offsets = list(packet_offsets(stream, sum(counts)))
+        offsets.append(stream.tell())
+
+        def decode(start, end):
+            return decode_packets(stream, offsets, start, end)
+
+        cold, cuts = replay_cuts(counts, frames, 0, reference, decode)
+        warm, history = replay_cuts(counts, frames, 3, reference, decode)
+    end = 2*(frames+LEAD_IN)
+    if not edited and cold[:end] != separate[:end]:
+        raise ValueError("raw AAC restart did not reproduce independent MP4 playback")
+    if warm[:end] != reference[:end]:
+        raise ValueError("three preceding packets did not restore continuous playback")
+    starts = [s["start"] for s in cuts]
+    return dict(cold=cuts, warm=history, without_history=cut_levels(cold, frames, starts),
+                with_history=cut_levels(warm, frames, starts))
+
+
+def decoded(folder, *, interrupted=False, edited=False, marker=None, evidence=None):
     report = {}
 
     def compare(segments, lengths, separate, continuous):
         frames = sum(s["video_packets"] for s in segments)*1600 - LEAD_IN
+        if evidence is not None:
+            evidence.update(restart_evidence(folder, segments, frames, edited, separate, continuous))
         report["padding"] = len(continuous)//2 - LEAD_IN - frames
         report["independent"] = edges(separate, frames, marker)
         report["continuous"] = edges(continuous, frames, marker)
@@ -195,7 +244,8 @@ def exercise(row, folder, record, audio, run, portal, cli, replace):
     if replacing and row["first"]["pictures"] != row["refusal"]["saved"]:
         raise ValueError("saved picture count differs from published prefix")
     row["stage"] = "recovered-playback"
-    row["fresh"] = decoded(recovered, edited=edited, marker=ALTERNATE_MIC if replacing else None)
+    row["fresh"] = decoded(recovered, edited=edited, marker=ALTERNATE_MIC if replacing else None,
+                           evidence=row.setdefault("restart", {}) if replacing else None)
     if edited:
         from retry_edits import verify_report
         verify_report(text, row["fresh"]["edits"])
