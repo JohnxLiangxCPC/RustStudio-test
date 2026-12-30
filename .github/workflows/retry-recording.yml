@@ -1,7 +1,7 @@
-name: Verify capture versus upstream xrun classification on identical edges
+name: Replay raw gap measurements and audit each source on the capture driver
 on:
   push:
-    branches: [probe/lite-verified-route-counts-20261230]
+    branches: [probe/lite-follower-replay-20261230]
 permissions:
   contents: read
   checks: read
@@ -27,3 +27,88 @@ jobs:
         run: |
           python3 -B -m unittest -v test_lite_loss_lead test_lite_loss_onsets test_lite_callback_windows 2> "$RUNNER_TEMP/test" || { tail -20 "$RUNNER_TEMP/test" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
           grep "Ran .* tests" "$RUNNER_TEMP/test" | sed "s/^/::notice::/"
+      - name: Read connected observations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/check-runs/163074155614/annotations?per_page=100" > "$RUNNER_TEMP/results"
+      - name: Reconcile all mix windows and visible driver events
+        working-directory: benches
+        run: |
+          python3 -B - <<'PY' 2> "$RUNNER_TEMP/errors" || { tail -12 "$RUNNER_TEMP/errors" | paste -sd "|" | sed "s/^/::error::/"; exit 1; }
+          import base64, json, os, subprocess, sys, zlib
+          from pathlib import Path
+          chunks = {}
+          for annotation in json.loads((Path(os.environ["RUNNER_TEMP"])/"results").read_text()):
+              text = annotation["message"]
+              if text.startswith('{"chunk":'):
+                  item = json.loads(text)
+                  chunks.setdefault((item["low"], item["pair"]), []).append(item)
+          assert set(chunks) == {(n,p) for n in (1,2) for p in range(2,6)}
+          with open("takes.jsonl", "w") as out:
+              for key,pieces in sorted(chunks.items()):
+                  packed = ""
+                  for piece in sorted(pieces, key=lambda p:p["offset"]):
+                      assert len(packed) == piece["offset"]
+                      packed += piece["chunk"]
+                  assert len(packed) == pieces[0]["size"]
+                  row, = json.loads(zlib.decompress(base64.b64decode(packed, validate=True)))
+                  assert key == (row["low_priority"], row["pair"]) and len(row["attempts"]) == 2
+                  assert row["stage"] == "complete"
+                  print(json.dumps(row), file=out)
+          def execute(tool, *args):
+              output = subprocess.check_output([sys.executable,"-B",tool,"takes.jsonl",*args],text=True)
+              return list(map(json.loads,output.splitlines()))
+          from collections import Counter,defaultdict
+          from statistics import median
+          attempts=[json.loads(line)["attempts"] for line in Path("takes.jsonl").read_text().splitlines()]
+          observed=execute("lite_callback_windows.py")
+          categories=Counter()
+          groups=defaultdict(list)
+          for onset,d in zip(execute("lite_loss_onsets.py","--details"),observed,strict=True):
+              assert all(onset[k]==d[k] for k in ("source","row","take","start","nice","mode","rising"))
+              name=d["source"]
+              categories[name,d["status"],d.get("route",{}).get("status"),d.get("accepted")]+=1
+              if d["status"]!="matched" or not d.get("accepted"):
+                  continue
+              mix=attempts[d["row"]-1][d["take"]-1]["connected_mix"]
+              raw,=[g for g in mix["callbacks"][name]["gaps"] if g["start"]==d["start"] and g["frames"]==d["frames"]]
+              route=raw["route"]
+              if route["status"]!="matched":
+                  continue
+              r=d["route"]
+              capture={e["edge"]:e["xruns"][int(name=="microphone")] for e in mix["events"]}
+              edges=range(route["first_edge"],route["first_edge"]+route["edges"])
+              assert r["capture_rises"]==[e for e in edges if capture.get(e,0)]
+              for role,total in r["xruns"].items():
+                  track=route[role]
+                  assert total==(None if "absent" in track["states"] else sum(track["xruns"]))
+                  assert r["states_at_rise"][role]==[track["states"][e-edges.start+1] for e in r["capture_rises"]]
+              groups[name].append((d,onset,route))
+          print("::notice::"+str(categories))
+          for name,items in groups.items():
+              totals=Counter()
+              states=defaultdict(Counter)
+              wakes=defaultdict(list)
+              edges=set()
+              for d,onset,route in items:
+                  r=d["route"]
+                  totals["gaps"]+=1
+                  totals["frames"]+=d["frames"]
+                  totals["edges"]+=r["edges"]
+                  totals["rises"]+=len(r["capture_rises"])
+                  totals["onset_on_rise"]+=int(onset["edge"] in r["capture_rises"])
+                  for e in r["capture_rises"]:
+                      edges.add((d["row"],d["take"],e))
+                  for role,n in r["xruns"].items():
+                      totals[role]+=n or 0
+                      totals[role+"_unknown"]+=int(n is None)
+                      states[role].update(r["states_at_rise"][role])
+                      waits=[route[role]["wait_ns"][e-r["first_edge"]+1] for e in r["capture_rises"]]
+                      wakes[role].extend(w for w in waits if w is not None)
+              totals["distinct_rises"]=len(edges)
+              print("::notice::"+json.dumps([name,totals,states]))
+              print("::notice::"+json.dumps({k:[len(v),median(v),max(v)] for k,v in wakes.items() if v}))
+              print("::notice::"+str(Counter((d["mode"],d["nice"],d["frames"],d["route"]["status"]) for d,_,_ in items)))
+              d,a,r=max(items,key=lambda v:v[0]["frames"])
+              print("::notice::"+json.dumps([d["row"],d["take"],d["start"],d["frames"],d["receipt_to_due_ns"],r])[:1550])
+          PY
