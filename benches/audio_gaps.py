@@ -486,3 +486,16 @@ def mix_losses(output, inputs, both, total, *, check_longest=True, shared=None, 
             if peak != (shared["start"], shared["start"] + shared["frames"]):
                 raise ValueError("longest shared gap differs from mixer loss trace")
     return traces
+
+
+def check_gap_publication(publication, frames, files):
+    """Derive confirmed overlap and local positions independently of recorder counters."""
+    saved = sum(f["frames"] for f in files)
+    expected = dict(published_frames=saved, outside_published_frames=frames - saved)
+    if files:
+        first, last = files[0], files[-1]
+        if int(last["file"][:-4]) <= MAX_AUDIO_SEGMENTS:
+            expected["range"] = dict(first=int(first["file"][:-4]), start=first["start"],
+                                     last=int(last["file"][:-4]), end=last["start"] + last["frames"])
+    if publication != expected:
+        raise ValueError("reported input gap disagrees with published audio tracks")

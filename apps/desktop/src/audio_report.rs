@@ -256,6 +256,7 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
         write!(report, "\n{returns}").unwrap();
     }
     for (name, input) in ["System audio", "Microphone"].into_iter().zip(&inputs) {
+        append_before_gap(&mut report, name, input.before_gap_zeros);
         append_timing(&mut report, name, input);
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         append_playback_hint(&mut report, name, input, control.audio_latency());
@@ -273,6 +274,9 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
 
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 pub(super) fn check_interrupted_tail(control: &studio_recorder::Control, audio: &str) {
+    for line in audio.lines().filter(|s| s.starts_with("Before final gap  ·")) {
+        println!("Lite copied {line}");
+    }
     let expected = control.linux_aac_tail_advice();
     let mut lines = audio
         .lines()
@@ -376,6 +380,21 @@ fn append_playback_hint(
             sizes.maximum, request as u32
         )
         .unwrap();
+    }
+}
+
+fn append_before_gap(report: &mut String, name: &str, zeros: Option<[u16; 2]>) {
+    let Some([left, right]) = zeros else { return };
+    let _ = write!(
+        report,
+        "\nBefore final gap  ·  {name}  ·  left {left}, right {right} consecutive zero frames (48 kHz, capped at 2400, before volume)"
+    );
+    if left.abs_diff(right) >= 480 {
+        let side = if left > right { "Left" } else { "Right" };
+        let _ = write!(
+            report,
+            "\n{side} channel was silent longer. Check {name} routing if unexpected."
+        );
     }
 }
 

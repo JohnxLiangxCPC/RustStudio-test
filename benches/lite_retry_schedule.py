@@ -1,3 +1,5 @@
+import re
+
 from probe_drivers import verify
 from worker_trace_pair import NODES
 
@@ -56,3 +58,57 @@ def pair_schedules(records, observations):
             or first["Dummy-Driver"] != second["Dummy-Driver"]):
         raise ValueError("expected disjoint attempts and fresh capture nodes on one driver")
     return [capture_phases(records, graph, points) for graph, points in observations]
+
+
+def compare_zero_tail(start, zeros, preceding):
+    """Compare decoded weak windows with the bounded, pre-gain zero run."""
+    out = {}
+    for side, frames in zeros.items():
+        if not 0 <= frames <= min(2400, start):
+            raise ValueError("invalid zero count before microphone gap")
+        ends = preceding.get("microphone_"+side, [])
+        # A window touching the start without entering the run is outside.
+        full = sum(d+480 <= frames for d in ends)
+        partial = sum(d < frames < d+480 for d in ends)
+        windows = max(0, start//480 - (start-frames+479)//480)
+        out[side] = dict(windows=windows, weak_full=full, weak_partial=partial,
+                         weak_outside=len(ends)-full-partial)
+    return out
+
+
+def copied_zeros(part):
+    prefix = "Lite copied Before final gap  ·  Microphone"
+    rows = [line for line in part.splitlines() if line.startswith(prefix)]
+    pattern = (prefix + r"  ·  left (\d+), right (\d+) consecutive zero frames "
+               r"\(48 kHz, capped at 2400, before volume\)")
+    if len(rows) != 1 or not (match := re.fullmatch(pattern, rows[0])):
+        raise ValueError("missing or duplicate pre-gap microphone levels")
+    left, right = map(int, match.groups())
+    return dict(left=left, right=right)
+
+
+def pressure_case(pair):
+    """Mirror the three placements on the second CPU. Vary nice within each pair."""
+    from pipewire_retry_recording import recording_pressure
+    if not 1 <= pair <= 6:
+        raise ValueError("expected one of six Lite pressure pairs")
+    # The CLI benchmark also has two shared/nice-19 rows. Lite already
+    # compares worker priorities in successive takes using --low-priority.
+    case = recording_pressure(pair if pair <= 3 else pair+2)
+    return dict(mode=case["mode"], attempt=case["attempt"])
+
+
+def pressure_report(row, index):
+    mode = row["mode"]
+    capture, external = row["capture_cpu"], row["encoder_cpu"]
+    progress = row["connected_frames"]
+    if (len(progress) != 2 or type(capture) is not int or capture < 0
+            or mode not in ("idle", "shared", "separate")):
+        raise ValueError("invalid Lite pressure pair")
+    if mode == "idle":
+        if external is not None or progress != [None, None]:
+            raise ValueError("unexpected encoder on idle control")
+    elif (type(external) is not int or external < 0 or (capture == external) != (mode == "shared")
+          or any(type(n) is not int or n <= 0 for n in progress)):
+        raise ValueError("encoder placement or progress mismatch")
+    return dict(mode=mode, capture_cpu=capture, encoder_cpu=external, frames=progress[index-1])

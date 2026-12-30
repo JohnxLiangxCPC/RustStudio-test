@@ -1668,7 +1668,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             attempts = []
             serial = None
             try:
-                for delay in row["lite_delays"]:
+                for attempt, delay in enumerate(row["lite_delays"], 1):
                     row["stage"] = "connect"
                     graph = connect(serial)
                     serial = graph[NODES[1]][1]
@@ -1677,9 +1677,17 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     folder = partial.parent
                     attempts.append(folder)
                     task = capture_task(json.loads(run(audio, "pw-dump")), graph)
+                    nice = 19 if row.get("low_priority") == attempt else 0
+                    capture_priority(task, nice, apply=True)
+                    pressure_placement(task, load, apply=True)
                     with task.open("rb", buffering=0) as handle:
                         points = [sample(handle)]
+                        first_count = frame_count(progress)
                         time.sleep(delay/1000)
+                        frames = frame_count(progress) - first_count
+                        if frames <= 0:
+                            raise ValueError("no external encoder progress before Lite disconnect")
+                        row.setdefault("connected_frames", []).append(frames)
                         points.append(sample(handle))
                         sides = ("FR", "FL") if row["first_channel"] == "FR" else ("FL", "FR")
                         for index, side in enumerate(sides):
@@ -1689,6 +1697,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         points.append(sample(handle))
                         time.sleep(.65)
                         points.append(sample(handle))
+                    capture_priority(task, nice)
+                    pressure_placement(task, load)
                     observations.append((graph, points))
                 row["stage"] = "join"
                 if proc.wait(timeout=15) or snapshot(attempts[0]) != preserved:

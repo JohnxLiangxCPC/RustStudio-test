@@ -195,6 +195,31 @@ pub struct ResampleStats {
     pub limited_input_frames: u64,
 }
 
+/// Count exact trailing zeros in the last received run. The common
+/// stereo case only needs the last sample. For a silent side, combining
+/// magnitudes in chunks avoids a branch per frame and ignores signed zero.
+fn zero_suffix(samples: &[Stereo], side: usize) -> usize {
+    if samples.last().is_some_and(|frame| frame[side] != 0.0) {
+        return 0;
+    }
+    let mut rest = samples;
+    while let Some((prefix, chunk)) = rest.split_last_chunk::<32>() {
+        let bits = chunk
+            .iter()
+            .fold(0_u32, |acc, frame| acc | frame[side].to_bits());
+        if bits & 0x7fff_ffff != 0 {
+            break;
+        }
+        rest = prefix;
+    }
+    samples.len() - rest.len()
+        + rest
+            .iter()
+            .rev()
+            .take_while(|frame| frame[side] == 0.0)
+            .count()
+}
+
 #[derive(Default)]
 pub struct ClockedInput {
     clock: DeviceClock,
@@ -202,6 +227,8 @@ pub struct ClockedInput {
     phase: Option<Phase>,
     first_skip: Option<std::ops::Range<u64>>,
     timeline: TimelineBuffer,
+    next_read: Option<u64>,
+    zero_tail: Option<[u16; 2]>,
 }
 
 impl ClockedInput {
@@ -348,12 +375,110 @@ impl ClockedInput {
     }
 
     pub fn read_coverage(&mut self, first: u64, output: &mut MixBlock) -> super::BlockCoverage {
-        self.timeline.read_coverage(first, output)
+        let adjacent = self.next_read == Some(first);
+        if !adjacent {
+            self.zero_tail = None;
+        }
+        let continuous = self.gaps().current_frames == 0;
+        let coverage = self.timeline.read_coverage(first, output);
+        self.next_read = first.checked_add(FRAMES as u64);
+        let received = coverage.received();
+        if received != 0 {
+            // Only the last contiguous run of present frames can precede
+            // the final gap. Never include silence synthesized for a miss.
+            let end = FRAMES - self.gaps().current_frames as usize;
+            let start = if received == end {
+                0
+            } else {
+                coverage
+                    .missing_ranges()
+                    .take_while(|gap| gap.end <= end)
+                    .last()
+                    .map_or(0, |gap| gap.end)
+            };
+            let previous = self.zero_tail.unwrap_or_default();
+            self.zero_tail = Some(std::array::from_fn(|side| {
+                let zeros = zero_suffix(&output[start..end], side);
+                let carry = if continuous && zeros == end {
+                    previous[side]
+                } else {
+                    0
+                };
+                (carry + zeros as u16).min(2400)
+            }));
+        }
+        coverage
     }
 
     pub fn read(&mut self, first: u64, output: &mut MixBlock) -> usize {
-        self.timeline.read(first, output)
+        self.read_coverage(first, output).received()
     }
+
+    /// Consecutive exact zeros per channel immediately before an ongoing
+    /// gap, after resampling and before gain. Capped at 50 ms per side.
+    /// None without an active gap or an adjacent observed signal.
+    pub fn before_gap_zeros(&self) -> Option<[u16; 2]> {
+        self.zero_tail.filter(|_| self.gaps().current_frames != 0)
+    }
+}
+
+#[test]
+fn zero_suffix_finds_every_boundary_in_unaligned_runs() {
+    let mut block = [[-0.0, 0.0]; FRAMES];
+    for start in [0, 1, 13, 31, FRAMES - 1, FRAMES] {
+        let samples = &mut block[start..];
+        for side in 0..2 {
+            assert_eq!(zero_suffix(samples, side), samples.len());
+            for i in 0..samples.len() {
+                samples[i][side] = -f32::from_bits(1);
+                assert_eq!(zero_suffix(samples, side), samples.len() - i - 1);
+                assert_eq!(zero_suffix(samples, 1 - side), samples.len());
+                samples[i][side] = -0.0;
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_tail_excludes_missing_frames_and_stops_at_recovery() {
+    let mut input = ClockedInput::default();
+    let mut block = [[0.0; 2]; FRAMES];
+    input.read(0, &mut block);
+    assert_eq!(input.before_gap_zeros(), None);
+    input.timeline.push(480, &[[-0.0, 1.0]; 497]);
+    input.timeline.push(977, &[[0.0; 2]; 3]);
+    input.read(480, &mut block);
+    assert_eq!(input.before_gap_zeros(), None);
+    input.read_coverage(960, &mut block);
+    assert_eq!(input.before_gap_zeros(), Some([500, 3]));
+    input.read(1440, &mut block);
+    assert_eq!(input.before_gap_zeros(), Some([500, 3]));
+    input.timeline.push(1920, &[[0.0; 2]; FRAMES]);
+    input.read(1920, &mut block);
+    assert_eq!(input.before_gap_zeros(), None);
+    input.timeline.push(2400, &[[0.0; 2]; 62]);
+    input.timeline.push(2465, &[[0.00001, 0.0]; 7]);
+    input.read(2400, &mut block);
+    assert_eq!(input.before_gap_zeros(), Some([0, 7]));
+    input.read(2881, &mut block);
+    assert_eq!(input.before_gap_zeros(), None);
+}
+
+#[test]
+fn zero_tail_caps_each_side_and_restarts_after_a_gap() {
+    let mut input = ClockedInput::default();
+    let mut block = [[0.0; 2]; FRAMES];
+    input.push(0, &[[0.0; 2]; 2401], false).unwrap();
+    for first in (0..2880).step_by(FRAMES) {
+        input.read(first, &mut block);
+    }
+    assert_eq!(input.before_gap_zeros(), Some([2400; 2]));
+    input.timeline.push(2880, &[[0.0; 2]; 2]);
+    input.read(2880, &mut block);
+    assert_eq!(input.before_gap_zeros(), Some([2; 2]));
+    input.timeline.push(3360, &[[1.0; 2]]);
+    input.read(3360, &mut block);
+    assert_eq!(input.before_gap_zeros(), Some([0; 2]));
 }
 
 #[test]

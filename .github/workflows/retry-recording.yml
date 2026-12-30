@@ -1,7 +1,7 @@
-name: Compare microphone window positions across Lite cuts and ordered disconnections
+name: Check published microphone gaps under shared and separate CPU load
 on:
   push:
-    branches: [probe/lite-gap-offsets-20261230]
+    branches: [probe/lite-saved-silence-20261230]
 permissions:
   contents: read
 env:
@@ -27,6 +27,8 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Verify pre-gap silence counters
+        run: python3 .github/cargo-check.py test --locked --release -p studio-core zero_
       - name: Build the release Lite session fixture
         run: |
           cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
@@ -55,7 +57,7 @@ jobs:
             debian:trixie-slim sh -ec '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core libx11-6 libegl1 libwayland-client0
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               /lite --exact lite_session --list | grep "^lite_session: test"
               cd /project/benches
@@ -63,12 +65,32 @@ jobs:
           from pathlib import Path
           import json
           from pipewire_retry_recording import trial
-          for side,gap in (("FL",0),("FR",0),("FR",42),("FL",42)):
-              row = dict(lite_delays=(550,1680),first_channel=side,channel_gap_ms=gap)
-              try:
-                  trial(Path("/lite"),Path("/portal"),30,row,profile=True)
-              finally:
-                  print(json.dumps(row))
+          from lite_retry_schedule import pressure_case, pressure_report
+          errors = 0
+          for side,low,pairs in (("FL",1,(2,3)),("FR",1,(4,5)),("FR",2,(3,2)),("FL",2,(5,4))):
+              batch = []
+              for pair in pairs:
+                  row = dict(lite_delays=(550,1680),first_channel=side,channel_gap_ms=42,
+                             low_priority=low,pair=pair,**pressure_case(pair))
+                  try:
+                      trial(Path("/lite"),Path("/portal"),30,row,profile=True)
+                      for index,attempt in enumerate(row["attempts"],1):
+                          pressure_report(row,index)
+                          schedule = attempt.pop("schedule")
+                          worker = schedule["worker"]["connected"]
+                          sources = [schedule[k] for k in ("system","microphone")]
+                          active = [s["phases"]["connected"] for s in sources]
+                          attempt["capture"] = dict(wait_ns=worker["wait_ns"],elapsed_ns=worker["elapsed_ns"],
+                              edges=[c["edges"] for c in active],xruns=[c["xruns"] for c in active],
+                              skips=sources[0]["skipped_cycles"],absent=sources[1]["phases"]["disconnected"]["absent"])
+                  except Exception as error:
+                      errors += 1
+                      row["failure"] = type(error).__name__
+                      if isinstance(error,ValueError):
+                          row["reason"] = str(error)[:120]
+                  batch.append(row)
+              print(json.dumps(dict(batch=batch),separators=(",",":")))
+          raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true

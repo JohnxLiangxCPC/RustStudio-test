@@ -91,3 +91,55 @@ class WindowTests(unittest.TestCase):
                 self.offsets(80000, [], rows)
         with self.assertRaises(ValueError):
             self.offsets(80000, [], [], packets=(47, 46))
+
+
+class TerminalFilesTests(unittest.TestCase):
+    def setUp(self):
+        self.tail = dict(last_file="00002.mp4", start=47872, end=48128, frames=256)
+        self.offsets = dict(restart=46528, left=dict(before=[-1440, -960, -480]), right=dict(before=[]))
+        self.mix = dict(coverage=dict(mixed_frames=124800, preroll_frames=0),
+                        ending_frames=dict(microphone=44160),
+                        ending_publication=dict(microphone=dict(
+                            published_frames=13760, outside_published_frames=30400,
+                            range=dict(first=2, start=34112, last=2, end=47872))))
+
+    def positions(self, left=720):
+        from lite_aac_tail import terminal_files
+        return terminal_files(self.mix, self.tail, self.offsets, dict(left=left, right=0))
+
+    def test_gap_and_zero_run_share_one_endpoint(self):
+        out = self.positions()
+        self.assertEqual(out["zero_files"], dict(left=[dict(file="00002.mp4", start=33392, frames=720)], right=[]))
+        self.assertEqual(out["microphone_files"], [dict(file="00002.mp4", start=34112, frames=13760)])
+        self.assertEqual(out["zero_overlap"]["left"], dict(windows=1, weak_full=1, weak_partial=1, weak_outside=1))
+
+    def test_zero_run_across_packet_cut(self):
+        self.mix["ending_frames"]["microphone"] = 77760
+        self.mix["ending_publication"]["microphone"] = dict(
+            published_frames=47360, outside_published_frames=30400,
+            range=dict(first=2, start=512, last=2, end=47872))
+        self.assertEqual(self.positions()["zero_files"]["left"], [
+            dict(file="00001.mp4", start=47920, frames=208), dict(file="00002.mp4", start=0, frames=512)])
+
+    def test_wrong_file_padding_and_missing_publication(self):
+        pub = self.mix["ending_publication"]["microphone"]
+        for key, bad in (("first", 1), ("end", 48128), ("start", 34240)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                original = pub["range"][key]
+                pub["range"][key] = bad
+                self.positions()
+            pub["range"][key] = original
+        self.mix.pop("ending_publication")
+        with self.assertRaises(ValueError):
+            self.positions()
+
+    def test_reject_uncapped_or_duplicate_counters(self):
+        from lite_retry_schedule import copied_zeros
+        with self.assertRaises(ValueError):
+            self.positions(2401)
+        row = ("Lite copied Before final gap  ·  Microphone  ·  left 720, right 0 consecutive zero frames "
+               "(48 kHz, capped at 2400, before volume)\n")
+        self.assertEqual(copied_zeros(row), dict(left=720, right=0))
+        for text in ("", row+row, row.replace("Microphone", "System audio")):
+            with self.assertRaises(ValueError):
+                copied_zeros(text)
