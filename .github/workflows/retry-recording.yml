@@ -1,7 +1,7 @@
-name: Compare target xruns and missed client wakeups on isolated PipeWire
+name: Check unique loss intervals outside repeated PipeWire clocks
 on:
   push:
-    branches: [probe/hd-node-wakeups-20261230]
+    branches: [probe/hd-local-returns-20261230]
 permissions:
   contents: read
 env:
@@ -59,7 +59,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
               failed=0
               dpkg-query -W pipewire-bin
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --quantum 256 --trace-cycles --trace-wakeups --reference-pause || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --negotiated-quantum --player-frames 128 --trace-cycles --extra-encoder --extra-encoder-nice 0 || failed=1
               python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --negotiated-quantum --player-frames 128 --trace-cycles --trace-wakeups --extra-encoder --extra-encoder-nice 0 || failed=1
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1

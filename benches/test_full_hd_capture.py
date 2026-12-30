@@ -321,8 +321,8 @@ class InterruptedProfile(unittest.TestCase):
         self.assertIsNone(context()["failed"]["driver_signal_ns"])
         self.assertIsNone(hd.clock_context(records, 301, 400, error))
 
-    @patch("full_hd_capture.verify_files", return_value=[])
-    def test_discontinuous_clock_keeps_only_independent_packet_evidence(self, verify):
+    @staticmethod
+    def packet_evidence():
         from test_full_hd_cycles import LOG
         from test_full_hd_pairs import pair_log
         text = LOG.replace("2000/2000", "2880000/2880000").replace("1480/2000", "2879480/2880000")
@@ -331,6 +331,11 @@ class InterruptedProfile(unittest.TestCase):
         text += "microphone gap widths: prior packet 480 to 480 frames, one length 0, multiple lengths 1, other 0"
         text += ("\nmicrophone raw gap runnable wait: below prior duration 1 gaps 960 frames, "
                  "at least prior duration 0 gaps 0 frames, unavailable 0 gaps 0 frames")
+        return text
+
+    @patch("full_hd_capture.verify_files", return_value=[])
+    def test_discontinuous_clock_keeps_only_independent_packet_evidence(self, verify):
+        text = self.packet_evidence()
         for sample in (text, text.replace("worker: 0", "worker: 1"), text.replace("outside 520", "outside 0")):
             report = {}
             points = [(100, 120, (0, 0, 0)), (200, 210, (1, 1, 1))]
@@ -373,9 +378,76 @@ class InterruptedProfile(unittest.TestCase):
             hd.finish(report, "folder", io.StringIO(json.dumps(records)), graph, points, None, text, True, None)
         self.assertEqual(report["discontinuity"]["unaligned"]["gap_bounds"],
                          dict(system=[], microphone=[dict(minimum=1, maximum=2, observations=[1, 2])]))
+        local = report["discontinuity"]["unaligned"]["local"]
+        self.assertEqual(local["windows"]["microphone"], [None])
+        self.assertEqual(local["mix_frames"]["unknown"], 520)
         self.assertIsNone(report["packets"]["microphone"]["gaps"][0]["xrun_delta"])
         self.assertNotIn("cycles", report)
         self.assertEqual(verify.call_count, 4)
+
+    @patch("full_hd_capture.verify_files", return_value=[])
+    def test_unique_local_windows_preserve_the_strict_failure(self, verify):
+        text = self.packet_evidence()
+        graph = {name: (i, 100+i) for i, name in enumerate(("Dummy-Driver", *hd.NODES))}
+        points = [(0, 10, (0, 0, 0)), (58_000_000_000, 58_000_000_010, (1, 0, 1))]
+
+        def inspect(rises=(), duplicate=None, skip=None, sample=text):
+            report, records = {}, []
+            stamps = [100, 200, 200, 300] + [10**9+i*10**7 for i in range(1, 6) if i != skip]
+            if duplicate:
+                stamps.append(10**9+duplicate*10**7+1)
+            for i, stamp in enumerate(sorted(stamps)+[57_000_000_100]):
+                records.extend([dict(type="info", count=i),
+                                dict(type="clock", id=0, duration=480, rate="1/48000", nsec=stamp)])
+                for name in hd.NODES:
+                    value = sum(stamp >= 10**9+n*10**7 for n in rises)
+                    records.append(dict(type="follower", name=name, id=graph[name][0], xrun_count=value))
+            with self.assertRaises(hd.ProfileBreak):
+                hd.finish(report, "folder", io.StringIO(json.dumps(records)), graph, points, None, sample, True, None)
+            self.assertNotIn("cycles", report)
+            self.assertIsNone(report["packets"]["microphone"]["gaps"][0]["xrun_delta"])
+            return report["discontinuity"]["unaligned"]["local"]
+
+        for rises, group in [((), "flat"), ((4, 5, 5), "two_rises"), ((3,), "other")]:
+            local = inspect(rises)
+            self.assertEqual(local["mix_frames"][group], 520)
+            self.assertEqual(local["windows"]["microphone"], [dict(
+                gap_delta=len(rises)-rises.count(5), returning=rises.count(4), following=rises.count(5))])
+        for case in [dict(duplicate=1), dict(duplicate=3), dict(duplicate=4), dict(skip=2),
+                     dict(sample=text.replace("driver 1440", "driver unknown"))]:
+            with self.subTest(case=case):
+                self.assertIsNone(inspect(**case)["windows"]["microphone"][0])
+        local = inspect((4,), duplicate=5)
+        self.assertEqual(local["windows"]["microphone"], [dict(gap_delta=1, returning=1, following=None)])
+        self.assertEqual(local["mix_frames"]["unknown"], 520)
+
+    def test_local_mixer_union_requires_both_tracks_and_one_owner_per_transition(self):
+        from full_hd_cycles import local_returns
+        from test_full_hd_cycles import LOG
+        text = LOG.replace("2000/2000 aligned frames, missing 0", "1960/2000 aligned frames, missing 40")
+        text = text.replace("Both inputs missing: 0", "Both inputs missing: 40").replace(
+            "system mix losses: 0 spans", "system mix losses: 1 spans\nsystem mix loss: 500 for 40 frames, unseen")
+        records = []
+        for i in (0, 1, 2, 3, 4, 5, 6, 6, 7):
+            records.extend([dict(type="info"), dict(type="clock", id=0, duration=480, nsec=10**9+i*10**7)])
+            for j, name in enumerate(hd.NODES):
+                records.append(dict(type="follower", name=name, id=j+1, xrun_count=0))
+        gap = dict(start=100, frames=960, prior_frames=480, driver_step=1440)
+        packets = {name: dict(gaps=[gap.copy()]) for name in ("system", "microphone")}
+        bound = dict(minimum=0, maximum=0, observations=[1, 1])
+        bounds = {name: [bound] for name in packets}
+        pairs = {name: [(48480, 49920)] for name in packets}
+
+        def read():
+            return local_returns(text, records, 10**9, 2*10**9, pairs, packets, bounds)
+
+        self.assertEqual(read()["mix_frames"], dict(flat=520, other=0, unknown=0, two_rises=0))
+        pairs["system"].append((49920, 53000))
+        packets["system"]["gaps"].append(dict(gap, start=1400))
+        bounds["system"].append(None)
+        self.assertEqual(read()["mix_frames"], dict(flat=480, other=0, unknown=40, two_rises=0))
+        pairs["system"][1] = (49000, 53000)
+        self.assertIsNone(read()["windows"]["system"][0])
 
     @patch("full_hd_capture.observe", return_value=dict(cycles=30))
     @patch("full_hd_capture.verify_files")

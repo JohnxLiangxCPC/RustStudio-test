@@ -45,6 +45,81 @@ def return_pattern(part, tracks):
     return "two_rises" if all(a > 0 and b > 0 for a, b in pairs) else "other"
 
 
+def local_returns(text, records, lower, upper, pairs, packets, bounds):
+    """Inspect islands of unique readings after unaligned_xruns verified both counters."""
+    from collections import Counter
+    from recording_xruns import profile_cycles
+
+    rows = [row for _, row in profile_cycles(records) if lower <= row["stamp"] <= upper]
+    stamps = [ticks(row["stamp"]) for row in rows]
+    counts = Counter(stamps)
+    unique = {t: i for i, t in enumerate(stamps) if ticks(lower) < t < ticks(upper) and counts[t] == 1}
+
+    def adjacent(i):
+        return (i+1 < len(rows) and stamps[i+1] in unique
+                and stamps[i+1] - stamps[i] == rows[i]["duration"])
+
+    def window(name, node, k, gap, bound):
+        start, stop = pairs[name][k]
+        left, right = unique.get(start), unique.get(stop)
+        if (left is None or right is None or left >= right
+                or gap["driver_step"] != stop-start or gap["prior_frames"] != rows[left]["duration"]
+                or stop-start != gap["prior_frames"] + gap["frames"]
+                or not all(adjacent(i) for i in range(left, right))):
+            return None
+        # Even gaps with unobserved endpoints can own a transition.
+        def owners(t):
+            return [j for j, (a, b) in enumerate(pairs[name]) if a < t <= b]
+
+        if owners(stop) != [k]:
+            return None
+        def value(i):
+            return rows[i]["inputs"][node]
+
+        delta = value(right) - value(left)
+        if bound != dict(minimum=delta, maximum=delta, observations=[1, 1]):
+            raise ValueError("local counters disagree with gap bounds")
+        following = None
+        if adjacent(right) and not owners(stamps[right+1]):
+            following = value(right+1) - value(right)
+        return dict(gap_delta=delta, returning=value(right) - value(right-1), following=following)
+
+    result = {}
+    for name, node in zip(TRACKS, NODES, strict=True):
+        result[name] = [window(name, node, k, gap, bound) for k, (gap, bound) in enumerate(
+            zip(packets[name]["gaps"], bounds[name], strict=True))]
+
+    def pattern(part):
+        windows, stops = [], set()
+        for name in TRACKS:
+            if name not in part:
+                continue
+            owners = part[name]["gaps"]
+            if len(owners) != 1:
+                return "unknown"
+            k, = owners
+            sample = result[name][k]
+            if sample is None or sample["following"] is None:
+                return "unknown"
+            windows.append(sample)
+            stops.add(pairs[name][k][1])
+        if len(stops) != 1:
+            return "unknown"
+        if all(w["gap_delta"] == w["following"] == 0 for w in windows):
+            return "flat"
+        if all(w["returning"] > 0 and w["following"] > 0 for w in windows):
+            return "two_rises"
+        return "other"
+
+    _, mix = mixer_report(text, packets)
+    loss = dict(flat=0, two_rises=0, other=0, unknown=0)
+    for part in mix["ranges"]:
+        loss[pattern(part)] += part["frames"]
+    if sum(loss.values()) != mix["system_only"] + mix["microphone_only"] + mix["shared"]:
+        raise ValueError("incomplete local counter coverage")
+    return dict(windows=result, mix_frames=loss)
+
+
 def split_loss(part, name, gaps, spans, cycles, node, base):
     """Assign a mixer range only within a unique, clock-aligned packet gap."""
     start, size = part["start"], part["frames"]
@@ -90,7 +165,7 @@ def summarize(text, records, worker, lower, upper, expected_frames, driver, *, p
         if sum(lower <= c["stamp"] <= upper for c in cycles) != worker["cycles"]:
             raise ValueError("worker and profiler coverage disagree")
         pairs, _ = gap_history(text, name)
-        gaps, _ = pressure_edges(text, name, dict(jumps=len(pairs)), cycles, set(), retain_empty=True)
+        gaps, _ = pressure_edges(text, name, dict(jumps=len(pairs)), cycles, set(), retain_native=True)
         total = cycles[-1]["inputs"][node] - cycles[0]["inputs"][node]
         timeline = counter_timeline(cycles, node, pairs, gaps, total)
         intervals[name] = timeline["spans"]
@@ -133,7 +208,7 @@ def packet_only(text, expected_frames):
     tracks = {}
     for name in TRACKS:
         pairs, _ = gap_history(text, name)
-        gaps, _ = pressure_edges(text, name, dict(jumps=len(pairs)), [], set(), retain_empty=True)
+        gaps, _ = pressure_edges(text, name, dict(jumps=len(pairs)), [], set(), retain_native=True)
         tracks[name] = dict(gaps=gaps, losses=[])
     match_mixer(text, tracks, expected_frames, {}, {}, [])
     return tracks

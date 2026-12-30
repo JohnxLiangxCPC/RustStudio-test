@@ -533,6 +533,13 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             else:
                 if totals["span_ns"] >= (SECONDS-5)*10**9:
                     report["discontinuity"]["unaligned"] = totals
+                    if pairs is not None:
+                        from full_hd_cycles import local_returns
+                        try:
+                            totals["local"] = local_returns(text, records, points[0][1], points[1][0],
+                                                            pairs, packets, totals["gap_bounds"])
+                        except (ValueError, KeyError):
+                            totals["local_error"] = "inconsistent local counter evidence"
                     if "input_sizes" in report and "packets" in report:
                         from clock_rejections import correlate
                         try:
