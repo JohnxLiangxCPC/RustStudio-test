@@ -73,3 +73,37 @@ class PulseTrendTests(unittest.TestCase):
             _, rows = report([10]*(300+n))
             self.assertIsNone(rows[-1]["offset_trend"])
         self.assertIsNone(offset_trend([], [], 0, 0))
+
+
+class CodecTrendTests(unittest.TestCase):
+    def test_use_same_system_clock_and_global_pair_indices(self):
+        from pulse_pairs import decoded_windows
+
+        pairs = [dict(system=i*48000, microphone=i*48000+250+i) for i in range(604)]
+        trace = dict(pairs=pairs, missing_by_second=[dict(system=0, microphone=0)]*604)
+        source = pulse_windows(trace, 604*48000)
+        offsets = [250+i for i in range(604)]
+        for i in range(300, 600):
+            offsets[i] -= 2*(i-300)
+        offsets[602] += 8
+        a, b, c = decoded_windows(source, pairs, offsets)
+        self.assertNotIn("codec_shift_trend", source[0])
+        self.assertEqual(a["codec_shift_trend"]["slope_ppm"], 0)
+        self.assertAlmostEqual(b["offset_trend"]["slope_ppm"], 1e6/48000)
+        self.assertAlmostEqual(b["decoded_offset_trend"]["slope_ppm"], -1e6/48000)
+        self.assertAlmostEqual(b["codec_shift_trend"]["slope_ppm"], -2e6/48000)
+        self.assertEqual(b["codec_shift_frames"], dict(pair=599, change=-598))
+        self.assertEqual(c["codec_shift_trend"]["peak_pair"], 602)
+
+    def test_require_matching_pair_counts_and_preserve_short_tail(self):
+        from pulse_pairs import decoded_windows
+
+        pairs = [dict(system=i*48000, microphone=i*48000) for i in range(301)]
+        trace = dict(pairs=pairs, missing_by_second=[dict(system=0, microphone=0)]*301)
+        windows = pulse_windows(trace, 301*48000)
+        with self.assertRaises(ValueError):
+            decoded_windows(windows, pairs, [0]*300)
+        _, tail = decoded_windows(windows, pairs, [0]*300+[3])
+        self.assertIsNone(tail["codec_shift_trend"])
+        self.assertIsNone(tail["decoded_offset_trend"])
+        self.assertEqual(tail["codec_shift_frames"], dict(pair=300, change=3))

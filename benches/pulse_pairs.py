@@ -146,6 +146,25 @@ def pulse_windows(trace, mixed):
     return rows
 
 
+def decoded_windows(windows, pairs, offsets):
+    """Keep the original groups and x coordinates for both sides of the codec."""
+    shift = [offset - (p["microphone"] - p["system"]) for offset, p in zip(offsets, pairs, strict=True)]
+    rows = []
+    for window in windows:
+        first = window["first_pair"]
+        row = dict(window, decoded_offset_frames=None, codec_shift_frames=None,
+                   decoded_offset_trend=None, codec_shift_trend=None)
+        if first is not None:
+            stop = first + window["pairs"]
+            row["decoded_offset_frames"] = offset_range(offsets, first, stop)
+            peak = max(range(first, stop), key=lambda i: abs(shift[i]))
+            row["codec_shift_frames"] = dict(pair=peak, change=shift[peak])
+            row["decoded_offset_trend"] = offset_trend(pairs, offsets, first, stop)
+            row["codec_shift_trend"] = offset_trend(pairs, shift, first, stop)
+        rows.append(row)
+    return rows
+
+
 def pulse_excursion(summary, trace=None):
     """Largest absolute change in microphone minus system offset from the first pair."""
     first = summary["first_frames"]
