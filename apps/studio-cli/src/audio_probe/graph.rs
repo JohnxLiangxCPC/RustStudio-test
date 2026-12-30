@@ -1005,11 +1005,7 @@ impl Stats {
         if let Some(tail) = &mut self.tone_tail
             && self.trace.as_ref().is_some_and(|rows| rows.len() == MAX_GAPS)
         {
-            let event_ns = poll
-                .as_ref()
-                .and_then(recording_wait::final_event_ns)
-                .map(|(wait, _)| u64::from(wait));
-            tail.record(self.packets - 1, &prior, &current, wait_ns, event_ns);
+            tail.record(self.packets - 1, &prior, &current, wait_ns, poll.as_ref());
         }
         if self.trace.is_some() {
             self.raw_wait.record(

@@ -167,6 +167,31 @@ class TailOverlap(unittest.TestCase):
         poll.clear()
         check("unknown")
 
+    def test_earlier_peer_uses_only_bins_with_two_short_waits(self):
+        from lite_steady_tones import _peer_class, _short_events
+        from unittest.mock import patch
+
+        poll = dict(intervening_polls=0)
+        row = dict(packet=dict(poll=poll), prior_frames=128)
+        self.assertEqual(_peer_class(row), "N")
+        poll.update(intervening_polls=1, route_callbacks=["peer_pcm"])
+        with patch("pipewire_cycles.earlier_polls") as earlier:
+            for wait, key in [(None, "O"), (0, "S"), (2666666, "S"), (2666667, "L")]:
+                earlier.return_value = dict(callback=dict(wait_ns=wait))
+                self.assertEqual(_peer_class(row), key)
+            poll["intervening_polls"] = 2
+            self.assertEqual(_peer_class(row), "O")
+        self.assertEqual(_peer_class(dict(wait_class="S")), "U")
+        events = {i: {("S", c) for c in classes} for i, classes in enumerate(
+            ("NN", "NS", "SO", "US", "LO", "L", "L", "L", "L"))}
+        events[5].add(("L", "N"))
+        events[6].add(("U", "N"))
+        rises = {i: {"S"} for i in events}
+        rises[7].add("L")
+        short, peers = _short_events([1]*8+[0], rises, events, [0]*9, 7)
+        self.assertEqual(short["windows"], dict(short=5, long=1, unknown=1))
+        self.assertEqual(peers, dict(none=1, short=1, other=1, unknown=1, long=1))
+
     def test_partial_tail_keeps_unresolved_and_complete_tail_certifies_outside(self):
         setup = SteadyTones()
         setup.setUp()

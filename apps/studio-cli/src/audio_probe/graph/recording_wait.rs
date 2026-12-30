@@ -54,7 +54,7 @@ pub(super) fn final_event_ns(poll: &NativePollTiming) -> Option<(u32, u128)> {
 
 // SPA durations are accumulated by class. Only one intervening poll
 // identifies an individual wait without relying on those totals as a peak.
-fn peer_wait_ns(poll: &NativePollTiming) -> Option<u32> {
+pub(super) fn peer_wait_ns(poll: &NativePollTiming) -> Option<u32> {
     let work = poll.intervening_work?;
     let [route] = work.callback_skips()? else {
         return None;
