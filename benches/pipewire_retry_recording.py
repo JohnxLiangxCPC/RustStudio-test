@@ -1631,7 +1631,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_ACTIVITY"] = str(root)
             log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
-            proc = launch(16, ["lite-retry-loss", folder], log)
+            unplug = row.get("unplug", False)
+            if unplug:
+                audio["RUSTSTUDIO_PRIVATE_PIN_PREVIEW"] = "unplug"
+            proc = launch(16, ["lite-retry-missing-mic" if unplug else "lite-retry-loss", folder], log)
             def owner(graph):
                 objects = json.loads(run(audio, "pw-dump"))
                 task = capture_task(objects, graph)
@@ -1643,22 +1646,50 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 wait((root / "preview-active").is_file)
                 owner(first)
                 row["stage"] = "interrupt"
-                link("test-output:monitor", "ruststudio-system:input", "-d")
-                time.sleep(0.120)
-                link("test-output:monitor", "ruststudio-system:input")
-                wait((root / "preview-gap-observed").is_file)
-                row["stage"] = "permission loss"
-                client, pid = owner(first)
-                run(audio, "pw-cli", "--", "permissions", str(client), str(mic[0]), "-----")
-                wait((root / "permission-failure").is_file)
+                if unplug:
+                    original = mic
+                    _, pid = owner(first)
+                    link(mic_port, "ruststudio-mic:input", "-d")
+                    objects = json.loads(run(audio, "pw-dump"))
+                    props, = [o["info"]["props"] for o in objects if o["id"] == original[0]]
+                    if (props.get("factory.name") != "audiotestsrc" or props.get("node.name") != "tone-mic"
+                            or props.get("object.serial") != original[1] or props.get("media.class") != "Audio/Source"):
+                        raise ValueError("unexpected original test source")
+                    run(audio, "pw-cli", "destroy", str(original[0]))
+                    if "tone-mic" in nodes(audio):
+                        raise ValueError("original still present")
+                    properties = ('{ factory.name = audiotestsrc node.name = tone-mic media.class = Audio/Source '
+                                  'node.group = pipewire.dummy node.driver = false object.linger = true '
+                                  'audio.channels = 2 audio.rate = 48000 audio.position = "FL,FR" '
+                                  'node.param.Props = { live = false frequency = 440.0 volume = 0.5 } '
+                                  'node.param.PortConfig = ' + PORTS.replace("direction: Input", "direction: Output") + ' }')
+                    run(audio, "pw-cli", "create-node", "adapter", properties)
+                    graph = nodes(audio)
+                    mic = graph["tone-mic"]
+                    if mic[1] == original[1] or any(graph.get(k) != first[k] for k in NODES):
+                        raise ValueError("replacement must precede preview shutdown")
+                    wait((root / "preview-gap-observed").is_file)
+                else:
+                    link("test-output:monitor", "ruststudio-system:input", "-d")
+                    time.sleep(0.120)
+                    link("test-output:monitor", "ruststudio-system:input")
+                    wait((root / "preview-gap-observed").is_file)
+                    row["stage"] = "permission loss"
+                    client, pid = owner(first)
+                    run(audio, "pw-cli", "--", "permissions", str(client), str(mic[0]), "-----")
+                row["stage"] = "copy failed preview"
+                wait((root / "preview-failed").is_file)
                 row["stage"] = "retry"
                 wait(lambda: not set(NODES).intersection(nodes(audio)))
-                (root / "permission-retry").touch(exist_ok=False)
+                (root / "preview-retry").touch(exist_ok=False)
+                if unplug:
+                    wait((root / "replacement-rejected").is_file)
+                    row["stage"] = "default input"
                 second = connect()
                 wait((root / "retry-active").is_file)
                 _, retry_pid = owner(second)
                 if (pid != retry_pid or any(second[name][1] in {first[n][1] for n in NODES} for name in NODES)
-                        or any(first[k] != second[k] for k in ("test-output", "tone-mic"))):
+                        or first["test-output"] != second["test-output"] or second["tone-mic"] != mic):
                     raise ValueError("retry did not reopen the same sources with fresh capture nodes")
                 row["stage"] = "cancel"
                 (root / "finish").touch(exist_ok=False)
@@ -1666,8 +1697,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     raise ValueError("failed to cancel preview without saving")
                 log.seek(0)
                 text = log.read()
-                assert text.count("Pinned retry delivered fresh audio and video without saving.") == 1
-                row.update(copied_loss(text), stage="complete")
+                assert text.count("Manual retry delivered fresh audio and video without saving.") == 1
+                row.update(copied_loss(text, "microphone" if unplug else "system"), stage="complete")
             except Exception:
                 log.seek(0)
                 print("::error::"+row["stage"]+" | "+" | ".join(log.read().splitlines()[-18:])[:1100], flush=True)

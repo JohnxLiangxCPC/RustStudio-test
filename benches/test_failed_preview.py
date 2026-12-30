@@ -20,3 +20,12 @@ class FailedPreviewTests(unittest.TestCase):
         for text in ("", line + line, self.prefix + "0 480", line.strip() + " private"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 copied_loss(text)
+
+    def test_microphone_loss_cannot_be_inferred_from_the_system_route(self):
+        line = self.prefix + "0 480 1024"
+        with self.assertRaises(ValueError):
+            copied_loss(line, "microphone")
+        with self.assertRaises(ValueError):
+            copied_loss(line, "unknown")
+        mic = line.replace("system", "microphone").replace("1024", "44201")
+        self.assertEqual(copied_loss(mic, "microphone")["copied_frames"], 44201)

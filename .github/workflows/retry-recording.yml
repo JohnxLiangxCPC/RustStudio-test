@@ -1,7 +1,7 @@
-name: Exercise failed preview clipboard and pinned retry after a PipeWire permission change
+name: Reject a same-name microphone hotplug during Lite preview
 on:
   push:
-    branches: [probe/lite-permission-gap-copy-20261230]
+    branches: [probe/lite-replace-active-preview-20261230]
 permissions:
   contents: read
 env:
@@ -39,7 +39,7 @@ jobs:
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Interrupt system audio, revoke source access, copy and retry without recording
+      - name: Check microphone replacement during active preview and the permission control
         shell: bash
         run: |
           failed=0
@@ -59,8 +59,8 @@ jobs:
           from pathlib import Path
           import json
           from pipewire_retry_recording import trial
-          for i in range(2):
-              row = dict(preview_permission=True)
+          for unplug in (True, False, True):
+              row = dict(preview_permission=True,unplug=unplug)
               trial(Path("/lite"),Path("/portal"),30,row)
               print("::notice::"+json.dumps(row),flush=True)
           PYTEST

@@ -2,8 +2,10 @@
 import re
 
 
-def copied_loss(text):
-    prefix = "Failed preview system loss (frames): "
+def copied_loss(text, source="system"):
+    if source not in ("system", "microphone"):
+        raise ValueError("unexpected preview source")
+    prefix = f"Failed preview {source} loss (frames): "
     values = [line[len(prefix):] for line in text.splitlines() if line.startswith(prefix)]
     if len(values) != 1 or not re.fullmatch(r"[0-9]{1,20}( [0-9]{1,20}){2}", values[0]):
         raise ValueError("expected one failed preview copy")

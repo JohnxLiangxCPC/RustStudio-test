@@ -1456,7 +1456,7 @@ fn lite_session() {
         assert!(!desktop.can_repeat());
     }
     desktop.folder = parent.clone().unwrap_or_else(|| "invalid\0folder".into());
-    if scenario == "lite-retry-loss" && env::var_os("RUSTSTUDIO_PRIVATE_ACTIVITY").is_some() {
+    if matches!(scenario.as_str(), "lite-retry-loss" | "lite-retry-missing-mic") && env::var_os("RUSTSTUDIO_PRIVATE_ACTIVITY").is_some() {
         live_activity::permission_trial(&ctx, &mut desktop);
         return;
     }
