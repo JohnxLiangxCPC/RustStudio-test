@@ -101,6 +101,17 @@ def capture_requests(objects):
     return requests
 
 
+def playback_request(objects, original, frames):
+    """Match the connected player by both ID and serial, independent of capture."""
+    player, = [obj for obj in objects if obj["type"] == "PipeWire:Interface:Node"
+               and obj["info"]["props"]["node.name"] == "pw-play"]
+    props = player["info"]["props"]
+    if ((player["id"], props.get("object.serial")) != original
+            or props.get("node.latency") != f"{frames}/{RATE}"):
+        raise ValueError("unexpected playback node or latency request")
+    return props["node.latency"]
+
+
 def input_sizes(text):
     """Include all raw packets, even those outside the profiler window."""
     from probe_drivers import INPUTS, packet_sizes
@@ -158,7 +169,7 @@ def observe(records, graph, first, last, quantum):
 
 
 def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False,
-          reference_pause=False):
+          reference_pause=False, player_frames=None):
     from cut_pressure import Load
     from native_priority import recorder_error
     with ExitStack() as stack:
@@ -212,8 +223,15 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         tone = root / "tone.wav"
         run(audio, "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
             "sine=frequency=660:sample_rate=48000:duration=100", "-ac", "2", tone)
-        player = start(["pw-play", "--target", "0", tone], audio)
-        player_id = wait_for(player, lambda: nodes(audio).get("pw-play"))[0]
+        client = audio.copy()
+        client.pop("PIPEWIRE_LATENCY", None)
+        client.pop("PIPEWIRE_QUANTUM", None)
+        playback = ["pw-play", "--target", "0"]
+        if player_frames is not None:
+            playback.extend(["--latency", str(player_frames)])
+        player = start([*playback, tone], client)
+        original = wait_for(player, lambda: nodes(audio).get("pw-play"))
+        player_id = original[0]
         run(audio, "pw-cli", "set-param", str(player_id), "PortConfig", PORTS.replace("Input", "Output"))
         link("pw-play:output", "test-output:playback")
         # The extra encoder consumes only its private test pattern. The
@@ -224,9 +242,6 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         folder = root / "segments"
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         report["stage"] = "links"
-        client = audio.copy()
-        client.pop("PIPEWIRE_LATENCY", None)
-        client.pop("PIPEWIRE_QUANTUM", None)
         proc = start(["dbus-run-session", "--", portal, cli, str(node), str(SECONDS),
                       "trace-segments", folder, str(SEGMENT), "1080p30"], client, stdout=log, stderr=log)
         try:
@@ -251,6 +266,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             objects = json.loads(run(audio, "pw-dump"))
             task = capture_task(objects, graph)
             report["requests"] = capture_requests(objects)
+            if player_frames is not None:
+                report["player_request"] = playback_request(objects, original, player_frames)
             # The child handle belongs to dbus-run-session. Use the recorder
             # PID from the server's client credentials for placement checks.
             recorder = SimpleNamespace(pid=int(task.parents[2].name), poll=proc.poll)
@@ -426,6 +443,8 @@ if __name__ == "__main__":
     period.add_argument("--negotiated-quantum", dest="quantum", action="store_const", const=None,
                         help="leave the private audio graph's period to PipeWire")
     parser.set_defaults(quantum=256)
+    parser.add_argument("--player-frames", type=int, choices=(128, 256, 512),
+                        help="request playback latency in frames on the negotiated graph")
     parser.add_argument("--extra-encoder", action="store_true",
                         help="run a second synthetic 1080p30 x264 workload without pinning CPUs")
     parser.add_argument("--trace-cycles", action="store_true",
@@ -434,11 +453,13 @@ if __name__ == "__main__":
                         help="pause only the verified recorder child for 55 ms and trace the affected cycles")
     parser.add_argument("--require-complete-audio", action="store_true")
     args = parser.parse_args()
-    result = dict(quantum=args.quantum, extra_encoder=args.extra_encoder)
+    if args.player_frames is not None and args.quantum is not None:
+        parser.error("--player-frames requires --negotiated-quantum")
+    result = dict(quantum=args.quantum, extra_encoder=args.extra_encoder, player_frames=args.player_frames)
     try:
         trial(*(p.resolve(strict=True) for p in (args.cli, args.portal, args.pattern)),
               args.quantum, result, extra_encoder=args.extra_encoder, trace_cycles=args.trace_cycles,
-              reference_pause=args.reference_pause)
+              reference_pause=args.reference_pause, player_frames=args.player_frames)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

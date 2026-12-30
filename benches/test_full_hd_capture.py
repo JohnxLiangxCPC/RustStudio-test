@@ -9,6 +9,18 @@ import full_hd_capture as hd
 
 
 class MinuteTests(unittest.TestCase):
+    def test_player_latency_belongs_to_the_connected_playback_node(self):
+        def node(name="pw-play", serial=12, latency="128/48000"):
+            props = {"node.name": name, "object.serial": serial, "node.latency": latency}
+            return dict(type="PipeWire:Interface:Node", id=3, info=dict(props=props))
+
+        capture = node("ruststudio-system", 13, "960/48000")
+        self.assertEqual(hd.playback_request([capture, node()], (3, 12), 128), "128/48000")
+        for rows in ([], [node(), node()], [node(serial=11)], [dict(node(), id=4)],
+                     [node(latency=None)], [node(latency="128/44100")], [node(latency="960/48000")]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                hd.playback_request([capture, *rows], (3, 12), 128)
+
     def test_latency_requests_require_both_distinct_nodes(self):
         def node(name, latency="960/48000"):
             return dict(type="PipeWire:Interface:Node", info=dict(props={"node.name": name, "node.latency": latency}))
