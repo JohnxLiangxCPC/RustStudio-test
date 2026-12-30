@@ -1,48 +1,39 @@
-name: Check restored app after a damaged Apple Silicon replacement
+name: Inspect native diagnostic fields for one modified sealed fixture
 on:
   push:
-    branches: [probe/lite-apple-install-restore-15-20261230]
+    branches: [probe/apple-sealed-resource-result-20261230]
 permissions:
   contents: read
-env:
-  CARGO_INCREMENTAL: '0'
-  MACOSX_DEPLOYMENT_TARGET: '14.0'
 jobs:
-  package:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+  diagnostics:
+    runs-on: macos-15-intel
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check ZIP and restored app accounting
+      - name: Compare strict verification of an intact and a damaged resource
+        working-directory: packaging/macos
         shell: bash
         run: |
-          python3 -B -m unittest discover -s packaging/macos > "$RUNNER_TEMP/tests" 2>&1 || { tail -10 "$RUNNER_TEMP/tests" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Install, reject a broken signature, restore and remove in isolation
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          test "$(uname -m)" = arm64
-          cargo fetch --locked --target aarch64-apple-darwin
-          python3 -B packaging/macos/install_trial.py > report.json 2> "$RUNNER_TEMP/err" || { tail -9 "$RUNNER_TEMP/err" | sed 's/^/::error::/'; exit 1; }
+          echo 'int main(void) { return 0; }' | clang -x c - -o test-bin
           python3 -B - <<'PY'
-          import json
           from pathlib import Path
-          trial=json.loads(Path('report.json').read_bytes())
-          package=trial.pop('package')
-          assert package['zip_bytes'] < 50000000
-          for phase in ['installed','restored']:
-              data=trial.pop(phase)
-              assert data['app_file_bytes']==package['app_file_bytes']
-              print('::notice::Stage',json.dumps([phase,data['app_file_bytes'],data['app_allocated_bytes']]))
-          assert trial['modified_notice_rejected'] and trial['removed'] and trial['user_files_preserved']
-          print('::notice::Trial',json.dumps(dict(**trial,**{k:package[k] for k in ('version','sdk','deployment','signature','zip_bytes','app_file_bytes','app_allocated_bytes','sha256')})))
-          for name, row in package['app_files'].items():
-              print('::notice::File',json.dumps([name,row]))
+          import build, install_trial as trial, tempfile, subprocess, plistlib, hashlib
+          with tempfile.TemporaryDirectory() as tmp:
+              root=Path(tmp)/'試用帳戶'
+              app=root/build.APP
+              program=build.stage(app,Path('test-bin'),build.metadata('0.1.0'),b'x'*397360)
+              subprocess.run(['/usr/bin/codesign','--force','--sign','-','--timestamp=none',app], check=True)
+              trial.signature(app).check_returncode()
+              manifest=plistlib.loads((app/build.SIGNATURE).read_bytes())
+              entry=manifest.get('files2',{}).get('Resources/'+build.CARGO,{})
+              print('::notice::seal', list(entry), entry.get('hash2')==hashlib.sha256((app/build.RUST).read_bytes()).digest())
+              p=app/build.RUST
+              body=p.read_bytes()
+              p.write_bytes(bytes([body[0]^1])+body[1:])
+              for opts in (['--strict','--verbose=4'],['--verbose=4'],['--strict','--deep','--verbose=4']):
+                  r=subprocess.run(['/usr/bin/codesign','--verify',*opts,app],capture_output=True,text=True)
+                  print('::notice::result',opts, r.returncode,repr(r.stdout.replace(str(app),'app'))[:270],repr(r.stderr.replace(str(app),'app'))[:550])
+                  assert r.returncode!=0
           PY
