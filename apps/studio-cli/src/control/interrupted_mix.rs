@@ -262,8 +262,14 @@ mod tests {
 
     #[test]
     fn longer_zero_run_excludes_missing_and_inconsistent_frames() {
-        assert_eq!(longer_zero_run(5400, 3000, 2880, [2400, 1]), Some(120..2520));
-        assert_eq!(longer_zero_run(5400, 3000, 2880, [0, 480]), Some(2040..2520));
+        assert_eq!(
+            longer_zero_run(5400, 3000, 2880, [2400, 1]),
+            Some(120..2520)
+        );
+        assert_eq!(
+            longer_zero_run(5400, 3000, 2880, [0, 480]),
+            Some(2040..2520)
+        );
         for (missing, tail, zeros) in [
             (3000, 0, [480, 0]),
             (3000, 3001, [480, 0]),
