@@ -1763,7 +1763,14 @@ fn lite_session() {
     let mut saw_warning = false;
     let mut started = false;
     let mut stop = None;
+    let mut draft = (steady && env::var_os("RUSTSTUDIO_PRIVATE_DRAFT").is_some())
+        .then(studio::live::Trial::default);
     while desktop.recorder.control().is_some() {
+        if let Some(trial) = &mut draft
+            && stop.is_none()
+        {
+            trial.observe(&ctx, &mut desktop);
+        }
         assert!(
             Instant::now() < deadline,
             "Lite took too long at {} frames, hidden {hid_preview}, resumed {resumed}, sampled peak {sampled_peak}",
@@ -1837,6 +1844,10 @@ fn lite_session() {
                 println!("Lite published the 30 s split before Stop.");
             }
             stop = Some(Instant::now());
+            if let Some(trial) = &draft {
+                trial.stop(&ctx, &mut desktop);
+                continue;
+            }
             Some(Key::F9)
         } else {
             None
@@ -2002,6 +2013,9 @@ fn lite_session() {
         } else {
             Duration::from_millis(25)
         });
+    }
+    if draft.is_some() {
+        studio::live::finish(&ctx, &mut desktop);
     }
     if global {
         desktop.shortcut.unbind_private();

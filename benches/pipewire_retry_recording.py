@@ -1700,6 +1700,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     str(period))
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_STEADY"] = "1"
+            audio.pop("RUSTSTUDIO_PRIVATE_DRAFT", None)
+            if row.get("draft"):
+                audio["RUSTSTUDIO_PRIVATE_DRAFT"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_TONES", None)
             if row.get("tones"):
                 audio["RUSTSTUDIO_PRIVATE_TONES"] = "1"
@@ -1737,7 +1740,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 raise RuntimeError("steady profiler failed")
             log.seek(0)
             raw.seek(0)
-            review_steady(row, take, log.read(), json.load(raw), graph, points)
+            text = log.read()
+            if row.get("draft"):
+                if text.splitlines().count("Lite stopped from an open Studio draft") != 1:
+                    raise ValueError("missing live draft check")
+            review_steady(row, take, text, json.load(raw), graph, points)
             row["stage"] = "complete"
             return
 

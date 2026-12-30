@@ -255,6 +255,9 @@ impl Draft {
     }
 }
 
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+pub(super) mod live;
+
 #[cfg(test)]
 mod tests {
     use super::*;
