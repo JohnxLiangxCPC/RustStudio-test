@@ -11,8 +11,9 @@ from worker_trace_pair import NODES
 def check(text, folders, inspect):
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
+    packets = re.findall(r"^Lite saved packets (\d+) (\d+)$", text, re.M)
     lines = re.findall(r"^Lite comparison (.*)$", text, re.M)
-    if len(counts) != 2 or len(inputs) != 2 or len(lines) != 10:
+    if len(counts) != 2 or len(inputs) != 2 or len(lines) != 12 or len(packets) != 4:
         raise ValueError("incomplete saved comparison")
     if "Buffer gaps per minute" not in lines[0] or "Shared frames" not in lines[-1]:
         raise ValueError("missing gap comparison context")
@@ -20,9 +21,16 @@ def check(text, folders, inspect):
     for index, label in enumerate(("Previous", "Latest")):
         decoded = inspect(folders[index], 30, counts[index])
         frames = decoded["pictures"] * 1600
-        offset = 1 + 4 * index
+        offset = 1 + 5 * index
         if lines[offset] != f"{label}  ·  720p30  ·  {frames/48000:.3f} s  ·  960 frames requested":
             raise ValueError("wrong saved duration, mode or latency request")
+        sizes = []
+        for lo, hi in packets[index*2:index*2+2]:
+            if not 0 < int(lo) <= int(hi):
+                raise ValueError("invalid raw packet sizes")
+            sizes.append(lo if lo == hi else f"{lo}–{hi}")
+        if lines[offset+1] != f"Raw packet sizes (frames)  ·  System {sizes[0]}  ·  Mic {sizes[1]}":
+            raise ValueError("comparison disagrees with raw packet sizes")
         holes = list(map(int, inputs[index]))
         if min(holes[:2]) < holes[2] or sum(holes[:2])-holes[2] > frames:
             raise ValueError("impossible saved buffer overlap")
@@ -31,9 +39,9 @@ def check(text, folders, inspect):
             unit = "frame" if n == 1 else "frames"
             rate = n*60000/frames
             amount = "<0.01" if 0 < rate < 0.01 else f"{rate:.2f}"
-            if lines[offset+1+i] != f"{name}  ·  {n} {unit}  ·  {amount} ms/min":
+            if lines[offset+2+i] != f"{name}  ·  {n} {unit}  ·  {amount} ms/min":
                 raise ValueError("comparison disagrees with saved holes or decoded duration")
-        outputs.append(dict(holes=holes, decoded=decoded))
+        outputs.append(dict(holes=holes, packets=sizes, decoded=decoded))
     if not any(outputs[0]["holes"]):
         raise ValueError("first take did not exercise the buffer gap comparison")
     return outputs

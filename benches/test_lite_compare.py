@@ -6,13 +6,19 @@ from lite_compare import check
 
 REPORT = """Lite saved 30 frames
 Lite saved holes 48 96 24
+Lite saved packets 128 512
+Lite saved packets 512 512
 Lite saved holes 0 0 0
+Lite saved packets 1024 1024
+Lite saved packets 256 512
 Lite comparison Buffer gaps per minute of saved video (48 kHz, before volume)
 Lite comparison Previous  ·  720p30  ·  1.000 s  ·  960 frames requested
+Lite comparison Raw packet sizes (frames)  ·  System 128–512  ·  Mic 512
 Lite comparison System audio  ·  48 frames  ·  60.00 ms/min
 Lite comparison Microphone  ·  96 frames  ·  120.00 ms/min
 Lite comparison Both at once  ·  24 frames  ·  30.00 ms/min
 Lite comparison Latest  ·  720p30  ·  2.000 s  ·  960 frames requested
+Lite comparison Raw packet sizes (frames)  ·  System 1024  ·  Mic 256–512
 Lite comparison System audio  ·  0 frames  ·  0.00 ms/min
 Lite comparison Microphone  ·  0 frames  ·  0.00 ms/min
 Lite comparison Both at once  ·  0 frames  ·  0.00 ms/min
@@ -34,6 +40,8 @@ class CompareSaved(unittest.TestCase):
     def test_mismatched_totals_durations_and_swapped_takes_fail(self):
         for before, after in [("48 96 24", "48 96 49"), ("48 96 24", "47 96 24"),
                               ("1.000 s", "1.033 s"), ("120.00", "60.00"),
+                              ("System 128–512", "System 960"), ("Mic 256–512", "Mic 512"),
+                              ("packets 512 512", "packets 512 128"), ("packets 1024 1024", ""),
                               ("Previous", "Latest"), ("960 frames requested", "1024 frames requested"),
                               ("Lite saved 30 frames", ""), ("Lite comparison Both at once", "Both at once")]:
             with self.subTest(before=before), self.assertRaises(ValueError):

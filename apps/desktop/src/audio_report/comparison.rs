@@ -10,8 +10,33 @@ struct Saved {
     holes: [u64; 2],
     shared: u64,
     mode: RecordingMode,
+    packets: [Option<(u64, u64)>; 2],
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     request: u32,
+}
+
+// Packet lengths describe the whole raw input, including rejected packets.
+// Missing measurements must not invalidate an otherwise complete saved mix.
+fn packet_range(timing: studio_recorder::InputTiming) -> Option<(u64, u64)> {
+    let sizes = timing.packet_sizes?;
+    let (min, max) = (sizes.minimum, sizes.maximum);
+    let rest = sizes.packets.checked_sub(1)?;
+    if min == 0
+        || min > max
+        || sizes.changes > rest
+        || (sizes.changes == 0) != (min == max)
+        || sizes.rejected_frames > sizes.raw_frames
+        || timing.gaps > rest
+        || timing.dequeue.is_some_and(|t| t.packets != sizes.packets)
+    {
+        return None;
+    }
+    // Both endpoints must have occurred at least once.
+    let low = u128::from(min) * u128::from(rest) + u128::from(max);
+    let high = u128::from(max) * u128::from(rest) + u128::from(min);
+    (low..=high)
+        .contains(&u128::from(sizes.raw_frames))
+        .then_some((min, max))
 }
 
 impl Saved {
@@ -21,6 +46,11 @@ impl Saved {
             holes: take.published_input_holes?,
             shared: take.published_shared_holes?,
             mode: control.mode(),
+            packets: take
+                .saved_inputs
+                .as_ref()?
+                .each_ref()
+                .map(|input| input.timing.and_then(packet_range)),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: control.audio_latency() as u32,
         };
@@ -50,6 +80,17 @@ impl Saved {
         .unwrap();
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         write!(text, "  ·  {} frames requested", self.request).unwrap();
+        if self.packets.iter().any(Option::is_some) {
+            text.push_str("\nRaw packet sizes (frames)");
+            for (name, range) in ["System", "Mic"].into_iter().zip(self.packets) {
+                write!(text, "  ·  {name} ").unwrap();
+                match range {
+                    Some((lo, hi)) if lo != hi => write!(text, "{lo}–{hi}").unwrap(),
+                    Some((size, _)) => write!(text, "{size}").unwrap(),
+                    None => text.push_str("unavailable"),
+                }
+            }
+        }
         for (name, n) in [
             ("System audio", self.holes[0]),
             ("Microphone", self.holes[1]),
@@ -171,9 +212,91 @@ mod tests {
             holes,
             shared,
             mode: RecordingMode::Hd30,
+            packets: [None; 2],
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: 960,
         }
+    }
+
+    #[test]
+    fn packet_sizes_are_independent_of_the_request_and_saved_duration() {
+        let mut a = take(48000, [128, 0], 0);
+        let mut b = take(48000, [0, 0], 0);
+        a.packets = [Some((128, 512)), None];
+        b.packets = [Some((512, 512)), Some((256, 256))];
+        let text = report(a, b);
+        let rows: Vec<_> = text
+            .lines()
+            .filter(|s| s.starts_with("Raw packet"))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "Raw packet sizes (frames)  ·  System 128–512  ·  Mic unavailable",
+                "Raw packet sizes (frames)  ·  System 512  ·  Mic 256",
+            ]
+        );
+        b.packets = [None; 2];
+        assert!(!report(b, b).contains("Raw packet"));
+    }
+
+    #[test]
+    fn packet_ranges_require_consistent_counts_and_reachable_extrema() {
+        use studio_recorder::{InputPacketSizes, InputTiming};
+        let pair = InputPacketSizes {
+            packets: 2,
+            raw_frames: 640,
+            rejected_frames: 128,
+            minimum: 128,
+            maximum: 512,
+            changes: 1,
+        };
+        let range = |sizes| {
+            packet_range(InputTiming {
+                packet_sizes: Some(sizes),
+                ..Default::default()
+            })
+        };
+        assert_eq!(range(pair), Some((128, 512)));
+        for invalid in [
+            InputPacketSizes {
+                raw_frames: 639,
+                ..pair
+            },
+            InputPacketSizes {
+                raw_frames: 641,
+                ..pair
+            },
+            InputPacketSizes { changes: 0, ..pair },
+            InputPacketSizes { changes: 2, ..pair },
+            InputPacketSizes {
+                rejected_frames: 641,
+                ..pair
+            },
+            InputPacketSizes { packets: 0, ..pair },
+            InputPacketSizes {
+                packets: u64::MAX,
+                ..pair
+            },
+        ] {
+            assert_eq!(range(invalid), None);
+        }
+        let fixed = InputPacketSizes {
+            packets: 1,
+            maximum: 128,
+            raw_frames: 128,
+            changes: 0,
+            ..pair
+        };
+        assert_eq!(range(fixed), Some((128, 128)));
+        assert_eq!(
+            packet_range(InputTiming {
+                gaps: 1,
+                packet_sizes: Some(fixed),
+                ..Default::default()
+            }),
+            None
+        );
     }
 
     #[test]

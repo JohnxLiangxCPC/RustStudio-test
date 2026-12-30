@@ -103,6 +103,10 @@ pub(super) fn check(
         let [system, mic] = app.recorder.published_input_holes.expect("saved holes");
         let both = app.recorder.published_shared_holes.expect("saved overlap");
         println!("Lite saved holes {system} {mic} {both}");
+        for input in app.recorder.saved_inputs.as_ref().unwrap() {
+            let sizes = input.timing.unwrap().packet_sizes.unwrap();
+            println!("Lite saved packets {} {}", sizes.minimum, sizes.maximum);
+        }
     };
     if compare {
         print_holes(app);
