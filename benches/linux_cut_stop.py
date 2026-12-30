@@ -96,7 +96,7 @@ def weak_bins(review, pcm, lengths):
     return bins
 
 
-def stop_and_verify(row, folder, proc, log, wait, inspect, *, edited=False):
+def stop_and_verify(row, folder, proc, log, wait, inspect, *, edited=False, on_stopped=None):
     cut = row["stop_cut"]
     row["stage"] = "rotate"
     wait(lambda: (folder / f"{cut:05d}.mp4").is_file()
@@ -112,6 +112,8 @@ def stop_and_verify(row, folder, proc, log, wait, inspect, *, edited=False):
     elapsed = time.monotonic_ns() - sent
     if status:
         raise ValueError(f"recorder failed after stop with exit {status}")
+    if on_stopped is not None:
+        on_stopped()
     if prefix(folder, cut, stopped=True) != saved:
         raise ValueError("published prefix changed after stop")
     row["stage"] = "decode"

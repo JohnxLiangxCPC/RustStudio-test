@@ -1644,6 +1644,30 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             run(video, "pw-link", source, target)
             return graph
 
+        if "pause_series" in row:
+            from linux_pause_series import capture, review
+
+            if not profile or fps != 30 or row["pause_series"] not in ROUTES:
+                raise ValueError("expected one profiled input interruption series")
+            raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, raw)
+            log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            proc = launch(40, ["trace-stop-edits", folder], log, stdin=sp.PIPE)
+            graph = connect()
+
+            def finished():
+                profiler.send_signal(signal.SIGINT)
+                if profiler.wait(timeout=3) or player.poll() is not None or set(NODES).intersection(nodes(audio)):
+                    raise ValueError("unexpected profiler, playback or capture state after series")
+
+            capture(row, folder, proc, log, wait, inspect, finished, graph,
+                    lambda: json.loads(run(audio, "pw-dump")), link)
+            log.seek(0)
+            raw.seek(0)
+            review(row, log.read(), raw)
+            row["stage"] = "complete"
+            return
+
         if "stop_cut" in row:
             from linux_cut_stop import AUDIO_MODES, RELINK_MODES, check_request, stop_and_verify
 

@@ -1,7 +1,7 @@
-name: Account for PipeWire pause markers beyond the retained trace
+name: Exercise 67 link interruptions past the PipeWire gap trace limit
 on:
   push:
-    branches: [probe/stream-pause-beyond-trace-20261230]
+    branches: [probe/pipewire-67-reconnections-20261230]
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,7 @@ jobs:
         shell: bash
         working-directory: benches
         run: |
-          python3 -B -m unittest test_linux_cut_stop test_linux_cut_load test_linux_cut_relink test_recording_xruns test_recording_xrun_windows test_linux_cut_dispatch test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst test_linux_cut_carried -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_linux_pause_series test_linux_cut_stop test_linux_cut_load test_linux_cut_relink test_recording_xruns test_recording_xrun_windows test_linux_cut_dispatch test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst test_linux_cut_carried -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' /tmp/tests.log | sed 's/^/::notice::/'
       - name: Build Linux CLI and verify both independent and continuous decoding
         shell: bash
@@ -68,48 +68,28 @@ jobs:
           grep -q 'measured_zero_wait_does_not_imply_a_stream_pause .* ok' /tmp/rust.log
           grep '^test result: ok.' /tmp/rust.log | sed 's/^/::notice::Rust /'
           cd benches
-          as_runner cc -std=gnu11 -O2 -Wall -Wextra -Werror pipewire_pattern.c -o /tmp/pattern $(pkg-config --cflags --libs libpipewire-0.3)
+
           export GST_PLUGIN_PATH_1_0=/tmp/plugins GST_REGISTRY_1_0=/tmp/registry-private.bin
           as_runner python3 -B -u - <<'PY'
           import json, traceback, base64, zlib, hashlib
-          from linux_cut_stop import run, Path
+          from linux_pause_series import run, Path
           out=Path("/project/target/release")
           failures=0
-          cases=["observe","mixed-microphone","mixed-system","mixed-both","mixed-both",
-                 "mixed-system","mixed-microphone","observe","near-cut","long-cut"]
           batch=[]
-          for i,mode in enumerate(cases,1):
+          for i,mode in enumerate(("microphone","system"),1):
               try:
-                  r=run(out/"studio-cli",out/"examples/test_portal","720p30",2,360,
-                      pattern=Path("/tmp/pattern"),audio=mode,edited=True)
-                  a=r["audio_trace"]
-                  assert len(r["video_frames_by_file"])==3 and a["restarts"]==[46400,94400]
-                  assert all(p["peak"]<=.001 for p in r["aac_history"]["presentations"])
-                  assert ("pause" in r)==(mode!="observe")
-                  item={k:r[k] for k in ("verified_seeks","reported_missing_frames","video_frames_by_file","weak_windows")}
-                  item.update(trial=i,case=mode,links=r.get("relink_check"),coverage=a["pause_coverage"])
-                  if mode.startswith("mixed-"):
-                      assert len(item["links"]["events"])==3
-                      item["pause"]=r["pause"]
-                      for name in item["links"]["routes"]:
-                          assert sum(g["marked"] for g in item["coverage"][name].values())>0
-                      assert item["links"]["detached_ns"]>=(100000000 if mode=="mixed-both" else 160000000)
-                  else:
-                      assert not any(g["marked"] for x in item["coverage"].values() for g in x.values())
-                  for name in ("system","microphone"):
-                      s=a[name]
-                      summary=s.get("raw_gap_waits")
-                      if s["gaps"]:
-                          assert summary and "delayed" in summary
-                          expected=2 if item["links"] and name in item["links"]["routes"] else 0
-                          assert summary["stream_pauses"]==dict(total=expected,retained=expected,omitted=0)
-                      item[name]=dict(xruns=s["xruns"],gaps=s["gaps"],deliveries=s["deliveries"],
-                                      groups=s["counter_groups"],waits=summary)
+                  r=run(out/"studio-cli",out/"examples/test_portal",mode)
+                  item={k:r[k] for k in ("verified_seeks","reported_missing_frames","video_frames_by_file",
+                        "weak_windows","operations","marked_indices","decoded_bins","audio","max_aac_difference",
+                        "reported_stop_us","request_to_exit_us","reported_source_pictures","capture")}
+                  item.update(trial=i,case=mode)
                   batch.append(item)
+                  print("::notice::Verified",i,mode,len(r["decoded_bins"]),r["verified_seeks"])
               except Exception as e:
-                  traceback.print_exc()
                   failures+=1
-                  print("::error::Trial",i,mode,type(e).__name__,str(e).splitlines()[:1])
+                  frames=traceback.extract_tb(e.__traceback__)
+                  print("::error::Trial",i,mode,type(e).__name__,str(e).splitlines()[:1],
+                        [(f.name,f.lineno) for f in frames[-5:]])
           payload=json.dumps(batch,separators=(",",":")).encode()
           digest=hashlib.sha256(payload).hexdigest()
           packed=base64.b64encode(zlib.compress(payload,9)).decode()
