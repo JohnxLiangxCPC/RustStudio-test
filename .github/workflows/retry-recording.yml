@@ -1,7 +1,7 @@
-name: Compare both 720p30 rotations and stop after the second cut
+name: Relate capture dispatch and input delivery to losses across the second cut
 on:
   push:
-    branches: [probe/second-mix-cut-20261230]
+    branches: [probe/second-mix-waits-20261230]
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,7 @@ jobs:
         shell: bash
         working-directory: benches
         run: |
-          python3 -B -m unittest test_linux_cut_stop test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst test_linux_cut_carried -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_linux_cut_stop test_linux_cut_dispatch test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst test_linux_cut_carried -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' /tmp/tests.log | sed 's/^/::notice::/'
       - name: Build Linux CLI and verify both independent and continuous decoding
         shell: bash
@@ -65,10 +65,10 @@ jobs:
           from linux_cut_stop import run, Path
           out=Path("/project/target/release")
           failures=0
-          for index,case in enumerate(("observe","pause","near-cut","near-cut","near-cut","near-cut","pause","observe"),1):
+          for index,case in enumerate(("observe","near-cut","long-cut","long-cut","near-cut","long-cut","near-cut","observe"),1):
               try:
                   row=run(out/"studio-cli",out/"examples/test_portal","720p30",2,360,
-                          pattern=Path("/tmp/pattern"),audio=case,edited=index not in (3,6))
+                          pattern=Path("/tmp/pattern"),audio=case,edited=True)
                   row["case"]=case
                   row["trial"]=index
                   assert len(row["video_frames_by_file"])==3
@@ -86,7 +86,8 @@ jobs:
                        "marker_pair","prefix_files") if k in row}
                   for source in ("system","microphone"):
                       stats=row["audio_trace"][source]
-                      row["audio_trace"][source]={k:stats[k] for k in ("gaps","xruns","counter_groups","wake_stats")}
+                      row["audio_trace"][source]={k:stats[k] for k in ("gaps","xruns","counter_groups","deliveries","wake_stats")}
+                      assert len(stats["gaps"])==len(stats["deliveries"])
                   payload=json.dumps(row,separators=(",",":")).encode()
                   digest=hashlib.sha256(payload).hexdigest()
                   packed=base64.b64encode(zlib.compress(payload,9)).decode()

@@ -164,7 +164,8 @@ def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None
     if (omit not in (None, "pair", "boundary") or (omit and not pattern)
             or (pattern and profile != "720p30") or (omit and cut != 1)):
         raise ValueError("controlled omissions require a marked 720p30 source and first cut")
-    if audio is not None and (audio not in ("observe", "pause", "near-cut") or profile != "720p30" or cut not in (1, 2)):
+    if audio is not None and (audio not in ("observe", "pause", "near-cut", "long-cut")
+                              or profile != "720p30" or cut not in (1, 2)):
         raise ValueError("audio observation requires the first or second 720p30 cut")
     if players and (not edited or cut != 1):
         raise ValueError("player comparison requires --aac-edits and --cut 1")
@@ -189,8 +190,9 @@ if __name__ == "__main__":
     parser.add_argument("--pattern", type=Path, help="test-only pipewire_pattern binary for 720p30")
     parser.add_argument("--omit", nargs="?", const="pair", choices=("pair", "boundary"),
                         help="withhold marked source slots 14 and 29 (pair) or 29 through 31 (boundary)")
-    parser.add_argument("--audio", choices=("observe", "pause", "near-cut"),
-                        help="trace audio, optionally pausing the recorder for 55 ms after 600 or 820 ms plus one second for cut 2")
+    parser.add_argument("--audio", choices=("observe", "pause", "near-cut", "long-cut"),
+                        help="trace audio with no pause, 55 ms after 600 or 820 ms, or 95 ms after 820 ms "
+                             "(add one second for cut 2)")
     parser.add_argument("--aac-edits", action="store_true", help="verify the real Linux MP4 edit lists with --audio")
     parser.add_argument("--players", action="store_true", help="check edited audio through mpv and GStreamer")
     args = parser.parse_args()

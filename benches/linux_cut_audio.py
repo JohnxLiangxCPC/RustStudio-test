@@ -123,6 +123,8 @@ def recovery_windows(row, audio, pcm):
 def correlate(row, text, records, pcm):
     # Counter changes retain their own driver clock. A window may overlap
     # several ranges belonging to the same gap. Never sum counters per window.
+    from linux_cut_dispatch import delivery_details
+
     traces = report(text, records)
     result = window_map(row, traces["mix_loss"])
     result["recovery"] = recovery_windows(row, result, pcm)
@@ -131,6 +133,7 @@ def correlate(row, text, records, pcm):
         result[name] = {key: source[key] for key in ("cycles", "xruns", "gaps", "wake_stats",
                                                      "counter_timeline")}
         result[name]["counter_groups"] = counter_groups(source)
+        result[name]["deliveries"] = delivery_details(text, name, source["gaps"], result["ranges"])
     return result
 
 
