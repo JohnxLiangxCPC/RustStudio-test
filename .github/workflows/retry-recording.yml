@@ -1,7 +1,7 @@
-name: Relate capture dispatch and input delivery to losses across the second cut
+name: Compare 128 and 512 frame capture periods under encoder contention
 on:
   push:
-    branches: [probe/second-mix-waits-20261230]
+    branches: [probe/second-cut-load-20261230]
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,7 @@ jobs:
         shell: bash
         working-directory: benches
         run: |
-          python3 -B -m unittest test_linux_cut_stop test_linux_cut_dispatch test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst test_linux_cut_carried -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_linux_cut_stop test_linux_cut_load test_linux_cut_dispatch test_linux_cut_pattern test_linux_cut_audio test_linux_cut_players test_full_hd_gst test_linux_cut_carried -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' /tmp/tests.log | sed 's/^/::notice::/'
       - name: Build Linux CLI and verify both independent and continuous decoding
         shell: bash
@@ -65,38 +65,40 @@ jobs:
           from linux_cut_stop import run, Path
           out=Path("/project/target/release")
           failures=0
-          for index,case in enumerate(("observe","near-cut","long-cut","long-cut","near-cut","long-cut","near-cut","observe"),1):
-              try:
-                  row=run(out/"studio-cli",out/"examples/test_portal","720p30",2,360,
-                          pattern=Path("/tmp/pattern"),audio=case,edited=True)
-                  row["case"]=case
-                  row["trial"]=index
-                  assert len(row["video_frames_by_file"])==3
-                  assert row["audio_trace"]["restarts"]==([46400,94400] if "edits" in row else [46528,94656])
-                  assert [p["cut"]["start"] for p in row["aac_history"]["trials"]]==[94656]*4
-                  if "edits" in row:
-                      assert [p["carried"] for p in row["aac_history"]["presentations"]]==[128,256]
-                  row["prefix_files"]=len(row["prefix_sha256"])
-                  row["marker_pair"]=row["markers"]["decoded_ids"][58:60]
-                  row["history"]=[dict(history=t["history"],cuts=t["cuts"]) for t in row["aac_history"]["trials"]]
-                  row["presentations"]=row["aac_history"].get("presentations")
-                  row={k:row[k] for k in ("case","trial","verified_seeks","video_frames_by_file","audio_packets_by_file",
-                       "reported_missing_frames","weak_windows","reported_stop_us","request_to_exit_us","capture",
-                       "audio_trace","captured_frames","profile","edits","reported_aac_edits","pause","history","presentations",
-                       "marker_pair","prefix_files") if k in row}
-                  for source in ("system","microphone"):
-                      stats=row["audio_trace"][source]
-                      row["audio_trace"][source]={k:stats[k] for k in ("gaps","xruns","counter_groups","deliveries","wake_stats")}
-                      assert len(stats["gaps"])==len(stats["deliveries"])
-                  payload=json.dumps(row,separators=(",",":")).encode()
-                  digest=hashlib.sha256(payload).hexdigest()
-                  packed=base64.b64encode(zlib.compress(payload,9)).decode()
-                  assert len(packed)<3900, len(packed)
-                  print("::notice::Compressed",digest,packed)
-              except Exception as e:
-                  traceback.print_exc()
-                  failures+=1
-                  print("::error::Trial",case,type(e).__name__,str(e).splitlines()[:1])
+          for attempt in range(1,7):
+              batch=[]
+              for period in ((128,512) if attempt%2 else (512,128)):
+                  try:
+                      r=run(out/"studio-cli",out/"examples/test_portal","720p30",2,360,
+                          pattern=Path("/tmp/pattern"),audio="observe",edited=True,load_trial=attempt,period=period)
+                      assert len(r["video_frames_by_file"])==3 and r["audio_trace"]["restarts"]==[46400,94400]
+                      assert all(p["peak"]<=.001 for p in r["aac_history"]["presentations"])
+                      assert "pause" not in r
+                      a=r["audio_trace"]
+                      item={k:r[k] for k in ("cut_load","verified_seeks","video_frames_by_file","reported_missing_frames",
+                                            "request_to_exit_us","weak_windows","capture")}
+                      item["marker_pair"]=r["markers"]["decoded_ids"][58:60]
+                      item["peak"]=[p["peak"] for p in r["edits"]]
+                      item["losses"]=[[x["start"],x["frames"],"system" in x,"microphone" in x] for x in a["ranges"]]
+                      item["recovery"]=[[x["end"],x["independent"]["delay"]["both"],x["continuous"]["delay"]["both"]] for x in a["recovery"]]
+                      for name in ("system","microphone"):
+                          s=a[name]
+                          data=[]
+                          for g,d in zip(s["gaps"],s["deliveries"],strict=True):
+                              m=d["mix"]
+                              data.append([g["start"],g["frames"],g["xrun_delta"],g["wait_ns"],d["unique_frames"],
+                                  d["prior_frames"],m["accepted"],m.get("due_ns"),m.get("read_ns")])
+                          item[name]=dict(xruns=s["xruns"],groups=s["counter_groups"],gaps=data)
+                      batch.append(item)
+                  except Exception as e:
+                      traceback.print_exc()
+                      failures+=1
+                      print("::error::Trial",attempt,period,type(e).__name__,str(e).splitlines()[:1])
+              payload=json.dumps(batch,separators=(",",":")).encode()
+              digest=hashlib.sha256(payload).hexdigest()
+              packed=base64.b64encode(zlib.compress(payload,9)).decode()
+              assert len(packed)<3900,len(packed)
+              print("::notice::Compressed",digest,packed)
           raise SystemExit(bool(failures))
           PY
           SH

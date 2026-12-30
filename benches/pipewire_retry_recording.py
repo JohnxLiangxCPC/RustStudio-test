@@ -1471,7 +1471,7 @@ def restore_links(routes, row, connect):
 
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
           cut="microphone", observer=None, lite_delays=None, native_priority=None, stop_pattern=None,
-          stop_audio=None, stop_edits=False, stop_players=False):
+          stop_audio=None, stop_edits=False, stop_players=False, stop_load=None):
     if lite_delays is not None:
         row["lite_delays"] = lite_delays
     if native_priority is not None:
@@ -1517,6 +1517,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             return {o["info"]["props"]["node.name"]: (o["id"], o["info"]["props"]["object.serial"])
                     for o in json.loads(run(env, "pw-dump")) if o["type"] == "PipeWire:Interface:Node"}
 
+        if stop_load is not None:
+            from linux_cut_load import load_config
+            config_load = load_config(row, stop_audio, *stop_load)
+            from probe_pressure import prepare
+            cut_load = prepare(config_load, stack, root)
         pressure = "attempt" in row
         if pressure:
             from probe_pressure import prepare
@@ -1528,7 +1533,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["encoder_cpu"] = cpus[1] if encoder else None
         row["stage"] = "servers"
         audio = server(config, root, REMOTE)
-        if row.get("fixed_quantum") or native_priority is not None:
+        if stop_load is not None:
+            run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum",
+                str(config_load["period"]))
+        elif row.get("fixed_quantum") or native_priority is not None:
             quantum = period if native_priority is not None else 512
             run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(quantum))
         if stop_pattern is None:
@@ -1659,8 +1667,13 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     row["stage"] = "audio-profile"
                     task = capture_task(json.loads(run(audio, "pw-dump")), graph)
                     verify_recorder(task, proc, portal, cli)
-                    wait(lambda: (folder / "00001.partial.mp4").is_file())
-                    time.sleep(row["stop_cut"] - 1 + (.82 if stop_audio in ("near-cut", "long-cut") else .60))
+                    if stop_load is not None:
+                        from linux_cut_load import observe_cut, summarize
+                        points = observe_cut(task, cut_load, folder, wait)
+                        verify_recorder(task, proc, portal, cli)
+                    else:
+                        wait(lambda: (folder / "00001.partial.mp4").is_file())
+                        time.sleep(row["stop_cut"] - 1 + (.82 if stop_audio in ("near-cut", "long-cut") else .60))
                     if stop_audio != "observe":
                         duration = 95 if stop_audio == "long-cut" else 55
                         row["pause"] = pause_recorder(task, proc, portal, cli, duration)
@@ -1674,7 +1687,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         raise RuntimeError("stop profiler exit")
                     raw.seek(0)
                     log.seek(0)
-                    row["audio_trace"] = correlate(row, log.read(), json.load(raw), pcm)
+                    records = json.load(raw)
+                    row["audio_trace"] = correlate(row, log.read(), records, pcm)
+                    if stop_load is not None:
+                        row["cut_load"] = summarize(config_load, points, records)
                     row["stage"] = "aac-history"
                     row["aac_history"] = replay_history(folder, row, pcm)
                     if stop_players:

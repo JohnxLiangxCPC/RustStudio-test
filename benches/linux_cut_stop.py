@@ -158,7 +158,8 @@ def stop_and_verify(row, folder, proc, log, wait, inspect, *, edited=False):
     return pcm
 
 
-def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None, edited=False, players=False):
+def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None, edited=False, players=False,
+        load_trial=None, period=None):
     from pipewire_retry_recording import trial
     row = dict(profile=profile, stop_cut=cut, delay_ms=delay)
     if (omit not in (None, "pair", "boundary") or (omit and not pattern)
@@ -171,10 +172,15 @@ def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None
         raise ValueError("player comparison requires --aac-edits and --cut 1")
     if edited and audio is None:
         raise ValueError("edited stops require --audio")
+    load = None
+    if load_trial is not None or period is not None:
+        from linux_cut_load import load_config
+        load = (load_trial, period)
+        load_config(row, audio, *load)
     option = (pattern.resolve(strict=True), omit) if pattern else None
     trial(cli.resolve(strict=True), portal.resolve(strict=True), MODES[profile].fps, row,
           stop_pattern=option, profile=audio is not None, stop_audio=audio, stop_edits=edited,
-          stop_players=players)
+          stop_players=players, stop_load=load)
     if row["stage"] != "complete":
         raise ValueError("stop trial did not complete")
     return row
@@ -195,9 +201,13 @@ if __name__ == "__main__":
                              "(add one second for cut 2)")
     parser.add_argument("--aac-edits", action="store_true", help="verify the real Linux MP4 edit lists with --audio")
     parser.add_argument("--players", action="store_true", help="check edited audio through mpv and GStreamer")
+    parser.add_argument("--load-trial", type=int, choices=range(1, 7),
+                        help="compare idle, separate and shared encoding with --audio observe --cut 2")
+    parser.add_argument("--period", type=int, choices=(128, 512), help="forced driver frames for --load-trial")
     args = parser.parse_args()
     result = run(args.cli, args.portal, args.profile, args.cut, args.delay_ms, pattern=args.pattern,
-                 omit=args.omit, audio=args.audio, edited=args.aac_edits, players=args.players)
+                 omit=args.omit, audio=args.audio, edited=args.aac_edits, players=args.players,
+                 load_trial=args.load_trial, period=args.period)
     print(json.dumps(result))
     if args.players and not all(player["matched"] for player in result["playback"].values()):
         raise SystemExit("edited playback differs from continuous audio")
