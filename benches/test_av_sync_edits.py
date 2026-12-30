@@ -44,3 +44,16 @@ class EditedSync(unittest.TestCase):
                 Timeline(platform, 12, 1, aac_edits=True)
         with self.assertRaisesRegex(ValueError, "Linux"):
             Timeline("linux", 12, 1).append(Part("720p30", 30, 47, 0, 128, (), ()), False)
+
+    def test_stream_reads_the_joined_aac_file_from_stdin(self):
+        import sys
+        import tempfile
+        from segment_tools import stream_output
+
+        data = b"\xff\xf1\x00\n"
+        with tempfile.TemporaryFile() as source:
+            source.write(data)
+            source.seek(0)
+            command = [sys.executable, "-c", "import sys;sys.stdout.buffer.write(sys.stdin.buffer.read())"]
+            with stream_output(command, text=False, stdin=source) as out:
+                self.assertEqual(out.read(), data)
