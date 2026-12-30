@@ -1812,7 +1812,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         raise ValueError("wrong count of stereo operations")
                     traces = ((first, row["archived"]["inputs"], operations[:2]),
                               (second, row["saved"]["inputs"], operations[2:]))
-                row["schedules"] = access_schedules(records, observations, (failed, replacement), traces=traces)
+                row["schedules"] = access_schedules(records, observations, (failed, replacement),
+                                                    traces=traces, repeat=row.get("repeat"))
             row["stage"] = "complete"
             return
 

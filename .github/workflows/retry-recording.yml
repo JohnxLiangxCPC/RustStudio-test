@@ -1,7 +1,7 @@
-name: Compare first take stereo recovery with 100 and 200 ms waits
+name: Measure worker wait and follower xrun on both sides of repeated access outages
 on:
   push:
-    branches: [probe/lite-first-outage-recovery-budget-20261230]
+    branches: [probe/lite-repeated-access-scheduling-20261230]
 permissions:
   contents: read
 env:
@@ -70,10 +70,9 @@ jobs:
           from lite_pause_retry import run
           import traceback
           errors = 0
-          case = "switch-system"
-          for index, delay in enumerate((200,100,100,200,100,200,200,100)):
+          for index, case in enumerate(("access-mic","access-system","switch-mic","switch-system")):
               try:
-                  row = run(Path("/lite"), Path("/portal"), case, repeat="both", first_delay_ms=delay, system_hz=2640, retry_delay_ms=140)
+                  row = run(Path("/lite"), Path("/portal"), case, repeat="both", first_delay_ms=100, system_hz=2640, retry_delay_ms=140, profile=True)
               except Exception as error:
                   errors += 1
                   row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
@@ -81,7 +80,11 @@ jobs:
                   if isinstance(error,ValueError):
                       row["reason"] = str(error)[:220]
               row["trial_index"] = index
-              row["requested_first_ms"] = delay
+              for n, phases in enumerate(row.pop("schedules", [])):
+                  chunk = json.dumps(dict(trial_index=index,take=n,phases=phases),separators=(",",":"))
+                  if len(chunk) > 4050:
+                      raise ValueError("oversized phases")
+                  print(chunk,flush=True)
               if len(json.dumps(row,separators=(",",":"))) > 4050:
                   raise ValueError("oversized result")
               print(json.dumps(row,separators=(",",":")),flush=True)
@@ -89,7 +92,7 @@ jobs:
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 12 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

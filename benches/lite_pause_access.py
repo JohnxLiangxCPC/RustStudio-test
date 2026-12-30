@@ -24,13 +24,17 @@ def owner(graph, objects, env):
 def observe_link(row, graph, dump, link, source, mic_port, observations, *, first):
     delay = (row.get("first_delay_ms", 200) if first else row.get("retry_delay_ms", 300)) / 1000
 
-    def change():
+    def change(handle=None):
         if source:
             key = "first_link" if first else "retry_link"
             row[key] = interrupt("relink-"+source, graph, dump, link, mic_port=mic_port)
             if row.get("repeat") in ("both", "first" if first else "retry"):
                 # Leave at least five 10 ms bins for an independently decoded recovery.
+                if handle is not None:
+                    points.append(sample(handle))
                 time.sleep(.15)
+                if handle is not None:
+                    points.append(sample(handle))
                 row[key+"_again"] = interrupt("relink-"+source, graph, dump, link, mic_port=mic_port)
         else:
             time.sleep(.22)
@@ -46,7 +50,7 @@ def observe_link(row, graph, dump, link, source, mic_port, observations, *, firs
         points = [sample(handle)]
         time.sleep(delay)
         points.append(sample(handle))
-        change()
+        change(handle)
         points.append(sample(handle))
         time.sleep(.20)
         points.append(sample(handle))
