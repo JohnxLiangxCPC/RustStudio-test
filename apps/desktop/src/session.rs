@@ -140,6 +140,8 @@ pub struct Recorder {
     pub suggested_profile: Option<RecordingProfile>,
     last_stamp: u128,
     pub frames: u32,
+    pub(super) preview_loss: studio_recorder::PreviewLoss,
+    pub(super) last_preview_report: Option<String>,
     pub both_missing: u64,
     pub missing: [u64; 2],
     pub saved_incomplete_gap: Option<std::ops::Range<u64>>,
@@ -155,6 +157,8 @@ pub struct Recorder {
 
 impl Recorder {
     fn clear_audio_report(&mut self) {
+        self.last_preview_report = None;
+        self.preview_loss = Default::default();
         self.saved_clipping = None;
         self.missing = [0; 2];
         self.both_missing = 0;
@@ -596,6 +600,10 @@ impl Recorder {
             (self.missing, self.both_missing) = audio_loss(&job.control);
         } else {
             self.clear_audio_report();
+            // Read one coherent snapshot after joining, never the last UI poll.
+            self.last_preview_report = job.control.preview_loss().and_then(|snapshot| {
+                super::Desktop::last_preview_report(snapshot, &job.control, &result)
+            });
         }
         self.outputs.finished(
             job.token,

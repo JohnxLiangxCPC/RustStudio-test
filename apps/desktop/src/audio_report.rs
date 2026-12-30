@@ -14,6 +14,221 @@ pub(super) fn audio_time(first: u64) -> String {
     )
 }
 
+use studio_recorder::incomplete_frames;
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn append_latency(report: &mut String, latency: studio_platform::linux::audio::AudioLatency) {
+    write!(
+        report,
+        "\nPipeWire latency request  ·  {} frames per input at 48 kHz",
+        latency as u32
+    )
+    .unwrap();
+}
+
+fn append_incomplete(report: &mut String, missing: [u64; 2], both: u64) -> Option<u64> {
+    let total = incomplete_frames(missing, both)?;
+    let [system, mic] = missing.map(|n| n - both);
+    write!(
+        report,
+        "\nIncomplete mix  ·  {total} stereo frames ({} ms)  ·  Missing from system only {system}, microphone only {mic}, both {both}",
+        total.div_ceil(48),
+    ).unwrap();
+    Some(total)
+}
+
+fn append_preview_shared_gap(report: &mut String, snapshot: &studio_recorder::PreviewLoss) {
+    let Some(gap) = snapshot.longest_shared else {
+        return;
+    };
+    let Some(length) = gap.end.checked_sub(gap.start) else {
+        return;
+    };
+    if length == 0
+        || length > snapshot.both
+        || gap.end > snapshot.through
+        || incomplete_frames(snapshot.missing, snapshot.both).is_none_or(|n| n > snapshot.through)
+        || gap.inputs.iter().any(|row| {
+            row.expired
+                .checked_add(row.holes)
+                .and_then(|n| n.checked_add(row.underrun))
+                != Some(length)
+        })
+    {
+        return;
+    }
+    write!(
+        report,
+        "\nLongest gap in both inputs  ·  {} ms at {}  ·  Frames [{}..{})",
+        length.div_ceil(48),
+        audio_time(gap.start),
+        gap.start,
+        gap.end
+    )
+    .unwrap();
+    for (name, row) in ["System audio", "Microphone"].into_iter().zip(gap.inputs) {
+        write!(report,
+            "\n{name} during this gap at read time  ·  Frames expired {}, {} missing inside the buffer, {} beyond the latest input",
+            row.expired, row.holes, row.underrun
+        ).unwrap();
+    }
+}
+
+fn joint_continuity(run: studio_recorder::PreviewRun) -> String {
+    format!(
+        "Both inputs complete (10 ms blocks)  ·  Current {}  ·  Longest {}",
+        audio_time(run.current),
+        audio_time(run.longest)
+    )
+}
+
+#[derive(Clone, Copy)]
+enum PreviewState {
+    Live,
+    Cancelled,
+    Failed,
+}
+
+impl Desktop {
+    pub(super) fn offer_preview_gaps(&self, ui: &mut Ui) {
+        let Some(signal) = self.recorder.control() else {
+            if let Some(report) = &self.recorder.last_preview_report
+                && ui.small_button("Copy last preview gaps")
+                    .on_hover_text("Copy the last preview’s input measurements. They are cleared on the next selection.")
+                    .clicked()
+            {
+                ui.ctx().copy_text(report.clone());
+            }
+            return;
+        };
+        if self.recorder.preview_loss.missing == [0, 0]
+            || !signal.waiting()
+            || signal.stop_requested()
+        {
+            return;
+        }
+        if ui.small_button("Copy preview gaps")
+            .on_hover_text(format!(
+                "{}\nCopy pre-volume gaps without paths or device names. Muted and silent samples count as available.",
+                joint_continuity(self.recorder.preview_loss.joint)
+            ))
+            .clicked()
+        {
+            ui.ctx().copy_text(Self::preview_gap_report(
+                self.recorder.preview_loss,
+                signal,
+                PreviewState::Live,
+            ));
+        }
+    }
+
+    pub(super) fn last_preview_report(
+        snapshot: studio_recorder::PreviewLoss,
+        signal: &studio_recorder::Control,
+        result: &std::io::Result<studio_recorder::Outcome>,
+    ) -> Option<String> {
+        use studio_recorder::Outcome;
+        // A recording can fail before the first submitted frame. Once the user
+        // has pressed Record, even a zero-frame error belongs to that attempt.
+        if !signal.waiting()
+            || signal.frames() != 0
+            || signal.completed_segments() != 0
+            || snapshot.missing == [0, 0]
+        {
+            return None;
+        }
+        let state = match result {
+            Ok(Outcome::Cancelled) => PreviewState::Cancelled,
+            Err(_) => PreviewState::Failed,
+            Ok(Outcome::Saved { .. }) => return None,
+        };
+        Some(Self::preview_gap_report(snapshot, signal, state))
+    }
+
+    fn preview_gap_report(
+        snapshot: studio_recorder::PreviewLoss,
+        _signal: &studio_recorder::Control,
+        state: PreviewState,
+    ) -> String {
+        let mut report = String::from("Preview input gaps (48 kHz stereo, before volume)\n");
+        report.push_str(match state {
+            PreviewState::Live => "Live snapshot. Recording starts with fresh counters.",
+            PreviewState::Cancelled => {
+                "Cancelled preview. Last available snapshot. No recording saved."
+            }
+            PreviewState::Failed => "Failed preview. Last available snapshot. No recording saved.",
+        });
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        {
+            append_latency(&mut report, _signal.audio_latency());
+            write!(
+                report,
+                "\nLatest input  ·  {}",
+                super::packet_label(_signal.latest_input_packet_frames())
+            )
+            .unwrap();
+        }
+        write!(
+            report,
+            "\nPreview audio through {}",
+            audio_time(snapshot.through)
+        )
+        .unwrap();
+        append_incomplete(&mut report, snapshot.missing, snapshot.both);
+        if let Some(periods) = snapshot.split_at_three_seconds() {
+            for (label, period) in ["First 3 s", "After 3 s"].into_iter().zip(periods) {
+                let both = period.both;
+                let [system, mic] = period.missing.map(|frames| frames - both);
+                write!(
+                    report,
+                    "\n{label}  ·  Missing frames  ·  System only {system}, microphone only {mic}, both {both}"
+                )
+                .unwrap();
+            }
+        }
+        write!(report, "\n{}", joint_continuity(snapshot.joint)).unwrap();
+        let recent = snapshot.recent;
+        for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+            let frames = snapshot.missing[i];
+            write!(
+                report,
+                "\n{name}  ·  Missing frames  ·  {frames} ({} ms)",
+                frames.div_ceil(48)
+            )
+            .unwrap();
+            let loss = recent[i];
+            if loss.runs > 0 && u64::from(loss.frames) <= frames {
+                write!(
+                    report,
+                    "  ·  Recent gaps (up to 1 s)  ·  {} missing frame{} in {} gap{}",
+                    loss.frames,
+                    if loss.frames == 1 { "" } else { "s" },
+                    loss.runs,
+                    if loss.runs == 1 { "" } else { "s" }
+                )
+                .unwrap();
+            }
+            let run = snapshot.complete[i];
+            write!(
+                report,
+                "\n{name}  ·  Complete input (10 ms blocks)  ·  Current {}  ·  Longest {}",
+                audio_time(run.current),
+                audio_time(run.longest)
+            )
+            .unwrap();
+        }
+        let shared = snapshot.both;
+        write!(
+            report,
+            "\nFrames missing from both inputs  ·  {shared} ({} ms), included in both totals.",
+            shared.div_ceil(48)
+        )
+        .unwrap();
+        append_preview_shared_gap(&mut report, &snapshot);
+        report
+    }
+
+}
+
 impl Desktop {
     pub(super) fn offer_audio_report(&mut self, ui: &mut Ui) {
         let take = &self.recorder;
@@ -605,6 +820,268 @@ mod tests {
         }
     }
     use crate::{draw, egui, retry::click_text};
+
+    #[test]
+    fn preview_gap_copy_requires_a_live_preview_and_stays_separate_from_saved_audio() {
+        let mut app = Desktop::new(false);
+        app.folder = "/private/location".into();
+        let (release, wait) = std::sync::mpsc::channel();
+        app.recorder
+            .launch("private/preview".into(), [0, 100], move |_| {
+                wait.recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                Ok(studio_recorder::Outcome::Cancelled)
+            });
+        let ctx = egui::Context::default();
+        let visible = |app: &Desktop| {
+            let mut frame = ctx.run_ui(Default::default(), |ui| app.offer_preview_gaps(ui));
+            frame.textures_delta.clear();
+            assert!(frame.platform_output.commands.is_empty());
+            frame.shapes.iter().any(|s| {
+                matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text() == "Copy preview gaps")
+            })
+        };
+        assert!(!visible(&app));
+        app.recorder.preview_loss = studio_recorder::PreviewLoss {
+            through: 72_000,
+            first_three_seconds: None,
+            joint: studio_recorder::PreviewRun {
+                current: 0,
+                longest: 14_400,
+            },
+            complete: [
+                studio_recorder::PreviewRun {
+                    current: 0,
+                    longest: 23_520,
+                },
+                studio_recorder::PreviewRun {
+                    current: 52_800,
+                    longest: 52_800,
+                },
+            ],
+            missing: [2048, 49],
+            both: 1,
+            longest_shared: None,
+            recent: [
+                studio_core::audio::RecentLoss {
+                    frames: 512,
+                    runs: 2,
+                },
+                Default::default(),
+            ],
+        };
+        assert!(visible(&app));
+        let signal = app.recorder.control().unwrap();
+        let text = Desktop::preview_gap_report(app.recorder.preview_loss, signal, PreviewState::Live);
+        assert!(text.starts_with("Preview input gaps"));
+        assert!(text.contains("System audio  ·  Missing frames  ·  2048 (43 ms)"));
+        assert!(text.contains("Microphone  ·  Missing frames  ·  49 (2 ms)"));
+        assert!(text.contains("Preview audio through 00:00:01.500"));
+        assert!(text.contains(
+            "Both inputs complete (10 ms blocks)  ·  Current 00:00:00.000  ·  Longest 00:00:00.300"
+        ));
+        assert!(text.contains("System audio  ·  Complete input (10 ms blocks)  ·  Current 00:00:00.000  ·  Longest 00:00:00.490"));
+        assert!(text.contains("Microphone  ·  Complete input (10 ms blocks)  ·  Current 00:00:01.100  ·  Longest 00:00:01.100"));
+        assert!(text.contains("Incomplete mix  ·  2096 stereo frames (44 ms)"));
+        assert!(text.contains("Missing from system only 2047, microphone only 48, both 1"));
+        assert!(text.contains("512 missing frames in 2 gaps"));
+        assert!(text.contains("Frames missing from both inputs  ·  1 (1 ms)"));
+        assert!(!text.contains("private") && !text.contains("Saved take"));
+        assert!(!text.contains("First 3 s") && !text.contains("After 3 s"));
+        let signal = signal.clone();
+        app.recorder.preview_loss.through = 192_000;
+        app.recorder.preview_loss.first_three_seconds = Some(studio_recorder::PreviewGapCounts {
+            missing: [1536, 48],
+            both: 1,
+        });
+        let text =
+            Desktop::preview_gap_report(app.recorder.preview_loss, &signal, PreviewState::Live);
+        assert!(text.contains(
+            "First 3 s  ·  Missing frames  ·  System only 1535, microphone only 47, both 1"
+        ));
+        assert!(text.contains(
+            "After 3 s  ·  Missing frames  ·  System only 512, microphone only 1, both 0"
+        ));
+        app.recorder
+            .preview_loss
+            .first_three_seconds
+            .as_mut()
+            .unwrap()
+            .both = 2;
+        let text =
+            Desktop::preview_gap_report(app.recorder.preview_loss, &signal, PreviewState::Live);
+        assert!(!text.contains("First 3 s") && !text.contains("After 3 s"));
+        signal.start();
+        assert!(!visible(&app));
+        release.send(()).unwrap();
+        while app.recorder.control().is_some() {
+            app.recorder.poll();
+            std::thread::yield_now();
+        }
+        assert!(!visible(&app));
+    }
+
+    #[test]
+    fn shared_gap_uses_only_the_frozen_preview_and_omits_inconsistent_breakdowns() {
+        use studio_core::audio::GapBreakdown;
+        let mut snapshot = studio_recorder::PreviewLoss {
+            through: 432_000,
+            missing: [8192, 9000],
+            both: 8192,
+            longest_shared: Some(studio_recorder::PreviewSharedGap {
+                start: 422549,
+                end: 430741,
+                inputs: [
+                    GapBreakdown {
+                        expired: 0,
+                        holes: 1621,
+                        underrun: 6571,
+                    },
+                    GapBreakdown {
+                        expired: 1,
+                        holes: 1000,
+                        underrun: 7191,
+                    },
+                ],
+            }),
+            ..Default::default()
+        };
+        let signal = studio_recorder::Control::with_preview();
+        for state in [
+            PreviewState::Live,
+            PreviewState::Cancelled,
+            PreviewState::Failed,
+        ] {
+            let text = Desktop::preview_gap_report(snapshot, &signal, state);
+            assert!(text.contains(
+                "Longest gap in both inputs  ·  171 ms at 00:00:08.803  ·  Frames [422549..430741)"
+            ));
+            assert!(text.contains("System audio during this gap at read time  ·  Frames expired 0, 1621 missing inside the buffer, 6571 beyond the latest input"));
+            assert!(text.contains("Microphone during this gap at read time  ·  Frames expired 1, 1000 missing inside the buffer, 7191 beyond the latest input"));
+        }
+        let omitted = |s| {
+            !Desktop::preview_gap_report(s, &signal, PreviewState::Cancelled)
+                .contains("Longest gap in both inputs")
+        };
+        assert!(omitted(studio_recorder::PreviewLoss {
+            through: 430_560,
+            ..snapshot
+        }));
+        assert!(omitted(studio_recorder::PreviewLoss {
+            both: 8191,
+            ..snapshot
+        }));
+        snapshot.longest_shared.as_mut().unwrap().inputs[1].expired = u64::MAX;
+        assert!(omitted(snapshot));
+    }
+
+    #[test]
+    fn failed_preview_gaps_are_explicit_and_do_not_follow_recording_start() {
+        let signal = studio_recorder::Control::with_preview();
+        let snapshot = studio_recorder::PreviewLoss {
+            through: 144_480,
+            missing: [512, 48],
+            both: 16,
+            ..Default::default()
+        };
+        let failure = Err(std::io::Error::other("private/device"));
+        let saved = Ok(studio_recorder::Outcome::Saved { segments: 1 });
+        assert!(Desktop::last_preview_report(snapshot, &signal, &saved).is_none());
+        assert!(Desktop::last_preview_report(Default::default(), &signal, &failure).is_none());
+        let text = Desktop::last_preview_report(snapshot, &signal, &failure).unwrap();
+        assert!(text.contains("Failed preview. Last available snapshot. No recording saved."));
+        assert!(text.contains("Preview audio through 00:00:03.010"));
+        assert!(text.contains("Incomplete mix  ·  544 stereo frames"));
+        assert!(!text.contains("private") && !text.contains("Cancelled preview"));
+        signal.start();
+        assert_eq!(signal.frames(), 0);
+        assert!(Desktop::last_preview_report(snapshot, &signal, &failure).is_none());
+
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new(false);
+        app.recorder.result = Some(Err("private/device".into()));
+        app.recorder.last_preview_report = Some(text.clone());
+        let (frame, _) = draw(&ctx, &mut app, None, false);
+        assert!(frame.platform_output.commands.is_empty());
+        let copy = click_text(&ctx, &mut app, "Copy last preview gaps");
+        assert!(matches!(copy.platform_output.commands.as_slice(),
+            [egui::OutputCommand::CopyText(value)] if *value == text));
+        assert_eq!(app.recorder.result, Some(Err("private/device".into())));
+        assert_eq!(app.recorder.missing, [0; 2]);
+        assert!(app.recorder.control().is_none());
+        app.recorder.launch("retry".into(), [100; 2], |_| {
+            Err(std::io::Error::other("no snapshot"))
+        });
+        assert!(app.recorder.last_preview_report.is_none());
+        while app.recorder.control().is_some() {
+            app.recorder.poll();
+            std::thread::yield_now();
+        }
+        assert!(app.recorder.last_preview_report.is_none());
+    }
+
+    #[test]
+    fn cancelled_preview_copy_is_explicit_and_expires_on_next_selection() {
+        let mut app = Desktop::new(false);
+        let ctx = egui::Context::default();
+        let snapshot = studio_recorder::PreviewLoss {
+            through: 144_480,
+            missing: [512, 0],
+            ..Default::default()
+        };
+        let signal = studio_recorder::Control::preview_for(app.recorder.profile());
+        let result = Ok(studio_recorder::Outcome::Cancelled);
+        assert!(Desktop::last_preview_report(Default::default(), &signal, &result).is_none());
+        let text = Desktop::last_preview_report(snapshot, &signal, &result).unwrap();
+        assert!(text.contains("Cancelled preview. Last available snapshot."));
+        assert!(text.contains("Preview audio through 00:00:03.010"));
+        assert!(!text.contains("Live snapshot"));
+        app.recorder.last_preview_report = Some(text.clone());
+        let (frame, _) = draw(&ctx, &mut app, None, false);
+        assert!(frame.platform_output.commands.is_empty());
+        let copy = click_text(&ctx, &mut app, "Copy last preview gaps");
+        assert!(matches!(copy.platform_output.commands.as_slice(),
+            [egui::OutputCommand::CopyText(value)] if *value == text));
+        assert_eq!(app.recorder.missing, [0; 2]);
+        assert!(app.recorder.control().is_none());
+        app.recorder.launch("next".into(), [100; 2], |_| {
+            Ok(studio_recorder::Outcome::Cancelled)
+        });
+        assert!(app.recorder.last_preview_report.is_none());
+        while app.recorder.control().is_some() {
+            app.recorder.poll();
+            std::thread::yield_now();
+        }
+        assert!(app.recorder.last_preview_report.is_none());
+    }
+
+    #[test]
+    fn preview_worker_failure_keeps_the_joined_snapshot_only_before_record() {
+        for started in [false, true] {
+            let mut app = Desktop::new(false);
+            app.recorder.launch("preview".into(), [100; 2], move |signal| {
+                signal.inject_test_preview(studio_recorder::PreviewLoss {
+                    through: 144480, missing: [512, 48], both: 16, ..Default::default()
+                });
+                if started { signal.start(); }
+                Err(std::io::Error::other("private/device"))
+            });
+            while app.recorder.control().is_some() {
+                app.recorder.poll();
+                std::thread::yield_now();
+            }
+            assert!(app.recorder.result.as_ref().unwrap().is_err());
+            assert_eq!(app.recorder.missing, [0; 2]);
+            let report = app.recorder.last_preview_report;
+            assert_eq!(report.is_some(), !started);
+            if let Some(text) = report {
+                assert!(text.contains("Failed preview."));
+                assert!(text.contains("Incomplete mix  ·  544 stereo frames"));
+                assert!(!text.contains("private"));
+            }
+        }
+    }
 
     #[test]
     fn interrupted_report_keeps_each_saved_mix_on_its_own_clock() {

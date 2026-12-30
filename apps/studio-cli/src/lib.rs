@@ -77,6 +77,7 @@ pub use audio_probe::run_traced as probe_audio_traced;
 #[cfg(any(windows, all(target_os = "linux", feature = "linux-pipewire")))]
 pub use audio_probe::trace_pulses as trace_audio_pulses;
 pub use control::GapPackets;
+pub use control::{PreviewLoss, PreviewGapCounts, PreviewSharedGap, PreviewRun, incomplete_frames};
 pub use control::{
     Control, DequeueTiming, DropoutWindow, EncoderBacklog, GraphGaps, InputActivity,
     InputDiagnostics, InputGapPublication, InputPacketSizes, InputTiming, PictureUse, PreviewImage, PreviewPause,

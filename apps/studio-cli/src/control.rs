@@ -249,6 +249,76 @@ struct Commands {
     attenuation: [AtomicU8; 2],
 }
 
+/// Number of mixed stereo frames missing one or both inputs. Shared frames
+/// contribute only once and must belong to both endpoint counts.
+pub fn incomplete_frames([system, mic]: [u64; 2], both: u64) -> Option<u64> {
+    if both > mic {
+        return None;
+    }
+    system.checked_sub(both)?.checked_add(mic)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewRun {
+    pub current: u64,
+    pub longest: u64,
+}
+
+/// Missing 48 kHz stereo frames before gain. Both inputs include the shared count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewGapCounts {
+    pub missing: [u64; 2],
+    pub both: u64,
+}
+
+/// First longest run of simultaneous missing frames. Offsets are relative
+/// to the start of the preview and the end is exclusive. The two rows
+/// classify the same positions at read time, in system and microphone order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewSharedGap {
+    pub start: u64,
+    pub end: u64,
+    pub inputs: [studio_core::audio::GapBreakdown; 2],
+}
+
+/// One completed preview mix block. Per-source totals include shared loss.
+/// The recent windows and totals end on the same 48 kHz timeline position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewLoss {
+    pub through: u64,
+    pub missing: [u64; 2],
+    pub both: u64,
+    pub recent: [RecentLoss; 2],
+    pub complete: [PreviewRun; 2],
+    /// Blocks with both inputs available simultaneously, before gain.
+    pub joint: PreviewRun,
+    pub longest_shared: Option<PreviewSharedGap>,
+    /// Frozen at the end of the first 300 blocks, independent of UI polling.
+    pub first_three_seconds: Option<PreviewGapCounts>,
+}
+
+impl PreviewLoss {
+    const FIRST_THREE_SECONDS: u64 = 300 * studio_core::audio::FRAMES as u64;
+
+    /// Split the live mix at three seconds, independent of when the signal
+    /// checks finish. Return no breakdown until both periods have samples.
+    pub fn split_at_three_seconds(&self) -> Option<[PreviewGapCounts; 2]> {
+        let initial = self.first_three_seconds?;
+        let remaining = self.through.checked_sub(Self::FIRST_THREE_SECONDS)?;
+        let later = PreviewGapCounts {
+            missing: [
+                self.missing[0].checked_sub(initial.missing[0])?,
+                self.missing[1].checked_sub(initial.missing[1])?,
+            ],
+            both: self.both.checked_sub(initial.both)?,
+        };
+        (remaining > 0
+            && incomplete_frames(initial.missing, initial.both)? <= Self::FIRST_THREE_SECONDS
+            && incomplete_frames(later.missing, later.both)? <= remaining)
+            .then_some([initial, later])
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
@@ -302,6 +372,9 @@ struct Shared {
     longest_incomplete: AtomicU64,
     mixed_frames: AtomicU64,
     mix_preroll: AtomicU64,
+    preview_loss: Mutex<PreviewLoss>,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    packet_frames: [AtomicU64; 2],
     missing: [AtomicU64; 2],
     diagnostics: Mutex<Option<FinishedAudio>>,
 }
@@ -1151,6 +1224,26 @@ impl Control {
                 gap.end - gap.start,
             );
         }
+    }
+
+    pub fn preview_loss(&self) -> Option<PreviewLoss> {
+        if !self.waiting() {
+            return None;
+        }
+        self.0.preview_loss.try_lock().ok().map(|value| *value)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn latest_input_packet_frames(&self) -> [Option<u64>; 2] {
+        self.0.packet_frames.each_ref().map(|length| {
+            let frames = length.load(Ordering::Relaxed);
+            (frames != 0).then_some(frames)
+        })
+    }
+
+    // CI fixture for a completed block on the reduced workspace.
+    pub fn inject_test_preview(&self, snapshot: PreviewLoss) {
+        *self.0.preview_loss.lock().unwrap() = snapshot;
     }
 
     /// Pre-gain system and microphone losses in the last second of mixed

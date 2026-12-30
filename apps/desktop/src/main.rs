@@ -557,7 +557,10 @@ impl Desktop {
             .inner_margin(16)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                section(ui, "Audio mixer");
+                ui.horizontal(|ui| {
+                    section(ui, "Audio mixer");
+                    self.offer_preview_gaps(ui);
+                });
                 let hints = [self.interruption_hint(0), self.interruption_hint(1)];
                 ui.add_space(5.0);
                 for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
@@ -1089,6 +1092,12 @@ fn main() -> eframe::Result {
             Ok(Box::new(desktop))
         }),
     )
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn packet_label(frames: [Option<u64>; 2]) -> String {
+    let [system, mic] = frames.map(|n| n.map_or_else(|| "—".to_owned(), |value| value.to_string()));
+    format!("Packet frames  ·  System {system}  ·  Mic {mic}")
 }
 
 #[cfg(test)]
