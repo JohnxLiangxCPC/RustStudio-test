@@ -53,11 +53,47 @@ def review_pair(folders, text):
         start = mixed-mic
         if mix["coverage"]["preroll_frames"] or not 0 < start < saved < mixed:
             raise ValueError("expected terminal microphone loss in the published mix")
-        decoded = inspect(folder, 30, mixed//1600, interrupted=True)
+        decoded = inspect(folder, 30, mixed//1600, interrupted=True, lite_gap=start)
         if decoded["segments"] != count or decoded["pictures"]*1600 != saved:
             raise ValueError("unexpected published video coverage")
         attempts.append(dict(saved=saved, mixed=mixed, gap_start=start, saved_gap=saved-start,
                              system_loss=mix["missing"].get("System", 0),
                              other_mic_loss=mix["missing"]["Microphone"]-mic,
-                             aac_tail=tail, decoded_weak=decoded["weak"]))
+                             aac_tail=tail, decoded_weak=decoded["weak"], weak_offsets=decoded["weak_offsets"]))
     return attempts
+
+
+def weak_offsets(audio, packets, saved, gap):
+    """Compare weak 10 ms windows to terminal loss on the mix clock."""
+    from recording_content import LEAD_IN, SHORT
+
+    total = saved // SHORT
+    if (not 0 < gap < saved or audio["windows"] != total or len(packets) not in (1, 2)
+            or sum(packets) != (saved+LEAD_IN+1023)//1024 or min(packets) <= 0):
+        raise ValueError("inconsistent terminal window coverage")
+    restart = packets[0]*1024-LEAD_IN if len(packets) == 2 else None
+    if restart is not None and not 0 < restart < saved:
+        raise ValueError("second AAC track outside the saved mix")
+
+    result = dict(restart=restart, inside=max(0, total-(gap+SHORT-1)//SHORT))
+    for channel in ("left", "right"):
+        indices = []
+        for mode in ("continuous", "independent"):
+            rows = audio[mode]["microphone"][channel]
+            if any(type(i) is not int or not 0 <= i < total for i in rows) or rows != sorted(set(rows)):
+                raise ValueError("invalid weak microphone windows")
+            indices.append({i*SHORT for i in rows})
+        continuous, independent = indices
+        changed = continuous ^ independent
+        # A cold decoder affects the first packet after a cut. Overlap
+        # alone is not evidence of a capture failure or decoder artifact.
+        overlap = [] if restart is None else sorted(
+            i for i in changed if i < restart+1024 and i+SHORT > restart)
+        result[channel] = dict(
+            before=sorted(i-gap for i in continuous if i+SHORT <= gap),
+            crossing=sorted(i-gap for i in continuous if i < gap < i+SHORT),
+            inside=sum(i >= gap for i in continuous),
+            independent_only=sorted(independent-continuous),
+            continuous_only=sorted(continuous-independent),
+            changed_at_restart=overlap)
+    return result

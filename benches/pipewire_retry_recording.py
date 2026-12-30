@@ -1100,7 +1100,7 @@ def stereo_bookends(audio, gaps):
 
 
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
-            retry=False, history=False, edited=False, shared=None, on_decode=None, microphone_marker=None):
+            retry=False, history=False, edited=False, shared=None, on_decode=None, microphone_marker=None, lite_gap=None):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -1158,6 +1158,10 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
             if sum(n < 50 for n in indices) >= 25 or (not interrupted and len(indices)*2 >= audio["windows"]):
                 raise ValueError(f"expected both tones on each speaker, weak windows {weak}")
     result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
+    if lite_gap is not None:
+        from lite_aac_tail import weak_offsets
+        result["weak_offsets"] = weak_offsets(audio, [s["audio_packets"] for s in segments],
+                                              pictures*step, lite_gap)
     if microphone_marker is not None:
         result["marker_hz"] = microphone_marker
         result["excluded"] = {mode: {k: v for k, v in audio[mode].items() if k.startswith("excluded_")}
@@ -1677,7 +1681,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         points = [sample(handle)]
                         time.sleep(delay/1000)
                         points.append(sample(handle))
-                        link("tone-mic:capture", "ruststudio-mic:input", "-d")
+                        sides = ("FR", "FL") if row["first_channel"] == "FR" else ("FL", "FR")
+                        for index, side in enumerate(sides):
+                            if index and row["channel_gap_ms"]:
+                                time.sleep(row["channel_gap_ms"]/1000)
+                            run(audio, "pw-link", "-d", "tone-mic:capture_"+side, "ruststudio-mic:input_"+side)
                         points.append(sample(handle))
                         time.sleep(.65)
                         points.append(sample(handle))

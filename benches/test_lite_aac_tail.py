@@ -52,3 +52,42 @@ class TailTests(unittest.TestCase):
         (self.folders[1]/"00002.mp4").rename(self.folders[1]/"00002.partial.mp4")
         with self.assertRaises(ValueError):
             self.check(self.text)
+
+
+class WindowTests(unittest.TestCase):
+    def offsets(self, gap, continuous, independent, *, saved=94400, packets=(47, 47)):
+        from lite_aac_tail import weak_offsets
+        audio = dict(windows=saved//480)
+        for mode, rows in (("continuous", continuous), ("independent", independent)):
+            audio[mode] = dict(microphone=dict(left=rows, right=[]))
+        return weak_offsets(audio, packets, saved, gap)
+
+    def test_adjacent_half_open_windows(self):
+        out = self.offsets(960, [1, 2, 3], [1, 2, 3], saved=46400, packets=(47,))
+        self.assertIsNone(out["restart"])
+        self.assertEqual(out["left"]["before"], [-480])
+        self.assertEqual(out["left"]["crossing"], [])
+        self.assertEqual(out["left"]["inside"], 2)
+        self.assertEqual(out["inside"], 94)
+        self.assertEqual(out["right"]["inside"], 0)
+
+    def test_partial_window_and_trailing_remainder(self):
+        out = self.offsets(93900, [194, 195], [194, 195])
+        self.assertEqual(out["left"]["before"], [-780])
+        self.assertEqual(out["left"]["crossing"], [-300])
+        self.assertEqual(out["inside"], 0)
+        self.assertEqual(self.offsets(94399, [], [])["inside"], 0)
+
+    def test_same_count_different_windows_around_restart(self):
+        out = self.offsets(80000, [95, 96, 99], [97, 98, 100])
+        self.assertEqual(out["restart"], 46528)
+        self.assertEqual(out["left"]["changed_at_restart"], [46080, 46560, 47040, 47520])
+        self.assertEqual(out["left"]["continuous_only"], [45600, 46080, 47520])
+        self.assertEqual(out["left"]["independent_only"], [46560, 47040, 48000])
+
+    def test_invalid_indices_and_lengths(self):
+        for rows in ([1, 1], [2, 1], [-1], [True], [196]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                self.offsets(80000, [], rows)
+        with self.assertRaises(ValueError):
+            self.offsets(80000, [], [], packets=(47, 46))

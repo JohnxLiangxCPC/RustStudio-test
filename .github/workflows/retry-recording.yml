@@ -1,7 +1,7 @@
-name: Check one and two MP4 interruptions with capture scheduling and AAC ranges
+name: Compare microphone window positions across Lite cuts and ordered disconnections
 on:
   push:
-    branches: [probe/lite-two-segments-20261230]
+    branches: [probe/lite-gap-offsets-20261230]
 permissions:
   contents: read
 env:
@@ -63,8 +63,8 @@ jobs:
           from pathlib import Path
           import json
           from pipewire_retry_recording import trial
-          for delays in ((550,1680),(680,1550)):
-              row = dict(lite_delays=delays)
+          for side,gap in (("FL",0),("FR",0),("FR",42),("FL",42)):
+              row = dict(lite_delays=(550,1680),first_channel=side,channel_gap_ms=gap)
               try:
                   trial(Path("/lite"),Path("/portal"),30,row,profile=True)
               finally:
@@ -72,7 +72,7 @@ jobs:
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
