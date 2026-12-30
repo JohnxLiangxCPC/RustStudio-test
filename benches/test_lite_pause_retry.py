@@ -78,6 +78,26 @@ system pause return: 1 dequeue"""
             with self.assertRaises(ValueError):
                 pause_empty(bad, "microphone", row, archived=False)
 
+    def test_early_first_outage_requires_a_repeated_first_take(self):
+        from lite_pause_retry import run
+        for repeat, delay in ((None, 100), ("retry", 100), ("both", 0), ("first", 300)):
+            with self.assertRaisesRegex(ValueError, "early first interruption"):
+                run(None, None, "switch-system", repeat=repeat, first_delay_ms=delay)
+
+    def test_early_first_outage_leaves_retry_and_reconnect_delays_unchanged(self):
+        from unittest.mock import patch, call
+        from lite_pause_access import observe_link
+        with patch("lite_pause_access.interrupt") as change, patch("lite_pause_access.time.sleep") as wait:
+            for options, start, retry in (({}, .20, .30), (dict(first_delay_ms=100), .10, .30),
+                                          (dict(first_delay_ms=100, retry_delay_ms=140), .10, .14)):
+                row = dict(repeat="both", **options)
+                for first in (True, False):
+                    observe_link(row, None, None, None, "system", None, None, first=first)
+                self.assertEqual(wait.call_args_list, [call(start), call(.15), call(retry), call(.15)])
+                self.assertEqual(change.call_count, 4)
+                change.reset_mock()
+                wait.reset_mock()
+
     def test_repeated_interruptions_require_two_access_attempts(self):
         from lite_pause_retry import run
         for case in ("access-clean", "switch-clean", "mic", "system"):

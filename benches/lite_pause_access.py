@@ -22,7 +22,7 @@ def owner(graph, objects, env):
 
 
 def observe_link(row, graph, dump, link, source, mic_port, observations, *, first):
-    delay = .20 if first else row.get("retry_delay_ms", 300) / 1000
+    delay = (row.get("first_delay_ms", 200) if first else row.get("retry_delay_ms", 300)) / 1000
 
     def change():
         if source:

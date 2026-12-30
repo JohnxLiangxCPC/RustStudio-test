@@ -206,9 +206,13 @@ def review(row, text, first, saved, inspect):
 
 
 def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None,
-        system_hz=660, retry_delay_ms=300):
+        system_hz=660, retry_delay_ms=300, first_delay_ms=200):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
+    if first_delay_ms != 200:
+        if first_delay_ms != 100 or repeat not in ("first", "both"):
+            raise ValueError("early first interruption requires repeated first-take outages")
+        row["first_delay_ms"] = first_delay_ms
     if system_hz != 660 or retry_delay_ms != 300:
         if not repeat or system_hz not in (660, 2640) or retry_delay_ms not in (140, 300):
             raise ValueError("tone and timing controls require a repeated access trial")
@@ -246,8 +250,10 @@ if __name__ == "__main__":
     parser.add_argument("--right-first", action="store_true", help="reverse both stereo commands with --packet-edges")
     parser.add_argument("--repeat", choices=("first", "retry", "both"), help="repeat the selected temporary outage")
     parser.add_argument("--system-hz", type=int, choices=(660, 2640), default=660)
+    parser.add_argument("--first-delay-ms", type=int, choices=(100, 200), default=200)
     parser.add_argument("--retry-delay-ms", type=int, choices=(140, 300), default=300)
     args = parser.parse_args()
     print(json.dumps(run(args.lite, args.portal, args.case, profile=args.profile,
                          packet_edges=args.packet_edges, right_first=args.right_first, repeat=args.repeat,
-                         system_hz=args.system_hz, retry_delay_ms=args.retry_delay_ms)))
+                         system_hz=args.system_hz, retry_delay_ms=args.retry_delay_ms,
+                         first_delay_ms=args.first_delay_ms)))
