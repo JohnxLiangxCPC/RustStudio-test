@@ -1,7 +1,7 @@
 name: Compare 128 and 512 frame capture periods under encoder contention
 on:
   push:
-    branches: [probe/second-cut-bounded-load-20261230]
+    branches: [probe/second-cut-input-ranges-20261230]
 permissions:
   contents: read
 jobs:

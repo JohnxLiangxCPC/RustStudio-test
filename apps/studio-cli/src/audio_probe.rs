@@ -1160,7 +1160,7 @@ impl Inputs {
         }
         self.levels.shared = studio_core::audio::SharedGaps::traced();
         self.levels.input_masks = Some(std::array::from_fn(|_| {
-            studio_core::audio::SharedGaps::traced()
+            studio_core::audio::SharedGaps::traced_input()
         }));
         for stats in &mut self.stats {
             stats.dispatch.graph.enable_trace();

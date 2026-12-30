@@ -250,6 +250,7 @@ pub struct SharedGaps {
     recovery: Option<recovery::Tracker>,
     totals: SharedLoss,
     trace: Option<Vec<std::ops::Range<u64>>>,
+    trace_limit: usize,
     omitted: u64,
 }
 
@@ -259,8 +260,19 @@ impl SharedGaps {
     /// Retain the first 64 simultaneous gaps in observation order. Allocate
     /// before mixing, never while processing a block. Default tracking has no trace.
     pub fn traced() -> Self {
+        Self::with_limit(Self::TRACE_LIMIT)
+    }
+
+    /// The per-input mix trace keeps up to 256 ranges independently
+    /// of the shorter shared and packet histories.
+    pub fn traced_input() -> Self {
+        Self::with_limit(256)
+    }
+
+    fn with_limit(trace_limit: usize) -> Self {
         Self {
-            trace: Some(Vec::with_capacity(Self::TRACE_LIMIT)),
+            trace_limit,
+            trace: Some(Vec::with_capacity(trace_limit)),
             ..Self::default()
         }
     }
@@ -305,7 +317,7 @@ impl SharedGaps {
                 let new_gap = self.current.is_empty() || self.current.end != start;
                 if let Some(trace) = &mut self.trace {
                     if new_gap {
-                        if trace.len() < Self::TRACE_LIMIT {
+                        if trace.len() < self.trace_limit {
                             trace.push(run.clone());
                         } else {
                             self.omitted += 1;
