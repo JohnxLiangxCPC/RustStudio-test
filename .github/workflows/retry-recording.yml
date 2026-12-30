@@ -1,7 +1,7 @@
-name: Collect intact and missing Lite capture intervals under the same load
+name: Compare isolated source removal with stereo unlink on the Lite retry
 on:
   push:
-    branches: [probe/lite-intact-wake-controls-20261230]
+    branches: [probe/lite-second-node-removal-20261230]
 permissions:
   contents: read
 env:
@@ -18,7 +18,7 @@ jobs:
       - name: Reject stale ranges and invalid cuts
         working-directory: benches
         run: |
-          python3 -B -m unittest test_lite_aac_tail test_lite_loss_split test_lite_connected 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_aac_tail test_lite_loss_split test_lite_connected test_lite_mic_removal 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
@@ -63,40 +63,24 @@ jobs:
           from pipewire_retry_recording import trial
           from lite_retry_schedule import pressure_case, pressure_report
           errors = 0
-          for side,low,pairs in (("FL",1,(2,3)),("FR",1,(4,5)),("FR",2,(3,2)),("FL",2,(5,4))):
-
-              for pair in pairs:
-                  row = dict(lite_delays=(550,1680),first_channel=side,channel_gap_ms=42,
-                             low_priority=low,pair=pair,**pressure_case(pair))
+          for pair in (2,3,4,5):
+              for mode in (("unlink","remove") if pair<4 else ("remove","unlink")):
+                  row = dict(lite_delays=(550,1680),first_channel="FL",channel_gap_ms=0,
+                             retry_cut=mode,pair=pair,**pressure_case(pair))
                   try:
                       trial(Path("/lite"),Path("/portal"),30,row,profile=True)
                       for index,attempt in enumerate(row["attempts"],1):
                           pressure_report(row,index)
-                          mix = attempt["connected_mix"]
-                          assert len(mix["callbacks"])==2
-                          cycles=mix["capture_cycles"]
-                          assert len(cycles)==1+mix["breaks"]+sum(g["edges"] for g in mix["groups"].values())
-                          for event in mix["events"]:
-                              a,b=cycles[event["edge"]:event["edge"]+2]
-                              assert (a["start"],b["start"]-a["start"])==(event["start"],event["frames"])
-                              assert event["xruns"]==[b[k]["xruns"]-a[k]["xruns"] for k in ("system","microphone")]
-                          for track in mix["callbacks"].values():
-                              assert not track["omitted"]
-                              for item in track["gaps"]:
-                                  assert "mix" in item and "route" in item
-                                  for k in ("callback","delivery"):
-                                      if item[k] is not None:
-                                          assert 0<=item[k]<len(mix["windows"])
-                          schedule = attempt.pop("schedule")
-                          for key in list(attempt):
-                              if key not in ("saved","mixed","gap_start","loss_split","connected_mix"):
-                                  del attempt[key]
-                          worker = schedule["worker"]["connected"]
-                          sources = [schedule[k] for k in ("system","microphone")]
-                          active = [s["phases"]["connected"] for s in sources]
-                          attempt["capture"] = dict(wait_ns=worker["wait_ns"],elapsed_ns=worker["elapsed_ns"],
-                              edges=[c["edges"] for c in active],xruns=[c["xruns"] for c in active],
-                              skips=sources[0]["skipped_cycles"],absent=sources[1]["phases"]["disconnected"]["absent"])
+                          schedule = attempt["schedule"]
+                          phases = schedule["microphone"]["phases"]
+                          disconnected = phases["disconnected"]
+                          assert disconnected["absent"]>0
+                          data={k:attempt[k] for k in ("saved","mixed","gap_start","loss_split","zero_frames","aac_tail")}
+                          data["worker"]=schedule["worker"]
+                          data["microphone"]=phases
+                          data["system"]=schedule["system"]["phases"]
+                          attempt.clear()
+                          attempt.update(data)
                   except Exception as error:
                       import traceback
                       traceback.print_exc()
@@ -105,81 +89,13 @@ jobs:
                       row["failure"] = type(error).__name__
                       if isinstance(error,ValueError):
                           row["reason"] = str(error)[:120]
-
-                  payload = json.dumps([row],separators=(",",":")).encode()
-                  packed = base64.b64encode(zlib.compress(payload,9)).decode()
-                  for offset in range(0,len(packed),3000):
-                      print(json.dumps(dict(chunk=packed[offset:offset+3000],pair=pair,low=low,
-                                            offset=offset,size=len(packed))))
+                  print(json.dumps(row,separators=(",",":")))
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '"offset": 0,' "$RUNNER_TEMP/results")" = 8 || failed=1
+          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/'
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
           if test "$failed" -ne 0; then
             tail -10 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-      - name: Retain pair 2 take order 1 group 1
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2, "low": 1,' | sed -n '1,10s/^/::notice::/p'
-      - name: Retain pair 2 take order 1 group 2
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2, "low": 1,' | sed -n '11,20s/^/::notice::/p'
-      - name: Retain pair 2 take order 2 group 1
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2, "low": 2,' | sed -n '1,10s/^/::notice::/p'
-      - name: Retain pair 2 take order 2 group 2
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 2, "low": 2,' | sed -n '11,20s/^/::notice::/p'
-      - name: Retain pair 3 take order 1 group 1
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3, "low": 1,' | sed -n '1,10s/^/::notice::/p'
-      - name: Retain pair 3 take order 1 group 2
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3, "low": 1,' | sed -n '11,20s/^/::notice::/p'
-      - name: Retain pair 3 take order 2 group 1
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3, "low": 2,' | sed -n '1,10s/^/::notice::/p'
-      - name: Retain pair 3 take order 2 group 2
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 3, "low": 2,' | sed -n '11,20s/^/::notice::/p'
-      - name: Retain pair 4 take order 1 group 1
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4, "low": 1,' | sed -n '1,10s/^/::notice::/p'
-      - name: Retain pair 4 take order 1 group 2
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4, "low": 1,' | sed -n '11,20s/^/::notice::/p'
-      - name: Retain pair 4 take order 2 group 1
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4, "low": 2,' | sed -n '1,10s/^/::notice::/p'
-      - name: Retain pair 4 take order 2 group 2
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 4, "low": 2,' | sed -n '11,20s/^/::notice::/p'
-      - name: Retain pair 5 take order 1 group 1
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5, "low": 1,' | sed -n '1,10s/^/::notice::/p'
-      - name: Retain pair 5 take order 1 group 2
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5, "low": 1,' | sed -n '11,20s/^/::notice::/p'
-      - name: Retain pair 5 take order 2 group 1
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5, "low": 2,' | sed -n '1,10s/^/::notice::/p'
-      - name: Retain pair 5 take order 2 group 2
-        if: always()
-        run: |
-          grep '^{' "$RUNNER_TEMP/results" | grep '"pair": 5, "low": 2,' | sed -n '11,20s/^/::notice::/p'

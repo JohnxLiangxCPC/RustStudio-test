@@ -1692,11 +1692,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                             raise ValueError("no external encoder progress before Lite disconnect")
                         row.setdefault("connected_frames", []).append(frames)
                         points.append(sample(handle))
-                        sides = ("FR", "FL") if row["first_channel"] == "FR" else ("FL", "FR")
-                        for index, side in enumerate(sides):
-                            if index and row["channel_gap_ms"]:
-                                time.sleep(row["channel_gap_ms"]/1000)
-                            run(audio, "pw-link", "-d", "tone-mic:capture_"+side, "ruststudio-mic:input_"+side)
+                        if attempt == 2 and row.get("retry_cut"):
+                            from lite_mic_removal import cut_retry_mic
+                            cut_retry_mic(audio, root, graph, run, row["retry_cut"])
+                        else:
+                            sides = ("FR", "FL") if row["first_channel"] == "FR" else ("FL", "FR")
+                            for index, side in enumerate(sides):
+                                if index and row["channel_gap_ms"]:
+                                    time.sleep(row["channel_gap_ms"]/1000)
+                                run(audio, "pw-link", "-d", "tone-mic:capture_"+side, "ruststudio-mic:input_"+side)
                         points.append(sample(handle))
                         time.sleep(.65)
                         points.append(sample(handle))
