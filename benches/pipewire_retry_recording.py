@@ -1622,6 +1622,58 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             run(video, "pw-link", source, target)
             return graph
 
+        if row.get("preview_permission"):
+            from pipewire_manual_recovery import active_client
+            from failed_preview import copied_loss
+            if (audio.get("PIPEWIRE_REMOTE") != REMOTE or audio["PIPEWIRE_RUNTIME_DIR"] != str(root)
+                    or (root / REMOTE).is_symlink() or not (root / REMOTE).is_socket()):
+                raise ValueError("not a dedicated PipeWire fixture")
+            folder.mkdir()
+            audio["RUSTSTUDIO_PRIVATE_ACTIVITY"] = str(root)
+            log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            proc = launch(16, ["lite-retry-loss", folder], log)
+            def owner(graph):
+                objects = json.loads(run(audio, "pw-dump"))
+                task = capture_task(objects, graph)
+                verify_recorder(task, proc, portal, cli)
+                return active_client(objects, graph), int(task.parents[2].name)
+            try:
+                row["stage"] = "first stream"
+                first = connect()
+                wait((root / "preview-active").is_file)
+                owner(first)
+                row["stage"] = "interrupt"
+                link("test-output:monitor", "ruststudio-system:input", "-d")
+                time.sleep(0.120)
+                link("test-output:monitor", "ruststudio-system:input")
+                wait((root / "preview-gap-observed").is_file)
+                row["stage"] = "permission loss"
+                client, pid = owner(first)
+                run(audio, "pw-cli", "--", "permissions", str(client), str(mic[0]), "-----")
+                wait((root / "permission-failure").is_file)
+                row["stage"] = "retry"
+                wait(lambda: not set(NODES).intersection(nodes(audio)))
+                (root / "permission-retry").touch(exist_ok=False)
+                second = connect()
+                wait((root / "retry-active").is_file)
+                _, retry_pid = owner(second)
+                if (pid != retry_pid or any(second[name][1] in {first[n][1] for n in NODES} for name in NODES)
+                        or any(first[k] != second[k] for k in ("test-output", "tone-mic"))):
+                    raise ValueError("retry did not reopen the same sources with fresh capture nodes")
+                row["stage"] = "cancel"
+                (root / "finish").touch(exist_ok=False)
+                if proc.wait(timeout=10) != 0 or any(folder.iterdir()):
+                    raise ValueError("failed to cancel preview without saving")
+                log.seek(0)
+                text = log.read()
+                assert text.count("Pinned retry delivered fresh audio and video without saving.") == 1
+                row.update(copied_loss(text), stage="complete")
+            except Exception:
+                log.seek(0)
+                print("::error::"+row["stage"]+" | "+" | ".join(log.read().splitlines()[-18:])[:1100], flush=True)
+                raise
+            return
+
         if row.get("manual_recovery"):
             from pipewire_manual_recovery import exercise, replacement_port
             if fps != 30 or set(row) != {"manual_recovery", "aac_edits", "stage"}:

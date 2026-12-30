@@ -1241,6 +1241,55 @@ impl Control {
         })
     }
 
+    #[cfg(any(
+        windows,
+        test,
+        all(target_os = "macos", feature = "macos-capture"),
+        all(target_os = "linux", feature = "linux-pipewire")
+    ))]
+    pub(crate) fn publish_preview_loss(
+        &self,
+        through: u64,
+        complete: [PreviewRun; 2],
+        joint: PreviewRun,
+        breakdown: [studio_core::audio::GapBreakdown; 2],
+        initial: &mut Option<PreviewGapCounts>,
+    ) {
+        // Freeze in mixer-owned storage even when the UI holds the slot
+        // during this exact block. A later publication carries it forward.
+        if through == PreviewLoss::FIRST_THREE_SECONDS && self.waiting() && initial.is_none() {
+            *initial = Some(PreviewGapCounts {
+                missing: self.missing_audio_frames(),
+                both: self.both_missing_frames(),
+            });
+        }
+        // Only the mixer updates these counters. Publish after both inputs
+        // and their intersection, never waiting for a reader or allocating.
+        if self.waiting()
+            && let Ok(mut value) = self.0.preview_loss.try_lock()
+        {
+            *value = PreviewLoss {
+                through,
+                missing: self.missing_audio_frames(),
+                both: self.both_missing_frames(),
+                recent: self.recent_audio_loss(),
+                complete,
+                joint,
+                longest_shared: self.longest_shared_gap().map(|gap| PreviewSharedGap {
+                    start: gap.start,
+                    end: gap.end,
+                    inputs: breakdown,
+                }),
+                first_three_seconds: *initial,
+            };
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn input_packet_frames(&self, index: usize, frames: u64) {
+        self.0.packet_frames[index].store(frames, Ordering::Relaxed);
+    }
+
     // CI fixture for a completed block on the reduced workspace.
     pub fn inject_test_preview(&self, snapshot: PreviewLoss) {
         *self.0.preview_loss.lock().unwrap() = snapshot;

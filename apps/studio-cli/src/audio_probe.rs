@@ -1381,6 +1381,16 @@ impl Inputs {
             // Use one arrival instant for handoff and delivery. Diagnostic
             // processing between the two must not look like a late packet.
             let delivered = Instant::now();
+            // Publish only changes. The first packet after a timeline
+            // reset also restores the reading when the size stays the same.
+            let frames = packet.samples.len() as u64;
+            if self.stats[i]
+                .stamps
+                .previous
+                .is_none_or(|(_, old, _)| old != frames)
+            {
+                self.levels.control.input_packet_frames(i, frames);
+            }
             self.stats[i].dispatch.observe(&packet, delivered);
             observe(i, &packet);
             let rejected = self.stats[i].rejected;
@@ -1572,6 +1582,9 @@ struct Levels {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     single_side: [[u64; 2]; 2],
     activity: [crate::InputActivity; 2],
+    preview_runs: [crate::PreviewRun; 2],
+    preview_joint: crate::PreviewRun,
+    preview_initial: Option<crate::PreviewGapCounts>,
     silent_blocks: [u16; 2],
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     input_masks: Option<[studio_core::audio::SharedGaps; 2]>,
@@ -1721,6 +1734,15 @@ impl Levels {
                 0
             };
             self.control.set_silent(i, self.silent_blocks[i] >= 300);
+            if self.control.waiting() {
+                let run = &mut self.preview_runs[i];
+                run.current = if count == FRAMES {
+                    run.current + FRAMES as u64
+                } else {
+                    0
+                };
+                run.longest = run.longest.max(run.current);
+            }
             self.control.meter(i, meter.levels);
             self.peaks[i] = self.peaks[i].max(meter.levels.peak);
         }
@@ -1731,6 +1753,23 @@ impl Levels {
             .iter()
             .fold(0.0_f32, |p, s| p.max(s.abs()));
         self.control.meter_master(peak);
+        // Current tails share an end, but each input may have reached its
+        // longest run at a different time. Keep the maximum on the mixer so
+        // a missed publication cannot hide a short-lived joint run.
+        if self.control.waiting() {
+            let current = self.preview_runs[0]
+                .current
+                .min(self.preview_runs[1].current);
+            self.preview_joint.current = current;
+            self.preview_joint.longest = self.preview_joint.longest.max(current);
+            self.control.publish_preview_loss(
+                end,
+                self.preview_runs,
+                self.preview_joint,
+                self.shared.longest_breakdown(),
+                &mut self.preview_initial,
+            );
+        }
         self.master = self.master.max(peak.min(1.0));
         Ok(mix)
     }

@@ -1456,6 +1456,10 @@ fn lite_session() {
         assert!(!desktop.can_repeat());
     }
     desktop.folder = parent.clone().unwrap_or_else(|| "invalid\0folder".into());
+    if scenario == "lite-retry-loss" && env::var_os("RUSTSTUDIO_PRIVATE_ACTIVITY").is_some() {
+        live_activity::permission_trial(&ctx, &mut desktop);
+        return;
+    }
     let parent_move = (parent.is_some() && scenario == "lite-parent-moved").then(|| {
         let sandbox = tempfile::tempdir_in(&desktop.folder).unwrap();
         let selected = sandbox.path().join("selected");
