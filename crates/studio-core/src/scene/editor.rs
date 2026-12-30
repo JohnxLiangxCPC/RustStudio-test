@@ -1,6 +1,8 @@
 //! Passive Studio edits. Source bindings and imported repair decisions stay
 //! outside the render plan. Holding a snapshot never keeps an editor lock.
-use super::{Alignment, SceneItem, SourceId};
+use super::{
+    Alignment, BindingError, DraftSource, ImageHint, SceneItem, SourceId, SourceKind, StaticImage,
+};
 use super::{
     GeometryError, LayerLayout, PlanError, ProjectDraft, RenderPlan, SceneId, SceneItemId,
     Transform,
@@ -25,6 +27,8 @@ pub struct LayerEdit {
 pub enum EditError {
     InactiveScene(SceneId),
     MissingSource(SourceId),
+    DanglingSource(SourceId),
+    Image(BindingError),
     ItemIdExhausted,
     MissingItem(SceneItemId),
     AmbiguousItem(SceneItemId),
@@ -117,6 +121,72 @@ impl SceneEditor {
         {
             return Err(EditError::MissingSource(source));
         }
+        self.place_scaled(scene, source, 1.0)
+    }
+
+    /// Add a local still without retaining file metadata. A failed edit
+    /// consumes neither an item ID nor a slot in the shared pixel budget.
+    pub fn place_image(
+        &mut self,
+        scene: SceneId,
+        image: StaticImage,
+    ) -> Result<SceneItemId, EditError> {
+        let active = self.plan.root();
+        if active.scene != scene {
+            return Err(EditError::InactiveScene(scene));
+        }
+        let source = SourceId(self.draft.sources.len());
+        if self
+            .draft
+            .scenes
+            .iter()
+            .any(|s| s.source == source || s.items.iter().any(|item| item.source == Some(source)))
+        {
+            return Err(EditError::DanglingSource(source));
+        }
+        let size = image.size();
+        let scale = 1.0_f32
+            .min(active.canvas.width.get() as f32 / size.width.get() as f32)
+            .min(active.canvas.height.get() as f32 / size.height.get() as f32);
+        self.draft.sources.push(DraftSource {
+            name: Some("Image".into()),
+            kind: SourceKind::Image {
+                hint: ImageHint::Missing,
+                linear_alpha: false,
+            },
+        });
+        let result = self
+            .draft
+            .bind_image(source, image)
+            .map_err(EditError::Image)
+            .and_then(|()| self.place_scaled(scene, source, scale));
+        if result.is_err() {
+            self.draft.unbind_image(source);
+            self.draft.sources.pop();
+        }
+        result
+    }
+
+    /// Explicitly release an unused binding. Keep the source ID reserved.
+    /// A hidden placement or a duplicate scene still owns its pixels.
+    pub fn release_unused_image(&mut self, source: SourceId) -> bool {
+        if self
+            .draft
+            .scenes
+            .iter()
+            .any(|s| s.items.iter().any(|i| i.source == Some(source)))
+        {
+            return false;
+        }
+        self.draft.unbind_image(source).is_some()
+    }
+
+    fn place_scaled(
+        &mut self,
+        scene: SceneId,
+        source: SourceId,
+        scale: f32,
+    ) -> Result<SceneItemId, EditError> {
         let id = match self.last_item {
             Some(n) => n.checked_add(1).ok_or(EditError::ItemIdExhausted)?,
             None => 0,
@@ -132,7 +202,7 @@ impl SceneEditor {
             layout: LayerLayout::Placed(Transform {
                 bounds: None,
                 position: [0., 0.],
-                scale: [1., 1.],
+                scale: [scale; 2],
                 rotation_degrees: 0.,
                 anchor: [Alignment::Start; 2],
                 crop: Default::default(),

@@ -7,20 +7,7 @@ use std::{
 use studio_core::scene::{ImageHint, SourceKind};
 use studio_import_obs::{ImageCatalog, ImportDraft};
 
-pub fn local_path(path: &Path) -> bool {
-    let name = path.as_os_str().as_encoded_bytes();
-    let separator = |b: &u8| matches!(b, b'/' | b'\\');
-    if name.len() >= 2 && separator(&name[0]) && separator(&name[1]) {
-        return false;
-    }
-    // Only a Windows drive prefix may contain a colon.
-    let drive = cfg!(windows)
-        && name.len() > 2
-        && name[0].is_ascii_alphabetic()
-        && name[1] == b':'
-        && separator(&name[2]);
-    !name[if drive { 2 } else { 0 }..].contains(&b':')
-}
+use studio_recorder::still::local_path;
 
 pub fn scan(root: &Path) -> io::Result<ImageCatalog> {
     if !local_path(root) {

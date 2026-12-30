@@ -1,4 +1,4 @@
-//! Controls for an unlocked color layer in the temporary scene.
+//! Controls for an unlocked static layer in the temporary scene.
 use super::{Canvas, LayerEdit, Ui, egui};
 use studio_core::scene::Transform;
 

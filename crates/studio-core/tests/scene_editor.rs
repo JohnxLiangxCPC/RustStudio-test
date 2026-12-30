@@ -485,3 +485,55 @@ fn deletion_checks_hidden_references_aliases_and_replacement_before_mutation() {
         );
     }
 }
+
+#[test]
+fn fitted_image_keeps_shared_pixels_until_the_last_placement_is_removed() {
+    let mut editor = SceneEditor::new(project(), 0).unwrap();
+    let old = editor.snapshot();
+    let image = StaticImage::new(Canvas::new(4, 2).unwrap(), vec![RED; 8]).unwrap();
+    let id = editor.place_image(SceneId(1), image).unwrap();
+    let item = editor.draft().scenes[1].items.last().unwrap();
+    let source = item.source.unwrap();
+    let LayerLayout::Placed(transform) = item.layout else {
+        panic!()
+    };
+    assert_eq!(transform.scale, [0.5; 2]);
+    let placed = editor.snapshot();
+    assert_eq!(placed.render_reference().unwrap().pixels, [RED; 2]);
+    assert_eq!(old.root().commands.len(), 2);
+    editor.duplicate_active("Copy".into()).unwrap();
+    editor.remove_layer(SceneId(1), id).unwrap();
+    assert!(!editor.release_unused_image(source));
+    editor.cut_to(2).unwrap();
+    editor.remove_active().unwrap();
+    assert!(editor.release_unused_image(source));
+    assert_eq!(editor.draft().images.pixel_count(), 0);
+    assert_eq!(placed.render_reference().unwrap().pixels, [RED; 2]);
+}
+
+#[test]
+fn rejected_image_never_repairs_a_dangling_reference_or_leaks_a_binding() {
+    let image = || StaticImage::new(Canvas::new(1, 1).unwrap(), vec![RED]).unwrap();
+    let mut draft = project();
+    draft.scenes[0].items.push(item(usize::MAX, 4));
+    let mut editor = SceneEditor::new(draft, 0).unwrap();
+    assert_eq!(
+        editor.place_image(SceneId(1), image()),
+        Err(EditError::DanglingSource(SourceId(4)))
+    );
+    let mut draft = editor.into_draft();
+    draft.scenes[0].items.last_mut().unwrap().source = None;
+    let mut editor = SceneEditor::new(draft, 0).unwrap();
+    let old = editor.snapshot();
+    assert_eq!(
+        editor.place_image(SceneId(0), image()),
+        Err(EditError::InactiveScene(SceneId(0)))
+    );
+    assert_eq!(
+        editor.place_image(SceneId(1), image()),
+        Err(EditError::ItemIdExhausted)
+    );
+    assert!(Arc::ptr_eq(&old, &editor.snapshot()));
+    assert_eq!(editor.draft().sources.len(), 4);
+    assert_eq!(editor.draft().images.pixel_count(), 0);
+}

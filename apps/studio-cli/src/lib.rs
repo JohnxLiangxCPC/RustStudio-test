@@ -5,6 +5,7 @@ mod aac;
 mod adts;
 mod audio_probe;
 mod control;
+pub mod still;
 #[cfg(any(
     test,
     windows,

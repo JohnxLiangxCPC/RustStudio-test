@@ -6,6 +6,7 @@ use studio_core::scene::{
     SceneItemId, SolidColor, SourceId, SourceKind,
 };
 
+mod still;
 mod transform;
 
 const COLORS: [(&str, [u8; 4], u32, u32); 3] = [
@@ -24,6 +25,7 @@ struct Draft {
     editor: SceneEditor,
     selected: Option<SceneItemId>,
     deleting: Option<SceneId>,
+    loading: Option<still::Loading>,
     texture: Option<egui::TextureHandle>,
     error: Option<String>,
 }
@@ -81,6 +83,7 @@ impl Draft {
             editor: SceneEditor::new(project, 0).unwrap(),
             selected: None,
             deleting: None,
+            loading: None,
             texture: None,
             error: None,
         }
@@ -91,7 +94,7 @@ impl Draft {
             ui.strong("Studio draft");
             if let Some(control) = control {
                 ui.horizontal_wrapped(|ui| {
-                    let ready = self.deleting.is_none();
+                    let ready = self.deleting.is_none() && self.loading.is_none();
                     let apply = ui
                         .add_enabled(ready, egui::Button::new("Apply overlay"))
                         .on_hover_text(
@@ -147,8 +150,9 @@ impl Draft {
                 ui.label("Select a source to apply an overlay. Drafts close with Lite.");
             }
             let before = self.editor.snapshot();
-            self.scenes(ui);
+            ui.add_enabled_ui(self.loading.is_none(), |ui| self.scenes(ui));
             if self.deleting.is_none() {
+                self.image_drop(ui);
                 self.layers(ui);
             }
             let current = self.editor.snapshot();
@@ -215,7 +219,16 @@ impl Draft {
                     self.deleting = None;
                 } else if ui.button("Confirm delete").clicked() {
                     self.deleting = None;
+                    let sources: Vec<_> = project.scenes[id.0]
+                        .items
+                        .iter()
+                        .filter_map(|i| i.source)
+                        .filter(|&s| project.images.get(s).is_some())
+                        .collect();
                     if self.editor.remove_active().is_ok() {
+                        for source in sources {
+                            self.editor.release_unused_image(source);
+                        }
                         self.selected = None;
                     } else {
                         self.error = Some(
@@ -334,23 +347,31 @@ impl Draft {
                 remove = ui.button("Remove").clicked();
             });
         });
+        let source = item.source;
+        let size = source.and_then(|id| match &draft.sources[id.0].kind {
+            SourceKind::Color(color) => Some(color.size),
+            SourceKind::Image { .. } => draft.images.get(id).map(|image| image.size()),
+            _ => None,
+        });
         if !item.locked
             && let LayerLayout::Placed(transform) = item.layout
-            && let Some(source) = item.source
-            && let SourceKind::Color(color) = &draft.sources[source.0].kind
+            && let Some(size) = size
         {
             let changes = ui
                 .push_id(id.0, |ui| {
-                    transform::controls(ui, color.size, transform, item.opacity)
+                    transform::controls(ui, size, transform, item.opacity)
                 })
                 .inner;
             edit.transform = changes.transform;
             edit.opacity = changes.opacity;
         }
         let result = if remove {
-            self.editor
-                .remove_layer(scene, id)
-                .map(|()| self.selected = None)
+            self.editor.remove_layer(scene, id).map(|()| {
+                if let Some(id) = source {
+                    self.editor.release_unused_image(id);
+                }
+                self.selected = None;
+            })
         } else if edit != LayerEdit::default() {
             self.editor.edit(scene, id, edit)
         } else {
