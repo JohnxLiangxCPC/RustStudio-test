@@ -1,7 +1,7 @@
-name: Compare first take stereo recovery with 100 and 200 ms waits
+name: Compare input and limited microphone masks with both AAC decoders
 on:
   push:
-    branches: [probe/lite-first-outage-recovery-budget-20261230]
+    branches: [probe/lite-switch-input-marker-20261230]
 permissions:
   contents: read
 env:
@@ -20,7 +20,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_lite_marker_context test_lite_steady_cuts test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_input_marker test_lite_marker_context test_lite_steady_cuts test_lite_steady_edges test_lite_steady test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers test_lite_pause_edges test_lite_pause_return 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -43,8 +43,8 @@ jobs:
           test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
       - name: Check gap runs and raw pause totals with and without tracing
         run: |
-          cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- pause_markers_ consecutive_gap_runs_ raw_jumps_do_not_change_ 2>&1 | tee "$RUNNER_TEMP/raw" || { tail -15 "$RUNNER_TEMP/raw" | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 5 passed' "$RUNNER_TEMP/raw" | sed 's/^/::notice::Raw /'
+          cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- speaker_masks_survive_interval_edges pause_markers_ consecutive_gap_runs_ raw_jumps_do_not_change_ 2>&1 | tee "$RUNNER_TEMP/raw" || { tail -15 "$RUNNER_TEMP/raw" | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 6 passed' "$RUNNER_TEMP/raw" | sed 's/^/::notice::Raw /'
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
@@ -70,10 +70,10 @@ jobs:
           from lite_pause_retry import run
           import traceback
           errors = 0
-          case = "switch-system"
-          for index, delay in enumerate((200,100,100,200,100,200,200,100)):
+          case = "switch-mic"
+          for index, hz in enumerate((660,2640,2640,660,2640,660,660,2640)):
               try:
-                  row = run(Path("/lite"), Path("/portal"), case, repeat="both", first_delay_ms=delay, system_hz=2640, retry_delay_ms=140)
+                  row = run(Path("/lite"), Path("/portal"), case, repeat="both", first_delay_ms=100, system_hz=hz, retry_delay_ms=140, input_marker=True)
               except Exception as error:
                   errors += 1
                   row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
@@ -81,7 +81,7 @@ jobs:
                   if isinstance(error,ValueError):
                       row["reason"] = str(error)[:220]
               row["trial_index"] = index
-              row["requested_first_ms"] = delay
+              row["requested_hz"] = hz
               if len(json.dumps(row,separators=(",",":"))) > 4050:
                   raise ValueError("oversized result")
               print(json.dumps(row,separators=(",",":")),flush=True)

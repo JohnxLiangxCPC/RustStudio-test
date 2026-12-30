@@ -10,6 +10,8 @@ mod graph;
 mod mix_seconds;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod pulse_loss;
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+mod private_tones;
 #[cfg(any(
     test,
     windows,
@@ -1158,12 +1160,32 @@ impl Inputs {
         } else {
             self.devices.trace_scheduler();
         }
+        if self.levels.control.trace_recording_gaps() {
+            self.levels.tones = private_tones::Trace::private_graph();
+        }
         self.levels.shared = studio_core::audio::SharedGaps::traced();
         self.levels.input_masks = Some(std::array::from_fn(|_| {
             studio_core::audio::SharedGaps::traced_input()
         }));
         for stats in &mut self.stats {
             stats.dispatch.graph.enable_trace();
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn observe_limited(&mut self, samples: &[studio_media::Stereo]) {
+        if let Some(trace) = &mut self.levels.tones {
+            trace.limited(samples);
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn report_private_tones(&self) {
+        if let Some(trace) = &self.levels.tones {
+            let control = &self.levels.control;
+            let submitted =
+                u64::from(control.frames()) * u64::from(control.mode().ticks_per_frame());
+            let _ = trace.write(std::io::stdout().lock(), submitted);
         }
     }
 
@@ -1569,6 +1591,8 @@ pub mod host_mix;
 #[derive(Default)]
 struct Levels {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    tones: Option<Box<private_tones::Trace>>,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     test_clock: Option<test_clock::Clock>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     refresh: [test_refresh::Trace; 2],
@@ -1699,6 +1723,11 @@ impl Levels {
             // Missing samples are zero-filled, so check coverage as well as
             // signal before suggesting changes to an enabled input.
             let silent = count == FRAMES && gain > 0.0 && meter.levels.peak == 0.0;
+            #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+            if let Some(trace) = &mut self.tones {
+                let state = private_tones::Activity::classify(count, gain, silent);
+                trace.input(i, &pcm, state);
+            }
             if count == FRAMES {
                 let activity = &mut self.activity[i];
                 if gain == 0.0 {

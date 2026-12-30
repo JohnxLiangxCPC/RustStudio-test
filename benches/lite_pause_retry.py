@@ -163,12 +163,24 @@ def review(row, text, first, saved, inspect):
         def compare(segments, counts, separate, continuous):
             length = (sum(s["video_packets"] for s in segments)-1)*1600
             windows = length//SHORT
+            if row.get("input_marker"):
+                from lite_input_marker import check_input, original_marker
+                measured = original_marker(original if failed else replacement, count*1600, length,
+                                           separate, continuous)
+                result["original_440"] = measured
+                try:
+                    check_input(measured, failed)
+                except ValueError as error:
+                    error.add_note("Original marker "+json.dumps(measured, separators=(",", ":")))
+                    raise
             for label, pcm in (("mp4", separate), ("aac", continuous)):
                 try:
                     weak = weak_stereo_windows(pcm, length, microphone_marker=marker, system_hz=system_hz)
                 except MarkerExcess as error:
                     pair = paired_marker(separate, continuous, counts, length, error.offset, error.channel,
                                          system_hz=system_hz)
+                    if "original_440" in result:
+                        error.add_note("Original marker "+json.dumps(result["original_440"], separators=(",", ":")))
                     error.add_note(f"Paired marker ({label}) {json.dumps(pair, separators=(',', ':'))}")
                     raise
                 if switch:
@@ -206,9 +218,13 @@ def review(row, text, first, saved, inspect):
 
 
 def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None,
-        system_hz=660, retry_delay_ms=300, first_delay_ms=200):
+        system_hz=660, retry_delay_ms=300, first_delay_ms=200, input_marker=False):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
+    if input_marker:
+        if not repeat or case not in ("switch-mic", "switch-system"):
+            raise ValueError("input marker requires a repeated microphone switch trial")
+        row["input_marker"] = True
     if first_delay_ms != 200:
         if first_delay_ms != 100 or repeat not in ("first", "both"):
             raise ValueError("early first interruption requires repeated first-take outages")
@@ -250,10 +266,11 @@ if __name__ == "__main__":
     parser.add_argument("--right-first", action="store_true", help="reverse both stereo commands with --packet-edges")
     parser.add_argument("--repeat", choices=("first", "retry", "both"), help="repeat the selected temporary outage")
     parser.add_argument("--system-hz", type=int, choices=(660, 2640), default=660)
+    parser.add_argument("--input-marker", action="store_true")
     parser.add_argument("--first-delay-ms", type=int, choices=(100, 200), default=200)
     parser.add_argument("--retry-delay-ms", type=int, choices=(140, 300), default=300)
     args = parser.parse_args()
     print(json.dumps(run(args.lite, args.portal, args.case, profile=args.profile,
                          packet_edges=args.packet_edges, right_first=args.right_first, repeat=args.repeat,
                          system_hz=args.system_hz, retry_delay_ms=args.retry_delay_ms,
-                         first_delay_ms=args.first_delay_ms)))
+                         first_delay_ms=args.first_delay_ms, input_marker=args.input_marker)))

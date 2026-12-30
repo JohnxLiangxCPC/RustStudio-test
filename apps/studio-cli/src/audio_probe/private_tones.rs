@@ -1,0 +1,206 @@
+//! Compare the private fixture's tones before source gain and after limiting.
+//! Retain only tone masks and input activity codes for at most one minute.
+use std::{f64::consts::TAU, io};
+use studio_core::audio::{FRAMES, MixBlock};
+use studio_media::{SAMPLE_RATE, Stereo};
+
+const WINDOWS: usize = 60 * SAMPLE_RATE as usize / FRAMES;
+const HZ: [f64; 2] = [660.0, 440.0];
+
+#[derive(Clone, Copy, Default)]
+struct Bin {
+    a: f64,
+    b: f64,
+}
+
+impl Bin {
+    fn add(&mut self, sample: f64, coefficient: f64) {
+        (self.a, self.b) = (sample + coefficient * self.a - self.b, self.a);
+    }
+
+    fn weak(self, coefficient: f64) -> bool {
+        let power = self.a * self.a + self.b * self.b - coefficient * self.a * self.b;
+        2.0 * power.max(0.0).sqrt() / (FRAMES as f64) < 0.02
+    }
+}
+
+// Coverage has priority: a partially filled block cannot certify silence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Activity {
+    Signal,
+    Silent,
+    Muted,
+    Gap,
+}
+
+impl Activity {
+    pub(super) fn classify(received: usize, gain: f32, silent: bool) -> Self {
+        if received != FRAMES {
+            Self::Gap
+        } else if gain == 0.0 {
+            Self::Muted
+        } else if silent {
+            Self::Silent
+        } else {
+            Self::Signal
+        }
+    }
+
+    fn code(self) -> char {
+        match self {
+            Self::Signal => 'S',
+            Self::Silent => 'Z',
+            Self::Muted => 'M',
+            Self::Gap => 'G',
+        }
+    }
+}
+
+pub(super) struct Trace {
+    hann: [f64; FRAMES],
+    coefficients: [f64; 2],
+    system: (u8, Activity),
+    activity: Vec<[Activity; 2]>,
+    inputs: Vec<u8>,
+    limited: Vec<u8>,
+    pending: [[Bin; 2]; 2],
+    offset: usize,
+}
+
+impl Trace {
+    pub fn private_graph() -> Option<Box<Self>> {
+        let enabled = std::env::var_os("RUSTSTUDIO_PRIVATE_TONES").as_deref() == Some("1".as_ref())
+            && std::env::var_os("PIPEWIRE_REMOTE").as_deref()
+                == Some("ruststudio-audio-test".as_ref());
+        enabled.then(|| Box::new(Self::new()))
+    }
+
+    pub(super) fn new() -> Self {
+        Self {
+            hann: std::array::from_fn(|i| 1.0 - (TAU * i as f64 / FRAMES as f64).cos()),
+            coefficients: HZ.map(|hz| 2.0 * (TAU * hz / f64::from(SAMPLE_RATE)).cos()),
+            system: (0, Activity::Gap),
+            activity: Vec::with_capacity(WINDOWS),
+            inputs: Vec::with_capacity(WINDOWS),
+            limited: Vec::with_capacity(WINDOWS),
+            pending: Default::default(),
+            offset: 0,
+        }
+    }
+
+    // Match recording_content.py. Bits 0 and 1 are the system L/R channels,
+    // bits 2 and 3 are the microphone. A set bit denotes a weak tone.
+    fn mask(&self, route: usize, bins: [Bin; 2]) -> u8 {
+        let [left, right] = bins.map(|bin| u8::from(bin.weak(self.coefficients[route])));
+        (left | right << 1) << (2 * route)
+    }
+
+    pub fn input(&mut self, route: usize, block: &MixBlock, state: Activity) {
+        if self.inputs.len() == WINDOWS {
+            return;
+        }
+        let mut bins = [Bin::default(); 2];
+        for (pair, &weight) in block.iter().zip(&self.hann) {
+            for (bin, &value) in bins.iter_mut().zip(pair) {
+                bin.add(f64::from(value) * weight, self.coefficients[route]);
+            }
+        }
+        let mask = self.mask(route, bins);
+        if route == 0 {
+            self.system = (mask, state);
+        } else {
+            self.inputs.push(self.system.0 | mask);
+            self.activity.push([self.system.1, state]);
+        }
+    }
+
+    // 800/1600-frame video intervals can end inside a 480-frame window.
+    pub fn limited(&mut self, samples: &[Stereo]) {
+        for pair in samples {
+            if self.limited.len() == WINDOWS {
+                return;
+            }
+            for (channel, &value) in pair.iter().enumerate() {
+                let sample = f64::from(value) * self.hann[self.offset];
+                for (bins, &coefficient) in self.pending.iter_mut().zip(&self.coefficients) {
+                    bins[channel].add(sample, coefficient);
+                }
+            }
+            self.offset += 1;
+            if self.offset == FRAMES {
+                let [system, mic] = std::mem::take(&mut self.pending);
+                self.limited.push(self.mask(0, system) | self.mask(1, mic));
+                self.offset = 0;
+            }
+        }
+    }
+
+    pub fn write(&self, mut out: impl io::Write, submitted: u64) -> io::Result<()> {
+        // Exclude an attempted submission, partial windows and mixer lookahead.
+        let count = (submitted / FRAMES as u64).min(WINDOWS as u64) as usize;
+        if count == 0
+            || count > self.limited.len()
+            || count > self.inputs.len()
+            || count > self.activity.len()
+        {
+            return Ok(());
+        }
+        let mut masks = String::with_capacity(2 * count);
+        for i in 0..count {
+            for mask in [self.inputs[i], self.limited[i]] {
+                masks.push(char::from_digit(u32::from(mask), 16).unwrap());
+            }
+        }
+        writeln!(
+            out,
+            "Private tones: {count} windows, input and limited {masks}"
+        )?;
+        let codes: String = self.activity[..count]
+            .iter()
+            .flatten()
+            .map(|a| a.code())
+            .collect();
+        writeln!(
+            out,
+            "Private activity: {count} windows, system and microphone {codes}"
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(i: usize) -> Stereo {
+        HZ.map(|hz| (0.2 * (TAU * i as f64 * hz / 48000.0).sin()) as f32)
+    }
+
+    #[test]
+    fn speaker_masks_survive_interval_edges_and_exclude_unsubmitted_audio() {
+        for step in [800, 1600] {
+            let mut trace = Trace::new();
+            let mut output = Vec::new();
+            for block in 0..12 {
+                let pcm = std::array::from_fn(|i| pair(block * FRAMES + i));
+                trace.input(0, &pcm, Activity::Signal);
+                trace.input(1, &pcm, Activity::Signal);
+                // Swap speakers after mixing. The expected weak masks
+                // are system R + mic L (6), then system L + mic R (9).
+                output.extend(pcm.map(|[l, r]| [r, l]));
+            }
+            for samples in output.chunks(step) {
+                trace.limited(samples);
+            }
+            let mut text = Vec::new();
+            trace.write(&mut text, 4800 + 479).unwrap();
+            assert_eq!(
+                String::from_utf8(text).unwrap(),
+                format!(
+                    "Private tones: 10 windows, input and limited {}\nPrivate activity: 10 windows, system and microphone {}\n",
+                    "69".repeat(10),
+                    "SS".repeat(10)
+                )
+            );
+        }
+    }
+}

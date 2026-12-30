@@ -442,6 +442,7 @@ fn play(
     #[cfg(feature = "linux-codecs")]
     let outcome = outcome.map_err(crate::encoder_queue::capture_failure);
     let outcome = studio_platform::after_capture_cleanup(outcome, [devices.shutdown()]);
+    devices.report_private_tones();
     if outcome.is_err() && control.trace_recording_gaps() && !control.waiting() {
         *interrupted = devices.report_interrupted_deliveries();
     }
@@ -639,12 +640,13 @@ fn play_active(
             consume(
                 Interval {
                     picture: Arc::clone(&picture),
-                    samples,
+                    samples: Arc::clone(&samples),
                 },
                 devices,
                 due + MAX_LATENESS,
             )?;
             submitted = Instant::now();
+            devices.observe_limited(&samples);
             control.accept_audio(slot, clipping);
             selection.observe(slot, stamp);
             Ok::<_, io::Error>(())
