@@ -1672,18 +1672,27 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         points = observe_cut(task, cut_load, folder, wait)
                         verify_recorder(task, proc, portal, cli)
                     elif stop_audio in RELINK_MODES:
-                        from linux_cut_relink import interrupt
+                        from linux_cut_relink import MIXED, interrupt, mixed_interrupt
 
                         wait(lambda: (folder / "00001.partial.mp4").is_file())
-                        time.sleep(1.75)
+                        if stop_audio not in MIXED:
+                            time.sleep(1.75)
                         if stop_audio == "disconnect-both":
                             from linux_cut_relink import protected_stop
                             from linux_cut_stop import prefix
 
                             row["stage"] = "clock-protection"
                             saved = prefix(folder, 1)
-                        row["relink_check"] = interrupt(
-                            stop_audio, graph, lambda: json.loads(run(audio, "pw-dump")), link)
+
+                        def dump_links():
+                            return json.loads(run(audio, "pw-dump"))
+
+                        if stop_audio in MIXED:
+                            row["relink_check"], row["pause"] = mixed_interrupt(
+                                stop_audio, graph, dump_links, link,
+                                lambda: pause_recorder(task, proc, portal, cli, 95))
+                        else:
+                            row["relink_check"] = interrupt(stop_audio, graph, dump_links, link)
                         if stop_audio == "disconnect-both":
                             row["interruption"] = protected_stop(proc, log, folder, saved, inspect)
                             profiler.send_signal(signal.SIGINT)
@@ -1725,6 +1734,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         if stop_audio in RELINK_MODES:
                             row["relink_check"].update(verify_relink(row, pcm))
                             row["relink_check"]["returns"] = returns
+                            if stop_audio in MIXED:
+                                from linux_cut_relink import mixed_recovery
+
+                                row["relink_check"]["events"] = mixed_recovery(
+                                    trace, pcm, MIXED[stop_audio], returns)
                     row["stage"] = "aac-history"
                     row["aac_history"] = replay_history(folder, row, pcm)
                     if stop_players:

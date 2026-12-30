@@ -1,7 +1,7 @@
-name: Verify stream pause diagnostics against second-cut link and process interruptions
+name: Check repeated stream pause counts with an intervening recorder stop
 on:
   push:
-    branches: [probe/second-cut-stream-checks-20261230]
+    branches: [probe/second-cut-repeated-input-20261230]
 permissions:
   contents: read
 jobs:
@@ -62,6 +62,7 @@ jobs:
           as_runner cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- audio_probe::graph::raw_wait:: audio_probe::graph::recording_wait:: 2>&1 | tee /tmp/rust.log || { tail -18 /tmp/rust.log | sed 's/^/::error::/'; exit 1; }
           as_runner cargo test --locked --release -p studio-platform --lib --features linux-pipewire,linux-codecs -- only_a_stream_transition_sets_the_pause_marker 2>&1 | tee /tmp/flag.log || { tail -18 /tmp/flag.log | sed 's/^/::error::/'; exit 1; }
           grep '^test result: ok. 1 passed' /tmp/flag.log | sed 's/^/::notice::Platform /'
+          grep -q 'repeated_pause_summary_merges_classes_and_breaks_ties_by_trace_index .* ok' /tmp/rust.log
           grep -q 'stream_pause_counts_unique_positions_even_without_timing .* ok' /tmp/rust.log
           grep -q 'measured_zero_wait_does_not_imply_a_stream_pause .* ok' /tmp/rust.log
           grep '^test result: ok.' /tmp/rust.log | sed 's/^/::notice::Rust /'
@@ -73,8 +74,8 @@ jobs:
           from linux_cut_stop import run, Path
           out=Path("/project/target/release")
           failures=0
-          cases=["observe","relink-microphone","relink-system","relink-both","relink-both",
-                 "relink-system","relink-microphone","observe","near-cut","long-cut"]
+          cases=["observe","mixed-microphone","mixed-system","mixed-both","mixed-both",
+                 "mixed-system","mixed-microphone","observe","near-cut","long-cut"]
           batch=[]
           for i,mode in enumerate(cases,1):
               try:
@@ -83,13 +84,15 @@ jobs:
                   a=r["audio_trace"]
                   assert len(r["video_frames_by_file"])==3 and a["restarts"]==[46400,94400]
                   assert all(p["peak"]<=.001 for p in r["aac_history"]["presentations"])
-                  assert ("pause" in r)==(mode in ("near-cut","long-cut"))
+                  assert ("pause" in r)==(mode!="observe")
                   item={k:r[k] for k in ("verified_seeks","reported_missing_frames","video_frames_by_file","weak_windows")}
                   item.update(trial=i,case=mode,links=r.get("relink_check"),coverage=a["pause_coverage"])
-                  if mode.startswith("relink-"):
+                  if mode.startswith("mixed-"):
+                      assert len(item["links"]["events"])==3
+                      item["pause"]=r["pause"]
                       for name in item["links"]["routes"]:
                           assert sum(g["marked"] for g in item["coverage"][name].values())>0
-                      assert item["links"]["detached_ns"]>=(100000000 if mode=="relink-both" else 160000000)
+                      assert item["links"]["detached_ns"]>=(100000000 if mode=="mixed-both" else 160000000)
                   else:
                       assert not any(g["marked"] for x in item["coverage"].values() for g in x.values())
                   for name in ("system","microphone"):

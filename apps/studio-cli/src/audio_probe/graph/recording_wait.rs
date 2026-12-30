@@ -1,6 +1,7 @@
 //! Classify missing mix frames after capture, without collecting more worker samples.
 use super::super::AudioReport;
 use super::{DispatchTiming, EmptySpan, NativePollTiming};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::ops::Range;
 use std::time::Duration;
@@ -121,7 +122,7 @@ struct Counts {
     empty_known: u64,
     empty_covered: u64,
     // Marker on the returning packet, independent of scheduler measurements.
-    paused_frames: u64,
+    paused: BTreeMap<usize, u64>,
     // Independent of schedstat coverage. Only count unique mixer positions.
     measured_frames: u64,
     worker: Option<WorkerPeak>,
@@ -169,7 +170,7 @@ impl Counts {
             return;
         }
         if jump.stream_paused {
-            self.paused_frames += frames;
+            *self.paused.entry(index).or_default() += frames;
         }
         match jump.empty {
             EmptySpan::None => self.empty_known += frames,
@@ -271,11 +272,11 @@ impl Counts {
                 self.ambiguous,
                 self.unmatched
             )?;
-            if self.paused_frames > 0 {
+            if !self.paused.is_empty() {
                 writeln!(
                     out,
                     "{name} PipeWire stream pauses marked gaps covering {} of {} {kind} missing frames. Check input routing and source availability.",
-                    self.paused_frames,
+                    self.paused.values().sum::<u64>(),
                     self.total()
                 )?;
             }
@@ -422,6 +423,27 @@ fn input(report: &AudioReport, index: usize, missing: u64, both: u64) -> Option<
     )
 }
 
+// A single timestamp jump may span both loss classes and several disjoint
+// mixer runs. Group by trace index before comparing the covered frame counts.
+fn write_repeated(out: &mut impl Write, name: &str, counts: &[Counts; 2]) -> io::Result<()> {
+    let mut gaps = BTreeMap::<usize, u64>::new();
+    for count in counts {
+        for (&index, &frames) in &count.paused {
+            *gaps.entry(index).or_default() += frames;
+        }
+    }
+    if gaps.len() > 1
+        && let Some((&index, &frames)) = gaps.iter().min_by_key(|&(_, &n)| std::cmp::Reverse(n))
+    {
+        writeln!(
+            out,
+            "{name} pause markers on {} distinct timestamp gaps. Largest mix loss {frames} frames at gap {index}.",
+            gaps.len()
+        )?;
+    }
+    Ok(())
+}
+
 fn write_empty(out: &mut impl Write, name: &str, counts: &[Counts; 2]) -> io::Result<()> {
     let total = counts.iter().map(Counts::total).sum::<u64>();
     let known = counts.iter().map(|c| c.empty_known).sum::<u64>();
@@ -460,6 +482,7 @@ pub(in crate::audio_probe) fn recording_waits(
             continue;
         };
         write_empty(out, name, &counts)?;
+        write_repeated(out, name, &counts)?;
         for (kind, c) in ["single-input", "shared"].into_iter().zip(counts) {
             c.write(out, name, kind)?;
             if let Some(peak) = &c.worker
@@ -912,7 +935,7 @@ mod tests {
         )
         .unwrap();
         // Single input has 2..4 and 10..12. Shared has 7..10.
-        assert_eq!((only.paused_frames, both.paused_frames), (4, 3));
+        assert_eq!((only.paused[&0], both.paused[&0]), (4, 3));
         assert_eq!((only.ambiguous, both.ambiguous), (2, 1));
         assert_eq!((only.unknown, both.unknown), (4, 3));
         let mut out = Vec::new();
@@ -922,6 +945,25 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("pauses marked gaps covering 4 of 10 single-input missing frames"));
         assert!(text.contains("pauses marked gaps covering 3 of 4 shared missing frames"));
+    }
+
+    #[test]
+    fn repeated_pause_summary_merges_classes_and_breaks_ties_by_trace_index() {
+        let mut jumps = [jump(20..30, None), jump(10..20, None), jump(0..10, None)];
+        let mut out = Vec::new();
+        let missing = [0..8, 10..24, 26..30];
+        let shared = [2..6, 10..15, 21..23];
+        jumps[0].stream_paused = true;
+        let counts = classify(&missing, &shared, &jumps, 0..30, [15, 11]).unwrap();
+        write_repeated(&mut out, "Microphone", &counts).unwrap();
+        assert!(out.is_empty());
+        jumps[2].stream_paused = true;
+        let counts = classify(&missing, &shared, &jumps, 0..30, [15, 11]).unwrap();
+        write_repeated(&mut out, "Microphone", &counts).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Microphone pause markers on 2 distinct timestamp gaps. Largest mix loss 8 frames at gap 0.\n"
+        );
     }
 
     #[test]

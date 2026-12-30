@@ -105,3 +105,54 @@ class Relink(unittest.TestCase):
                              (message.replace("ahead of", "behind"), 1), (message+"\n"+message, 1)):
             with self.assertRaises(ValueError):
                 clock_failure(text, status)
+
+    def test_repeated_markers_merge_across_classes_and_tie_by_index(self):
+        from linux_cut_relink import pause_coverage
+
+        audio = dict(system={}, microphone={}, ranges=[
+            dict(frames=8, system=dict(gaps=[2])),
+            dict(frames=4, system=dict(gaps=[1]), microphone=dict(gaps=[0])),
+            dict(frames=5, system=dict(gaps=[0])),
+            dict(frames=3, system=dict(gaps=[0]), microphone=dict(gaps=[1]))])
+        packets = dict(system=[dict(reasons=["pause"]), dict(reasons=[]), dict(reasons=["pause"])],
+                       microphone=[dict(reasons=[]), dict(reasons=[])])
+        summary = "System audio pause markers on 2 distinct timestamp gaps. Largest mix loss 8 frames at gap 0."
+        lines = [f"System audio PipeWire stream pauses marked gaps covering {part} missing frames. "
+                 "Check input routing and source availability." for part in ("13 of 13 single-input", "3 of 7 shared")]
+        text = "\n".join([summary, *lines])
+        pause_coverage(text, audio, packets)
+        for bad in (text.replace("gap 0.", "gap 2."), text.replace("2 distinct", "3 distinct"), "\n".join(lines)):
+            with self.assertRaisesRegex(ValueError, "repeated pause"):
+                pause_coverage(bad, audio, packets)
+
+    def test_mixed_interruptions_require_three_independent_recoveries(self):
+        from linux_cut_relink import mixed_recovery
+        from unittest.mock import patch
+
+        strong = dict(delay=dict(both=0))
+        runs = [dict(start=start, end=start+2400, independent=strong, continuous=strong)
+                for start in (9000, 54000, 93000)]
+        spans = [dict(start=run["start"], frames=2400, system=dict(gaps=[i])) for i, run in enumerate(runs)]
+        spans[1]["microphone"] = dict(gaps=[0])
+        trace = dict(restarts=[46400, 94400], ranges=spans, recovery=runs)
+        packets = dict(system=[dict(reasons=["pause"]), dict(reasons=[]), dict(reasons=["pause"])],
+                       microphone=[dict(reasons=[])])
+        pcm = dict(independent=[], continuous=[])
+
+        def signals(samples, offsets):
+            pair = dict(system="0", microphone="0" if offsets[0] == 54960 else "1")
+            return dict(left=pair, right=pair)
+
+        with patch("linux_cut_relink.stereo_windows", side_effect=signals):
+            self.assertEqual(len(mixed_recovery(trace, pcm, ("system",), packets)), 3)
+            spans[2]["system"]["gaps"] = [0]
+            with self.assertRaisesRegex(ValueError, "reused"):
+                mixed_recovery(trace, pcm, ("system",), packets)
+            spans[2]["system"]["gaps"] = [2]
+            packets["system"][1]["reasons"] = ["pause"]
+            with self.assertRaisesRegex(ValueError, "link change"):
+                mixed_recovery(trace, pcm, ("system",), packets)
+            packets["system"][1]["reasons"] = []
+            runs[0]["continuous"] = dict(delay=dict(both=None))
+            with self.assertRaisesRegex(ValueError, "mixed recovery"):
+                mixed_recovery(trace, pcm, ("system",), packets)

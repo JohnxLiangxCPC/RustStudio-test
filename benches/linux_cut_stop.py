@@ -204,7 +204,8 @@ if __name__ == "__main__":
                         help="withhold marked source slots 14 and 29 (pair) or 29 through 31 (boundary)")
     parser.add_argument("--audio", choices=AUDIO_MODES,
                         help="trace audio with no pause, 55 ms after 600 or 820 ms, or 95 ms after 820 ms "
-                             "(add one second for cut 2), or disconnect test links at cut 2")
+                             "(add one second for cut 2), or disconnect test links at cut 2. "
+                             "Mixed trials reconnect twice with a 95 ms process stop in between.")
     parser.add_argument("--aac-edits", action="store_true", help="verify the real Linux MP4 edit lists with --audio")
     parser.add_argument("--players", action="store_true", help="check edited audio through mpv and GStreamer")
     parser.add_argument("--load-trial", type=int, choices=range(1, 7),

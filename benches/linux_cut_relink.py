@@ -7,6 +7,9 @@ from recording_content import SHORT, stable_tones, stereo_windows
 
 MODES = {"relink-system": ("system",), "relink-microphone": ("microphone",),
          "relink-both": tuple(ROUTES), "disconnect-both": tuple(ROUTES)}
+MIXED = {"mixed-" + key.removeprefix("relink-"): routes
+         for key, routes in MODES.items() if key.startswith("relink-")}
+MODES.update(MIXED)
 
 
 def check_nodes(objects, graph):
@@ -57,7 +60,7 @@ def interrupt(mode, graph, dump, link):
         return dict(routes=routes, disconnect_ns=confirmed-start)
     # Both streams stopped sharing a clock. Keep their simultaneous
     # outage below the 200 ms history, including control round trips.
-    time.sleep(.10 if mode == "relink-both" else .16)
+    time.sleep(.10 if len(routes) == 2 else .16)
     check_detached(dump(), graph, initial, routes)
     restore = time.monotonic_ns()
     for name in routes:
@@ -68,6 +71,71 @@ def interrupt(mode, graph, dump, link):
     end = time.monotonic_ns()
     return dict(routes=routes, disconnect_ns=confirmed-start, detached_ns=restore-confirmed,
                 reconnect_ns=end-restore)
+
+
+def mixed_interrupt(mode, graph, dump, link, pause):
+    """Hold the second link change at the usual offset from the first partial."""
+    if mode not in MIXED:
+        raise ValueError("expected a mixed interruption trial")
+    start = time.monotonic()
+
+    def until(offset):
+        remaining = start + offset - time.monotonic()
+        if remaining <= 0:
+            raise ValueError("missed mixed interruption deadline")
+        time.sleep(remaining)
+
+    until(.4)
+    first = interrupt(mode, graph, dump, link)
+    until(1.15)
+    stopped = pause()
+    until(1.75)
+    last = interrupt(mode, graph, dump, link)
+    return dict(last, first=first), stopped
+
+
+def mixed_recovery(audio, pcm, routes, returns):
+    """Require two marked interruptions separated by a distinct unmarked loss."""
+    cut, restart = audio["restarts"]
+    runs = audio["recovery"]
+    if (len(runs) != 3 or not (runs[0]["end"] < cut < runs[1]["start"]
+            and runs[1]["end"] < runs[2]["start"] < restart < runs[2]["end"])):
+        raise ValueError("expected separate losses before, between and across cuts")
+    results = []
+    for i, run in enumerate(runs):
+        sources = set(ROUTES if i == 1 else routes)
+        start, end = run["start"], run["end"]
+        owners = {}
+        for span in audio["ranges"]:
+            if not start <= span["start"] < end:
+                continue
+            for name in ROUTES:
+                if name not in span:
+                    continue
+                indices = span[name]["gaps"]
+                if len(indices) != 1 or owners.setdefault(name, indices[0]) != indices[0]:
+                    raise ValueError("expected one timestamp gap per interrupted input")
+        if set(owners) != sources:
+            raise ValueError("unexpected input loss in mixed trial")
+        for name, index in owners.items():
+            if ("pause" in returns[name][index]["reasons"]) != (i != 1):
+                raise ValueError("stream pause does not match the link change")
+        delay = run["independent"]["delay"]
+        if delay["both"] is None or delay != run["continuous"]["delay"]:
+            raise ValueError("missing or inconsistent mixed recovery")
+        if end-start < SHORT:
+            raise ValueError("missing full tone window in mixed trial")
+        center = (start+end-SHORT)//2
+        for mode in ("independent", "continuous"):
+            for channel in stereo_windows(pcm[mode], [center]).values():
+                for name in ROUTES:
+                    if channel[name] != ("0" if name in sources else "1"):
+                        raise ValueError("unexpected tone during mixed interruption")
+        results.append(dict(start=start, end=end, owners=owners, recovery_frames=delay["both"]))
+    for name in routes:
+        if len({r["owners"][name] for r in results}) != 3:
+            raise ValueError("timestamp gap reused across interruptions")
+    return results
 
 
 def verify(row, pcm):
@@ -126,11 +194,13 @@ def boundaries(text, audio):
 def pause_coverage(text, audio, returns):
     """Cross-check stderr against unique returning packets on the mix timeline."""
     expected = []
+    summaries = []
     result = {}
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
         result[name] = {}
         if audio[name].get("omitted_gaps"):
             continue
+        by_gap = {}
         for kind in ("single-input", "shared"):
             total = marked = 0
             for span in audio["ranges"]:
@@ -140,12 +210,20 @@ def pause_coverage(text, audio, returns):
                 owners = span[name]["gaps"]
                 if len(owners) == 1 and "pause" in returns[name][owners[0]]["reasons"]:
                     marked += span["frames"]
+                    index = owners[0]
+                    by_gap[index] = by_gap.get(index, 0) + span["frames"]
             if total:
                 result[name][kind] = dict(marked=marked, total=total)
             if marked:
                 expected.append(f"{label} PipeWire stream pauses marked gaps covering "
                                 f"{marked} of {total} {kind} missing frames. "
                                 "Check input routing and source availability.")
+        if len(by_gap) > 1:
+            best = min(by_gap, key=lambda index: (-by_gap[index], index))
+            summaries.append(f"{label} pause markers on {len(by_gap)} distinct timestamp gaps. "
+                             f"Largest mix loss {by_gap[best]} frames at gap {best}.")
+    if [line for line in text.splitlines() if "pause markers on" in line] != summaries:
+        raise ValueError("repeated pause summary disagrees with mix coverage")
     if [line for line in text.splitlines() if "PipeWire stream pauses" in line] != expected:
         raise ValueError("stream pause hints disagree with mix coverage")
     return result
