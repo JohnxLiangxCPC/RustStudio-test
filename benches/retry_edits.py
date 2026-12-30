@@ -14,6 +14,12 @@ def verify_report(text, edits):
     return verify_edit_line(text, [s["frames"] for s in edits])
 
 
+def presentation(text, edits):
+    """Validate the report from just this attempt against its published MP4s."""
+    return dict(frames=verify_report(text, edits), seeks=sum(s["seeks"] for s in edits),
+                peak=max(s["peak"] for s in edits), last=edits[-1]["frames"])
+
+
 def segment(path, fps, previous):
     part = inspect_packets(path, fps, fps=fps, linux_edits=True)
     if part.profile != f"720p{fps}" or not hasattr(part, "leading"):

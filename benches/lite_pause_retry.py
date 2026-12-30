@@ -131,6 +131,9 @@ def review(row, text, first, saved, inspect):
     switch = row["lite_pause_retry"].startswith("switch-")
     row["stage"] = "compare-reports"
     system_hz = row.get("system_hz", 660)
+    edited = row.get("aac_edits", False)
+    if edited:
+        first_report, retry_report = text.split("Lite finished first attempt.")
     repeat = row.get("repeat")
     traced = row.get("packet_edges", False) or bool(repeat)
     first_order = [source] * (2 if repeat in ("first", "both") else 1) if source else []
@@ -207,7 +210,10 @@ def review(row, text, first, saved, inspect):
                 raise ValueError(f"inconsistent decoded interruptions, MP4 {result['mp4']}, AAC {result['aac']}")
 
         checked = inspect(path, 30, count, interrupted=failed, on_decode=compare, microphone_marker=marker,
-                          system_hz=system_hz)
+                          system_hz=system_hz, edited=edited)
+        if edited:
+            from retry_edits import presentation
+            result["presentation"] = presentation(first_report if failed else retry_report, checked["edits"])
         if "mp4" not in result or (checked["segments"] != 1 if failed else checked["segments"] < 2):
             raise ValueError("unexpected number of verified MP4s")
         result.update(files=checked["segments"], pictures=checked["pictures"], windows=checked["windows"])
@@ -218,9 +224,13 @@ def review(row, text, first, saved, inspect):
 
 
 def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None,
-        system_hz=660, retry_delay_ms=300, first_delay_ms=200, input_marker=False):
+        system_hz=660, retry_delay_ms=300, first_delay_ms=200, input_marker=False, aac_edits=False):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
+    if aac_edits:
+        if system_hz != 660:
+            raise ValueError("edited AAC retry analysis expects the 660 Hz system tone")
+        row["aac_edits"] = True
     if input_marker:
         if not repeat or case not in ("switch-mic", "switch-system"):
             raise ValueError("input marker requires a repeated microphone switch trial")
@@ -267,10 +277,12 @@ if __name__ == "__main__":
     parser.add_argument("--repeat", choices=("first", "retry", "both"), help="repeat the selected temporary outage")
     parser.add_argument("--system-hz", type=int, choices=(660, 2640), default=660)
     parser.add_argument("--input-marker", action="store_true")
+    parser.add_argument("--aac-edits", action="store_true", help="check edited MP4s and both Lite reports")
     parser.add_argument("--first-delay-ms", type=int, choices=(100, 200), default=200)
     parser.add_argument("--retry-delay-ms", type=int, choices=(140, 300), default=300)
     args = parser.parse_args()
     print(json.dumps(run(args.lite, args.portal, args.case, profile=args.profile,
                          packet_edges=args.packet_edges, right_first=args.right_first, repeat=args.repeat,
                          system_hz=args.system_hz, retry_delay_ms=args.retry_delay_ms,
-                         first_delay_ms=args.first_delay_ms, input_marker=args.input_marker)))
+                         first_delay_ms=args.first_delay_ms, input_marker=args.input_marker,
+                         aac_edits=args.aac_edits)))

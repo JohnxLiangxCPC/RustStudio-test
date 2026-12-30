@@ -475,13 +475,9 @@ def review_steady(row, take, text, records, graph, points):
             row["mix_adjustment"] = dict(click=click, first=first, clipped=total, levels=samples)
 
         if row.get("aac_edits"):
-            from retry_edits import verify_report
+            from retry_edits import presentation
             row["decoded"] = inspect(take, 30, int(count), on_decode=levels, edited=True)
-            edits = row["decoded"]["edits"]
-            row["presentation"] = dict(frames=verify_report(text, edits),
-                                       seeks=sum(s["seeks"] for s in edits),
-                                       peak=max(s["peak"] for s in edits),
-                                       last=edits[-1]["frames"])
+            row["presentation"] = presentation(text, row["decoded"]["edits"])
         elif row.get("restart"):
             from lite_steady_cuts import adjusted_replay
             if int(count) % 3:

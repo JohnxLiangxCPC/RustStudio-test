@@ -1552,7 +1552,7 @@ fn lite_session() {
     }
     let scenario = env::var("RUSTSTUDIO_PRIVATE_CASE").unwrap_or_default();
     let preroll_trial = parent.is_some()
-        && scenario == "lite-paced"
+        && (scenario == "lite-paced" || env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some())
         && env::var_os("RUSTSTUDIO_PRIVATE_AAC_PREROLL").as_deref() == Some("1".as_ref());
     desktop.recorder.aac_preroll = preroll_trial;
     if let Some(expected) = parent.as_deref()

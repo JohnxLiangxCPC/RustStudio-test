@@ -855,6 +855,12 @@ pub(super) fn retry_private(
         [egui::OutputCommand::CopyText(text)] if text == &audio));
     let timing = desktop.recorder.encoder_report.clone().unwrap();
     assert!(timing.starts_with("Interrupted take  ·  May include unsaved frames"));
+    if desktop.recorder.aac_preroll {
+        let edits = signal.linux_aac_edit_report().unwrap();
+        assert_eq!(timing.lines().filter(|line| *line == edits).count(), 1);
+        assert!(!audio.contains("Published AAC extends "));
+        println!("{edits}");
+    }
     let segment = signal.slowest_finalization().unwrap();
     assert!((1..=segments).contains(&segment.segment));
     assert!(timing.contains(&studio_recorder::finalization_report(segment)));
