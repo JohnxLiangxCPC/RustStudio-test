@@ -1,7 +1,7 @@
-name: Check Lite preview and recording failure titles before the first frame
+name: Verify per-input longest preview gap reports across platforms
 on:
   push:
-    branches: [probe/lite-failure-title-20261230]
+    branches: [probe/lite-preview-gap-ranges-20261230]
 permissions:
   contents: read
 env:
@@ -35,7 +35,7 @@ jobs:
           python3 .github/cargo-check.py test --locked --workspace --all-features
       - name: Check Lite joined failure phases and copy actions
         if: success() || failure()
-        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --all-features -- failure_title_follows_record_start failure_details_are_visible failed_preview_gaps cancelled_preview_copy preview_worker_failure
+        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --all-features -- audio_report::tests::preview_longest_input_gap preview_gap_copy_requires failure_title_follows_record_start failure_details_are_visible failed_preview_gaps cancelled_preview_copy preview_worker_failure
   failure:
     strategy:
       fail-fast: false
@@ -50,5 +50,5 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check preview failure and recording start with synthetic errors
-        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --all-features -- failure_title_follows_record_start failure_details_are_visible failed_preview_gaps cancelled_preview_copy preview_worker_failure
+      - name: Check individual gap ranges and failed previews
+        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --all-features -- audio_report::tests::preview_longest_input_gap preview_gap_copy_requires failure_title_follows_record_start failure_details_are_visible failed_preview_gaps cancelled_preview_copy preview_worker_failure

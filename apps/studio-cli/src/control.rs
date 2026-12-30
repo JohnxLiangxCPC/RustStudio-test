@@ -292,6 +292,9 @@ pub struct PreviewLoss {
     pub complete: [PreviewRun; 2],
     /// Blocks with both inputs available simultaneously, before gain.
     pub joint: PreviewRun,
+    /// First longest pre-gain gap per input, as (start, exclusive end)
+    /// relative to the preview mix. Frozen with the corresponding totals.
+    pub longest_input: [Option<(u64, u64)>; 2],
     pub longest_shared: Option<PreviewSharedGap>,
     /// Frozen at the end of the first 300 blocks, independent of UI polling.
     pub first_three_seconds: Option<PreviewGapCounts>,
