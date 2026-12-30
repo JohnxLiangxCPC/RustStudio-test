@@ -1,7 +1,7 @@
-name: Verify Linux recording stops at live MP4 rotation boundaries
+name: Check Linux stop timing and fresh seeks in each rotated MP4
 on:
   push:
-    branches: [probe/lite-cut-stop-20261230]
+    branches: [probe/lite-stop-seeks-20261230]
 permissions:
   contents: read
 jobs:
@@ -27,7 +27,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive LC_ALL=C
           sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
           apt-get update -qq
-          apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad ffmpeg libclang-dev libpipewire-0.3-dev libspa-0.2-dev dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules util-linux gstreamer1.0-plugins-good
+          apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad ffmpeg libclang-dev libpipewire-0.3-dev libspa-0.2-dev dbus-daemon dbus-bin passwd pipewire-bin libpipewire-0.3-modules libspa-0.2-modules util-linux gstreamer1.0-plugins-good
           mkdir -p sources
           cd sources
           apt-get download gstreamer1.0-plugins-bad
@@ -51,7 +51,10 @@ jobs:
           cd /project
           export PATH="/cargo/bin:$PATH" HOME=/tmp
           as_runner() { setpriv --reuid="$UID_RUNNER" --regid="$GID_RUNNER" --clear-groups "$@"; }
-          as_runner cargo build --locked --release -p studio-cli --features linux-pipewire,linux-codecs
+          getent passwd "$UID_RUNNER" >/dev/null || useradd --no-create-home --no-user-group --uid "$UID_RUNNER" --home-dir /tmp trial
+          dbus-uuidgen --ensure
+          as_runner dbus-run-session -- dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
+          as_runner cargo build --locked --release -p studio-cli --bin studio-cli --features linux-pipewire,linux-codecs
           as_runner cargo build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
           cd benches
           export GST_PLUGIN_PATH_1_0=/tmp/plugins GST_REGISTRY_1_0=/tmp/registry-private.bin

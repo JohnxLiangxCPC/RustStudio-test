@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from segment_tools import verify_stop
 from linux_cut_stop import check_request, prefix, reconcile_cut, stop_and_verify
 
 
@@ -25,6 +26,14 @@ class CutStop(unittest.TestCase):
         result = reconcile_cut("720p30", 2, report(), tracks(), 63)
         self.assertEqual(result["aac_carry_frames"], [128, 256, 0])
         self.assertEqual(result["reported_stop_us"], 150024)
+
+    def test_external_clock(self):
+        result = reconcile_cut("720p30", 2, report(), tracks(), 63)
+        verify_stop(result, 150_023_001)
+        verify_stop(result, 5_000_000_000)
+        for elapsed in (150_023_000, 5_000_000_001):
+            with self.subTest(elapsed=elapsed), self.assertRaises(ValueError):
+                verify_stop(result, elapsed)
 
     def test_60_fps_lead(self):
         result = reconcile_cut("1080p60", 1, report("1080p60", 60, 48000, 2),

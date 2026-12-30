@@ -1634,8 +1634,17 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
             proc = start(["dbus-run-session", "--", portal, cli, str(pattern), "10",
                           "stop", folder, "1", row["profile"]], audio, log, stdin=sp.PIPE)
-            connect()
-            stop_and_verify(row, folder, proc, log, wait, inspect)
+            row["stage"] = "connect"
+            try:
+                connect()
+                stop_and_verify(row, folder, proc, log, wait, inspect)
+            except (RuntimeError, BrokenPipeError, sp.TimeoutExpired) as error:
+                state = proc.poll()
+                reason = "still running" if state is None else f"exit {state}"
+                # Read only the isolated test process. Do not move its shared file offset.
+                detail = os.pread(log.fileno(), 512, 0).decode(errors="replace")
+                detail = " ".join(detail.replace(str(root), "<test>").split())
+                raise RuntimeError(f"{row['stage']} ({reason}) {detail}") from error
             if player.poll() is not None or set(NODES).intersection(nodes(audio)):
                 raise ValueError("playback stopped or capture nodes remained after stop")
             row["stage"] = "complete"

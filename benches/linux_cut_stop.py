@@ -8,7 +8,8 @@ import re
 import time
 
 from linux_segments import reconcile
-from segment_tools import check_stop
+from segment_tools import check_stop, verify_stop
+from windows_segments import verify as verify_tracks
 from video_modes import MODES
 
 
@@ -92,8 +93,16 @@ def stop_and_verify(row, folder, proc, log, wait, inspect):
 
     review = inspect(folder, MODES[row["profile"]].fps, submitted, on_decode=decoded)
     result = reconcile_cut(row["profile"], cut, text, counts, submitted)
-    row.update(result, prefix_sha256=saved, weak_windows=review["weak"], windows=review["windows"],
-               observed_to_request_us=(sent - observed) // 1000, request_to_exit_us=elapsed // 1000)
+    verify_stop(result, elapsed)
+    tracks = verify_tracks(folder, 1, profile=row["profile"], check_seeks=True,
+                           lead_frames=MODES[row["profile"]].linux_lead,
+                           include_audio_counts=True, include_video_counts=True)
+    for field in ("video_frames_by_file", "audio_packets_by_file"):
+        if tracks[field] != result[field]:
+            raise ValueError("packet counts disagree with independently decoded MP4 tracks")
+    row.update(result, verified_seeks=tracks["verified_seeks"],
+               prefix_sha256=saved, weak_windows=review["weak"], windows=review["windows"],
+               observed_to_request_us=(sent - observed) // 1000, request_to_exit_us=(elapsed + 999) // 1000)
 
 
 def run(cli, portal, profile, cut, delay):

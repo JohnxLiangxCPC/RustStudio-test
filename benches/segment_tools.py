@@ -386,6 +386,16 @@ def check_stop(result):
         raise ValueError(f"Stop exceeded five seconds ({result['reported_stop_us']} us)")
 
 
+def verify_stop(result, elapsed_ns):
+    """The outer measurement includes stdin and both child processes exiting."""
+    check_stop(result)
+    # The CLI rounds up to a microsecond. Preserve that same upper bound.
+    if result["reported_stop_us"] > (elapsed_ns + 999) // 1000:
+        raise ValueError("MP4 stop timing exceeds the parent observation")
+    if elapsed_ns > 5_000_000_000:
+        raise ValueError("Stop through process exit exceeded five seconds")
+
+
 def inventory(directory, interrupted):
     files = []
     partial = None
