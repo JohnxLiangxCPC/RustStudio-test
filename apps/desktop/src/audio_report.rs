@@ -12,12 +12,13 @@ fn stream_pauses(timing: &studio_recorder::InputTiming) -> Option<u64> {
         .then_some(graph.pause_marked)
 }
 
+const PAUSE_ROUTES: [(&str, &str); 2] = [
+    ("System audio", "Check the playback routing."),
+    ("Microphone", "Check the microphone connection and routing."),
+];
+
 fn pause_guidance(ui: &mut Ui, missing: [u64; 2], inputs: &[studio_recorder::InputDiagnostics; 2]) {
-    let routes = [
-        ("System audio", "Check the playback routing."),
-        ("Microphone", "Check the microphone connection and routing."),
-    ];
-    for (i, (name, action)) in routes.into_iter().enumerate() {
+    for (i, (name, action)) in PAUSE_ROUTES.into_iter().enumerate() {
         if missing[i] > 0
             && let Some(count) = inputs[i].timing.as_ref().and_then(stream_pauses)
         {
@@ -403,8 +404,20 @@ fn append_playback_hint(
     input: &studio_recorder::InputDiagnostics,
     request: studio_platform::linux::audio::AudioLatency,
 ) {
-    if input.gaps.holes > 0
-        && let Some(timing) = input.timing
+    let Some(timing) = input.timing else { return };
+    let gaps = input.gaps;
+    if gaps.holes == 0 && gaps.expired == 0 && gaps.underrun == 0 {
+        return;
+    }
+    // A short packet does not explain a route interruption. Retain the
+    // measurements even when every timestamp gap had a pause marker.
+    let pauses = stream_pauses(&timing);
+    if pauses.is_some()
+        && let Some((_, action)) = PAUSE_ROUTES.iter().find(|(label, _)| *label == name)
+    {
+        write!(report, "\nPipeWire stream pause  ·  {name}  ·  {action}").unwrap();
+    }
+    if gaps.holes > 0
         && let Some(sizes) = timing.packet_sizes
         && timing.gaps > 0
         && timing.gaps < sizes.packets
@@ -414,10 +427,13 @@ fn append_playback_hint(
     {
         write!(
             report,
-            "\nShort PipeWire packets  ·  {name}  ·  Longest {} frames, requested {}. Compare input gaps with other low-latency playback paused.",
+            "\nShort PipeWire packets  ·  {name}  ·  Longest {} frames, requested {}.",
             sizes.maximum, request as u32
         )
         .unwrap();
+        if pauses != Some(timing.gaps) {
+            report.push_str(" Compare input gaps with other low-latency playback paused.");
+        }
     }
 }
 
@@ -588,6 +604,68 @@ mod tests {
         assert!(text.contains("low-latency playback paused"));
         app.recorder.select("", true, 1, 1, [100; 2]);
         assert!(!app.audio_report().contains("Short PipeWire packets"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn stream_pauses_prioritize_route_checks_without_hiding_packet_sizes() {
+        use studio_platform::linux::audio::AudioLatency::{Frames960, Frames1024};
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputPacketSizes, InputTiming};
+        let render = |name, holes, paused, request| {
+            let mut input = InputDiagnostics::default();
+            input.gaps.holes = holes;
+            input.timing = Some(InputTiming {
+                gaps: 2,
+                widest_frames: 960,
+                graph: Some(GraphGaps {
+                    pause_marked: paused,
+                    ..Default::default()
+                }),
+                packet_sizes: Some(InputPacketSizes {
+                    packets: 3,
+                    minimum: 960,
+                    maximum: 960,
+                    changes: 0,
+                    raw_frames: 2880,
+                    rejected_frames: 0,
+                }),
+                ..Default::default()
+            });
+            let mut text = String::new();
+            append_playback_hint(&mut text, name, &input, request);
+            text
+        };
+        let all = render("Microphone", 960, 2, Frames1024);
+        assert!(all.contains("Check the microphone connection and routing."));
+        assert!(all.contains("Longest 960 frames, requested 1024."));
+        assert!(!all.contains("low-latency playback"));
+        let mixed = render("System audio", 960, 1, Frames1024);
+        assert!(mixed.contains("Check the playback routing."));
+        assert!(!mixed.contains("microphone"));
+        assert!(mixed.contains("low-latency playback"));
+        let same = render("System audio", 960, 2, Frames960);
+        assert!(same.contains("Check the playback routing."));
+        assert!(!same.contains("Short PipeWire packets"));
+        assert!(render("Microphone", 0, 2, Frames1024).is_empty());
+        let mut waiting = InputDiagnostics::default();
+        waiting.gaps.underrun = 480;
+        waiting.timing = Some(InputTiming {
+            gaps: 1,
+            graph: Some(GraphGaps {
+                pause_marked: 1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let mut text = String::new();
+        append_playback_hint(&mut text, "Microphone", &waiting, Frames960);
+        assert!(text.contains("Check the microphone connection and routing."));
+        assert!(!text.contains("Short PipeWire packets"));
+        for paused in [0, 3] {
+            let text = render("Microphone", 960, paused, Frames1024);
+            assert!(!text.contains("Check the"));
+            assert!(text.contains("low-latency playback"));
+        }
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

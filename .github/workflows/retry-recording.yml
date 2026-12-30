@@ -1,7 +1,7 @@
-name: Match pause packet delivery with the three surrounding PipeWire signal snapshots
+name: Check Lite routing advice across archived and saved reports without tracing
 on:
   push:
-    branches: [probe/lite-timed-pause-return-20261230]
+    branches: [probe/lite-routing-advice-20261230]
 permissions:
   contents: read
 env:
@@ -69,9 +69,9 @@ jobs:
           from lite_pause_retry import run, CASES
           import traceback
           errors = 0
-          for index, case in enumerate(("access-mic","access-system")*4+("access-clean","switch-system")):
+          for index, case in enumerate(("access-clean","access-mic","access-system","switch-clean","switch-system","switch-mic")):
               try:
-                  row = run(Path("/lite"), Path("/portal"), case, packet_edges=True, right_first=index < 8 and index%4 >= 2)
+                  row = run(Path("/lite"), Path("/portal"), case, packet_edges=False)
               except Exception as error:
                   errors += 1
                   row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
@@ -79,17 +79,10 @@ jobs:
                   if isinstance(error,ValueError):
                       row["reason"] = str(error)[:220]
               if row.get("stage") == "complete":
-                  out = dict(stage=row["stage"],case=case,order=row["channel_order"],takes=[])
-                  for label, sched in zip(("archived","saved"),row["schedules"],strict=True):
+                  for label in ("archived","saved"):
                       item=row[label]
-                      take=dict(files=item["files"],pictures=item["pictures"],xruns=[sched[k]["xruns"] for k in ("system","microphone")])
-                      for key in ("system","microphone"):
-                          e=sched[key]["packet_edge"]
-                          if e:
-                              c=e["commands"]
-                              take.update(source=key,missing=item["inputs"][key]["missing"],raw=e["raw_frames"],absent=e["absent_frames"],empty=e["native"]["empty"],visible=e["visible"],gap_xruns=e["xruns"],relink=c["relink"],cycle_ns=c["next_ns"],packet=e["return"],signals=e["signals"])
-                      out["takes"].append(take)
-                  row=out
+                      row[label]={k:item[k] for k in ("files","pictures","mp4","aac")}
+                      row[label]["inputs"]={key:{k:source[k] for k in ("marked","gaps","missing","pause_frames","hint")} for key,source in item["inputs"].items()}
               row["trial_index"] = index
               if len(json.dumps(row,separators=(",",":"))) > 4050:
                   raise ValueError("observation too large for the check annotation")
@@ -98,7 +91,7 @@ jobs:
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 10 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 6 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

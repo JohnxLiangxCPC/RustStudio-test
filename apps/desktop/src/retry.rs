@@ -622,7 +622,9 @@ impl PriorTake {
             {
                 println!("Lite archived {row}");
             } else if (row.starts_with("Pause-marked gaps  ·")
-                || row.starts_with("Pause and EMPTY  ·"))
+                || row.starts_with("Pause and EMPTY  ·")
+                || row.starts_with("PipeWire stream pause  ·")
+                || row.starts_with("Short PipeWire packets  ·"))
                 && std::env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some()
             {
                 println!("Lite archived {row}");

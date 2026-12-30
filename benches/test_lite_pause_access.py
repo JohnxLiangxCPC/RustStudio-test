@@ -37,6 +37,25 @@ class LitePauseAccess(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_choice(failure+choice, not switch)
 
+    def test_pause_hints_stay_with_the_typed_input_and_take(self):
+        from lite_pause_access import routing_hint
+
+        text = ("Lite copied PipeWire stream pause  ·  System audio  ·  Check the playback routing.\n"
+                "Lite copied Short PipeWire packets  ·  System audio  ·  Longest 512 frames, requested 960.")
+        row = dict(marked=1, gaps=1, missing=960)
+        mixed = dict(row, gaps=2)
+        extra = " Compare input gaps with other low-latency playback paused."
+        got = routing_hint(text, "system", row, "copied")
+        self.assertEqual(got, dict(route=True, packets=[512, 960], compare=False))
+        self.assertTrue(routing_hint(text+extra, "system", mixed, "copied")["compare"])
+        for bad in [text+extra, text.replace("copied", "archived"), text.replace("512", "960"),
+                    text.replace("System audio", "Microphone"), text+"\n"+text]:
+            with self.assertRaises(ValueError):
+                routing_hint(bad, "system", row, "copied")
+        with self.assertRaises(ValueError):
+            routing_hint(text, "system", mixed, "copied")
+        self.assertFalse(routing_hint("", "system", dict(row, missing=0), "copied")["route"])
+
     def test_unknown_and_zero_pause_overlap_remain_distinct(self):
         prefix = ("Lite archived Pause and EMPTY  ·  Microphone  ·  "
                   "1 of 1 pause-marked gaps also flagged EMPTY  ·  ")

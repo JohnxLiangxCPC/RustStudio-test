@@ -149,6 +149,28 @@ def pause_empty(text, name, row, *, archived):
     return dict(positioned=int(match[2]), overlap=int(match[1]))
 
 
+def routing_hint(text, name, row, action):
+    """Check advice on the matching input and take without assuming a cause."""
+    label = LABELS[name]
+    prefix = f"Lite {action} PipeWire stream pause  ·  {label}  ·  "
+    hints = [s[len(prefix):] for s in text.splitlines() if s.startswith(prefix)]
+    route = "playback routing" if name == "system" else "microphone connection and routing"
+    needed = bool(row["marked"] and row["missing"])
+    if hints != ([f"Check the {route}."] if needed else []):
+        raise ValueError(f"wrong {action} routing hint for {name}")
+    prefix = f"Lite {action} Short PipeWire packets  ·  {label}  ·  "
+    sizes = [s[len(prefix):] for s in text.splitlines() if s.startswith(prefix)]
+    if not sizes:
+        return dict(route=needed, packets=None)
+    size, = sizes
+    match = re.fullmatch(r"Longest (\d+) frames, requested (\d+)\."
+                         r"( Compare input gaps with other low-latency playback paused\.)?", size)
+    if (not match or not 0 < int(match[1]) < int(match[2]) or not row["missing"] or not row["gaps"]
+            or bool(match[3]) != (row["marked"] < row["gaps"])):
+        raise ValueError("inconsistent short packet comparison")
+    return dict(route=needed, packets=[int(match[1]), int(match[2])], compare=bool(match[3]))
+
+
 def compare_reports(text, before, after, switch):
     first, retry = check_choice(text, switch)
     mix = interrupted_coverage(first)
@@ -167,6 +189,8 @@ def compare_reports(text, before, after, switch):
             raise ValueError(f"retry clock disagrees with saved {name} coverage")
         label = name.title()
         old["missing"] = mix["missing"].get(label, 0) if mix else 0
+        old["hint"] = routing_hint(retry, name, old, "archived")
+        after[name]["hint"] = routing_hint(retry, name, after[name], "copied")
         if old["marked"]:
             # The first copy gives the longest position rounded down and duration rounded up.
             peak, = re.findall(rf"^{label} missing \d+ frames? \(\d+ ms\), longest (\d+) ms at "

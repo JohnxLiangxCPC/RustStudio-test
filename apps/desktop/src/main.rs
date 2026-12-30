@@ -2259,6 +2259,8 @@ fn lite_session() {
                 if row.starts_with("Input timestamp gaps  ·")
                     || row.starts_with("Pause-marked gaps  ·")
                     || row.starts_with("Pause and EMPTY  ·")
+                    || row.starts_with("PipeWire stream pause  ·")
+                    || row.starts_with("Short PipeWire packets  ·")
                 {
                     println!("Lite copied {row}");
                 } else if row.starts_with("Clock estimate  ·") {
