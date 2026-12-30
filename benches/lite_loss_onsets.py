@@ -133,17 +133,54 @@ def summarize(rows):
             for (nice, mode, source), counts in sorted(totals.items())]
 
 
+def wait_windows(mix):
+    """Assign each schedstat delta once per input, even across multiple loss starts."""
+    windows = checked_windows(mix)
+    tracks = verified_spans(mix)
+    low = windows[0]["start"]
+    high = windows[-1]["start"] + windows[-1]["frames"]
+    for i, spans in enumerate(tracks):
+        for j, w in enumerate(windows):
+            start = w["start"]
+            end = start + w["frames"]
+            # An incomplete observation could be longer than any known loss.
+            # A run wholly inside a schedstat read owns neither adjacent delta.
+            lengths = [b-a if low <= a and b < high else None
+                       for a, b in spans if a < end and b > start]
+            longest = None if None in lengths else max(lengths, default=0)
+            yield dict(source=("system", "microphone")[i], window=j, start=start,
+                       frames=w["frames"], longest=longest, missing=w["missing"][i],
+                       elapsed_ns=w["elapsed_ns"], wait_ns=w["wait_ns"])
+
+
+def summarize_waits(rows):
+    totals = defaultdict(Counter)
+    for row in rows:
+        for nice, mode, mix in takes(row):
+            for w in wait_windows(mix):
+                counts = totals[nice, mode, w["source"], w["longest"]]
+                counts["windows"] += 1
+                for key in ("missing", "elapsed_ns", "wait_ns"):
+                    counts[key] += w[key]
+    for (nice, mode, source, longest), counts in totals.items():
+        yield dict(nice=nice, mode=mode, source=source, longest=longest,
+                   wait_ms_per_s=round(1000*counts["wait_ns"]/counts["elapsed_ns"], 2), **counts)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("observations", type=argparse.FileType("r", encoding="utf-8"))
-    parser.add_argument("--details", action="store_true", help="show one row per actual loss start")
+    parser.add_argument("--waits", action="store_true", help="group scheduler windows by longest overlapping loss")
+    parser.add_argument("--details", action="store_true", help="list individual starts or scheduler windows")
     args = parser.parse_args()
     data = (json.loads(line.removeprefix("::notice::LITE ")) for line in args.observations if line.strip())
     if args.details:
+        inspect = wait_windows if args.waits else locate
         for line, row in enumerate(data, 1):
             for take, (nice, mode, mix) in enumerate(takes(row), 1):
-                for event in locate(mix):
+                for event in inspect(mix):
                     print(json.dumps(dict(row=line, take=take, nice=nice, mode=mode, **event)))
     else:
-        for result in summarize(data):
+        aggregate = summarize_waits if args.waits else summarize
+        for result in aggregate(data):
             print(json.dumps(result, sort_keys=True))

@@ -1,6 +1,6 @@
 import unittest
 
-from lite_loss_onsets import locate, summarize
+from lite_loss_onsets import locate, summarize, summarize_waits, wait_windows
 
 
 def fixture():
@@ -152,3 +152,36 @@ class OnsetTests(unittest.TestCase):
         for row in counts:
             self.assertEqual(row["continued"], 1)
             self.assertEqual(row["continued_unobserved_frames"], 1)
+
+
+class WaitTests(unittest.TestCase):
+    def test_multiple_runs_share_one_delta_and_clipped_spans_stay_unknown(self):
+        rows = list(wait_windows(fixture()))
+        self.assertEqual([w["longest"] for w in rows], [0, 4, None, None])
+        self.assertEqual([w["missing"] for w in rows], [0, 8, 6, 8])
+        self.assertEqual([w["wait_ns"] for w in rows], [3]*4)
+
+    def test_single_run_across_read_uses_two_whole_deltas_with_weighted_rate(self):
+        mix = fixture()
+        mix["events"] = []
+        mix["loss_spans"] = dict(system=[[115, 126]], microphone=[[120, 122]])
+        mix["windows"][0].update(missing=[5, 0, 0], wait_ns=150)
+        mix["windows"][1].update(missing=[4, 0, 0], wait_ns=10, elapsed_ns=300)
+        rows = list(summarize_waits([dict(connected_mix=mix, nice=0)]))
+        self.assertEqual(len(rows), 2)
+        system, mic = rows
+        self.assertEqual((system["longest"], system["missing"], system["windows"]), (11, 9, 2))
+        self.assertEqual((mic["longest"], mic["missing"], mic["windows"]), (0, 0, 2))
+        for row in rows:
+            self.assertEqual((row["wait_ns"], row["elapsed_ns"], row["wait_ms_per_s"]), (160, 400, 400))
+
+    def test_exact_last_boundary_does_not_confirm_recovery(self):
+        mix = fixture()
+        mix["loss_spans"]["microphone"][-1][1] = 140
+        self.assertIsNone(list(wait_windows(mix))[-1]["longest"])
+
+    def test_invalid_sample_totals_are_not_grouped(self):
+        mix = fixture()
+        mix["windows"][0]["missing"][1] += 1
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            list(wait_windows(mix))

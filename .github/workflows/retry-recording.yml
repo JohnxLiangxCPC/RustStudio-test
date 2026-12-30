@@ -1,7 +1,7 @@
-name: Measure input recovery across connected PipeWire driver edges
+name: Compare capture scheduling waits by longest overlapping loss
 on:
   push:
-    branches: [probe/lite-continued-loss-20261230]
+    branches: [probe/lite-wait-by-run-20261230]
 permissions:
   contents: read
   checks: read
@@ -56,41 +56,31 @@ jobs:
           def execute(tool, *args):
               output = subprocess.check_output([sys.executable,"-B",tool,"takes.jsonl",*args],text=True)
               return list(map(json.loads,output.splitlines()))
-          totals = execute("lite_loss_onsets.py")
-          lead = execute("lite_loss_lead.py")
-          details = execute("lite_loss_onsets.py","--details")
-          assert len(totals)==len(lead)==8
-          assert sum(x.get("starts",0) for x in totals)==len(details)
-          for a,b in zip(totals,lead):
-              assert a["takes"] == b["takes"] == 4
-              assert all(a[k]==b[k] for k in ("source","nice","mode"))
-              assert a.get("transitions",0)==b.get("lead",0)
-              assert a.get("starts",0)==sum(a.get(k,0) for k in ("within","boundary","unobserved"))
-              assert a.get("starts",0)==sum(a.get(k,0) for k in ("solo","joined","simultaneous"))
-              assert a.get("starts",0)==a.get("recovered",0)+a.get("cut_off",0)
-              if a.get("starts"):
-                  print("::notice::"+json.dumps(a,separators=(",",":")))
-          from collections import Counter
+          grouped = execute("lite_loss_onsets.py","--waits")
+          details = execute("lite_loss_onsets.py","--waits","--details")
+          starts = execute("lite_loss_onsets.py","--details")
           takes = [json.loads(line)["attempts"] for line in Path("takes.jsonl").read_text().splitlines()]
-          durations = Counter()
-          for d in details:
-              mix = takes[d["row"]-1][d["take"]-1]["connected_mix"]
-              limit = mix["windows"][-1]["start"]+mix["windows"][-1]["frames"]
-              end = dict(mix["loss_spans"][d["source"]])[d["start"]]
-              assert d["recovered_at"] == (end if end < limit else None)
-              assert d["observed_frames"] == min(end,limit)-d["start"]
-              if d["recovered_at"] is not None:
-                  durations[d["source"],d["observed_frames"]] += 1
-              if d["edge"] is None:
-                  assert d["continuation"] is None
-                  print("::notice::"+json.dumps(d))
-                  continue
-              first, = (e for e in mix["events"] if e["edge"]==d["edge"])
-              counts = Counter()
-              i = int(d["source"]=="microphone")
-              for frame in range(first["start"]+first["frames"],min(end,limit)):
-                  e = next((e for e in mix["events"] if e["start"]<=frame<e["start"]+e["frames"]),None)
-                  counts["unobserved" if not e else "rising" if e["xruns"][i] else "flat"]+=1
-              assert counts==Counter(d["continuation"])
-          print("::notice::"+str(durations))
+          lookup = {(w["row"],w["take"],w["source"],w["window"]):w for w in details}
+          assert len(lookup)==len(details)==720
+          for row, attempts in enumerate(takes,1):
+              for take, attempt in enumerate(attempts,1):
+                  mix = attempt["connected_mix"]
+                  for i,source in enumerate(("system","microphone")):
+                      losses=[d for d in starts if (d["row"],d["take"],d["source"])==(row,take,source)]
+                      for j,w in enumerate(mix["windows"]):
+                          record=lookup[row,take,source,j]
+                          assert record["missing"]==w["missing"][i]
+                          assert all(record[k]==w[k] for k in ("elapsed_ns","wait_ns","frames","start"))
+                          affected=[d for d in losses if d["start"]<w["start"]+w["frames"] and d["start"]+d["observed_frames"]>w["start"]]
+                          assert record["longest"]==(None if any(d["recovered_at"] is None for d in affected) else max((d["observed_frames"] for d in affected),default=0))
+                          if record["longest"]==3072 and i==0:
+                              print("::notice::"+json.dumps(record))
+          assert sum(r["windows"] for r in grouped)==720
+          for r in grouped:
+              members=[d for d in details if all(d[k]==r[k] for k in ("nice","mode","source","longest"))]
+              assert len(members)==r["windows"]
+              for key in ("elapsed_ns","wait_ns","missing"):
+                  assert sum(d[key] for d in members)==r[key]
+              if r["nice"]==19 and r["mode"]=="shared":
+                  print("::notice::"+json.dumps([r[k] for k in ("source","longest","windows","missing","wait_ns","elapsed_ns","wait_ms_per_s")]))
           PY
