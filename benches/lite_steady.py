@@ -1,6 +1,7 @@
 """Continuous Lite recordings on the private graph, without deliberate interruptions."""
 from contextlib import nullcontext
 import re
+import subprocess
 import time
 
 from lite_connected import sample_connected
@@ -11,6 +12,30 @@ from worker_trace_pair import NODES, sample
 
 INPUTS = ("system", "microphone")
 UPSTREAM = ("pw-play", "test-output", "tone-mic")
+
+
+def capture_failure(proc, log, error):
+    """Give the recorder time to report why its sampled worker disappeared."""
+    if isinstance(error, (FileNotFoundError, ProcessLookupError)):
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            return None
+    if proc.poll() is None:
+        return None
+    log.seek(0)
+    text = log.read()
+    # Never return arbitrary panic messages, filenames or the recording directory.
+    failures = re.findall(
+        r"^Lite steady failure (?:before-poll|audio-poll|video-processing|source-poll|"
+        r"before-submission|encoder-queue|unclassified) frames=[0-9]{1,10} files=[0-9]{1,10}$",
+        text, re.MULTILINE)
+    if len(failures) == 1:
+        return failures[0]
+    panic = re.search(r"panicked at apps/desktop/src/main\.rs:([0-9]+):([0-9]+):", text)
+    if panic:
+        return f"steady capture failed in main.rs at {panic[1]}:{panic[2]}"
+    return None
 
 
 def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):

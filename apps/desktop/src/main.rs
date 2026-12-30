@@ -1485,6 +1485,46 @@ fn record_requires_a_preview_and_closing_requires_confirmation() {
     assert!(!desktop.confirm && desktop.texture.is_none());
 }
 
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+fn steady_failure(
+    deadline: Option<studio_recorder::PlayoutDeadline>,
+    frames: u32,
+    files: u32,
+) -> String {
+    use studio_recorder::PlayoutDeadline::*;
+    let cause = match deadline {
+        Some(BeforePoll(_)) => "before-poll",
+        Some(AudioPoll(_)) => "audio-poll",
+        Some(VideoProcessing(_)) => "video-processing",
+        Some(SourcePoll) => "source-poll",
+        Some(BeforeSubmission) => "before-submission",
+        Some(EncoderQueue) => "encoder-queue",
+        None => "unclassified",
+    };
+    format!("Lite steady failure {cause} frames={frames} files={files}")
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+#[test]
+fn steady_failure_keeps_only_stage_and_progress() {
+    use studio_recorder::PlayoutDeadline::*;
+    for deadline in [
+        Some(BeforePoll(10)),
+        Some(AudioPoll(30)),
+        Some(VideoProcessing(60)),
+        Some(SourcePoll),
+        Some(BeforeSubmission),
+        Some(EncoderQueue),
+        None,
+    ] {
+        println!("{}", steady_failure(deadline, 75, 2));
+    }
+    assert_eq!(
+        steady_failure(Some(AudioPoll(30)), 0, 0),
+        "Lite steady failure audio-poll frames=0 files=0"
+    );
+}
+
 /// The default test takes the invalid-path branch before any devices open.
 /// benches/pipewire_av.py supplies a private audio graph and test portal to
 /// run the rest of the user flow with the exact same desktop and worker.
@@ -2354,6 +2394,11 @@ fn lite_session() {
             assert_eq!(desktop.recorder.mode().name(), "720p30");
             println!("Lite retry cancelled with earlier report intact.");
             return;
+        }
+        if steady && result.is_err() {
+            let files = monitored.as_ref().map_or(0, |c| c.completed_segments());
+            let failure = steady_failure(desktop.recorder.deadline, desktop.recorder.frames, files);
+            panic!("{failure}");
         }
         let saved = result.unwrap();
         let signal = monitored.unwrap();

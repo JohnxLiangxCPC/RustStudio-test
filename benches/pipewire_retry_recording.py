@@ -1690,7 +1690,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             return
 
         if "lite_steady" in row:
-            from lite_steady import measure, review_steady
+            from lite_steady import capture_failure, measure, review_steady
 
             period = row["lite_steady"]
             if fps != 30 or not profile or period not in (128, 512):
@@ -1734,11 +1734,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         raise ValueError("Lite did not save the steady recording")
                 if row.get("defer_exit"):
                     stop(encoder)
-            except Exception:
-                log.seek(0)
-                panic = re.search(r"panicked at ([a-zA-Z0-9/_.:-]+)", log.read())
-                if panic:
-                    raise ValueError(f"steady capture failed at {panic[1]}") from None
+            except Exception as error:
+                failure = capture_failure(proc, log, error)
+                if failure:
+                    raise ValueError(failure) from None
                 raise
             if (set(folder.iterdir()) != {take} or player.poll() is not None
                     or set(NODES).intersection(nodes(audio))):

@@ -11,6 +11,44 @@ def tick(stamp, sequence, system, microphone):
 POINTS = [(0, 1, (0, 0, 1)), (20, 22, (1, 0, 4)), (40, 42, (3, 8, 5))]
 
 
+class SteadyFailure(unittest.TestCase):
+    def report(self, raw, error, *, timeout=False):
+        import io
+        import subprocess
+        from unittest.mock import Mock
+        from lite_steady import capture_failure
+
+        log = io.StringIO()
+        proc = Mock()
+        proc.poll.return_value = 101
+        if timeout:
+            proc.wait.side_effect = subprocess.TimeoutExpired("fixture", 2)
+        else:
+            proc.wait.side_effect = lambda timeout: log.write(raw)
+        if isinstance(error, ValueError):
+            log.write(raw)
+        result = capture_failure(proc, log, error)
+        if isinstance(error, ValueError):
+            proc.wait.assert_not_called()
+        else:
+            proc.wait.assert_called_once_with(timeout=2)
+        return result
+
+    def test_worker_exit_precedes_failure_report(self):
+        line = "Lite steady failure encoder-queue frames=77 files=2"
+        for error in [ProcessLookupError(), FileNotFoundError(), ValueError()]:
+            self.assertEqual(self.report(f"private\n{line}\nsecret", error), line)
+        self.assertIsNone(self.report(line, ProcessLookupError(), timeout=True))
+
+    def test_no_untrusted_failure_text(self):
+        line = "Lite steady failure unclassified frames=0 files=0"
+        for raw in [line+" /private", line+"\n"+line, line.replace("unclassified", "private"),
+                    "panicked at /private/something.rs:6:8:"]:
+            self.assertIsNone(self.report(raw, ValueError()))
+        self.assertEqual(self.report("panicked at apps/desktop/src/main.rs:6:8: private", ValueError()),
+                         "steady capture failed in main.rs at 6:8")
+
+
 class Steady(unittest.TestCase):
     def test_copied_retrieval_needs_two_consistent_groups_even_without_tracing(self):
         from functools import partial
