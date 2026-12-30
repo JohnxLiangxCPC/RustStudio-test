@@ -203,6 +203,18 @@ microphone recording refresh: unchecked 25 missing frames"""
                       microphone=dict(spans=[dict(start=451, frames=25)]))
         classes = dict(System=dict(expired=5, holes=23, underrun=2), Microphone=dict(expired=0, holes=20, underrun=5))
         self.assertEqual(verify_buffer_reads(text, traces, classes, 460, [5, 11]), [1, 1])
+        from linux_cut_relink import input_buffer_split
+        lines = ["System buffer gaps (stereo frames): 5 in published MP4s, 18 outside",
+                 "Microphone buffer gaps (stereo frames): 9 in published MP4s, 11 outside"]
+        published = input_buffer_split(lines, [23, 20])
+        self.assertEqual(verify_buffer_reads(text, traces, classes, 460, [5, 11], published=published), [1, 1])
+        self.assertEqual(input_buffer_split(lines[:1], [23, 0])["microphone"], [0, 0])
+        for bad in (lines[:1], lines*2, [lines[0].replace("18 outside", "17 outside"), lines[1]]):
+            with self.assertRaises(ValueError):
+                input_buffer_split(bad, [23, 20])
+        published["microphone"] = [8, 12]
+        with self.assertRaisesRegex(ValueError, "per-read hole positions"):
+            verify_buffer_reads(text, traces, classes, 460, [5, 11], published=published)
         with self.assertRaises(ValueError):
             verify_buffer_reads(text, traces, classes, 460, [6, 10])
         with self.assertRaises(ValueError):

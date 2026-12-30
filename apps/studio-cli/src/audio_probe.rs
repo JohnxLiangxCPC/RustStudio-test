@@ -2394,7 +2394,8 @@ fn interrupted_holes_only_count_the_confirmed_segment_before_retry() {
     assert_eq!(control.published_shared_buffer_holes(), None);
     assert_eq!(control.published_input_buffer_holes(), None);
     let report = || control.interrupted_mix().unwrap();
-    assert!(report().contains("2400 measured, saved amount unknown"));
+    assert!(report().contains("System buffer gaps (stereo frames): 2400 measured, saved amount unknown"));
+    assert!(report().contains("Microphone buffer gaps (stereo frames): 2400 measured, saved amount unknown"));
     control.track_publication(session.progress()).unwrap();
     assert_eq!(control.published_shared_buffer_holes(), Some(0));
     assert_eq!(control.published_input_buffer_holes(), Some([0; 2]));
@@ -2417,6 +2418,12 @@ fn interrupted_holes_only_count_the_confirmed_segment_before_retry() {
     let inside = 1920 - u64::from(lead) * 1600;
     assert_eq!(control.published_shared_buffer_holes(), Some(inside));
     assert_eq!(control.published_input_buffer_holes(), Some([inside; 2]));
+    for name in ["System", "Microphone"] {
+        assert!(report().contains(&format!(
+            "{name} buffer gaps (stereo frames): {inside} in published MP4s, {} outside",
+            2400 - inside
+        )));
+    }
     assert!(report().contains(&format!(
         "Simultaneous buffer gaps (stereo frames): {inside} in published MP4s, {} outside",
         2400 - inside

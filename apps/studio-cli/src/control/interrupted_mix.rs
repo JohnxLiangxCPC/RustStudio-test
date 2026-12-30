@@ -231,6 +231,21 @@ impl Control {
                 }
             }
         }
+        if let Some(inputs) = self.input_diagnostics() {
+            let saved = self.published_input_buffer_holes();
+            for (i, (name, missing)) in [("System", system), ("Microphone", mic)].into_iter().enumerate() {
+                let holes = inputs[i].gaps.holes;
+                if !(1..=missing).contains(&holes) {
+                    continue;
+                }
+                write!(message, "\n{name} buffer gaps (stereo frames): ").unwrap();
+                if let Some(count) = saved.map(|pair| pair[i]) {
+                    write!(message, "{count} in published MP4s, {} outside", holes - count).unwrap();
+                } else {
+                    write!(message, "{holes} measured, saved amount unknown").unwrap();
+                }
+            }
+        }
         if let Some(holes) = self.shared_buffer_holes()
             && (1..=both).contains(&holes)
             && both <= system.min(mic)

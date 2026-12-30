@@ -297,12 +297,32 @@ def interrupted_buffers(text, saved, *, check_reads=False):
     counts = buffer_split(lines, [inside, both-inside], [inputs[k]["missing"] for k in names],
                           [mix["breakdown"][k.title()]["holes"] for k in names])
     if check_reads:
-        counts["read_spans"] = verify_buffer_reads(text, traces, mix["breakdown"], saved, counts["holes"])
+        counts["input_split"] = input_buffer_split(lines, counts["per_input"])
+        counts["read_spans"] = verify_buffer_reads(text, traces, mix["breakdown"], saved, counts["holes"],
+                                                   published=counts["input_split"])
     return dict(**counts, saved=saved, mixed=mixed)
 
 
-def verify_buffer_reads(text, traces, breakdown, saved, expected):
-    """Rebuild only the overlap of the retained missing regions, then clip to video."""
+def input_buffer_split(lines, totals):
+    result = {}
+    for name, total in zip(("System", "Microphone"), totals, strict=True):
+        prefix = f"{name} buffer gaps"
+        rows = [s for s in lines if s.startswith(prefix)]
+        if not total and not rows:
+            result[name.lower()] = [0, 0]
+            continue
+        pattern = rf"{prefix} \(stereo frames\): (\d+) in published MP4s, (\d+) outside"
+        if not total or len(rows) != 1 or not (m := re.fullmatch(pattern, rows[0])):
+            raise ValueError("expected one published buffer gap split per affected input")
+        pair = list(map(int, m.groups()))
+        if sum(pair) != total:
+            raise ValueError("published buffer split differs from whole input")
+        result[name.lower()] = pair
+    return result
+
+
+def verify_buffer_reads(text, traces, breakdown, saved, expected, *, published=None):
+    """Clip each retained missing region and its intersection independently."""
     from preview_delivery import read_losses, read_parts, refresh_totals
 
     ranges = []
@@ -316,7 +336,13 @@ def verify_buffer_reads(text, traces, breakdown, saved, expected):
                             for key, label in (("expired", "expired"), ("hole", "holes"), ("pending", "underrun"))):
             raise ValueError("missing or inconsistent read classifications")
         sizes.append(len(reads))
-        ranges.append(iter((a, b) for a, b, _, kind in read_parts(reads) if kind == "hole"))
+        holes = [(a, b) for a, b, _, kind in read_parts(reads) if kind == "hole"]
+        if published is not None:
+            before = sum(max(0, min(saved, b)-a) for a, b in holes)
+            after = sum(max(0, b-max(saved, a)) for a, b in holes)
+            if [before, after] != published[name]:
+                raise ValueError("input buffer split disagrees with per-read hole positions")
+        ranges.append(iter(holes))
     # The two inputs need not split the same missing run at the same frame.
     x, y = ranges
     a, b = next(x, None), next(y, None)
