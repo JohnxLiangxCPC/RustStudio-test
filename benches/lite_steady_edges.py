@@ -171,7 +171,7 @@ def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame):
     last = rows[-1]["packet_index"] if rows else 0
     edges = []
     for index, line in enumerate(lines, 64):
-        m = re.fullmatch(rf"Private edge {name}: (\d+) (\d+) (-?\d+) (\d+) (\d+) (\d+) ([LSU])(?: ([LSU])(?: ([LSUNO]))?)?", line)
+        m = re.fullmatch(rf"Private edge {name}: (\d+) (\d+) (-?\d+) (\d+) (\d+) (\d+) ([LSU])(?: ([LSU])(?: ([LSUNOMWD]|[ECTIR][LSU]))?)?", line)
         if not m:
             raise ValueError("invalid private edge")
         seq, packet, start, width, before, after = map(int, m.groups()[:6])

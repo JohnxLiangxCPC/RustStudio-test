@@ -150,7 +150,7 @@ class TailOverlap(unittest.TestCase):
         def check(key):
             report = tone_path(setup.text, setup.returns, setup.audio, 1440)["system"]["short_events"]
             self.assertEqual(report, dict(windows={key: 1} if key else {},
-                                          weak_channels={key: 2} if key else {}))
+                                          weak_channels={key: 2} if key else {}, other_polls={}))
 
         check("unknown")
         edge["event_class"] = "S"
@@ -176,11 +176,11 @@ class TailOverlap(unittest.TestCase):
         self.assertEqual(_peer_class(row), "N")
         poll.update(intervening_polls=1, route_callbacks=["peer_pcm"])
         with patch("pipewire_cycles.earlier_polls") as earlier:
-            for wait, key in [(None, "O"), (0, "S"), (2666666, "S"), (2666667, "L")]:
+            for wait, key in [(None, "D"), (0, "S"), (2666666, "S"), (2666667, "L")]:
                 earlier.return_value = dict(callback=dict(wait_ns=wait))
                 self.assertEqual(_peer_class(row), key)
             poll["intervening_polls"] = 2
-            self.assertEqual(_peer_class(row), "O")
+            self.assertEqual(_peer_class(row), "M")
         self.assertEqual(_peer_class(dict(wait_class="S")), "U")
         events = {i: {("S", c) for c in classes} for i, classes in enumerate(
             ("NN", "NS", "SO", "US", "LO", "L", "L", "L", "L"))}
@@ -191,6 +191,34 @@ class TailOverlap(unittest.TestCase):
         short, peers = _short_events([1]*8+[0], rises, events, [0]*9, 7)
         self.assertEqual(short["windows"], dict(short=5, long=1, unknown=1))
         self.assertEqual(peers, dict(none=1, short=1, other=1, unknown=1, long=1))
+
+    def test_other_poll_route_and_duration_are_independent(self):
+        from lite_steady_tones import _peer_class, _short_events
+        from unittest.mock import patch
+
+        poll = dict(intervening_polls=1)
+        row = dict(packet=dict(poll=poll), prior_frames=128)
+        self.assertEqual(_peer_class(row), "W")
+        with patch("pipewire_cycles.earlier_polls") as earlier:
+            for route, callbacks, timeout, interrupted, kind, code in [
+                    ("peer_empty", 1, 0, 0, "callback", "E"),
+                    ("no_buffer+peer_pcm", 1, 0, 0, "callback", "C"),
+                    (None, 0, 1, 0, "timeout", "T"),
+                    (None, 0, 0, 1, "other", "I"),
+                    (None, 0, 0, 0, "other", "R")]:
+                poll.update(route_callbacks=[route] if route else None,
+                            intervening_work=dict(with_callback=callbacks, timeouts=timeout,
+                                                  interrupted=interrupted))
+                for wait, suffix in [(None, "U"), (2666666, "S"), (2666667, "L")]:
+                    earlier.return_value = {kind: dict(wait_ns=wait)}
+                    self.assertEqual(_peer_class(row), code+suffix)
+        cases = [("O",), ("M",), ("D",), ("W",), ("RL", "N"), ("EU", "S"),
+                 ("CS", "TU"), ("IS", "L"), ("RL", "U")]
+        events = {i: {("S", c) for c in codes} for i, codes in enumerate(cases)}
+        result, peers = _short_events([1]*9, {i: {"S"} for i in events}, events, [0]*9, 9)
+        self.assertEqual(peers, dict(other=7, long=1, unknown=1))
+        self.assertEqual(result["other_polls"], dict(legacy=1, multiple=1, peer_untimed=1,
+                         missing_route=1, ready_long=1, peer_empty_untimed=1, mixed=1))
 
     def test_partial_tail_keeps_unresolved_and_complete_tail_certifies_outside(self):
         setup = SteadyTones()

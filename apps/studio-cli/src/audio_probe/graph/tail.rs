@@ -14,6 +14,7 @@ struct Edge {
     wait: char,
     event: char,
     peer: char,
+    earlier_wait: Option<char>,
 }
 
 pub(super) struct Tail(Vec<Edge>);
@@ -22,6 +23,42 @@ impl Stats {
     pub(in crate::audio_probe) fn enable_tone_tail(&mut self) {
         self.tone_tail = Some(Tail(Vec::with_capacity(LIMIT)));
     }
+}
+
+// A lone poll can be classified without interpreting a sum as one wait.
+// Preserve the route even when the optional SPA timing is missing.
+fn earlier(
+    poll: Option<&NativePollTiming>,
+    classify: impl Fn(Option<u64>) -> char,
+) -> (char, Option<char>) {
+    let Some(p) = poll else {
+        return ('U', None);
+    };
+    match p.intervening_polls {
+        0 => return ('N', None),
+        1 => {}
+        _ => return ('M', None),
+    }
+    let Some(work) = p.intervening_work else {
+        return ('W', None);
+    };
+    let (kind, index) = match (work.with_callback, work.timeouts, work.interrupted) {
+        (1, 0, 0) => match work.callback_skips() {
+            Some([route]) if route.peer_pcm_only() => {
+                let wait = recording_wait::peer_wait_ns(p);
+                return (wait.map_or('D', |ns| classify(Some(u64::from(ns)))), None);
+            }
+            Some([route]) if *route == Default::default() => ('E', 0),
+            Some([_]) => ('C', 0),
+            _ => return ('W', None),
+        },
+        (0, 1, 0) => ('T', 1),
+        (0, 0, 1) => ('I', 2),
+        (0, 0, 0) if work.ready_polls == 1 => ('R', 2),
+        _ => return ('W', None),
+    };
+    let wait = work.spa_wall_ns().map(|times| u64::from(times[index][1]));
+    (kind, Some(classify(wait)))
 }
 
 impl Tail {
@@ -51,14 +88,7 @@ impl Tail {
         let event_ns = poll
             .and_then(recording_wait::final_event_ns)
             .map(|(ns, _)| u64::from(ns));
-        let peer = match poll {
-            None => 'U',
-            Some(p) if p.intervening_polls == 0 => 'N',
-            // A sum over multiple polls cannot identify a single peer wait.
-            Some(p) => {
-                recording_wait::peer_wait_ns(p).map_or('O', |ns| classify(Some(u64::from(ns))))
-            }
-        };
+        let (peer, earlier_wait) = earlier(poll, classify);
         self.0.push(Edge {
             packet,
             start,
@@ -68,6 +98,7 @@ impl Tail {
             wait: classify(wait),
             event: classify(event_ns),
             peer,
+            earlier_wait,
         });
     }
 
@@ -85,7 +116,7 @@ impl Tail {
             self.0.len()
         )?;
         for (i, edge) in self.0.iter().enumerate() {
-            writeln!(
+            write!(
                 out,
                 "Private edge {name}: {} {} {} {} {} {} {} {} {}",
                 MAX_GAPS + i,
@@ -98,6 +129,10 @@ impl Tail {
                 edge.event,
                 edge.peer
             )?;
+            if let Some(wait) = edge.earlier_wait {
+                write!(out, "{wait}")?;
+            }
+            writeln!(out)?;
         }
         Ok(())
     }
@@ -135,6 +170,39 @@ mod tests {
         assert!(report.contains("Private edge system: 65 66 128 128 16640 16896 U U U\n"));
         stats.enable_trace();
         assert!(stats.tone_tail.is_none());
+    }
+
+    #[test]
+    fn earlier_poll_keeps_the_return_route_without_spa_timing() {
+        let mut work = studio_platform::linux::audio::EarlierPolls::default();
+        let read = |work| {
+            let poll = NativePollTiming {
+                poll_request_ms: 10,
+                intervening_polls: 1,
+                intervening_time: None,
+                intervening_work: Some(work),
+                previous_publication: None,
+                before_final_poll: std::time::Duration::ZERO,
+                until_dequeue: std::time::Duration::ZERO,
+                until_first_process: None,
+                first_process_cpu: None,
+                input_after_first: None,
+                phases: None,
+            };
+            earlier(Some(&poll), |ns| if ns.is_some() { 'S' } else { 'U' })
+        };
+        assert_eq!(read(work), ('W', None));
+        work.ready_polls = 1;
+        assert_eq!(read(work), ('R', Some('U')));
+        work.ready_polls = 0;
+        work.interrupted = 1;
+        assert_eq!(read(work), ('I', Some('U')));
+        work.interrupted = 0;
+        work.timeouts = 1;
+        assert_eq!(read(work), ('T', Some('U')));
+        work.timeouts = 0;
+        work.with_callback = 1;
+        assert_eq!(read(work), ('E', Some('U')));
     }
 
     #[test]
@@ -178,8 +246,8 @@ mod tests {
         assert_eq!(tail.0[0].event, 'L');
         assert_eq!(tail.0[1].event, 'S');
         assert_eq!(tail.0[0].peer, 'N');
-        assert_eq!(tail.0[1].peer, 'O');
-        assert_eq!(tail.0[2].peer, 'O');
+        assert_eq!(tail.0[1].peer, 'W');
+        assert_eq!(tail.0[2].peer, 'M');
         let mut out = Vec::new();
         tail.write(&mut out, "microphone", 0, (MAX_GAPS + LIMIT + 1) as u64)
             .unwrap();

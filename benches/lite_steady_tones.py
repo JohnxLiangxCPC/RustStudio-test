@@ -44,14 +44,27 @@ def _peer_class(row):
         return "U"
     if count == 0:
         return "N"
-    if count != 1 or poll.get("route_callbacks") != ["peer_pcm"]:
-        return "O"
+    if count != 1:
+        return "M"
     from pipewire_cycles import earlier_polls
     earlier = earlier_polls(poll) or {}
-    wait = earlier.get("callback", {}).get("wait_ns")
+    work = poll.get("intervening_work") or {}
+    routes = poll.get("route_callbacks")
+    if routes:
+        if routes == ["peer"]:
+            return "W"  # Older reports do not distinguish empty and valid PCM.
+        code = "" if routes == ["peer_pcm"] else "E" if routes == ["peer_empty"] else "C"
+        kind = "callback"
+    elif work.get("timeouts") == 1:
+        code, kind = "T", "timeout"
+    elif work.get("with_callback") == 0 and "interrupted" in work:
+        code, kind = ("I" if work["interrupted"] else "R"), "other"
+    else:
+        return "W"
+    wait = earlier.get(kind, {}).get("wait_ns")
     if wait is None:
-        return "O"
-    return "L" if wait*48000 >= row["prior_frames"]*10**9 else "S"
+        return code+"U" if code else "D"
+    return code+("L" if wait*48000 >= row["prior_frames"]*10**9 else "S")
 
 
 def _gap_windows(rows, count, evidence=None, events=None):
@@ -153,11 +166,23 @@ def _correlation(rows, tail, count, masks, labels, rises):
                 **{key: counts[key] for key in ("located", "new_rise", "long", "short", "unknown")})
 
 
+def _other_poll_name(codes):
+    if len(codes) > 1:
+        return "mixed"
+    code, = codes
+    if len(code) == 1:
+        return {"O": "legacy", "M": "multiple", "W": "missing_route", "D": "peer_untimed"}[code]
+    kind = {"E": "peer_empty", "C": "local_skip", "T": "timeout",
+            "I": "interrupted", "R": "ready"}[code[0]]
+    return kind+"_"+{"L": "long", "S": "short", "U": "untimed"}[code[1]]
+
+
 def _short_events(missing, rises, events, joined, expected):
     """Classify incomplete bins with only short runnable waits on rising edges."""
     counts = Counter()
     weak = Counter()
     peers = Counter()
+    other = Counter()
     for i, gap in enumerate(missing):
         if not gap or rises.get(i) != {"S"}:
             continue
@@ -169,12 +194,15 @@ def _short_events(missing, rises, events, joined, expected):
             prior = {pair[1] for pair in events[i]}
             # A measured long peer wait is positive evidence even in a
             # mixed bin. Report short only with full earlier coverage.
+            unresolved = prior - {"N", "S", "U", "L"}
             group = ("long" if "L" in prior else "unknown" if "U" in prior else
-                     "other" if "O" in prior else "short" if "S" in prior else "none")
+                     "other" if unresolved else "short" if "S" in prior else "none")
             peers[group] += 1
+            if group == "other":
+                other[_other_poll_name(unresolved)] += 1
     if sum(counts.values()) != expected:
         raise ValueError("inconsistent short wait windows")
-    return dict(windows=dict(counts), weak_channels=dict(weak)), dict(peers)
+    return dict(windows=dict(counts), weak_channels=dict(weak), other_polls=dict(other)), dict(peers)
 
 
 def _repeated_edges(rows):
