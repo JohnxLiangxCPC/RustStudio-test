@@ -2165,7 +2165,26 @@ fn lite_session() {
         return;
     }
     if let Some(take) = &prior_take {
+        let check_saved = env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some();
+        let copy_saved = |app: &mut Desktop| {
+            assert!(app.recorder.has_saved_take());
+            let output = retry::click_text(&ctx, app, "Copy audio report");
+            let [egui::OutputCommand::CopyText(text)] = output.platform_output.commands.as_slice()
+            else {
+                panic!("missing saved audio report after retry");
+            };
+            assert!(text.starts_with("Saved take input coverage"));
+            assert!(!text.contains(&app.folder));
+            text.clone()
+        };
+        let saved = check_saved.then(|| copy_saved(&mut desktop));
         take.verify(&ctx, &mut desktop);
+        if let Some(saved) = saved {
+            assert_eq!(saved, copy_saved(&mut desktop));
+            for row in saved.lines().filter(|s| s.starts_with("Input timestamp gaps  ·")) {
+                println!("Lite copied {row}");
+            }
+        }
     }
     let result = desktop.recorder.result.as_ref().unwrap().as_ref();
     if let Some(folder) = parent {

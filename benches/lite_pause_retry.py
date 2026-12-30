@@ -1,0 +1,134 @@
+"""Check interrupted and saved Lite reports across a manual retry on private PipeWire."""
+import argparse
+from itertools import groupby
+import json
+from pathlib import Path
+import re
+import time
+
+from linux_cut_relink import check_detached, interrupt
+from lite_pause_report import LABELS, copied, decoded, marker_counts
+from probe_relink import ROUTES
+from recording_content import SHORT, weak_stereo_windows
+
+
+CASES = {
+    "clean": ("lite-retry-fixed-mic", "microphone", None),
+    "mic": ("lite-retry-fixed-mic", "microphone", "system"),
+    "system": ("lite-retry-system", "system", "microphone"),
+}
+
+
+def first_partial(parent, wait):
+    partial, = wait(lambda: list(parent.glob("RustStudio-*/00001.partial.mp4")))
+    return partial.parent
+
+
+def fail_first(row, parent, wait, graph, dump, link, source):
+    from pipewire_retry_recording import capture_links
+
+    row["stage"] = "record-first"
+    folder = first_partial(parent, wait)
+    start = time.monotonic_ns()
+    time.sleep(.14)
+    row["first_link"] = interrupt("relink-"+source, graph, dump, link)
+    remaining = start+590_000_000-time.monotonic_ns()
+    if remaining <= 0:
+        raise ValueError("missed terminal disconnection")
+    time.sleep(remaining/1e9)
+    initial = capture_links(dump(), graph)
+    link(*ROUTES[source], "-d")
+    check_detached(dump(), graph, initial, (source,))
+    row.update(stage="wait-for-retry", terminal_ns=time.monotonic_ns()-start)
+    return folder
+
+
+def save_retry(row, parent, wait, graph, dump, link, source):
+    row["stage"] = "record-retry"
+    folder = first_partial(parent, wait)
+    if source:
+        time.sleep(.30)
+        row["retry_link"] = interrupt("relink-"+source, graph, dump, link)
+    row["stage"] = "save-retry"
+    return folder
+
+
+def interrupted(weak, windows, source):
+    """The last outage has no return packet and must not produce another pause marker."""
+    left, right = (set(weak[source][side]) for side in ("left", "right"))
+    runs = []
+    for _, seq in groupby(enumerate(sorted(left & right)), lambda p: p[1]-p[0]):
+        bins = [b for _, b in seq]
+        if len(bins) >= 5:
+            runs.append([bins[0], bins[-1]+1])
+    if len(runs) != 2:
+        raise ValueError("expected a temporary and a terminal interruption")
+    (first, end), (cut, tail) = runs
+    if not 12 <= end-first <= 32 or tail < windows-1 or cut < end+5:
+        raise ValueError("incomplete recovery or missing terminal loss")
+    peer, = set(LABELS)-{source}
+    other = set().union(*weak[peer].values())
+    if any(i in other for i in ((first+end)//2, (cut+tail)//2)):
+        raise ValueError("other input weak during first take")
+    unavailable = left | right | other
+    for a, b in ((0, first), (end, cut)):
+        if not any(unavailable.isdisjoint(range(i, i+5)) for i in range(a, b-4)):
+            raise ValueError("missing stable tones in first take")
+    return runs
+
+
+def review(row, text, first, saved, inspect):
+    _, source, retry = CASES[row["lite_pause_retry"]]
+    row["stage"] = "compare-reports"
+    before = marker_counts(text, [source], "archived")
+    after = copied(text, [retry] if retry else [])
+    submitted, = re.findall(r"^Lite submitted audio: (\d+) stereo frames, 46400 published, \d+ outside$", text, re.M)
+    pictures, = re.findall(r"^Lite saved (\d+) frames$", text, re.M)
+    frames, rest = divmod(int(submitted), 1600)
+    if rest or frames <= 29:
+        raise ValueError("invalid first submission count")
+
+    def verify(path, failed, count, report):
+        result = dict(inputs=report, submitted=count)
+        row["stage"] = "inspect-first" if failed else "inspect-retry"
+
+        def compare(segments, counts, separate, continuous):
+            length = (sum(s["video_packets"] for s in segments)-1)*1600
+            windows = length//SHORT
+            for label, pcm in (("mp4", separate), ("aac", continuous)):
+                weak = weak_stereo_windows(pcm, length)
+                result[label] = (interrupted(weak, windows, source) if failed else
+                                 decoded(weak, windows, [retry] if retry else [], report))
+            if result["mp4"] != result["aac"]:
+                raise ValueError("inconsistent decoded interruptions")
+
+        checked = inspect(path, 30, count, interrupted=failed, on_decode=compare)
+        if "mp4" not in result or (checked["segments"] != 1 if failed else checked["segments"] < 2):
+            raise ValueError("unexpected number of verified MP4s")
+        result.update(files=checked["segments"], pictures=checked["pictures"], windows=checked["windows"])
+        return result
+
+    row["archived"] = verify(first, True, frames, before)
+    row["saved"] = verify(saved, False, int(pictures), after)
+
+
+def run(lite, portal, case):
+    from pipewire_retry_recording import trial
+    row = dict(lite_pause_retry=case)
+    try:
+        trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row)
+    except Exception as error:
+        error.add_note(row.get("stage", "setup"))
+        raise
+    if row["stage"] != "complete":
+        raise ValueError("incomplete retry")
+    return row
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("lite", type=Path)
+    parser.add_argument("portal", type=Path)
+    parser.add_argument("case", choices=CASES)
+    args = parser.parse_args()
+    print(json.dumps(run(args.lite, args.portal, args.case)))

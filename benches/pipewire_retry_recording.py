@@ -1644,6 +1644,46 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             run(video, "pw-link", source, target)
             return graph
 
+        if "lite_pause_retry" in row:
+            from lite_pause_retry import CASES, fail_first, save_retry, review
+
+            if fps != 30 or profile or row["lite_pause_retry"] not in CASES:
+                raise ValueError("expected a private Lite retry")
+            scenario, failed, replacement = CASES[row["lite_pause_retry"]]
+            parent = folder
+            parent.mkdir()
+            audio.pop("RUSTSTUDIO_PRIVATE_TRACE_GAPS", None)
+            audio["RUSTSTUDIO_PRIVATE_PAUSE_RETRY"] = "1"
+            log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            proc = launch(5, [scenario, parent], log)
+
+            def current_links():
+                return json.loads(run(audio, "pw-dump"))
+
+            try:
+                graph = connect()
+                folder = fail_first(row, parent, wait, graph, current_links, link, failed)
+                # connect checks the interrupted inventory and snapshots it before relinking.
+                retry = connect(graph[NODES[1]][1])
+                if any(retry[n][1] == graph[n][1] for n in NODES):
+                    raise ValueError("retry reused a capture node")
+                saved = save_retry(row, parent, wait, retry, current_links, link, replacement)
+                if proc.wait(timeout=12) or snapshot(folder) != preserved:
+                    raise ValueError("Lite retry failed or changed the first attempt")
+            except Exception:
+                log.seek(0)
+                panic = re.search(r"panicked at ([a-zA-Z0-9/_.:-]+)", log.read())
+                if panic:
+                    raise ValueError(f"Lite retry stopped at {panic[1]}") from None
+                raise
+            if (set(parent.iterdir()) != {folder, saved} or player.poll() is not None
+                    or set(NODES).intersection(nodes(audio))):
+                raise ValueError("unexpected outputs or incomplete retry teardown")
+            log.seek(0)
+            review(row, log.read(), folder, saved, inspect)
+            row["stage"] = "complete"
+            return
+
         if "lite_pauses" in row:
             from lite_pause_report import CASES, capture
 

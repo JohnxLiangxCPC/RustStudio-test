@@ -17,13 +17,14 @@ CASES = {
 }
 
 
-def copied(text, order):
-    rows = [line for line in text.splitlines() if line.startswith("Lite copied Input timestamp gaps")]
+def marker_counts(text, order, action):
+    prefix = f"Lite {action} Input timestamp gaps"
+    rows = [line for line in text.splitlines() if line.startswith(prefix)]
     if len(rows) != 2 or " gap trace:" in text:
         raise ValueError("expected two copied sources without tracing")
     result = {}
     for name, label in LABELS.items():
-        prefix = f"Lite copied Input timestamp gaps  ·  {label}  ·  "
+        prefix = f"Lite {action} Input timestamp gaps  ·  {label}  ·  "
         row, = [line.removeprefix(prefix) for line in rows if line.startswith(prefix)]
         counts = re.match(r"(\d+) before mixing, widest (\d+) frames  ·  ", row)
         if not counts:
@@ -35,16 +36,23 @@ def copied(text, order):
             raise ValueError(f"unexpected {name} pause count, expected {number}, observed {markers}")
         if total < number or (total > 0) != (widest > 96):
             raise ValueError("inconsistent pause and timestamp counts")
+        result[name] = dict(marked=number, gaps=total, widest=widest)
+    return result
+
+
+def copied(text, order):
+    result = marker_counts(text, order, "copied")
+    for name, entry in result.items():
         missing, = re.findall(rf"^Lite {name} missing (\d+) frames$", text, re.M)
         longest = re.findall(rf"^Lite {name} longest (\d+) frames from (\d+)$", text, re.M)
-        if len(longest) != int(int(missing) > 0) or (number and not longest):
+        if len(longest) != int(int(missing) > 0) or (entry["marked"] and not longest):
             raise ValueError("missing saved gap bounds")
-        result[name] = dict(marked=number, gaps=total, widest=widest, missing=int(missing))
+        entry["missing"] = int(missing)
         if longest:
             width, start = map(int, longest[0])
             if not 0 < width <= int(missing):
                 raise ValueError("invalid longest gap")
-            result[name].update(start=start, width=width)
+            entry.update(start=start, width=width)
     return result
 
 

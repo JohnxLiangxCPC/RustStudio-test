@@ -1,45 +1,85 @@
-name: Exercise the saved Lite pause tooltip on the affected route
+name: Check interrupted and saved Lite reports through manual retry
 on:
   push:
-    branches: [probe/lite-stream-route-guidance2-20261230]
+    branches: [probe/lite-pause-retry-20261230]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  workspace:
-    env:
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
+
+  lite:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Reject inconsistent copies and incomplete stereo recovery
+        working-directory: benches
+        run: |
+          python3 -B -m unittest test_lite_pause_report test_lite_pause_retry 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Check default Linux workspace
+      - name: Build the release Lite session fixture
         run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace
-      - name: Check all Linux features
-        if: success() || failure()
+          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
+          #!/bin/bash
+          set -e
+          install -m755 "$1" "$RUNNER_TEMP/lite"
+          exec "$@"
+          RUNNER
+          chmod +x "$RUNNER_TEMP/keep-test"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::tests::
+          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
+          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
+      - name: Build test portal
         run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features
-      - name: Verify the tooltip test was enabled
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Check private capture and every MP4
+        shell: bash
         run: |
-          cargo test --locked --all-features -p desktop --bin desktop -- saved_gap_hover_guides_only_inputs 2>&1 | tee "$RUNNER_TEMP/hover"
-          grep '^test result: ok. 1 passed' "$RUNNER_TEMP/hover" | sed 's/^/::notice::Tooltip /'
-      - name: Verify formatting of the edited report
-        if: success() || failure()
-        run: |
-          rustfmt --edition 2024 --check apps/desktop/src/audio_report.rs 2>&1 | tee "$RUNNER_TEMP/fmt" || {
-            head -18 "$RUNNER_TEMP/fmt" | sed 's/^/::error::/'
+          failed=0
+          docker run --rm \
+            -v "$RUNNER_TEMP/lite:/lite:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              /lite --exact lite_session --list | grep "^lite_session: test"
+              cd /project/benches
+              python3 -B - <<PYTEST
+          from pathlib import Path
+          import json
+          from lite_pause_retry import run, CASES
+          import traceback
+          errors = 0
+          for case in CASES:
+              try:
+                  row = run(Path("/lite"), Path("/portal"), case)
+              except Exception as error:
+                  errors += 1
+                  row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
+                             where=[(frame.name,frame.lineno) for frame in traceback.extract_tb(error.__traceback__)[-5:]])
+                  if isinstance(error,ValueError):
+                      row["reason"] = str(error)[:160]
+              print(json.dumps(row,separators=(",",":")))
+          raise SystemExit(int(errors>0))
+          PYTEST
+            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
+          if test "$failed" -ne 0; then
+            tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
-          }
+          fi
