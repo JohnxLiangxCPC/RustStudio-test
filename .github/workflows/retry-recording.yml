@@ -1,7 +1,7 @@
-name: Verify repeated source picture at MP4 cut and locate weak audio windows
+name: Match Linux mix loss and capture counters to weak decoded audio
 on:
   push:
-    branches: [probe/lite-stripe-boundary-20261230]
+    branches: [probe/lite-cut-audio-20261230]
 permissions:
   contents: read
 jobs:
@@ -15,7 +15,7 @@ jobs:
       - name: Check stop and rotation invariants
         working-directory: benches
         run: |
-          python3 -B -m unittest test_linux_cut_stop test_linux_cut_pattern -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_linux_cut_stop test_linux_cut_pattern test_linux_cut_audio -v 2>&1 | tee /tmp/tests.log || { tail -12 /tmp/tests.log | tac | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' /tmp/tests.log | sed 's/^/::notice::/'
       - name: Build Linux CLI and verify both independent and continuous decoding
         shell: bash
@@ -64,10 +64,10 @@ jobs:
           from linux_cut_stop import run, Path
           out=Path("/project/target/release")
           failures=0
-          for index,case in enumerate(("marked","boundary","boundary","marked")*2,1):
+          for index,case in enumerate(("observe","pause","pause","observe")*2,1):
               try:
                   row=run(out/"studio-cli",out/"examples/test_portal","720p30",1,360,
-                          pattern=Path("/tmp/pattern"),omit=None if case=="marked" else case)
+                          pattern=Path("/tmp/pattern"),audio=case)
                   row["case"]=case
                   row["trial"]=index
                   print("::notice::Take",json.dumps(row,separators=(",",":")))

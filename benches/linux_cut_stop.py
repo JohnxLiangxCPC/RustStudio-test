@@ -137,14 +137,17 @@ def stop_and_verify(row, folder, proc, log, wait, inspect):
                observed_to_request_us=(sent - observed) // 1000, request_to_exit_us=(elapsed + 999) // 1000)
 
 
-def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None):
+def run(cli, portal, profile, cut, delay, *, pattern=None, omit=None, audio=None):
     from pipewire_retry_recording import trial
     row = dict(profile=profile, stop_cut=cut, delay_ms=delay)
     if (omit not in (None, "pair", "boundary") or (omit and not pattern)
             or (pattern and (profile != "720p30" or cut != 1))):
         raise ValueError("controlled omissions require a marked 720p30 source and first cut")
+    if audio is not None and (audio not in ("observe", "pause") or profile != "720p30" or cut != 1):
+        raise ValueError("audio observation requires the first 720p30 cut")
     option = (pattern.resolve(strict=True), omit) if pattern else None
-    trial(cli.resolve(strict=True), portal.resolve(strict=True), MODES[profile].fps, row, stop_pattern=option)
+    trial(cli.resolve(strict=True), portal.resolve(strict=True), MODES[profile].fps, row,
+          stop_pattern=option, profile=audio is not None, stop_audio=audio)
     if row["stage"] != "complete":
         raise ValueError("stop trial did not complete")
     return row
@@ -160,6 +163,8 @@ if __name__ == "__main__":
     parser.add_argument("--pattern", type=Path, help="test-only pipewire_pattern binary for 720p30 cut 1")
     parser.add_argument("--omit", nargs="?", const="pair", choices=("pair", "boundary"),
                         help="withhold marked source slots 14 and 29 (pair) or 29 through 31 (boundary)")
+    parser.add_argument("--audio", choices=("observe", "pause"),
+                        help="join mix loss and weak tones to pw-profiler, optionally pausing the recorder for 55 ms")
     args = parser.parse_args()
     print(json.dumps(run(args.cli, args.portal, args.profile, args.cut, args.delay_ms,
-                         pattern=args.pattern, omit=args.omit)))
+                         pattern=args.pattern, omit=args.omit, audio=args.audio)))

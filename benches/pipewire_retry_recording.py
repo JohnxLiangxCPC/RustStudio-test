@@ -1470,7 +1470,8 @@ def restore_links(routes, row, connect):
 
 
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
-          cut="microphone", observer=None, lite_delays=None, native_priority=None, stop_pattern=None):
+          cut="microphone", observer=None, lite_delays=None, native_priority=None, stop_pattern=None,
+          stop_audio=None):
     if lite_delays is not None:
         row["lite_delays"] = lite_delays
     if native_priority is not None:
@@ -1639,13 +1640,40 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             from linux_cut_stop import check_request, stop_and_verify
 
             check_request(row, fps)
+            scenario = "stop"
+            if stop_audio is not None:
+                if not profile or stop_audio not in ("observe", "pause"):
+                    raise ValueError("expected profiled audio stop")
+                scenario = "trace-stop"
+                raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+                profiler = sp.Popen(["pw-profiler", "-J", "-r", REMOTE], cwd=root, env=audio,
+                                    stdout=raw, stderr=sp.DEVNULL)
+                stack.callback(stop, profiler)
             log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
             proc = start(["dbus-run-session", "--", portal, cli, str(pattern), "10",
-                          "stop", folder, "1", row["profile"]], audio, log, stdin=sp.PIPE)
+                          scenario, folder, "1", row["profile"]], audio, log, stdin=sp.PIPE)
             row["stage"] = "connect"
             try:
-                connect()
+                graph = connect()
+                if stop_audio is not None:
+                    row["stage"] = "audio-profile"
+                    task = capture_task(json.loads(run(audio, "pw-dump")), graph)
+                    verify_recorder(task, proc, portal, cli)
+                    wait(lambda: (folder / "00001.partial.mp4").is_file())
+                    time.sleep(.60)
+                    if stop_audio == "pause":
+                        row["pause"] = pause_recorder(task, proc, portal, cli, 55)
                 stop_and_verify(row, folder, proc, log, wait, inspect)
+                if stop_audio is not None:
+                    from linux_cut_audio import correlate
+
+                    row["stage"] = "audio-review"
+                    profiler.send_signal(signal.SIGINT)
+                    if profiler.wait(timeout=3):
+                        raise RuntimeError("stop profiler exit")
+                    raw.seek(0)
+                    log.seek(0)
+                    row["audio_trace"] = correlate(row, log.read(), json.load(raw))
                 if stop_pattern is not None:
                     row["stage"] = "markers"
                     verify_pattern(row, folder, producer, report, stop_pattern[1])
