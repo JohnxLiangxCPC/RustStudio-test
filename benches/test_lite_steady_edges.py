@@ -124,6 +124,32 @@ microphone mix losses: 0 spans"""
 
 
 class ToneTail(unittest.TestCase):
+    def test_duplicate_endpoints_beyond_full_trace_keep_bounds_without_creating_a_rise(self):
+        from lite_steady_edges import tone_tail
+        from lite_steady_tones import _gap_windows, _repeated_edges
+
+        node = NODES[0]
+        rows = [dict(packet_index=i+1) for i in range(64)]
+        source = dict(gaps=65, packets=66, widest=128)
+        text = ("Private gap tail system: 1 intervals, 0 omitted\n"
+                "Private edge system: 64 65 450 128 0 480 L")
+        by = {0: [0, 1], 480: [2, 3]}
+        for values, label in [([0, 1, 2, 3], "all"), ([0, 1, 1, 3], "some"), ([2]*4, "none")]:
+            ticks = [dict(sequence=i+int(i > 1), stamp=(i//2)*10_000_000,
+                          inputs={node: value}) for i, value in enumerate(values)]
+            edge, = tone_tail(text, "system", source, rows, 1, ticks, node, by)["rows"]
+            evidence = {}
+            labels, rises = _gap_windows([edge], 2, evidence)
+            self.assertEqual(rises, {})
+            self.assertEqual(labels, {0: "ambiguous", 1: "ambiguous"})
+            self.assertEqual(evidence, {i: {"ambiguous_"+label} for i in range(2)})
+            result = _repeated_edges(rows+[edge]*6)
+            self.assertEqual(result["counts"], {label: 6})
+            self.assertEqual(len(result["samples"]), 4)
+            self.assertEqual(result["samples"][0], dict(
+                index=64, start=450, frames=128, skipped=[1, 1],
+                xruns=[values[2]-values[1], values[3]-values[0]]))
+
     def test_late_edges_keep_order_and_do_not_interpolate_outside_observations(self):
         from lite_steady_edges import tone_tail
 

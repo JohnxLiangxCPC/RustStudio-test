@@ -143,6 +143,18 @@ def late_by_wait(source, rows, edges, spans, omitted):
     return dict(groups=groups, omitted=missing)
 
 
+def _unpaired(row, reason, ticks, node, by_frame, before, after):
+    row["scope"] = reason
+    if reason == "ambiguous":
+        from lite_driver_steps import candidate_bounds
+
+        # Bracket capture changes for all possible endpoints, even beyond
+        # the detailed trace. Never turn a bound into a matched callback.
+        bounds = candidate_bounds(ticks, (node,), by_frame[before], by_frame[after])
+        row["capture_bounds"] = bounds["xruns"][node]
+        row["skip_bounds"] = bounds["skipped"]
+
+
 def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame):
     """Match compact overflow edges only for the opt-in private tone analysis."""
     if "Private gap tail " not in text and "Private edge " not in text:
@@ -171,7 +183,7 @@ def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame):
         edge = dict(start=start, frames=width, wait_class=m[7])
         match = scope(ticks, by_frame, before, after)
         if isinstance(match, str):
-            edge["scope"] = match
+            _unpaired(edge, match, ticks, node, by_frame, before, after)
         else:
             a, b = match
             left, right, following = (ticks[i]["inputs"][node] for i in (a, b, b+1))
@@ -215,7 +227,7 @@ def track_returns(inputs, text, clocks, records, *, load_bounds=None):
             row = dict(index=i, packet_index=int(ids[i][1]), start=start, frames=width)
             rows.append(row)
             if isinstance(match, str):
-                row["scope"] = match
+                _unpaired(row, match, ticks, node, by_frame, before, end)
                 continue
             left, right = match
             packet = packet_return(text, name, i, end, ticks, paused=False)

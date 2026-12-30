@@ -18,6 +18,11 @@ def _weak(channels, count):
     return masks
 
 
+def _candidate_group(row):
+    low, high = row["capture_bounds"]
+    return "all" if low else "some" if high else "none"
+
+
 def _gap_windows(rows, count, evidence=None):
     """Classify each touched bin once, retaining the original rise indicator."""
     labels = {}
@@ -49,6 +54,8 @@ def _gap_windows(rows, count, evidence=None):
                     detail = label
                     if label == "flat" and row.get("next_xruns"):
                         detail = "flat_then_rise"
+                    elif label == "ambiguous" and "capture_bounds" in row:
+                        detail = "ambiguous_" + _candidate_group(row)
                     elif label == "rise":
                         detail = {"S": "short", "L": "long", "U": "unknown"}[wait_class]
                     evidence.setdefault(i, set()).add(detail)
@@ -109,6 +116,20 @@ def _correlation(rows, tail, count, masks, labels, rises):
             counts[key] += channels
     return dict(edges=len(tail["rows"]), omitted=tail["omitted"],
                 **{key: counts[key] for key in ("located", "new_rise", "long", "short", "unknown")})
+
+
+def _repeated_edges(rows):
+    """Retain bounded numeric examples separately from the per-bin counts."""
+    counts = Counter()
+    samples = []
+    for index, row in enumerate(rows):
+        if "capture_bounds" not in row:
+            continue
+        counts[_candidate_group(row)] += 1
+        if len(samples) < 4:
+            samples.append(dict(index=index, start=row["start"], frames=row["frames"],
+                                xruns=row["capture_bounds"], skipped=row["skip_bounds"]))
+    return dict(counts=dict(counts), samples=samples)
 
 
 def _exceptions(missing, evidence, outside, native, route, joined, partial):
@@ -199,6 +220,7 @@ def tone_path(text, returns, audio, frames):
             partial["without_rise"] = totals["partial_input"]-matched
             partial["without_gap"] = totals["rise_window"]-matched
             result[name]["partial_wait"] = partial
+            result[name]["repeated_edges"] = _repeated_edges(rows)
             result[name]["exceptions"] = _exceptions(missing, evidence, outside, native, route,
                                                      joined, partial)
         if native is not None:
