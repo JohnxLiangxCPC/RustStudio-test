@@ -1,7 +1,7 @@
-name: Verify repeated access scheduling with switch marker checks
+name: Match both repeated packet gaps against driver ticks and follower wakeups
 on:
   push:
-    branches: [probe/lite-profiled-microphone-switch-20261230]
+    branches: [probe/lite-multiple-pause-packets-20261230]
 permissions:
   contents: read
 env:
@@ -72,7 +72,7 @@ jobs:
           errors = 0
           for index, case in enumerate(("access-mic","access-system","switch-mic","switch-system")):
               try:
-                  row = run(Path("/lite"), Path("/portal"), case, repeat="both", first_delay_ms=100, system_hz=2640, retry_delay_ms=140, profile=True, input_marker=case.startswith("switch-"))
+                  row = run(Path("/lite"), Path("/portal"), case, repeat="both", first_delay_ms=100, system_hz=2640, retry_delay_ms=140, packet_edges=True, right_first=index >= 2, input_marker=case.startswith("switch-"))
               except Exception as error:
                   errors += 1
                   row = dict(case=case, failure=type(error).__name__,stage=getattr(error,"__notes__",[]),
@@ -81,6 +81,10 @@ jobs:
                       row["reason"] = str(error)[:220]
               row["trial_index"] = index
               for n, phases in enumerate(row.pop("schedules", [])):
+                  for name in ("microphone", "system"):
+                      for i, edge in enumerate(phases[name].pop("packet_edges")):
+                          item = dict(trial_index=index,take=n,source=name,ordinal=i,edge=edge)
+                          print(json.dumps(item,separators=(",",":")),flush=True)
                   chunk = json.dumps(dict(trial_index=index,take=n,phases=phases),separators=(",",":"))
                   if len(chunk) > 4050:
                       raise ValueError("oversized phases")
@@ -91,8 +95,8 @@ jobs:
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          grep '^{' "$RUNNER_TEMP/results" | grep -v '"phases":' | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 12 || failed=1
+          grep '^{' "$RUNNER_TEMP/results" | grep -v '"phases":' | grep -v '"ordinal":' | sed 's/^/::notice::/' || true
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 28 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -103,3 +107,15 @@ jobs:
         run: |
           grep '^{' "$RUNNER_TEMP/results" | grep '"phases":' | sed 's/^/::notice::/'
           test "$(grep -c '"phases":' "$RUNNER_TEMP/results")" = 8
+      - name: Keep packet boundaries on both attempts
+        if: always()
+        shell: bash
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"ordinal":0' | sed 's/^/::notice::/'
+          test "$(grep -c '"ordinal":0' "$RUNNER_TEMP/results")" = 8
+      - name: Keep second packet boundaries on both attempts
+        if: always()
+        shell: bash
+        run: |
+          grep '^{' "$RUNNER_TEMP/results" | grep '"ordinal":1' | sed 's/^/::notice::/'
+          test "$(grep -c '"ordinal":1' "$RUNNER_TEMP/results")" = 8

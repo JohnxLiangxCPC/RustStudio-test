@@ -73,3 +73,43 @@ system gap native: 0 packet 11 driver 1920, available 1 to 0, discontinuity fals
                 pause_edge(bad, "system", report, clocks, records)
         with self.assertRaises(ValueError):
             pause_edge(text, "system", dict(report, pause_frames=1000), clocks, records)
+
+    def test_match_each_pause_by_native_clock_and_packet_including_a_shared_endpoint(self):
+        from lite_pause_edges import pause_edges
+        clocks = cycles([1, 3, 5])
+        records = []
+        for t in clocks:
+            records.append(dict(type="clock", nsec=t["stamp"]))
+            if t["inputs"]:
+                records.append(dict(type="follower", name=NODES[0], xrun_count=2, status="not-triggered"))
+        report = dict(gaps=2, marked=2, widest=480, pause_frames=960, pause_packets=[11, 12])
+        text = "system gap trace: 2 intervals, 0 omitted"
+        for i in range(2):
+            text += f"""
+system gap cycles: {480+960*i} to {1440+960*i}, missing 480 input frames
+system gap position: {i} starts {4000+960*i} for 480 frames
+system gap buffer: {i} prior 480 frames held 10 ns, next dequeue 19999990 ns after return
+system gap handoff: {i} prior producer 3 ns consumer 2 ns, next held 10 ns producer 5 ns consumer 4 ns
+system gap native: {i} packet {11+i} driver 960, available 1 to 0, discontinuity false to true, reasons none to pause, empty none"""
+        def read(data=text, row=report, commands=None):
+            return pause_edges(data, "system", row, clocks, records, commands=commands)
+        self.assertEqual([(e["packet"], e["absent_frames"], e["visible"]) for e in read()],
+                         [(11, 480, []), (12, 480, [])])
+        for bad in (dict(report, pause_frames=480), dict(report, pause_packets=[12, 11]),
+                    dict(report, marked=1), dict(report, pause_empty=dict(positioned=None, overlap=None))):
+            with self.assertRaises(ValueError):
+                read(row=bad)
+        for bad in (text.replace("packet 12", "packet 11"), text.replace("1440 to", "480 to")):
+            with self.assertRaises(ValueError):
+                read(data=bad)
+        with self.assertRaises(ValueError):
+            read(commands=[{}, {}])
+        with self.assertRaises(ValueError):
+            pause_edge(text, "system", report, clocks, records)
+        partial = text.replace("to pause, empty none", "to empty_sized+pause, empty 1 chunks 360 frames at 240", 1)
+        partial = partial.replace("to pause, empty none", "to empty_zero+pause, empty none")
+        edges = read(data=partial, row=dict(report, pause_empty=dict(positioned=480, overlap=240)))
+        self.assertEqual(edges[0]["coverage"]["absent_empty"], 240)
+        self.assertIsNone(edges[1]["coverage"])
+        with self.assertRaises(ValueError):
+            read(data=partial, row=dict(report, pause_empty=dict(positioned=960, overlap=240)))

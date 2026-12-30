@@ -1810,10 +1810,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 traces = (None, None)
                 if row.get("packet_edges"):
                     first, second = text.split("Lite finished first attempt.")
-                    if len(operations) != (4 if failed and replacement else 0):
+                    split = 2 * sum(v["marked"] for v in row["archived"]["inputs"].values())
+                    expected = split + 2 * sum(v["marked"] for v in row["saved"]["inputs"].values())
+                    if len(operations) != expected:
                         raise ValueError("wrong count of stereo operations")
-                    traces = ((first, row["archived"]["inputs"], operations[:2]),
-                              (second, row["saved"]["inputs"], operations[2:]))
+                    traces = ((first, row["archived"]["inputs"], operations[:split]),
+                              (second, row["saved"]["inputs"], operations[split:]))
                 row["schedules"] = access_schedules(records, observations, (failed, replacement),
                                                     traces=traces, repeat=row.get("repeat"))
             row["stage"] = "complete"

@@ -83,9 +83,11 @@ def _phases(records, graph, points, labels, interrupted, *, routes=False, trace=
                            skipped_cycles=sum(delta-1 for delta in steps),
                            unassigned=driver["xruns"]-sum(p["xruns"] or 0 for p in stages.values()))
         if trace is not None:
-            from lite_pause_edges import pause_edge
+            from lite_pause_edges import pause_edge, pause_edges
             text, inputs, commands = trace
-            result[key]["packet_edge"] = pause_edge(
+            repeated = "second_transition" in labels
+            read = pause_edges if repeated else pause_edge
+            result[key]["packet_edges" if repeated else "packet_edge"] = read(
                 text, key, inputs[key], ticks, records, commands=commands if key == interrupted else None)
     return result
 
@@ -113,8 +115,8 @@ def access_schedules(records, observations, sources, *, traces=(None, None), rep
         if len(points) != (6 if twice else 4) or source not in (None, "microphone", "system"):
             raise ValueError("unexpected stereo relink observations")
         if twice:
-            if source is None or trace is not None:
-                raise ValueError("repeated stereo relinks require a source and no packet edge trace")
+            if source is None:
+                raise ValueError("repeated stereo relinks require a source")
             labels = ("connected", "transition", "between", "second_transition", "restored")
         else:
             labels = ("connected", "transition" if source else "steady", "restored")
