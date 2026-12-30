@@ -107,6 +107,15 @@ def marker_context(pcm, offset, index, frames):
     return levels
 
 
+class MarkerExcess(ValueError):
+    """Keep the exact channel and frame available to paired decode comparisons."""
+
+    def __init__(self, hz, channel, offset):
+        super().__init__(f"unexpected {hz} Hz microphone on {channel} at frame {offset}")
+        self.channel = channel
+        self.offset = offset
+
+
 def stereo_windows(pcm, offsets, *, microphone_marker=None, presented_frames=None):
     """Test both private tones in both speakers, using mix-relative offsets."""
     forbidden = None
@@ -123,7 +132,7 @@ def stereo_windows(pcm, offsets, *, microphone_marker=None, presented_frames=Non
             if forbidden:
                 level = tone_level(samples, forbidden)
                 if level >= MARKER_LIMIT:
-                    error = ValueError(f"unexpected {forbidden} Hz microphone on {channel} at frame {offset}")
+                    error = MarkerExcess(forbidden, channel, offset)
                     if presented_frames is not None:
                         values = marker_context(pcm, offset, index, presented_frames)
                         error.add_note(f"Adjacent 440/660/1160 Hz levels: {values}")
@@ -371,15 +380,19 @@ def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, on_dec
     separate = array("f")
     for index, count in enumerate(counts, 1):
         separate.extend(decode(["-i", folder / f"{index:05d}.mp4"], count))
+    def decode_joined():
+        with joined_aac(folder, segments) as packets:
+            return decode(["-f", "aac", "-i", "pipe:0"], sum(counts), packets)
+
+    if on_decode is not None:
+        continuous = decode_joined()
+        on_decode(segments, [n*1024 for n in counts], separate, continuous)
     independent = weak_stereo_windows(separate, frames, microphone_marker=microphone_marker)
     if recovery_ends is not None:
         edges = recovery_edges(separate, frames, recovery_ends)
+    del separate
     if on_decode is None:
-        del separate
-    with joined_aac(folder, segments) as packets:
-        continuous = decode(["-f", "aac", "-i", "pipe:0"], sum(counts), packets)
-    if on_decode is not None:
-        on_decode(segments, [n*1024 for n in counts], separate, continuous)
+        continuous = decode_joined()
     result = dict(windows=frames // SHORT, independent=independent, continuous=weak_stereo_windows(continuous, frames, microphone_marker=microphone_marker))
     if recovery_ends is not None:
         result["edges"] = dict(independent=edges, continuous=recovery_edges(continuous, frames, recovery_ends))

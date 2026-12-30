@@ -37,3 +37,30 @@ class MarkerContext(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected 440 Hz microphone on left at frame 480") as error:
             stereo_windows(pcm, [0, SHORT, 2*SHORT], microphone_marker=ALTERNATE_MIC, presented_frames=3*SHORT)
         self.assertEqual(error.exception.__notes__, [f"Adjacent 440/660/1160 Hz levels: {[a, b, c]}"])
+
+    def test_paired_window_uses_actual_packet_cut_and_correct_channel(self):
+        from lite_pause_retry import paired_marker
+        sizes = [47*1024, 48*1024]
+        frames = sum(sizes)-LEAD_IN-96
+        pcm = [0.0]*(2*sum(sizes))
+        other = pcm.copy()
+        other[2*(LEAD_IN+47_520+1)+1] = .2
+
+        def pair(offset, channel="left"):
+            return paired_marker(pcm, other, sizes, frames, offset, channel)
+
+        self.assertEqual(pair(47_520)["restart_frames"], 32)
+        self.assertTrue(pair(47_520)["same_pcm"])
+        self.assertFalse(pair(47_520, "right")["same_pcm"])
+        self.assertEqual(pair(47_552)["restart_frames"], 0)
+        self.assertEqual(pair(46_528)["restart_frames"], SHORT)
+        self.assertEqual(pair(46_048)["restart_frames"], 0)
+        self.assertIsNone(pair(frames-SHORT)["continuous_levels"][2])
+        with self.assertRaises(ValueError):
+            pair(frames-SHORT+1)
+
+    def test_threshold_error_retains_exact_frame_and_side(self):
+        from recording_content import MarkerExcess
+        with self.assertRaises(MarkerExcess) as failure:
+            stereo_windows(example(True), [SHORT], microphone_marker=ALTERNATE_MIC, presented_frames=3*SHORT)
+        self.assertEqual((failure.exception.offset, failure.exception.channel), (SHORT, "left"))

@@ -1,6 +1,6 @@
 """Check interrupted and saved Lite reports across a manual retry on private PipeWire."""
 import argparse
-from itertools import groupby
+from itertools import accumulate, groupby
 import json
 from pathlib import Path
 import re
@@ -9,7 +9,8 @@ import time
 from linux_cut_relink import check_detached, interrupt
 from lite_pause_report import LABELS, copied, decoded, marker_counts
 from probe_relink import ROUTES
-from recording_content import ALTERNATE_MIC, ORIGINAL_MIC, SHORT, marker_context, weak_stereo_windows
+from recording_content import (ALTERNATE_MIC, LEAD_IN, ORIGINAL_MIC, SHORT, MarkerExcess,
+                               marker_context, weak_stereo_windows)
 
 
 CASES = {
@@ -107,6 +108,23 @@ def verify_runs(output, trace, action, name, report):
     report["pause_packets"] = [packets[i] for i in pauses]
 
 
+def paired_marker(separate, continuous, sizes, frames, offset, channel):
+    """Compare the same unpadded channel window, including partial overlaps with AAC starts."""
+    if (not sizes or any(n <= 0 or n % 1024 for n in sizes)
+            or not 0 <= sum(sizes)-LEAD_IN-frames < 1024 or not 0 <= offset <= frames-SHORT
+            or len(separate) != len(continuous) or len(separate) != 2*sum(sizes)):
+        raise ValueError("invalid paired microphone window")
+    index = ("left", "right").index(channel)
+    start = LEAD_IN + offset
+    end = start + SHORT
+    overlap = sum(max(0, min(end, cut+1024)-max(start, cut)) for cut in accumulate(sizes[:-1]))
+    window = slice(start*2+index, end*2, 2)
+    return dict(frame=offset, channel=channel, restart_frames=overlap,
+                same_pcm=separate[window] == continuous[window],
+                levels=marker_context(separate, offset, index, frames),
+                continuous_levels=marker_context(continuous, offset, index, frames))
+
+
 def review(row, text, first, saved, inspect):
     scenario, source, retry = CASES[row["lite_pause_retry"]]
     access = scenario == "lite-retry-source-hidden"
@@ -145,7 +163,12 @@ def review(row, text, first, saved, inspect):
             length = (sum(s["video_packets"] for s in segments)-1)*1600
             windows = length//SHORT
             for label, pcm in (("mp4", separate), ("aac", continuous)):
-                weak = weak_stereo_windows(pcm, length, microphone_marker=marker)
+                try:
+                    weak = weak_stereo_windows(pcm, length, microphone_marker=marker)
+                except MarkerExcess as error:
+                    pair = paired_marker(separate, continuous, counts, length, error.offset, error.channel)
+                    error.add_note(f"Paired marker ({label}) {json.dumps(pair, separators=(',', ':'))}")
+                    raise
                 if switch:
                     result["excluded_peak"][label] = [
                         max(weak[key][side]["level"] for key in ("excluded_peak", "excluded_tail") if key in weak)
@@ -154,9 +177,8 @@ def review(row, text, first, saved, inspect):
                         peak, channel = max(
                             ((weak[key][side], i) for key in ("excluded_peak", "excluded_tail") if key in weak
                              for i, side in enumerate(("left", "right"))), key=lambda item: item[0]["level"])
-                        result["marker_context"] = dict(
-                            frame=peak["frame"], channel=("left", "right")[channel],
-                            levels=marker_context(pcm, peak["frame"], channel, length))
+                        result["marker_context"] = paired_marker(
+                            separate, continuous, counts, length, peak["frame"], ("left", "right")[channel])
                 if failed and not access:
                     result[label] = interrupted(weak, windows, source)
                 else:
