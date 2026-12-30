@@ -300,3 +300,29 @@ class ShortWaitReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "post-wait CPU"):
             verify_short_waits(text, tracks)
         verify_short_waits(text.replace("8 of 8", "3 of 8").replace("3 of 3 measured", "0 of 3 measured"), tracks)
+
+    def test_peer_wait_is_counted_only_with_unique_mixed_positions_and_short_final_wait(self):
+        from full_hd_dispatch import verify_short_waits
+
+        def gap(earlier, final=2966, route="peer_pcm", count=1):
+            cb = dict(count=1, routes=[route], wait_ns=earlier)
+            return dict(prior_frames=128, shared_frames=0, dispatch=dict(
+                waited_period=False, intervening=count, earlier=dict(callback=cb),
+                poll_ns=dict(wait=final, after=0), phase_cpu_ns=dict(wait=None, after=None)))
+
+        gaps = [gap(5260901), gap(2666666, 0), gap(2666667, 2666667),
+                gap(5260901, route="no_buffer+peer_pcm"), gap(5260901, count=2), gap(5260901)]
+        losses = [dict(gap=i, frames=n) for i, n in enumerate([3, 1, 2, 2, 2])]
+        tracks = dict(microphone=dict(gaps=[], losses=[]), system=dict(gaps=gaps, losses=losses))
+        text = ("System audio time from event wait return to first audio callback reached one packet "
+                "period for 0 of 10 single-input missing frames with short runnable wait. Thread CPU "
+                "reached one period for 0 of 0 measured in that subset.\n"
+                "System audio final event wait measured for 10 of 10 single-input missing frames with "
+                "short runnable wait. Longest at gap 2 lasted 2666667 ns, thread CPU unavailable.\n")
+        line = ("System audio had one intervening poll with PCM only on the other input for 4 single-input "
+                "missing frames with short runnable and final event waits. The earlier event wait "
+                "reached one packet period for 3 of them.")
+        verify_short_waits(text + line, tracks)
+        for wrong in ("", line.replace("4 single", "6 single"), line.replace("3 of", "4 of"), line+"\n"+line):
+            with self.assertRaisesRegex(ValueError, "peer-only"):
+                verify_short_waits(text + wrong, tracks)
