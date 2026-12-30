@@ -1,7 +1,7 @@
 name: Check Lite interrupted and archived audio tail copies against both MP4s
 on:
   push:
-    branches: [probe/lite-tail-copy-20261230]
+    branches: [probe/lite-tail-verify-20261230]
 permissions:
   contents: read
 env:
@@ -21,18 +21,16 @@ jobs:
         timeout-minutes: 7
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
       - name: Build the release Lite session fixture
         run: |
-          cargo test --locked --release -p desktop --features linux-recording --no-run --message-format=json > "$RUNNER_TEMP/build" || {
-            jq -r 'select(.message.level == "error") | "::error::" + .message.message' "$RUNNER_TEMP/build"
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::tests::
+          mapfile -t tests < <(find target/release/deps -type f -executable -name 'desktop-*')
+          if test "${#tests[@]}" != 1; then
+            echo "::error::Found ${#tests[@]} Lite test binaries"
             exit 1
-          }
-          file="$(jq -r 'select(.target.name == "desktop" and .executable != null) | .executable' "$RUNNER_TEMP/build")"
-          test -x "$file"
-          cp "$file" "$RUNNER_TEMP/lite"
-          "$file" audio_report::tests:: --nocapture 2>&1 | tee "$RUNNER_TEMP/audio"
-          grep '^test result:' "$RUNNER_TEMP/audio" | sed 's/^/::notice::/'
+          fi
+          cp "${tests[0]}" "$RUNNER_TEMP/lite"
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
@@ -50,6 +48,7 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core libx11-6 libegl1 libwayland-client0
               failed=0
+              /lite --exact lite_session --list | grep "^lite_session: test"
               cd /project/benches
               python3 -B - <<PYTEST
           from pathlib import Path
