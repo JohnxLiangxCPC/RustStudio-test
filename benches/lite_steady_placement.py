@@ -72,3 +72,34 @@ def inherited_pair(lite, portal, attempt, second_driver):
             raise ValueError("unexpected external load during control take")
         takes.append(row)
     return takes
+
+
+def affinity_pair(lite, portal, attempt, second_driver):
+    """Change only the capture mask while keeping FFmpeg busy on one CPU."""
+    from lite_steady_encoder import check_progress
+
+    if attempt not in (3, 6) or second_driver not in INPUTS:
+        raise ValueError("expected a mixed-period normal-priority trial")
+    modes = ("shared", "inherited") if attempt == 3 else ("inherited", "shared")
+    takes = []
+    for mode in modes:
+        pinned = mode == "shared"
+        row = run(lite, portal, 512, pressure=attempt, trace=True, tones=True,
+                  second_driver=second_driver, second_period=128, wide=True, sustained=True,
+                  encoder_nice=0, inherited_load=None if pinned else "active")
+        allowed = row["allowed_cpus"]
+        elapsed = row["schedule"]["worker"]["elapsed_ns"]
+        if (row["stage"] != "complete" or row["mode"] != mode or row["attempt"] != attempt
+                or row["second_driver"] != second_driver or row["second_period"] != 128
+                or row["worker_nice"] != 0 or row["encoder_nice"] != 0 or row["pause_encoder"]
+                or not row["sustained"] or not 18_000_000_000 <= elapsed < 19_000_000_000
+                or elapsed > row["encoder"]["inner_ns"]
+                or len(allowed) < 2 or allowed != sorted(set(allowed))
+                or row["encoder_cpu"] != allowed[int(attempt == 6)]
+                or row["capture_cpu"] != (row["encoder_cpu"] if pinned else None)
+                or (not pinned and row["capture_cpus"] != allowed)
+                or (takes and takes[0]["allowed_cpus"] != allowed)):
+            raise ValueError("mismatched sustained affinity trial")
+        check_progress(False, row["encoder_frames"], row["encoder"]["cpu_ns"])
+        takes.append(row)
+    return takes

@@ -53,6 +53,8 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):
             capture_priority(task, row["worker_nice"], apply=True)
             pin = "inherited_load" not in row
             allowed = pressure_placement(task, load, apply=True, pin=pin)
+            if row.get("sustained"):
+                row["allowed_cpus"] = sorted(allowed)
             if not pin:
                 # prepare() chooses a CPU for FFmpeg only. The audio worker
                 # keeps the recorder's full mask for the entire take.
@@ -415,8 +417,12 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
     if sustained:
         row["sustained"] = True
     if inherited_load is not None:
+        # The sustained pair verifies nice 0 on every external encoder
+        # thread in both takes. No encoder exists in the idle control.
+        matched = sustained and inherited_load == "active" and encoder_nice == 0
         if (inherited_load not in ("active", "idle") or not wide or pressure not in (3, 6)
-                or separate_encoder or pause_encoder is not None or encoder_nice is not None):
+                or separate_encoder or pause_encoder is not None
+                or (encoder_nice is not None and not matched)):
             raise ValueError("expected a normal priority capture with inherited placement")
         row["inherited_load"] = inherited_load
     if type(wide) is not bool or wide and (second_period is None or not trace or phases):

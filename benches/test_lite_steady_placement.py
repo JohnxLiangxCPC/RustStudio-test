@@ -97,3 +97,32 @@ class Placement(unittest.TestCase):
         for bad in (dict(pressure=5), dict(pressure=6, separate_encoder=True), dict(pressure=3, pause_encoder=True)):
             with self.assertRaises(ValueError):
                 run(None, None, 512, trace=True, wide=True, inherited_load="idle", **bad)
+
+    def test_sustained_mask_comparison_requires_matching_allowed_cpus_and_encoder(self):
+        from unittest.mock import patch
+        from lite_steady_placement import affinity_pair
+
+        def trial(*args, pressure, inherited_load, **options):
+            cpu = 4 if pressure == 3 else 6
+            active = inherited_load == "active"
+            row = take("inherited" if active else "shared", 18000)
+            row.update(allowed_cpus=[4, 6], capture_cpus=[4, 6], capture_cpu=None if active else cpu,
+                       worker_nice=0, encoder_cpu=cpu, attempt=pressure, pause_encoder=False,
+                       encoder=dict(inner_ns=18_001_000_000, cpu_ns=15_000_000_000), **options)
+            return row
+
+        with patch("lite_steady_placement.run", side_effect=trial):
+            a, b = affinity_pair(None, None, 3, "system")
+            self.assertEqual([a["capture_cpu"], b["capture_cpu"]], [4, None])
+            pair = affinity_pair(None, None, 6, "microphone")
+            self.assertEqual([r["capture_cpu"] for r in pair], [None, 6])
+        for bad in (dict(allowed_cpus=[4, 5], capture_cpus=[4, 5]), dict(capture_cpus=[4]),
+                    dict(encoder_nice=10), dict(capture_cpu=4), dict(encoder_cpu=6),
+                    dict(encoder=dict(inner_ns=17_999_999_999, cpu_ns=100)), dict(encoder_frames=0)):
+            with patch("lite_steady_placement.run", side_effect=[a, dict(b, **bad)]):
+                with self.assertRaises(ValueError):
+                    affinity_pair(None, None, 3, "system")
+        for load, nice in (("idle", 0), ("active", 10)):
+            with self.assertRaises(ValueError):
+                run(None, None, 512, pressure=3, trace=True, tones=True, second_driver="system",
+                    second_period=128, wide=True, sustained=True, encoder_nice=nice, inherited_load=load)
