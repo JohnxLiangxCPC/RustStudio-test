@@ -197,7 +197,9 @@ def track_returns(inputs, text, clocks, records, *, load_bounds=None):
                             coverage=coverage, dispatch_rises=dispatch_rises(rows, ticks))
         result[name]["short_waits"] = short_waits(rows, ticks)
         if load_bounds is not None:
+            from lite_driver_steps import summarize as summarize_steps
             from lite_steady_load import partition
+            result[name]["steps"] = summarize_steps(ticks, node, result[name], cycles, by_frame, load_bounds)
             result[name]["load"] = partition(ticks, node, result[name], traces and traces[name],
                                                inputs[name]["missing"], load_bounds)
         if f"{name} raw gap runnable wait" in text:

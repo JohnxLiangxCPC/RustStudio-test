@@ -399,6 +399,11 @@ def review_steady(row, take, text, records, graph, points):
                             or any(sum(order["nodes"][k].values()) != sum(v)
                                    for k, v in source["wide"]["upstream"].items())):
                         raise ValueError("inconsistent upstream edge classification")
+                    steps = source["steps"]
+                    if (sum(steps["gaps"].values()) != order["first"].get("unmatched", 0)
+                            or any(steps["xruns"].get(k, 0) != v.get("discontinuous", 0)
+                                   for k, v in order["nodes"].items())):
+                        raise ValueError("inconsistent clock discontinuities and xrun totals")
                     source["order"] = order
         if phases:
             row["phases"] = partition(clocks, phases, row["returns"], held=row.get("defer_exit", False))
