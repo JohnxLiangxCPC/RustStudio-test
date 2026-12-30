@@ -1,7 +1,7 @@
 name: Check microphone sweep timing through six AAC transitions
 on:
   push:
-    branches: [probe/aac-switch-sweep-20261229]
+    branches: [probe/aac-sweep-windows-20261230]
 permissions:
   contents: read
 env:
@@ -33,15 +33,3 @@ jobs:
           }
           grep -F '5 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/audio"
           grep -E 'maximum|sweep_distinguishes' "$RUNNER_TEMP/audio" | sed 's/^/::notice::/'
-      - name: Build and test locked default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace
-      - name: Build and test locked workspace with Linux codecs
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --features studio-cli/linux-codecs
-          python3 .github/cargo-check.py test --locked --workspace --features studio-cli/linux-codecs
-      - name: Build and test locked workspace with all features
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features

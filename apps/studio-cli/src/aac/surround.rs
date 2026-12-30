@@ -283,7 +283,9 @@ fn switched_aac_keeps_absolute_microphone_sweep_time() -> io::Result<()> {
     let pcm = encode(FORMATS, sweep_phase)?;
     let active = &pcm[AAC_DELAY..AAC_DELAY + FORMATS.len() * SAMPLE_RATE as usize];
     let mut max_error = 0.0_f64;
-    for (i, window) in active.chunks_exact(4800).enumerate() {
+    let (windows, tail) = active.as_chunks::<4800>();
+    assert!(tail.is_empty(), "incomplete microphone sweep window");
+    for (i, window) in windows.iter().enumerate() {
         for side in 0..2 {
             let error = sweep_error(window, side, (i * 4800) as u32);
             assert!(
@@ -295,7 +297,7 @@ fn switched_aac_keeps_absolute_microphone_sweep_time() -> io::Result<()> {
     }
     println!(
         "{} sweep windows, maximum microphone sweep error {max_error:.6}",
-        active.len() / 4800
+        windows.len()
     );
     Ok(())
 }
