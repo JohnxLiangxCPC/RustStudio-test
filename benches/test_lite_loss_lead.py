@@ -16,7 +16,8 @@ class LeadTests(unittest.TestCase):
     def test_only_previous_clean_window_contributes_time_and_increments(self):
         row = capture(window(0, rises=(2, 0), wait=120), window(1, (2, 0, 0), (8, 3), wait=55),
                       window(2, (3, 1, 1), wait=90), window(3))
-        system, mic = summarize([row])
+        sources = {r["source"]: r for r in summarize([row])}
+        system, mic = sources["system"], sources["microphone"]
         self.assertEqual((system["lead"], system["lead_wait_ns"], system["lead_elapsed_ns"]), (1, 120, 100))
         self.assertEqual((system["lead_rising"], system["lead_xruns"]), (1, 2))
         self.assertEqual((system["missing"], system["last_clean"]), (2, 1))
@@ -27,7 +28,8 @@ class LeadTests(unittest.TestCase):
         missing = (4, 1, 1)
         row = capture(window(0, missing), window(1, rises=(1, 2)), window(2, missing),
                       window(3, rises=(1, 0)), window(4))
-        system, mic = summarize([row])
+        sources = {r["source"]: r for r in summarize([row])}
+        system, mic = sources["system"], sources["microphone"]
         self.assertEqual((system["lead_rising_after_loss"], system["clear_rising_after_loss"]), (1, 1))
         self.assertEqual(mic["lead_rising_after_loss"], 1)
         self.assertNotIn("clear_rising_after_loss", mic)
