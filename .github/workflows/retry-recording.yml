@@ -1,46 +1,49 @@
-name: Read Lite build information without a display
+name: Verify the installed Windows GNU Lite recording binary
 on:
   push:
-    branches: [probe/lite-version-20261230]
+    branches: [probe/lite-installed-gnu-20261230]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  MACOSX_DEPLOYMENT_TARGET: '14.0'
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  PYTHONUTF8: '1'
 jobs:
-  version:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 18
+  install:
+    runs-on: windows-2025
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify default capability with piped stdout
+      - name: Locate native packaging and GNU tools
+        shell: pwsh
+        run: |
+          if (-not $env:WIX) {
+            $wix = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset v3*" -Directory | Select-Object -First 1
+            if (-not $wix) { throw "Missing WiX 3" }
+            $env:WIX = $wix.FullName
+            "WIX=$env:WIX" >> $env:GITHUB_ENV
+          }
+          $light = Get-Item (Join-Path $env:WIX 'bin\light.exe')
+          $gcc = (Get-Command gcc.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $gcc) { throw "Missing GNU compiler" }
+          Write-Output "::notice::WiX $($light.VersionInfo.FileVersion) target $(& $gcc -dumpmachine)"
+          rustup target add x86_64-pc-windows-gnu
+      - name: Build the locked GNU release and exercise version output
         shell: bash
         run: |
-          rustfmt --edition 2024 --check apps/desktop/tests/version.rs
-          if [[ "$RUNNER_OS" = Windows ]]; then
-            python .github/cargo-check.py test --release --locked -p desktop --test version
-            target/release/desktop.exe --version | grep -E '\(windows x86_64\) recording=enabled' | sed 's/^/::notice::/'
-          else
-            python3 .github/cargo-check.py test --locked -p desktop --test version
-            target/debug/desktop --version | grep 'recording=disabled' | sed 's/^/::notice::/'
-          fi
-      - name: Install Linux recording libraries
-        if: runner.os == 'Linux'
+          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p desktop --test version
+      - name: Install locally with a notice fixture and check removal
+        shell: pwsh
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Verify native recording build
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          feature=linux-recording
-          if [[ "$RUNNER_OS" = macOS ]]; then feature=macos-recording; fi
-          python3 .github/cargo-check.py test --locked -p desktop --features "$feature" --test version
-          target/debug/desktop --version | grep 'recording=enabled' | sed 's/^/::notice::/'
+          $program = "target/x86_64-pc-windows-gnu/release/desktop.exe"
+          $version = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages.Where({$_.name -eq "desktop"})[0].version
+          $notice = Join-Path $env:RUNNER_TEMP "trial-notice.txt"
+          'Isolated MSI test fixture only' | Set-Content -Encoding ascii $notice
+          $lines = python -B packaging/windows/native_install.py $program $notice $version 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            $lines | Select-Object -Last 22 | ForEach-Object { Write-Output "::error::$_" }
+            exit 1
+          }
+          Write-Output "::notice::$($lines[-1])"
