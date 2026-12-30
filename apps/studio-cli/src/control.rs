@@ -337,6 +337,7 @@ pub struct OpeningLoss {
 }
 
 struct FinishedAudio {
+    shared_holes: u64,
     intervals: IntervalLoss,
     inputs: [InputDiagnostics; 2],
     interruptions: studio_core::audio::InterruptionStats,
@@ -1329,6 +1330,12 @@ impl Control {
         Some(self.0.diagnostics.lock().ok()?.as_ref()?.inputs)
     }
 
+    /// Read after join. Both inputs had a hole at the same mix position.
+    /// The mix may extend beyond the published video.
+    pub fn shared_buffer_holes(&self) -> Option<u64> {
+        Some(self.0.diagnostics.lock().ok()?.as_ref()?.shared_holes)
+    }
+
     #[cfg(any(
         windows,
         test,
@@ -1361,6 +1368,7 @@ impl Control {
         });
         if let Ok(mut diagnostics) = self.0.diagnostics.lock() {
             *diagnostics = Some(FinishedAudio {
+                shared_holes: gaps.totals().holes.holes,
                 intervals,
                 inputs: snapshot,
                 interruptions: gaps.interruptions(),

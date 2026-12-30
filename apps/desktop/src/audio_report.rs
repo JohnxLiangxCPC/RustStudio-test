@@ -12,6 +12,42 @@ fn stream_pauses(timing: &studio_recorder::InputTiming) -> Option<u64> {
         .then_some(graph.pause_marked)
 }
 
+// A simultaneous mixer gap may contain several pairs of loss classes.
+// Use the measured intersection, never the smaller individual hole count.
+fn shared_buffer_gaps(take: &crate::Recorder) -> Option<String> {
+    let union = take.saved_incomplete_frames()?;
+    let inputs = take.saved_inputs.as_ref()?;
+    let frames = take.saved_shared_holes?;
+    if frames == 0 || frames > take.both_missing {
+        return None;
+    }
+    let mut compare = true;
+    for (input, missing) in inputs.iter().zip(take.missing) {
+        unmatched_waiting_frames(missing, input)?;
+        if frames > input.gaps.holes {
+            return None;
+        }
+        compare &= input.timing.is_some_and(|timing| {
+            timing.gaps > 0
+                && timing.graph.is_some_and(|graph| {
+                    graph.unmarked == timing.gaps && graph.pause_marked == 0
+                })
+        });
+    }
+    // The union of holes cannot exceed the union of all missing frames.
+    if inputs[0].gaps.holes - frames > union.checked_sub(inputs[1].gaps.holes)? {
+        return None;
+    }
+    let unit = if frames == 1 { "frame" } else { "frames" };
+    let mut text = format!(
+        "Simultaneous buffer gaps  ·  {frames} stereo {unit} before mixing, included in both totals."
+    );
+    if compare {
+        text.push_str(" Try a separate take with other video encoders paused. Compare this count.");
+    }
+    Some(text)
+}
+
 const PAUSE_ROUTES: [(&str, &str); 2] = [
     ("System audio", "Check the playback routing."),
     ("Microphone", "Check the microphone connection and routing."),
@@ -68,6 +104,9 @@ impl Desktop {
                     ui.label("Time missing one or both inputs before volume changes. Overlapping gaps count once.");
                     if let Some(inputs) = &take.saved_inputs {
                         pause_guidance(ui, take.missing, inputs);
+                        if let Some(text) = shared_buffer_gaps(take) {
+                            ui.label(text);
+                        }
                         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
                         playback_guidance(ui, take.missing, inputs, take.take_latency);
                     }
@@ -167,6 +206,9 @@ impl Desktop {
                 audio_time(range.start),
                 range.start, range.end,
             ).unwrap();
+        }
+        if let Some(text) = shared_buffer_gaps(take) {
+            write!(report, "\n{text}").unwrap();
         }
         if let Some(inputs) = &take.saved_inputs {
             append_activity(&mut report, inputs);
@@ -1089,6 +1131,53 @@ mod tests {
         app.recorder.missing = [480, 0];
         app.recorder.saved_inputs = Some([input(960, 0), input(512, 0)]);
         assert!(!hints(&mut app, 1.3).contains("low-latency playback"));
+    }
+
+    #[test]
+    fn saved_gap_hover_compares_measured_shared_holes_only_for_unmarked_inputs() {
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
+        let mut app = Desktop::new(false);
+        finish_take(&mut app.recorder, 1);
+        let input = |count| {
+            let mut data = InputDiagnostics {
+                timing: Some(InputTiming {
+                    gaps: 2,
+                    graph: Some(GraphGaps {
+                        unmarked: count,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            data.gaps.holes = 400;
+            data.gaps.underrun = 80;
+            data
+        };
+        app.recorder.missing = [480, 480];
+        app.recorder.both_missing = 320;
+        app.recorder.saved_inputs = Some([input(2), input(2)]);
+        app.recorder.saved_shared_holes = Some(240);
+        let labels = hover_input_gaps(&mut app, egui::vec2(900.0, 600.0));
+        let text = shared_buffer_gaps(&app.recorder).unwrap();
+        assert!(text.contains("240 stereo frames"));
+        assert!(text.contains("other video encoders paused"));
+        assert!(labels(&mut app, 1.1).contains(&text));
+        assert_eq!(app.audio_report().matches(&text).count(), 1);
+        app.recorder.saved_inputs = Some([input(1), input(2)]);
+        let text = shared_buffer_gaps(&app.recorder).unwrap();
+        assert!(text.contains("240 stereo frames"));
+        assert!(!text.contains("video encoders"));
+        assert!(!app.audio_report().contains("video encoders"));
+        for invalid in [None, Some(0), Some(159), Some(321)] {
+            app.recorder.saved_shared_holes = invalid;
+            assert!(!app.audio_report().contains("Simultaneous buffer gaps"));
+        }
+        app.recorder.saved_shared_holes = Some(240);
+        app.recorder.missing[1] = 479;
+        assert!(shared_buffer_gaps(&app.recorder).is_none());
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert_eq!(app.recorder.saved_shared_holes, None);
     }
 
     #[test]

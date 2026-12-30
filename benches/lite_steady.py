@@ -169,6 +169,31 @@ def unmarked_widths(text, name, entry):
     return [count, frames, widest]
 
 
+def shared_buffer_gaps(text, inputs, frames):
+    """Cross-check the saved row against all nine pairs of mixer loss classes."""
+    from audio_gaps import shared_gap, shared_loss_totals
+
+    both, = re.findall(r"^Lite both missing (\d+) frames$", text, re.M)
+    both = int(both)
+    longest = shared_gap(text, both, frames)
+    counts = shared_loss_totals(text, both, longest, missing={k: v["missing"] for k, v in inputs.items()})
+    if both and counts is None:
+        raise ValueError("missing shared loss totals")
+    holes = counts["holes"]["holes"] if counts else 0
+    rows = [s for s in text.splitlines() if s.startswith("Lite copied Simultaneous buffer gaps")]
+    expected = []
+    if holes:
+        unit = "frame" if holes == 1 else "frames"
+        line = (f"Lite copied Simultaneous buffer gaps  ·  {holes} stereo {unit} before mixing, "
+                "included in both totals.")
+        if all(v["gaps"] and v["unmarked"][0] == v["gaps"] for v in inputs.values()):
+            line += " Try a separate take with other video encoders paused. Compare this count."
+        expected.append(line)
+    if rows != expected:
+        raise ValueError("inconsistent shared buffer gap guidance")
+    return dict(both=both, holes=holes, compare=bool(rows and "video encoders" in rows[0]))
+
+
 def review_steady(row, take, text, records, graph, points):
     from pipewire_retry_recording import inspect
 
@@ -179,6 +204,7 @@ def review_steady(row, take, text, records, graph, points):
     row["inputs"] = reports(text, traced=row["trace"])
     for name, entry in row["inputs"].items():
         entry["unmarked"] = unmarked_widths(text, name, entry)
+    row["shared"] = shared_buffer_gaps(text, row["inputs"], int(count)*1600)
     row["stage"] = "steady-driver"
     profile = dict(separate="shared")
     cycles = verify(records, points[0][1], points[-1][0], graph, profile,
