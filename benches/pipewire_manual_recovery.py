@@ -128,6 +128,7 @@ def cut_levels(samples, frames, starts):
 
 def restart_evidence(folder, segments, frames, edited, separate, reference):
     from aac_adts import packet_offsets
+    from reselection_markers import classify
     from pipewire_retry_recording import decode_packets, replay_cuts
     from recording_content import joined_aac
 
@@ -148,7 +149,8 @@ def restart_evidence(folder, segments, frames, edited, separate, reference):
         raise ValueError("three preceding packets did not restore continuous playback")
     starts = [s["start"] for s in cuts]
     return dict(cold=cuts, warm=history, without_history=cut_levels(cold, frames, starts),
-                with_history=cut_levels(warm, frames, starts))
+                with_history=cut_levels(warm, frames, starts),
+                markers=classify(separate, reference, cold, frames, starts))
 
 
 def decoded(folder, *, interrupted=False, edited=False, marker=None, evidence=None):
@@ -157,7 +159,9 @@ def decoded(folder, *, interrupted=False, edited=False, marker=None, evidence=No
     def compare(segments, lengths, separate, continuous):
         frames = sum(s["video_packets"] for s in segments)*1600 - LEAD_IN
         if evidence is not None:
+            from reselection_markers import require_clean
             evidence.update(restart_evidence(folder, segments, frames, edited, separate, continuous))
+            require_clean(evidence["markers"])
         report["padding"] = len(continuous)//2 - LEAD_IN - frames
         report["independent"] = edges(separate, frames, marker)
         report["continuous"] = edges(continuous, frames, marker)

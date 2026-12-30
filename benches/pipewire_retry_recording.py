@@ -1543,11 +1543,18 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         row["stage"] = "playback"
         tone = root / "playback.wav"
 
-        def write_tone(path, hz):
+        def write_tone(path, hz, inject_old=None):
+            from recording_content import ORIGINAL_MIC
+
+            def sample(n, side):
+                value = math.sin(math.tau*hz*n/48000)
+                if side == inject_old:
+                    value += math.sin(math.tau*ORIGINAL_MIC*n/48000)
+                return round(4096*value)
+
             with wave.open(str(path), "wb") as out:
                 out.setparams((2, 2, 48000, 0, "NONE", ""))
-                period = b"".join(struct.pack("<h", round(4096*math.sin(math.tau*hz*n/48000)))*2
-                                  for n in range(2400))
+                period = b"".join(struct.pack("<hh", sample(n, "left"), sample(n, "right")) for n in range(2400))
                 out.writeframes(period * (20*45))
 
         write_tone(tone, 660)
@@ -1612,7 +1619,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
         if row.get("manual_recovery"):
             from pipewire_manual_recovery import exercise, replacement_port
-            if fps != 30 or set(row) != {"manual_recovery", "aac_edits", "stage"}:
+            if "inject_old" in row and (row["manual_recovery"] != "replace" or row["inject_old"] not in ("left", "right")):
+                raise ValueError("expected one replacement channel for the negative control")
+            if fps != 30 or set(row)-{"inject_old"} != {"manual_recovery", "aac_edits", "stage"}:
                 raise ValueError("expected an isolated manual recovery trial")
 
             def record(mode, directory, duration):
@@ -1626,7 +1635,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 nonlocal mic, mic_port
                 from recording_content import ALTERNATE_MIC
                 path = root / "replacement.wav"
-                write_tone(path, ALTERNATE_MIC)
+                write_tone(path, ALTERNATE_MIC, row.get("inject_old"))
                 if "tone-mic" in nodes(audio):
                     raise ValueError("original microphone still present")
                 with path.open("rb") as stream:
