@@ -1,7 +1,7 @@
 name: Trace weak tones from mixer inputs through both decoder paths
 on:
   push:
-    branches: [probe/lite-steady-tone-path-20261230]
+    branches: [probe/lite-steady-tone-zero-20261230]
 permissions:
   contents: read
 env:

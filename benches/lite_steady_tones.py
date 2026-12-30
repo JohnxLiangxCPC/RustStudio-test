@@ -41,7 +41,7 @@ def tone_path(text, returns, audio, frames):
         separate = _weak(audio["independent"][name], count)
         joined = _weak(audio["continuous"][name], count)
         rises = _rises(returns[name]["rows"], count)
-        totals = Counter()
+        totals = Counter(partial_input=0, rise_window=0, aac_partial_input=0, aac_partial_rise=0)
         for i in range(count):
             source, limited = ((int(x, 16) >> (2*route)) & 3 for x in masks[2*i:2*i+2])
             gap = activity[2*i+route] == "G"
