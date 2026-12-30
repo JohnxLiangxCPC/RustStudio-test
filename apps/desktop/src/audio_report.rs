@@ -1665,6 +1665,8 @@ mod tests {
                     packets: 9,
                     late: 3,
                     late_with_gap: 1,
+                    delivery_late: 3,
+                    delivery_late_with_gap: 2,
                     max_excess: std::time::Duration::from_micros(8123),
                     max_handoff: std::time::Duration::from_micros(456),
                     backlog_packets: 2,
@@ -1689,6 +1691,10 @@ mod tests {
         assert!(text.lines().any(|line| line
             == "Input timestamp gaps  ·  Microphone  ·  0 before mixing, widest 0 frames"));
         assert_eq!(text.matches("PipeWire dequeue").count(), 1);
+        assert_eq!(text.matches("Late mixer delivery").count(), 1);
+        assert!(text.contains(
+            "Late mixer delivery  ·  System audio  ·  2 of 4 intervals with a timestamp gap, 1 of 4 without (over 2 ms late)"
+        ));
         assert_eq!(text.matches("Late packet retrieval").count(), 1);
         assert!(text.contains(
             "Late packet retrieval  ·  System audio  ·  1 of 4 intervals with a timestamp gap, 2 of 4 without (over 2 ms late)"

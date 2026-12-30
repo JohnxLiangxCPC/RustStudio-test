@@ -1,7 +1,7 @@
 name: Compare packet retrieval and delivery around short runnable waits
 on:
   push:
-    branches: [probe/lite-match-waits-to-delivery-20261230]
+    branches: [probe/lite-mixer-delivery-fixture-20261230]
 permissions:
   contents: read
 env:
@@ -116,3 +116,45 @@ jobs:
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 7
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Compile and test default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Compile and test with all features
+        if: always() && !cancelled()
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check recorded scheduler intervals and raw counts
+        run: |
+          set -o pipefail
+          cargo test --locked -p studio-cli --lib --all-features -- audio_handoff_is_distinct pair_runnable_wait_counts_every missing_attribution_reports_only_checked_input_totals single_ready_wait_uses_one 2>&1 | tee "$RUNNER_TEMP/cuts"
+          grep '^test result: ok. 4 passed' "$RUNNER_TEMP/cuts" | sed 's/^/::notice::Cut /'
+      - name: Check late intervals on affected inputs and reject invalid counts
+        run: |
+          set -o pipefail
+          cargo test --locked -p desktop --bin desktop --all-features -- late_delivery_uses_separate late_dequeue_comparison_requires_two input_timestamp_gaps_are_independent_of_mix_loss 2>&1 | tee "$RUNNER_TEMP/hints"
+          grep '^test result: ok. 3 passed' "$RUNNER_TEMP/hints" | sed 's/^/::notice::Hints /'
+      - name: Verify optional summary fields and missing reports
+        working-directory: benches
+        run: |
+          set -o pipefail
+          python3 -B -m unittest test_lite_steady_window test_lite_steady_placement test_audio_device_review test_probe_runnable test_lite_steady test_lite_steady_edges test_lite_steady_poll test_lite_steady_encoder test_recording_xrun_windows test_full_hd_cycles test_full_hd_pairs 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
