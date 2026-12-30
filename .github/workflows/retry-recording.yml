@@ -1,7 +1,7 @@
-name: Compare pinned input clocks and MP4s across a private PipeWire permission change
+name: Verify Lite microphone lock help before selection and after live access loss
 on:
   push:
-    branches: [probe/lite-pinned-clock-retry-20261230]
+    branches: [probe/lite-mic-lock-help-20261230]
 permissions:
   contents: read
 env:
@@ -36,7 +36,8 @@ jobs:
           RUNNER
           chmod +x "$RUNNER_TEMP/keep-test"
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
-          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::tests::
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording
+          "$RUNNER_TEMP/lite" --exact microphone_lock_hover_follows_selection_without_arming_capture | grep '^test result: ok. 1 passed' | sed 's/^/::notice::Hover /'
           "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
           test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
       - name: Build test portal

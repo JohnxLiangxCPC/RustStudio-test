@@ -264,6 +264,25 @@ impl Desktop {
         });
     }
 
+    #[cfg(any(
+        windows,
+        all(target_os = "linux", feature = "linux-recording"),
+        all(target_os = "macos", feature = "macos-recording")
+    ))]
+    fn microphone_lock_help(&self) -> &'static str {
+        match self.recorder.fixed_microphone() {
+            None => {
+                "Each selection uses the default microphone. Enable this to keep the next microphone for retries and new takes."
+            }
+            Some(pin) if pin.is_bound() => {
+                "Retries and new takes require the original microphone. Lite stops if it cannot verify that input. Uncheck when idle to use the default next time."
+            }
+            Some(_) => {
+                "Waiting to lock the default microphone. Once locked, Lite keeps it until you uncheck this option or exit."
+            }
+        }
+    }
+
     fn preview_notice(&self) -> &'static str {
         #[cfg(any(
             windows,
@@ -602,13 +621,15 @@ impl Desktop {
                 #[cfg(any(windows, all(target_os = "linux", feature = "linux-recording"), all(target_os = "macos", feature = "macos-recording")))]
                 {
                     let mut keep = self.recorder.fixed_microphone().is_some();
-                    if ui.add_enabled(
+                    let response = ui.add_enabled(
                         self.recorder.control().is_none() && !self.confirm,
                         egui::Checkbox::new(&mut keep, "Keep the same microphone"),
-                    ).on_hover_text("Use the default microphone at the next selection, then keep it for retries and new takes until unchecked or Lite exits. No fallback if disconnected.")
-                    .changed() {
+                    );
+                    if response.changed() {
                         self.recorder.keep_microphone(keep);
                     }
+                    let help = self.microphone_lock_help();
+                    response.on_hover_text(help).on_disabled_hover_text(help);
                 }
                 if let Some(text) = self.shared_gap_notice() {
                     ui.add(egui::Label::new(RichText::new(text).color(CORAL).size(12.0)).wrap())
@@ -1143,6 +1164,57 @@ fn draw(
     });
     output.textures_delta.clear();
     (output, uploaded)
+}
+
+#[cfg(any(
+    windows,
+    all(target_os = "linux", feature = "linux-recording"),
+    all(target_os = "macos", feature = "macos-recording")
+))]
+#[test]
+fn microphone_lock_hover_follows_selection_without_arming_capture() {
+    let ctx = egui::Context::default();
+    let mut app = Desktop::new(false);
+    let render = |app: &mut Desktop, time, events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(900.0, 600.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.view(ui));
+        output.textures_delta.clear();
+        assert!(output.platform_output.commands.is_empty());
+        output.shapes
+    };
+    let pos = render(&mut app, 0.0, vec![])
+        .iter()
+        .find_map(|item| match &item.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Keep the same microphone" => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .unwrap();
+    render(&mut app, 0.1, vec![egui::Event::PointerMoved(pos)]);
+    render(&mut app, 1.0, vec![]);
+    for (time, keep, expected) in [
+        (1.1, false, "Each selection"),
+        (1.2, true, "Waiting to lock"),
+        (1.3, false, "Each selection"),
+    ] {
+        app.recorder.keep_microphone(keep);
+        let help = app.microphone_lock_help();
+        assert!(help.starts_with(expected));
+        assert!(render(&mut app, time, vec![]).iter().any(|item| matches!(
+            &item.shape, egui::Shape::Text(t) if t.galley.text() == help
+        )));
+        assert!(app.recorder.control().is_none());
+        assert_eq!(app.recorder.fixed_microphone().is_some(), keep);
+    }
 }
 
 #[cfg(any(

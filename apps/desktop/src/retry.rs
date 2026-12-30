@@ -731,6 +731,11 @@ pub(super) fn retry_private(
     if let Some(pin) = desktop.recorder.fixed_microphone() {
         assert!(pin.is_bound());
         assert!(desktop.preview_notice().contains("the fixed microphone"));
+        assert!(
+            desktop
+                .microphone_lock_help()
+                .contains("require the original microphone")
+        );
     }
     assert_eq!(desktop.recorder.suggested_profile, None);
     let files = desktop
