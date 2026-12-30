@@ -9,6 +9,26 @@ import full_hd_capture as hd
 
 
 class MinuteTests(unittest.TestCase):
+    def test_recording_advice_checks_each_input_and_the_output_stream(self):
+        sizes = dict(system=dict(packets=5, min_frames=128, max_frames=512),
+                     microphone=dict(packets=5, min_frames=128, max_frames=1024))
+        output = "".join(f"{name} input: 5 packets, forward gaps 1,\n"
+                         f"{name} missing frames: expired 0, holes 128, underrun 0\n"
+                         for name in sizes)
+        hint = ("System audio: longest packet was 512 frames with a 960-frame request. "
+                "Other PipeWire clients can affect packet size. Compare with low-latency playback paused.\n")
+        result = hd.recording_hints(output, hint, sizes)
+        self.assertEqual(result["system"], dict(request=960, maximum=512, shown=True))
+        self.assertEqual(result["microphone"], dict(request=960, maximum=1024, shown=False))
+        for wrong in ("", hint*2, hint.replace("512", "128"), hint.replace("960", "512"),
+                      hint.replace("System audio", "Microphone")):
+            with self.assertRaises(ValueError):
+                hd.recording_hints(output, wrong, sizes)
+        for bad in (output + hint, output.replace("holes 128", "holes 0"),
+                    output.replace("gaps 1", "gaps 0"), output.replace("gaps 1", "gaps 5")):
+            with self.assertRaises(ValueError):
+                hd.recording_hints(bad, hint, sizes)
+
     @patch("lite_cpu.current_group", return_value=hd.Path("/private"))
     @patch("pathlib.Path.read_text")
     def test_require_shared_quota_and_complete_statistics(self, read, group):

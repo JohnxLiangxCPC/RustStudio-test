@@ -127,6 +127,22 @@ def input_sizes(text):
     return tracks
 
 
+def recording_hints(output, diagnostics, sizes):
+    """The portal uses the recorder default, independent of the player request."""
+    from probe_relink import playback_hint
+    result = {}
+    for name, label in (("system", "System audio"), ("microphone", "Microphone")):
+        track = sizes[name]
+        jumps, = re.findall(rf"^{name} input: \d+ packets, forward gaps (\d+),", output, re.M)
+        holes, = re.findall(rf"^{name} missing frames: expired \d+, holes (\d+), underrun \d+$", output, re.M)
+        if int(jumps) >= track["packets"]:
+            raise ValueError("impossible packet gap count")
+        result[name] = playback_hint(output, diagnostics, label, 960,
+                                     (track["min_frames"], track["max_frames"]),
+                                     dict(holes=int(holes), jumps=int(jumps)))
+    return result
+
+
 class QuotaSample(NamedTuple):
     group: Path
     quota_us: int | None
@@ -281,9 +297,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, stdout=raw, stderr=sp.DEVNULL)
         folder = root / "segments"
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+        errors = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         report["stage"] = "links"
         proc = start(["dbus-run-session", "--", portal, cli, str(node), str(SECONDS),
-                      "trace-segments", folder, str(SEGMENT), "1080p30"], client, stdout=log, stderr=log)
+                      "trace-segments", folder, str(SEGMENT), "1080p30"], client, stdout=log, stderr=errors)
         try:
             def ready():
                 available = nodes(audio)
@@ -345,16 +362,20 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         finally:
             if proc.poll() not in (None, 0):
                 log.seek(0)
-                report["failure"] = recorder_error(proc.returncode, log.read())
+                errors.seek(0)
+                report["failure"] = recorder_error(proc.returncode, log.read()+"\n"+errors.read())
         if load.encoder is not None:
             if load.encoder.poll() is not None:
                 raise RuntimeError("external encoder stopped before the recorder")
             stop(load.encoder)
         report["stage"] = "counters"
         log.seek(0)
-        text = log.read()
+        errors.seek(0)
+        output, diagnostics = log.read(), errors.read()
+        text = output+"\n"+diagnostics
         report["capture"] = recording(text)
         report["input_sizes"] = input_sizes(text)
+        report["playback_hints"] = recording_hints(output, diagnostics, report["input_sizes"])
         output, _ = source.communicate(timeout=4)
         match = re.fullmatch(r"slots=(\d+) frames=(\d+) busy=(\d+)\s*", output)
         if source.returncode or not match:
