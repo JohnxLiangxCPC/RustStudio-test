@@ -60,3 +60,18 @@ Lite saved clock Clock estimate  ·  {label}  ·  +0.00 ppm  ·  2900 of 3200 ac
         for bad in ("holes 32", "2900 measured", "widest 128", "forward gaps 1"):
             with self.assertRaises(ValueError):
                 reports(text.replace(bad, bad.replace(" ", " 1", 1), 1), traced=False)
+
+    def test_copied_gap_runs_cover_outside_packets_and_allow_only_bounded_omissions(self):
+        from lite_steady import gap_runs
+        text = "Lite copied Input timestamp gaps  ·  Microphone  ·  5 before mixing  ·  Gap runs 2, longest 3 in a row"
+        trace = dict(omitted=0, rows=[dict(packet_index=i) for i in (1, 2, 4, 5, 6)])
+        self.assertEqual(gap_runs(text, "microphone", 5, trace), [2, 3])
+        self.assertEqual(gap_runs(text, "microphone", 5, None), [2, 3])
+        trace["omitted"] = 1
+        trace["rows"].pop()
+        self.assertEqual(gap_runs(text, "microphone", 5, trace), [2, 3])
+        for bad in ("Gap runs 2, longest 4", "Gap runs 4, longest 2", "Gap runs 1, longest 5", "unknown"):
+            with self.assertRaises(ValueError):
+                gap_runs(text.replace("Gap runs 2, longest 3", bad), "microphone", 5, trace)
+        with self.assertRaises(ValueError):
+            gap_runs(text, "microphone", 1, None)

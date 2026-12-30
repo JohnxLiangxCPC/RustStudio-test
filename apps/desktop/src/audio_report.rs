@@ -504,6 +504,17 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                     write!(report, "  ·  {count} with a PipeWire stream pause").unwrap();
                 }
             }
+            let runs = graph.gap_runs;
+            let longest = graph.longest_gap_run;
+            // Each other run accounts for at least one gap. Validate the
+            // upper bound too, including when the snapshot is incomplete.
+            if timing.gaps > 1
+                && (1..=timing.gaps).contains(&runs)
+                && longest <= timing.gaps - runs + 1
+                && u128::from(runs) * u128::from(longest) >= u128::from(timing.gaps)
+            {
+                write!(report, "  ·  Gap runs {runs}, longest {longest} in a row").unwrap();
+            }
             let frames = graph.pause_gap_frames;
             if let Some(count) = stream_pauses(&timing)
                 && frames >= u128::from(count)
@@ -703,6 +714,34 @@ mod tests {
                 show
             );
         }
+    }
+
+    #[test]
+    fn gap_runs_only_describe_consistent_raw_input_totals() {
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
+        let report = |gaps, gap_runs, longest_gap_run| {
+            let input = InputDiagnostics {
+                timing: Some(InputTiming {
+                    gaps,
+                    graph: Some(GraphGaps {
+                        gap_runs,
+                        longest_gap_run,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let mut text = String::new();
+            append_timing(&mut text, "Microphone", &input);
+            text
+        };
+        assert!(report(6, 3, 4).contains("Gap runs 3, longest 4 in a row"));
+        assert!(report(6, 6, 1).contains("Gap runs 6, longest 1 in a row"));
+        for (runs, longest) in [(0, 0), (2, 2), (3, 5), (7, 1), (1, u64::MAX)] {
+            assert!(!report(6, runs, longest).contains("Gap runs"));
+        }
+        assert!(!report(1, 1, 1).contains("Gap runs"));
     }
 
     #[test]

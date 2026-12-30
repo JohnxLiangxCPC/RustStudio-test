@@ -506,6 +506,9 @@ pub(super) struct Stats {
     driver_jumps: u64,
     driver_with_gap: u64,
     driver_matches: u64,
+    gap_runs: u64,
+    current_gap_run: u64,
+    longest_gap_run: u64,
     gap_packets: crate::GapPackets,
     raw_wait: raw_wait::Summary,
     unmarked: u64,
@@ -565,6 +568,8 @@ impl Stats {
 
     pub(super) fn snapshot(&self) -> crate::GraphGaps {
         crate::GraphGaps {
+            gap_runs: self.gap_runs,
+            longest_gap_run: self.longest_gap_run,
             gap_packets: self.gap_packets,
             driver_matches: self.driver_matches,
             unmarked: self.unmarked,
@@ -975,8 +980,13 @@ impl Stats {
         }
         let timestamp = first.saturating_sub(start);
         if timestamp.saturating_sub(length) <= TIMESTAMP_TOLERANCE {
+            self.current_gap_run = 0;
             return;
         }
+        // Observe every raw boundary before applying the optional trace cap.
+        self.gap_runs += u64::from(self.current_gap_run == 0);
+        self.current_gap_run += 1;
+        self.longest_gap_run = self.longest_gap_run.max(self.current_gap_run);
         // The flag on the following packet describes the break. Count every
         // forward gap, including those beyond the optional interval trace.
         self.gap_packets.observe(length, timestamp - length);
@@ -2245,6 +2255,19 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_gap_runs_end_on_tolerance_repeats_and_backwards_steps() {
+        let mut stats = Stats::default();
+        // Forward gaps start at 960, 1920, 3456, 4416 and 5360.
+        // A 96-frame offset is still contiguous for this diagnostic.
+        for first in [0, 960, 1920, 2496, 3456, 3456, 4416, 4400, 5360] {
+            stats.observe(time(first, first), first, 480);
+        }
+        let snapshot = stats.snapshot();
+        assert_eq!(snapshot.gap_runs, 4);
+        assert_eq!(snapshot.longest_gap_run, 2);
+    }
+
+    #[test]
     fn pause_markers_survive_trace_limits_and_do_not_need_tracing() {
         for traced in [false, true] {
             let mut stats = Stats::default();
@@ -2270,6 +2293,8 @@ mod tests {
                 stats.observe_boundary(edge);
             }
             let summary = stats.snapshot();
+            assert_eq!(summary.gap_runs, 1);
+            assert_eq!(summary.longest_gap_run, 70);
             assert_eq!(summary.pause_marked, 68);
             assert_eq!(summary.pause_gap_frames, 68 * 480 + 240);
             assert_eq!(summary.unmarked, 1);

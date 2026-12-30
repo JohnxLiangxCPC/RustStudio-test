@@ -116,6 +116,33 @@ def reports(text, *, traced):
     return rows
 
 
+def gap_runs(text, name, total, details):
+    """Independently group raw packet indices, even outside the profiler window."""
+    from itertools import groupby
+    from lite_pause_report import LABELS
+
+    prefix = f"Lite copied Input timestamp gaps  ·  {LABELS[name]}  ·  "
+    line, = [line for line in text.splitlines() if line.startswith(prefix)]
+    found = re.findall(r"  ·  Gap runs (\d+), longest (\d+) in a row(?:$|  ·  )", line)
+    if total < 2:
+        if "Gap runs" in line:
+            raise ValueError("unnecessary gap run summary")
+        return None
+    if len(found) != 1:
+        raise ValueError("missing gap run summary")
+    runs, longest = map(int, found[0])
+    if not (0 < runs <= total and 0 < longest <= total-runs+1 and total <= runs*longest):
+        raise ValueError("invalid gap run totals")
+    if details is not None:
+        omitted = details["omitted"]
+        ids = [r["packet_index"] for r in details["rows"]]
+        sizes = [len(list(group)) for _, group in groupby(enumerate(ids), lambda pair: pair[1]-pair[0])]
+        if (len(ids)+omitted != total or not sizes or not len(sizes) <= runs <= len(sizes)+omitted
+                or not max(sizes) <= longest <= max(max(sizes), sizes[-1]+omitted)):
+            raise ValueError("copied gap runs disagree with packet trace")
+    return [runs, longest]
+
+
 def review_steady(row, take, text, records, graph, points):
     from pipewire_retry_recording import inspect
 
@@ -145,6 +172,8 @@ def review_steady(row, take, text, records, graph, points):
         from lite_steady_edges import track_returns
         row["stage"] = "steady-returns"
         row["returns"] = track_returns(row["inputs"], text, ticks, records)
+    for name, data in row["inputs"].items():
+        data["runs"] = gap_runs(text, name, data["gaps"], row.get("returns", {}).get(name))
     row["stage"] = "steady-decode"
     if row.get("restart"):
         from lite_steady_cuts import summarize

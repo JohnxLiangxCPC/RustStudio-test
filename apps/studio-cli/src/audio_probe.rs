@@ -2481,6 +2481,8 @@ fn raw_jumps_do_not_change_mixed_coverage_or_carry_across_attempts() {
     assert_eq!(
         timing.graph,
         Some(crate::GraphGaps {
+            gap_runs: 1,
+            longest_gap_run: 2,
             gap_packets: crate::GapPackets {
                 minimum_prior_frames: 480,
                 maximum_prior_frames: 480,

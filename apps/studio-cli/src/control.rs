@@ -156,6 +156,11 @@ impl GapPackets {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GraphGaps {
+    /// Runs of forward gaps on consecutive raw packet boundaries. A single
+    /// isolated gap is one run. These counts do not measure mixed silence.
+    pub gap_runs: u64,
+    /// Most consecutive forward gaps in one run, including an open tail.
+    pub longest_gap_run: u64,
     pub gap_packets: GapPackets,
     /// Forward timestamp gaps whose next input packet carried no discontinuity marker.
     pub unmarked: u64,
