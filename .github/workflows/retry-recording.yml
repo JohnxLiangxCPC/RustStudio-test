@@ -1,7 +1,7 @@
 name: Check explicit mpv trims on continuous audio and short silent gaps
 on:
   push:
-    branches: [probe/linux-mpv-edits-results-20261230]
+    branches: [probe/linux-mpv-results-by-profile-20261230]
 permissions:
   contents: read
 jobs:
@@ -69,11 +69,13 @@ jobs:
           for mode in ("720p30","720p60","1080p30","1080p60"):
               matrix=[row for row in rows if row["profile"]==mode and "silence" in row]
               assert [row["silence"] for row in matrix]==[0,128,512,1024,2048]
-              for row in matrix:
-                  print("::notice::Trim",json.dumps(row,separators=(",",":")))
               batch=[row for row in rows if row["profile"]==mode and "silence" not in row]
               assert [row["offset"] for row in batch]==[0,64,127]
-              print("::notice::Carried",json.dumps(batch,separators=(",",":")))
+              import base64,zlib,hashlib
+              data=json.dumps([matrix,batch],separators=(",",":")).encode()
+              packed=base64.b64encode(zlib.compress(data,9)).decode()
+              assert len(packed)<3500
+              print("::notice::Profile",hashlib.sha256(data).hexdigest(),packed)
           PY
           SH
           docker run --rm -v "$PWD:/project" -w /tmp -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" \
