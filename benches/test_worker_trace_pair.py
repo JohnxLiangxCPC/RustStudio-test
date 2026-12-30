@@ -15,6 +15,31 @@ def cycle(index, runs):
 
 
 class WorkerTracePair(unittest.TestCase):
+    def test_repeated_timestamps_use_only_unique_counter_boundaries(self):
+        from worker_trace_pair import ProfileBreak, unaligned_xruns
+        # Two adjacent repeated groups form the first bracket. The next
+        # bracket shares only its left endpoint with the first.
+        stamps = [1, 10, 20, 20, 30, 30, 30, 40, 50, 50, 65, 80]
+        rows = []
+        for i, stamp in enumerate(stamps):
+            block = cycle(i, (8+i*i, 7+(i >= 1)+2*(i >= 11)))
+            block[1]["nsec"] = stamp
+            rows.extend(block)
+        with self.assertRaises(ProfileBreak):
+            counters(rows, 1, 80)
+        summary = unaligned_xruns(rows, 1, 80)
+        self.assertEqual(summary["repeated_edges"], 4)
+        self.assertEqual(summary["xruns"], dict(system=121, microphone=3))
+        self.assertEqual(summary["repeat_windows"], dict(count=2, edges=9, span_ns=55,
+                                                         xruns=dict(system=99, microphone=0)))
+        self.assertEqual(summary["outside_xruns"], dict(system=22, microphone=3))
+        for lower, upper in [(1, 10), (20, 80), (1, 50)]:
+            with self.assertRaises(ValueError):
+                unaligned_xruns(rows, lower, upper)
+        rows[-1]["xrun_count"] = 0
+        with self.assertRaises(ValueError):
+            unaligned_xruns(rows, 1, 80)
+
     def test_coverage_and_tones_use_the_same_mix_origin(self):
         from channel_mix import loss_blocks
         raw = [(200000,) * 4] * 250

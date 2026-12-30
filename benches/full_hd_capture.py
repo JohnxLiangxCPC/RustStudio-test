@@ -402,8 +402,8 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         if context is not None:
             report["discontinuity"]["steps"] = context
         if error.after == error.before and error.step == 1:
-            # Preserve the strict failure. Only the first and last counters
-            # can be compared, never assign a rise to an individual packet.
+            # Keep the strict failure. Deltas between unique observations
+            # cannot identify an individual cycle inside a repeated run.
             from worker_trace_pair import unaligned_xruns
             try:
                 totals = unaligned_xruns(records, points[0][1], points[1][0])

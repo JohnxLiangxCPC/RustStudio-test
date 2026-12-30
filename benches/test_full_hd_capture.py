@@ -166,7 +166,10 @@ class InterruptedProfile(unittest.TestCase):
             return report["discontinuity"].get("unaligned")
 
         self.assertEqual(partial(rows), dict(observations=6, repeated_edges=2, span_ns=57_000_000_000,
-                                             xruns=dict(system=5, microphone=10)))
+                                             xruns=dict(system=5, microphone=10),
+                                             repeat_windows=dict(count=1, edges=4, span_ns=180,
+                                                                 xruns=dict(system=4, microphone=8)),
+                                             outside_xruns=dict(system=1, microphone=2)))
         for i, key, value in [(5, "nsec", 100), (21, "nsec", 57_000_000_020), (21, "nsec", 99),
                               (20, "count", 6), (22, "xrun_count", 0), (25, "nsec", 300)]:
             bad = copy.deepcopy(rows)

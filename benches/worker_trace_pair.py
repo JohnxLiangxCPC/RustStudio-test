@@ -388,14 +388,33 @@ def _counter_rows(records, lower, upper, *, allow_equal):
 
 
 def unaligned_xruns(records, lower, upper):
-    """Read only endpoint deltas when repeated timestamps prevent cycle matching."""
+    """Bound runs of repeated times using only distinct, unique observations."""
     rows = _counter_rows(records, lower, upper, allow_equal=True)
     repeats = sum(a[0] == b[0] for a, b in zip(rows, rows[1:]))
     if not repeats or rows[0][0] == rows[1][0] or rows[-2][0] == rows[-1][0]:
         raise ValueError("need interior repeats and unique endpoint times")
+    # Two adjacent groups of repeated timestamps share a single bracket
+    # unless a unique observation separates them. Never split a counter
+    # change inside a bracket, even if the sequence numbers are consecutive.
+    start = 0
+    windows = edges = span = 0
+    names = dict(zip(("system", "microphone"), NODES, strict=True))
+    enclosed = dict.fromkeys(names, 0)
+    for i in range(1, len(rows)):
+        stamp = rows[i][0]
+        if stamp == rows[i-1][0] or i+1 < len(rows) and stamp == rows[i+1][0]:
+            continue
+        if i > start+1:
+            windows += 1
+            edges += i-start
+            span += stamp-rows[start][0]
+            for key, name in names.items():
+                enclosed[key] += rows[i][3][name][1] - rows[start][3][name][1]
+        start = i
+    totals = {key: rows[-1][3][name][1] - rows[0][3][name][1] for key, name in names.items()}
     return dict(observations=len(rows), repeated_edges=repeats, span_ns=rows[-1][0]-rows[0][0],
-                xruns={key: rows[-1][3][name][1] - rows[0][3][name][1]
-                       for key, name in zip(("system", "microphone"), NODES, strict=True)})
+                xruns=totals, repeat_windows=dict(count=windows, edges=edges, span_ns=span, xruns=enclosed),
+                outside_xruns={key: totals[key]-enclosed[key] for key in names})
 
 
 def counters(records, lower, upper, steps=None, *, matched=None):
