@@ -1,7 +1,7 @@
 name: Measure installed Debian Lite files in isolated dpkg roots
 on:
   push:
-    branches: [probe/lite-debian-installed-20261230]
+    branches: [probe/lite-debian-sizes-20261230]
 permissions:
   contents: read
 jobs:
@@ -49,10 +49,11 @@ jobs:
           version = next(p["version"] for p in json.loads(subprocess.check_output(
               ["cargo","metadata","--locked","--no-deps","--format-version=1"]))["packages"] if p["name"] == "desktop")
           report = lifecycle.exercise(Path("target/release/desktop").resolve(), version, int(os.environ["SOURCE_DATE_EPOCH"]))
+          assert report["full"]["files"].items() >= report["minimal"]["files"].items()
           for profile in ("full","minimal"):
               row = report.pop(profile)
-              for path, size in row.pop("files").items():
-                  print("::notice::File",json.dumps([profile,path,size]))
+              files = row.pop("files")
+              print("::notice::Files",json.dumps([profile,files],separators=(",",":")))
               print("::notice::Stage",json.dumps([profile,row]))
           print("::notice::Trial",json.dumps(report))
           PY
@@ -64,7 +65,7 @@ jobs:
             apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev util-linux
             export CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_NET_OFFLINE=true HOME=/tmp
             as_runner() { setpriv --reuid="$UID_RUNNER" --regid="$GID_RUNNER" --clear-groups "$@"; }
-            echo "::notice::Debian $(cat /etc/debian_version) dpkg $(dpkg-query -W dpkg) epoch $SOURCE_DATE_EPOCH"
+            echo "::notice::Debian $(cat /etc/debian_version) $(dpkg-query -W dpkg) epoch $SOURCE_DATE_EPOCH"
             as_runner python3 -B -m unittest discover -s packaging/debian -v
             as_runner python3 .github/cargo-check.py test --locked --release -p desktop --features linux-recording --test version
             as_runner python3 -B packaging/font_notices.py target/release/desktop --target x86_64-unknown-linux-gnu --check packaging/FONT-NOTICES.txt
