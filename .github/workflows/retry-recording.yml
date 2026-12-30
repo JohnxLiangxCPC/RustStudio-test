@@ -1,7 +1,7 @@
-name: Verify Rec709 draft compositing on NV12 and planar capture
+name: Check overlay publication and held frames on all desktop hosts
 on:
   push:
-    branches: [probe/studio-420-overlay-20261230]
+    branches: [probe/studio-scene-output-20261230]
 permissions:
   contents: read
 env:
@@ -33,3 +33,9 @@ jobs:
         run: |
           "$PYTHON_BIN" .github/cargo-check.py test --locked -p studio-platform --lib
           "$PYTHON_BIN" .github/cargo-check.py clippy --locked -p studio-platform --lib -- -D warnings
+
+      - name: Verify snapshot replacement and held-frame output
+        run: |
+          set -o pipefail
+          "$PYTHON_BIN" .github/cargo-check.py test --locked -p studio-cli --lib overlay 2>&1 | tee "$RUNNER_TEMP/slot" || { grep -A6 -E '^error|panicked at' "$RUNNER_TEMP/slot" | cut -c1-240 | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 2 passed' "$RUNNER_TEMP/slot" | sed 's/^/::notice::/'

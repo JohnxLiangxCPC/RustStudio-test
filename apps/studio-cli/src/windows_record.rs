@@ -481,6 +481,12 @@ pub fn capture(
             devices.poll()?;
             let (stamp, receipt, video) = pictures.take(u64::from(next))?;
             let mut samples = audio.read(|first| devices.sum_for_playout(first))?;
+            let video = match control.overlay() {
+                Some(overlay) => Arc::new(overlay.compose(
+                    control.mode(), studio_platform::Yuv420Layout::Nv12, &video,
+                )?),
+                None => video,
+            };
             control.present(
                 next,
                 (studio_platform::Yuv420Layout::Nv12, &video),

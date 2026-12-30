@@ -6,6 +6,7 @@
 ))]
 mod aac_restart;
 mod backlog;
+mod overlay;
 pub use backlog::EncoderBacklog;
 mod interrupted_mix;
 mod interval_loss;
@@ -254,6 +255,7 @@ pub struct Control(Arc<Shared>);
 
 #[derive(Default)]
 struct Commands {
+    overlay: Mutex<Option<Arc<studio_platform::overlay::Overlay>>>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     audio_latency: AudioLatency,
     #[cfg(all(

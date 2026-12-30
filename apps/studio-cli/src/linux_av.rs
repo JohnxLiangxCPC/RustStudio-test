@@ -635,11 +635,17 @@ fn play_active(
             devices.sum_for_playout(first)
         })?;
         let mixed = Instant::now();
+        // Snapshot once for both preview and submission. Never write into
+        // the source pool, since a held frame can outlive a scene change.
+        let composed = control.overlay()
+            .map(|overlay| picture.with_overlay(mode, &overlay).map(Arc::new))
+            .transpose()?;
+        let picture = composed.as_ref().unwrap_or(&picture);
         let mut submitted = mixed;
         let submit = || {
             consume(
                 Interval {
-                    picture: Arc::clone(&picture),
+                    picture: Arc::clone(picture),
                     samples: Arc::clone(&samples),
                 },
                 devices,

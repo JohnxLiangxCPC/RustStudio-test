@@ -153,6 +153,10 @@ impl<F: FnMut(Interval<'_>) -> io::Result<()>> Timeline<F> {
             if *time > host {
                 return Err(invalid("No eligible screen frame."));
             }
+            let composed = self.control.as_ref().and_then(|c| c.overlay().map(|o| (c.mode(), o)))
+                .map(|(mode, overlay)| overlay.compose(mode, studio_platform::Yuv420Layout::Nv12, image))
+                .transpose()?;
+            let image = composed.as_ref().unwrap_or(image);
             if let Some(slot) = &mut self.preview_slot {
                 self.samples.drain(..STEP);
                 if self.samples.len() < STEP {
@@ -408,6 +412,31 @@ fn capture_controlled(
 mod tests {
     use super::*;
     use studio_core::audio::FRAMES;
+
+    #[test]
+    fn overlay_changes_use_original_held_pixels_and_leave_the_audio_clock_alone() {
+        let control = crate::Control::default();
+        let size = control.mode().nv12_bytes();
+        let mut scene = vec![[0; 4]; 320 * 180];
+        scene[0]=[255, 0, 0, 255];
+        control.apply_overlay(&scene).unwrap();
+        let mut emitted = Vec::new();
+        let mut driver = Driver::controlled(&control, size, 2, |interval| {
+            emitted.push((interval.host,interval.nv12[0],interval.nv12[5]));
+            control.clear_overlay();
+            Ok(())
+        });
+        driver.timeline.video(10_120,&vec![16;size]).unwrap();
+        for n in 0..=8 {
+            for input in [Input::Playback,Input::Microphone] {
+                driver.audio(input,10_000 + n*480,&[[0.;2];480]).unwrap();
+            }
+        }
+        drop(driver);
+        assert_eq!(emitted,[(10_120,63,16),(11_720,16,16)]);
+    }
+
+
     #[test]
     fn paired_output_uses_limited_mix_and_accounts_for_every_host_sample() {
         for order in [

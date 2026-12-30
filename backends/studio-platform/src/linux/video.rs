@@ -291,6 +291,16 @@ pub struct SoftwareFrame {
 }
 
 impl SoftwareFrame {
+    /// Keep the captured frame in its pool for subsequent playout slots.
+    pub fn with_overlay(&self, mode: RecordingMode, overlay: &crate::overlay::Overlay) -> io::Result<Self> {
+        Ok(Self {
+            source: self.source,
+            layout: self.layout,
+            pixels: overlay.compose(mode, self.layout, self.pixels())?,
+            conversion: self.conversion,
+        })
+    }
+
     pub fn layout(&self) -> Yuv420Layout {
         self.layout
     }

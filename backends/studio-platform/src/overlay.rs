@@ -41,7 +41,7 @@ impl Overlay {
             ));
         }
         let mut spans = Vec::new();
-        for (y, row) in pixels.chunks_exact(WIDTH).enumerate() {
+        for (y, row) in pixels.as_chunks::<WIDTH>().0.iter().enumerate() {
             let mut x = 0;
             for run in row.chunk_by(|a, b| a == b) {
                 let [r, g, b, alpha] = run[0];
@@ -102,7 +102,7 @@ impl Overlay {
                 match layout {
                     Yuv420Layout::Nv12 => {
                         let start = row * width + x;
-                        for pair in chroma[start..start + len].chunks_exact_mut(2) {
+                        for pair in chroma[start..start + len].as_chunks_mut::<2>().0 {
                             pair[0] = mix(pair[0], u, span.alpha);
                             pair[1] = mix(pair[1], v, span.alpha);
                         }
@@ -162,8 +162,8 @@ mod tests {
             assert_eq!(nv[area - 1], 32);
             assert_eq!(&nv[area..area + 2], &[102, 240]);
             assert_eq!(&nv[nv.len() - 2..], &[240, 118]);
-            for (i, pair) in nv[area..].chunks_exact(2).enumerate() {
-                assert_eq!(pair, [planar[area + i], planar[area + area / 4 + i]]);
+            for (i, pair) in nv[area..].as_chunks::<2>().0.iter().enumerate() {
+                assert_eq!(*pair, [planar[area + i], planar[area + area / 4 + i]]);
             }
             assert!(black[..area].iter().all(|v| *v == 16));
             assert!(black[area..].iter().all(|v| *v == 128));
