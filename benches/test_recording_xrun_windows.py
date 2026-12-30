@@ -246,6 +246,21 @@ class WindowReports(unittest.TestCase):
             with self.assertRaises(ValueError):
                 events(bad)
 
+    def test_before_wait_preserves_each_intervening_poll_class(self):
+        poll = dict(intervening_ns=50, intervening_polls=3, before_final_poll_ns=58,
+                    spa_phases=dict(before=dict(wall_ns=2)))
+        self.assertIsNone(windows.before_parts(poll, 70))
+        poll["intervening_work"] = dict(
+            with_callback=1, timeouts=1, interrupted=0, cpu_ns=3, callback_poll_cpu_ns=1, timeout_cpu_ns=1,
+            callback_poll_ns=20, before_callback_ns=16, timeout_ns=22,
+            callback_before_wait_ns=2, callback_wait_ns=12, timeout_before_wait_ns=1, timeout_wait_ns=20,
+            other_before_wait_ns=2, other_wait_ns=5)
+        self.assertEqual(windows.before_parts(poll, 70), [10, 12, 20, 5, 13, 8, 2])
+        with self.assertRaises(ValueError):
+            windows.before_parts(poll, 59)
+        poll["intervening_ns"] = None
+        self.assertIsNone(windows.before_parts(poll, 70))
+
     def test_dequeue_phases_include_callback_to_dequeue_and_unknown_observations(self):
         # Dequeue to dequeue is 6,000,201 ns. Only the first 4,000,000 ns of the
         # final poll reach the shared callback, followed by another 2,000,000 ns.
@@ -273,6 +288,20 @@ class WindowReports(unittest.TestCase):
         self.assertNotIn("dequeue_phases", result(base))
         tail = dict(gaps=1, measured=1, ns=[0, 5000000, 0], reached=[0, 1, 0])
         self.assertEqual(result(base+line)["dequeue_phases"]["omitted"], tail)
+        prefix = ("\nsystem late dequeue before final wait: measured 2 of 2, prior packet 201 ns, "
+                  "intervening waits callback/timeout/other 0/0/0 ns, other poll work 0 ns, between polls 0 ns, "
+                  "setup 1000000 ns, at least prior duration 0/0/0/0/0/0/0")
+        source = base.replace("until dequeue 6000000 ns,", "until dequeue 6000000 ns, intervening time 0 ns,")
+        detail = result(source+line+prefix)["dequeue_phases"]
+        self.assertEqual(detail["total"]["before_wait"]["ns"], [201, 0, 0, 0, 0, 0, 1000000])
+        self.assertEqual(detail["omitted"]["before_wait"], dict(measured=1, ns=[0]*7, reached=[0]*7))
+        for bad in (prefix*2, prefix.replace("201 ns", "202 ns"), prefix.replace("2 of 2", "2 of 3"),
+                    prefix.replace("201 ns", "200 ns").replace("setup 1000000", "setup 1000001"),
+                    prefix.replace("0/0/0/0/0/0/0", "0/0/0/0/0/0/1")):
+            with self.assertRaises(ValueError):
+                result(source+line+bad)
+        with self.assertRaises(ValueError):
+            result(source+prefix)
         missing = base.replace(measured, "unavailable").replace("below prior duration 1 gaps 480 frames",
                                                                "below prior duration 0 gaps 0 frames")
         missing = missing.replace("128 frames, unavailable 0 gaps 0 frames", "128 frames, unavailable 1 gaps 480 frames")
