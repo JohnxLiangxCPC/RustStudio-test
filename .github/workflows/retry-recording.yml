@@ -1,7 +1,7 @@
-name: Validate bounds for repeated packet clocks in compact overflow traces
+name: Compare both real capture periods in both orders with inherited CPU placement
 on:
   push:
-    branches: [probe/lite-bounds-repeated-window-20261230]
+    branches: [probe/lite-inherited-period-pairs-20261230]
 permissions:
   contents: read
 env:
@@ -12,14 +12,105 @@ env:
 jobs:
   lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify all endpoint pairs and prevent repeated clock double counting
+      - name: Reject inconsistent copies and incomplete stereo recovery
         working-directory: benches
         shell: bash
         run: |
           python3 -B -m unittest test_lite_driver_steps test_lite_steady_tones test_lite_steady_order test_lite_steady_load test_lite_steady_placement test_lite_steady_encoder test_lite_steady test_lite_steady_window test_lite_steady_edges test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Build the release Lite session fixture
+        run: |
+          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
+          #!/bin/bash
+          set -e
+          install -m755 "$1" "$RUNNER_TEMP/lite"
+          exec "$@"
+          RUNNER
+          chmod +x "$RUNNER_TEMP/keep-test"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording
+
+          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
+          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Check private capture and every MP4
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm \
+            -v "$RUNNER_TEMP/lite:/lite:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              /lite --exact lite_session --list | grep "^lite_session: test"
+              cd /project/benches
+              python3 -B - <<PYTEST
+          from pathlib import Path
+          import json
+          import traceback, os
+          os.environ["RUSTSTUDIO_PRIVATE_NATIVE_TONES"]="1"
+          os.environ["RUSTSTUDIO_PRIVATE_GAP_TAIL"]="1"
+          from lite_steady_placement import period_pair
+          errors=0
+          for attempt,route in [(3,"system"),(6,"microphone"),(6,"system"),(3,"microphone")]:
+              try:
+                  for r in period_pair(Path("/lite"),Path("/portal"),attempt,route,inherited=True):
+                      assert r["worker_cpus_at_open"]==len(r["allowed_cpus"]) ==r["worker_cpus_at_stop"] and r["mode"]=="inherited"
+                      output=dict(attempt=attempt,route=route,period=r["second_period"],steps=r["periods"],initial=r["worker_cpus_at_open"],
+                              encoder_frames=r["encoder_frames"],mode=r["mode"],stage=r["stage"],allowed=len(r["allowed_cpus"]),
+                              final=r["worker_cpus_at_stop"],segments=r["decoded"]["segments"],
+                              frames=r["decoded"]["pictures"],worker=r["schedule"]["worker"],
+                              inputs={name:dict(missing=v["missing"],gaps=v["gaps"],
+                                  xrun=sum(r["returns"][name]["wide"]["xruns"]),tones=r["decoded"]["tone_path"][name],
+                                  poll=r["returns"][name]["short_waits"],omitted=r["returns"][name]["omitted"]) for name,v in r["inputs"].items()})
+                      assert all(sum(v["tones"]["native"]["all"].values())==4840 for v in output["inputs"].values())
+                      for v in output["inputs"].values():
+                          t=v["tones"]
+                          mix=t["partial_wait"]
+                          common=sum(mix[k] for k in ("long","unknown","short"))
+                          assert common+mix["without_rise"]==t["partial_input"]
+                          assert common+mix["without_gap"]==t["rise_window"]
+                          assert 0<=mix["new_rise"]<=common<=min(t["partial_input"],t["rise_window"])
+                          e=t["exceptions"]
+                          assert sum(e["counts"].values())+mix["long"]==t["partial_input"]
+                          assert len(e["samples"])==min(8,sum(e["counts"].values()))
+                          extra=v["tones"]["tail"]
+                          assert extra["edges"]==v["omitted"] and not extra["omitted"]
+                          assert extra["long"]+extra["short"]+extra["unknown"]<=v["tones"]["aac"]
+                          v["tones"]={k:t[k] for k in ("partial_input","partial_wait","exceptions","aac","aac_partial_rise","tail","repeated_edges")}
+                          del e["samples"][3:]
+                          del t["repeated_edges"]["samples"][2:]
+                      report=json.dumps(output,separators=(",",":"))
+                      assert len(report)<4050
+                      print(report,flush=True)
+              except Exception as error:
+                  errors+=1
+                  print(json.dumps(dict(failure=type(error).__name__,route=route,
+                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
+                      reason=str(error)[:200] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
+          raise SystemExit(int(errors>0))
+          PYTEST
+            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
+          if test "$failed" -ne 0; then
+            tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          fi

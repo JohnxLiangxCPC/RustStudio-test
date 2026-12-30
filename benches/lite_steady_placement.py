@@ -94,9 +94,12 @@ def affinity_pair(lite, portal, attempt, second_driver):
     return _sustained_pair(lite, portal, attempt, second_driver, (("shared", 128), ("inherited", 128)))
 
 
-def period_pair(lite, portal, attempt, second_driver):
+def period_pair(lite, portal, attempt, second_driver, *, inherited=False):
     """Keep the two drivers and CPU placement fixed. Only change one quantum."""
-    return _sustained_pair(lite, portal, attempt, second_driver, (("shared", 128), ("shared", 512)))
+    if type(inherited) is not bool:
+        raise ValueError("expected explicit worker placement")
+    mode = "inherited" if inherited else "shared"
+    return _sustained_pair(lite, portal, attempt, second_driver, ((mode, 128), (mode, 512)))
 
 
 def _sustained_pair(lite, portal, attempt, second_driver, conditions):

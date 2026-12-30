@@ -121,6 +121,18 @@ class Placement(unittest.TestCase):
             pair = period_pair(None, None, 6, "microphone")
             self.assertEqual([r["second_period"] for r in pair], [512, 128])
             self.assertEqual([r["capture_cpu"] for r in pair], [6, 6])
+            for attempt, periods in [(3, [128, 512]), (6, [512, 128])]:
+                pair = period_pair(None, None, attempt, "system", inherited=True)
+                self.assertEqual([r["second_period"] for r in pair], periods)
+                self.assertEqual([r["capture_cpu"] for r in pair], [None, None])
+                self.assertTrue(all(r["mode"] == "inherited" for r in pair))
+        for invalid in (1, "shared", None):
+            with self.assertRaises(ValueError):
+                period_pair(None, None, 3, "system", inherited=invalid)
+        for bad in (dict(capture_cpus=[4]), dict(capture_cpu=6), dict(mode="shared")):
+            with patch("lite_steady_placement.run", side_effect=[pair[0], dict(pair[1], **bad)]):
+                with self.assertRaises(ValueError):
+                    period_pair(None, None, 6, "system", inherited=True)
         for bad in (dict(second_period=128), dict(second_driver="microphone"), dict(lite_steady=128),
                     dict(mode="inherited"), dict(wide=False), dict(tones=False)):
             with patch("lite_steady_placement.run", side_effect=[x, dict(y, **bad)]):
