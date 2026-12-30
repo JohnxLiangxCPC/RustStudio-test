@@ -43,3 +43,43 @@ Lite copied Input timestamp gaps  ·  System audio  ·  1 before mixing, widest 
                 marker_counts(bad, ["microphone"], "archived")
         with self.assertRaises(ValueError):
             marker_counts(text, ["microphone"], "copied")
+
+    def test_compare_retry_reports_to_their_own_original_packets(self):
+        from lite_pause_retry import verify_runs
+        text = """Lite archived Input timestamp gaps  ·  System audio  ·  2 before mixing  ·  Gap runs 2, longest 1 in a row
+Lite copied Input timestamp gaps  ·  System audio  ·  2 before mixing  ·  Gap runs 1, longest 2 in a row"""
+        trace = """system gap trace: 2 intervals, 0 omitted
+system gap late: 0 packet 12 unavailable
+system gap late: 1 packet 33 unavailable
+system gap position: 0 starts -2 for 512 frames
+system gap position: 1 starts 45 for 1024 frames
+system pause return: 0 dequeue
+system pause return: 1 dequeue"""
+        row = dict(gaps=2, widest=1024, marked=2, pause_frames=1536)
+        verify_runs(text, trace, "archived", "system", row)
+        self.assertEqual((row["runs"], row["pause_packets"]), ([2, 1], [12, 33]))
+        verify_runs(text, trace.replace("33", "13"), "copied", "system", row)
+        self.assertEqual(row["runs"], [1, 2])
+        for bad in ("13", "12", "11"):
+            with self.assertRaises(ValueError):
+                verify_runs(text, trace.replace("33", bad), "archived", "system", row)
+        for bad in (trace.replace("512", "511"), trace.replace("0 omitted", "1 omitted"),
+                    trace.replace("return: 1", "return: 2")):
+            with self.assertRaises(ValueError):
+                verify_runs(text, bad, "archived", "system", row)
+
+    def test_repeated_pause_empty_supports_partial_coverage(self):
+        from lite_pause_access import pause_empty
+        text = ("Lite copied Pause and EMPTY  ·  Microphone  ·  1 of 2 pause-marked gaps also flagged EMPTY"
+                "  ·  EMPTY overlaps 128 of 480 raw gap frames with known positions")
+        row = dict(marked=2, pause_frames=960)
+        self.assertEqual(pause_empty(text, "microphone", row, archived=False), dict(positioned=480, overlap=128))
+        for bad in (text.replace("1 of 2", "3 of 2"), text.replace("1 of 2", "1 of 3"), text.replace("480", "961")):
+            with self.assertRaises(ValueError):
+                pause_empty(bad, "microphone", row, archived=False)
+
+    def test_repeated_interruptions_require_two_access_attempts(self):
+        from lite_pause_retry import run
+        for case in ("access-clean", "switch-clean", "mic", "system"):
+            with self.assertRaises(ValueError):
+                run(None, None, case, repeat="both")

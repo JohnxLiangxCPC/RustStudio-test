@@ -1726,8 +1726,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             parent.mkdir()
             audio.pop("RUSTSTUDIO_PRIVATE_TRACE_GAPS", None)
             audio["RUSTSTUDIO_PRIVATE_PAUSE_RETRY"] = "1"
-            if row.get("packet_edges"):
-                if not profile:
+            if row.get("packet_edges") or row.get("repeat"):
+                if row.get("packet_edges") and not profile:
                     raise ValueError("missing packet edge profiler")
                 audio.update(RUSTSTUDIO_PRIVATE_TRACE_GAPS="1", RUSTSTUDIO_PRIVATE_TRACE_REPLACEMENT="1")
             switch = row["lite_pause_retry"].startswith("switch-")

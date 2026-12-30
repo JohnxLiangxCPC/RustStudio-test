@@ -28,6 +28,10 @@ def observe_link(row, graph, dump, link, source, mic_port, observations, *, firs
         if source:
             key = "first_link" if first else "retry_link"
             row[key] = interrupt("relink-"+source, graph, dump, link, mic_port=mic_port)
+            if row.get("repeat") in ("both", "first" if first else "retry"):
+                # Leave at least five 10 ms bins for an independently decoded recovery.
+                time.sleep(.15)
+                row[key+"_again"] = interrupt("relink-"+source, graph, dump, link, mic_port=mic_port)
         else:
             time.sleep(.22)
 
@@ -137,14 +141,15 @@ def pause_empty(text, name, row, *, archived):
     if not values:
         return None
     value, = values
-    expected = "1 of 1 pause-marked gaps also flagged EMPTY  ·  "
-    if row["marked"] != 1 or not value.startswith(expected):
+    prefix = re.match(r"(\d+) of (\d+) pause-marked gaps also flagged EMPTY  ·  ", value)
+    if not prefix or not 1 <= int(prefix[1]) <= int(prefix[2]) == row["marked"]:
         raise ValueError("unexpected shared pause and EMPTY markers")
-    detail = value[len(expected):]
+    detail = value[prefix.end():]
     if detail == "EMPTY extent unknown":
         return dict(positioned=None, overlap=None)
     match = re.fullmatch(r"EMPTY overlaps (\d+) of (\d+) raw gap frames with known positions", detail)
-    if not match or int(match[2]) != row["pause_frames"] or int(match[1]) > int(match[2]):
+    if (not match or not 0 < int(match[2]) <= row["pause_frames"] or int(match[1]) > int(match[2])
+            or (row["marked"] == 1 and int(match[2]) != row["pause_frames"])):
         raise ValueError("invalid measured EMPTY overlap")
     return dict(positioned=int(match[2]), overlap=int(match[1]))
 

@@ -83,17 +83,49 @@ def interrupted(weak, windows, source):
     return runs
 
 
+def verify_runs(output, trace, action, name, report):
+    """The archived UI rows follow the retry, but their packets precede it."""
+    from lite_steady import gap_runs
+
+    total = report["gaps"]
+    headers = re.findall(rf"^{name} gap trace: (\d+) intervals, (\d+) omitted$", trace, re.M)
+    ids = re.findall(rf"^{name} gap late: (\d+) packet (\d+) ", trace, re.M)
+    indices = [int(i) for i, _ in ids]
+    packets = [int(p) for _, p in ids]
+    if (headers != [(str(total), "0")] or indices != list(range(total))
+            or sorted(set(packets)) != packets or (packets and packets[0] < 1)):
+        raise ValueError("missing or disordered retry packet trace")
+    positions = re.findall(rf"^{name} gap position: (\d+) starts -?\d+ for (\d+) frames$", trace, re.M)
+    widths = [int(width) for _, width in positions]
+    pauses = [int(i) for i in re.findall(rf"^{name} pause return: (\d+) ", trace, re.M)]
+    if ([int(i) for i, _ in positions] != indices or max(widths, default=0) != report["widest"]
+            or pauses != sorted(set(pauses)) or len(pauses) != report["marked"]
+            or any(i >= total for i in pauses) or sum(widths[i] for i in pauses) != report["pause_frames"]):
+        raise ValueError("retry pause widths disagree with packet trace")
+    details = dict(omitted=0, rows=[dict(packet_index=p) for p in packets])
+    report["runs"] = gap_runs(output, name, total, details, action=action)
+    report["pause_packets"] = [packets[i] for i in pauses]
+
+
 def review(row, text, first, saved, inspect):
     scenario, source, retry = CASES[row["lite_pause_retry"]]
     access = scenario == "lite-retry-source-hidden"
     switch = row["lite_pause_retry"].startswith("switch-")
     row["stage"] = "compare-reports"
-    traced = row.get("packet_edges", False)
-    before = marker_counts(text, [source] if source else [], "archived", traced=traced)
-    after = copied(text, [retry] if retry else [], traced=traced)
+    repeat = row.get("repeat")
+    traced = row.get("packet_edges", False) or bool(repeat)
+    first_order = [source] * (2 if repeat in ("first", "both") else 1) if source else []
+    retry_order = [retry] * (2 if repeat in ("retry", "both") else 1) if retry else []
+    before = marker_counts(text, first_order, "archived", traced=traced)
+    after = copied(text, retry_order, traced=traced)
     if access:
         from lite_pause_access import compare_reports
         compare_reports(text, before, after, switch)
+        if repeat:
+            original, replacement = text.split("Lite finished first attempt.")
+            for name in LABELS:
+                verify_runs(replacement, original, "archived", name, before[name])
+                verify_runs(replacement, replacement, "copied", name, after[name])
     submitted, = re.findall(r"^Lite submitted audio: (\d+) stereo frames, 46400 published, \d+ outside$", text, re.M)
     pictures, = re.findall(r"^Lite saved (\d+) frames$", text, re.M)
     frames, rest = divmod(int(submitted), 1600)
@@ -128,8 +160,8 @@ def review(row, text, first, saved, inspect):
                 if failed and not access:
                     result[label] = interrupted(weak, windows, source)
                 else:
-                    changed = source if failed else retry
-                    result[label] = decoded(weak, windows, [changed] if changed else [], report)
+                    order = first_order if failed else retry_order
+                    result[label] = decoded(weak, windows, order, report)
             if result["mp4"] != result["aac"]:
                 raise ValueError("inconsistent decoded interruptions")
 
@@ -143,9 +175,15 @@ def review(row, text, first, saved, inspect):
     row["saved"] = verify(saved, False, int(pictures), after)
 
 
-def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False):
+def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
+    if repeat is not None:
+        scenario, source, retry = CASES[case]
+        if (scenario != "lite-retry-source-hidden" or not source or not retry or profile or packet_edges
+                or repeat not in ("first", "retry", "both")):
+            raise ValueError("repeat requires an unprofiled access or switch interruption pair")
+        row["repeat"] = repeat
     if right_first and not packet_edges:
         raise ValueError("right-first requires packet edge tracing")
     if packet_edges:
@@ -171,6 +209,7 @@ if __name__ == "__main__":
     parser.add_argument("--profile", action="store_true", help="sample worker and xrun counters in access and switch cases")
     parser.add_argument("--packet-edges", action="store_true", help="profile and match both traced capture clocks")
     parser.add_argument("--right-first", action="store_true", help="reverse both stereo commands with --packet-edges")
+    parser.add_argument("--repeat", choices=("first", "retry", "both"), help="repeat the selected temporary outage")
     args = parser.parse_args()
     print(json.dumps(run(args.lite, args.portal, args.case, profile=args.profile,
-                         packet_edges=args.packet_edges, right_first=args.right_first)))
+                         packet_edges=args.packet_edges, right_first=args.right_first, repeat=args.repeat)))

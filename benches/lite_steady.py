@@ -116,12 +116,12 @@ def reports(text, *, traced):
     return rows
 
 
-def gap_runs(text, name, total, details):
+def gap_runs(text, name, total, details, *, action="copied"):
     """Independently group raw packet indices, even outside the profiler window."""
     from itertools import groupby
     from lite_pause_report import LABELS
 
-    prefix = f"Lite copied Input timestamp gaps  ·  {LABELS[name]}  ·  "
+    prefix = f"Lite {action} Input timestamp gaps  ·  {LABELS[name]}  ·  "
     line, = [line for line in text.splitlines() if line.startswith(prefix)]
     found = re.findall(r"  ·  Gap runs (\d+), longest (\d+) in a row(?:$|  ·  )", line)
     if total < 2:
