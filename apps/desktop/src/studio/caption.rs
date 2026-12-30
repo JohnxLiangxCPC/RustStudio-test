@@ -99,7 +99,7 @@ impl Caption {
                 let point = (glyph.pos + row.pos.to_vec2() + uv.offset) * ppp;
                 let start = [point.x.round() as i32, point.y.round() as i32];
                 for i in 0..2 {
-                    if uv.min[i] >= uv.max[i] || usize::from(uv.max[i]) > atlas.size[i] {
+                    if uv.min[i] >= uv.max[i] || usize::from(uv.max[i]) > atlas.resolution()[i] {
                         return Err("Missing glyph pixels. Try again.");
                     }
                     min[i] = min[i].min(start[i]);
