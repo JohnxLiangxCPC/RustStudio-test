@@ -1,7 +1,7 @@
 name: Recheck prior and new Linux worker observations without pooling runners
 on:
   push:
-    branches: [probe/lite-wake-check-repeat-20261230]
+    branches: [probe/lite-wake-replication-report-20261230]
 permissions:
   contents: read
   checks: read
@@ -117,7 +117,7 @@ jobs:
               assert round(sum(z-y for x,y,z in differences)/r["windows"])==r["mean_until_awake_ns"]
               assert round(sum(x-z for x,y,z in differences)/r["windows"])==r["mean_after_awake_ns"]
               shifts=Counter()
-              matched=[]
+              timing_pairs=[]
               for bucket in groups.values():
                   if {d["kind"] for d in bucket}!={"intact","joint"}:
                       continue
@@ -126,11 +126,11 @@ jobs:
                       return (a,b,min(a,b)-d["signal_ns"],abs(b-a))
                   pairs=[[a-b for a,b in zip(durations(x),durations(y))] for x in bucket for y in bucket if x["kind"]=="joint" and y["kind"]=="intact"]
                   a,b,c,d=[Fraction(sum(col),len(pairs)) for col in zip(*pairs)]
-                  matched.append((a,b,c,d))
+                  timing_pairs.append((a,b,c,d))
                   label="opposite" if a*b<0 else "one_or_both_unchanged" if not a*b else "both_earlier" if a<0 else "both_later"
                   shifts[label]+=1
               assert shifts==r["wake_direction"]
-              for key,col in zip(("system_wake","microphone_wake","until_first_wake","wake_gap"),zip(*matched)):
+              for key,col in zip(("system_wake","microphone_wake","until_first_wake","wake_gap"),zip(*timing_pairs)):
                   assert r["mean_"+key+"_ns"]==round(sum(col)/len(col))
           print("::notice::Groups",json.dumps(summary,separators=(",",":")))
           print("::notice::Skew",json.dumps(matched,separators=(",",":")))
