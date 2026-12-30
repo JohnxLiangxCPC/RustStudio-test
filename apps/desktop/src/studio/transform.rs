@@ -169,9 +169,10 @@ mod tests {
         let ctx = egui::Context::default();
         let size = Canvas::new(80, 45).unwrap();
         for opacity in 0..=255 {
-            let _ = ctx.run_ui(Default::default(), |ui| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
                 assert_eq!(controls(ui, size, initial(), opacity), LayerEdit::default());
             });
+            output.textures_delta.clear();
         }
     }
 
@@ -184,7 +185,7 @@ mod tests {
         let mut layer = initial();
         let mut opacity = 255;
         let mut draw = |events| {
-            ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -194,8 +195,9 @@ mod tests {
                     layer = result.transform.unwrap_or(layer);
                     opacity = result.opacity.unwrap_or(opacity);
                 },
-            )
-            .shapes
+            );
+            output.textures_delta.clear();
+            output.shapes
         };
         let mut input = |label: &str, value: Option<&str>| {
             let pos = draw(vec![])
