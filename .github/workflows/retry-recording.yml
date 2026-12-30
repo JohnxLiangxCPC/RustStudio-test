@@ -1,7 +1,7 @@
-name: Separate common capture wake shifts and input separation in the same sampling window
+name: Recheck prior and new Linux worker observations without pooling runners
 on:
   push:
-    branches: [probe/lite-input-skew-20261230]
+    branches: [probe/lite-wake-check-repeat-20261230]
 permissions:
   contents: read
   checks: read
@@ -33,7 +33,7 @@ jobs:
       - name: Read connected observations
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/check-runs/163078431411/annotations?per_page=100" > "$RUNNER_TEMP/results"
+        run: gh api "repos/$GITHUB_REPOSITORY/check-runs/163180198416/annotations?per_page=100" > "$RUNNER_TEMP/results"
       - name: Reconcile all mix windows and visible driver events
         working-directory: benches
         run: |
@@ -94,7 +94,11 @@ jobs:
           matched=execute("lite_capture_finish.py","--contrast")
           per_take=execute("lite_capture_finish.py","--contrast","--by-take")
           assert sum(r["windows"] for r in matched)==sum(r["windows"] for r in per_take)
-          assert sum(r["windows"] for r in matched)==sum(r["samples"].get("mixed",{}).get("windows",0) for r in summary)
+          windows=defaultdict(set)
+          for d in details:
+              if d["window"] is not None:
+                  windows[d["row"],d["take"],d["window"]].add(d["kind"])
+          assert sum(r["windows"] for r in matched)==sum(v=={"joint","intact"} for v in windows.values())
           for r in matched+per_take:
               groups=defaultdict(list)
               for d in details:
@@ -128,4 +132,8 @@ jobs:
               assert shifts==r["wake_direction"]
               for key,col in zip(("system_wake","microphone_wake","until_first_wake","wake_gap"),zip(*matched)):
                   assert r["mean_"+key+"_ns"]==round(sum(col)/len(col))
-              print("::notice::Skew",json.dumps(r,separators=(",",":")))
+          print("::notice::Groups",json.dumps(summary,separators=(",",":")))
+          print("::notice::Skew",json.dumps(matched,separators=(",",":")))
+          for i in range(0,len(per_take),3):
+              print("::notice::Batch",json.dumps(per_take[i:i+3],separators=(",",":")))
+          print("::notice::Total",len(details),len(seen),len(rows))
