@@ -2120,7 +2120,9 @@ fn lite_session() {
         if retry_visibility {
             assert!(desktop.recorder.failed_microphone_pin);
             assert!(desktop.recorder.fixed_microphone().unwrap().is_bound());
-            assert!(desktop.can_retry());
+            assert!(desktop.recorder.control().is_none());
+            let hint = desktop.recorder.retry_hint.unwrap();
+            assert!(hint.contains("audio permissions"));
             // An unverifiable source can stop capture before any mix frame is missing.
             let [system, mic] = signal.missing_audio_frames();
             if let Some(mix) = signal.interrupted_mix() {
