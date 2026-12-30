@@ -118,3 +118,57 @@ class Contrast(unittest.TestCase):
         rows = list(details([dict(connected_mix=fixture(), nice=0)]))
         with self.assertRaises(ValueError):
             list(contrasts(rows + rows))
+
+
+class WakeSeparation(unittest.TestCase):
+    def one(self, mix):
+        return next(contrasts(details([dict(connected_mix=mix, nice=0)])))
+
+    def test_equal_delay_preserves_separation(self):
+        mix = fixture()
+        for name in ("system", "microphone"):
+            mix["capture_cycles"][2][name]["wait_ns"] += 750
+        result = self.one(mix)
+        self.assertEqual(result["wake_direction"], {"both_later": 1})
+        self.assertEqual(result["mean_until_first_wake_ns"], 750)
+        self.assertEqual(result["mean_wake_gap_ns"], 0)
+
+    def test_delay_only_on_the_later_route(self):
+        mix = fixture()
+        mix["capture_cycles"][2]["microphone"]["wait_ns"] += 100
+        result = self.one(mix)
+        self.assertEqual(result["wake_direction"], {"one_or_both_unchanged": 1})
+        self.assertEqual(result["mean_until_first_wake_ns"], 0)
+        self.assertEqual(result["mean_wake_gap_ns"], 100)
+
+    def test_early_input_switch_and_opposite_shifts(self):
+        mix = fixture()
+        tick = mix["capture_cycles"][2]
+        tick["microphone"]["wait_ns"] -= 200
+        tick["system"]["wait_ns"] += 300
+        result = self.one(mix)
+        self.assertEqual(result["wake_direction"], {"opposite": 1})
+        self.assertEqual(result["mean_until_first_wake_ns"], -100)
+        self.assertEqual(result["mean_wake_gap_ns"], 300)
+        self.assertEqual(result["mean_until_awake_ns"], 200)
+        self.assertEqual((result["mean_microphone_wake_ns"], result["mean_system_wake_ns"]),
+                         (-200, 300))
+
+    def test_do_not_cancel_opposite_orders_in_the_same_window(self):
+        mix = fixture()
+        tick = mix["capture_cycles"][4]
+        tick["system"]["wait_ns"] += 100
+        tick["microphone"]["wait_ns"] -= 100
+        result = self.one(mix)
+        self.assertEqual(result["mean_wake_gap_ns"], 0)
+        self.assertEqual(result["wake_direction"], {"opposite": 1})
+
+    def test_classify_before_rounding_and_skip_unordered(self):
+        mix = fixture()
+        for name in ("system", "microphone"):
+            mix["capture_cycles"][1][name]["wait_ns"] += 1
+        result = self.one(mix)
+        self.assertEqual(result["mean_system_wake_ns"], 0)
+        self.assertEqual(result["wake_direction"], {"both_earlier": 1})
+        mix["capture_cycles"][2]["microphone"] = dict(state="unknown", wait_ns=None, xruns=0)
+        self.assertFalse(list(contrasts(details([dict(connected_mix=mix, nice=0)]))))

@@ -1,7 +1,7 @@
-name: Verify latest dual-input wake and finish on matched worker samples
+name: Separate common capture wake shifts and input separation in the same sampling window
 on:
   push:
-    branches: [probe/lite-capture-wake-span-20261230]
+    branches: [probe/lite-input-skew-20261230]
 permissions:
   contents: read
   checks: read
@@ -80,6 +80,9 @@ jobs:
               ordered=all(e["state"]=="ordered" for e in inputs)
               assert (d["finish_ns"] is not None)==ordered
               if ordered:
+                  for e in inputs:
+                      assert d[e["source"]+"_wake_ns"]==e["signal_ns"]+e["wait_ns"]
+                  assert d["wake_gap_ns"]==abs(d["system_wake_ns"]-d["microphone_wake_ns"])
                   assert d["awake_ns"]==max(e["signal_ns"]+e["wait_ns"] for e in inputs)
                   assert d["finish_ns"]==max(e["signal_ns"]+e["wait_ns"]+e["work_ns"] for e in inputs)
               if d["window"] is not None:
@@ -109,4 +112,20 @@ jobs:
               assert round(sum(x-y for x,y,z in differences)/r["windows"])==r["mean_span_ns"]
               assert round(sum(z-y for x,y,z in differences)/r["windows"])==r["mean_until_awake_ns"]
               assert round(sum(x-z for x,y,z in differences)/r["windows"])==r["mean_after_awake_ns"]
-              print("::notice::Contrast",json.dumps(r,separators=(",",":")))
+              shifts=Counter()
+              matched=[]
+              for bucket in groups.values():
+                  if {d["kind"] for d in bucket}!={"intact","joint"}:
+                      continue
+                  def durations(d):
+                      a,b=d["system_wake_ns"],d["microphone_wake_ns"]
+                      return (a,b,min(a,b)-d["signal_ns"],abs(b-a))
+                  pairs=[[a-b for a,b in zip(durations(x),durations(y))] for x in bucket for y in bucket if x["kind"]=="joint" and y["kind"]=="intact"]
+                  a,b,c,d=[Fraction(sum(col),len(pairs)) for col in zip(*pairs)]
+                  matched.append((a,b,c,d))
+                  label="opposite" if a*b<0 else "one_or_both_unchanged" if not a*b else "both_earlier" if a<0 else "both_later"
+                  shifts[label]+=1
+              assert shifts==r["wake_direction"]
+              for key,col in zip(("system_wake","microphone_wake","until_first_wake","wake_gap"),zip(*matched)):
+                  assert r["mean_"+key+"_ns"]==round(sum(col)/len(col))
+              print("::notice::Skew",json.dumps(r,separators=(",",":")))

@@ -49,13 +49,16 @@ def paired_edges(mix):
         # Both observations belong to the same capture worker. Use the
         # envelope, never a sum of potentially overlapping elapsed times.
         first = min(p["signal_ns"] for p in pair)
-        awake = max(p["signal_ns"] + p["wait_ns"] for p in pair)
+        wakes = {name: b[name]["signal_ns"] + b[name]["wait_ns"] for name in SOURCES}
+        awake = max(wakes.values())
         last = max(p["signal_ns"] + p["wait_ns"] + p["work_ns"] for p in pair)
         low, high = tick_bounds(b["start"], windows[0]["start"], phase)
         owner = next((j for j, w in enumerate(windows)
                       if w["offset_ns"] <= low + first
                       and high + last < w["offset_ns"] + w["elapsed_ns"]), None)
-        yield dict(result, signal_ns=first, awake_ns=awake, finish_ns=last, window=owner)
+        yield dict(result, signal_ns=first, awake_ns=awake, finish_ns=last, window=owner,
+                   system_wake_ns=wakes["system"], microphone_wake_ns=wakes["microphone"],
+                   wake_gap_ns=awake-min(wakes.values()))
 
 
 def details(rows):
@@ -137,28 +140,50 @@ def contrasts(items, *, by_take=False):
                 return Fraction(sum(p[field] for p in points), len(points))
             return mean("joint") - mean("intact")
 
-        signal = difference("signal_ns")
-        awake = difference("awake_ns")
-        finish = difference("finish_ns")
-        groups[(*take, *key) if by_take else key].append(
-            (signal, awake, finish, len(samples["joint"]), len(samples["intact"])))
+        # Take the absolute separation before averaging. A reversal of
+        # service order can hide a large separation in a signed average.
+        group = groups[(*take, *key) if by_take else key]
+        group.append(dict(joint=len(samples["joint"]), intact=len(samples["intact"]),
+                          signal=difference("signal_ns"), awake=difference("awake_ns"),
+                          finish=difference("finish_ns"), gap=difference("wake_gap_ns"),
+                          system=difference("system_wake_ns"), mic=difference("microphone_wake_ns")))
 
     keys = ("mode", "nice", "period")
     if by_take:
         keys = ("row", "take", *keys)
     for key, values in sorted(groups.items()):
-        signal, awake, finish, joint, intact = zip(*values)
         # Compute signs and differences exactly. Round only the final
         # summaries, so sub-nanosecond differences never become ties.
         result = dict(zip(keys, key, strict=True))
         n = len(values)
-        yield dict(result, windows=n, joint=sum(joint), intact=sum(intact),
-                   later=sum(v > 0 for v in finish), earlier=sum(v < 0 for v in finish),
-                   tied=finish.count(0), median_finish_ns=round(median(finish)),
-                   mean_finish_ns=round(sum(finish)/n), mean_signal_ns=round(sum(signal)/n),
-                   mean_until_awake_ns=round((sum(awake)-sum(signal))/n),
-                   mean_after_awake_ns=round((sum(finish)-sum(awake))/n),
-                   mean_span_ns=round((sum(finish)-sum(signal))/n))
+
+        def mean(field):
+            return sum(v[field] for v in values) / n
+
+        signal, awake, finish, gap = map(mean, ("signal", "awake", "finish", "gap"))
+        direction = Counter()
+        for v in values:
+            if min(v["system"], v["mic"]) > 0:
+                direction["both_later"] += 1
+            elif max(v["system"], v["mic"]) < 0:
+                direction["both_earlier"] += 1
+            elif not v["system"] or not v["mic"]:
+                direction["one_or_both_unchanged"] += 1
+            else:
+                direction["opposite"] += 1
+        yield dict(result, windows=n, joint=sum(v["joint"] for v in values),
+                   intact=sum(v["intact"] for v in values),
+                   later=sum(v["finish"] > 0 for v in values),
+                   earlier=sum(v["finish"] < 0 for v in values),
+                   tied=sum(v["finish"] == 0 for v in values),
+                   median_finish_ns=round(median(v["finish"] for v in values)),
+                   mean_finish_ns=round(finish), mean_signal_ns=round(signal),
+                   mean_until_awake_ns=round(awake-signal),
+                   mean_after_awake_ns=round(finish-awake),
+                   mean_span_ns=round(finish-signal),
+                   mean_until_first_wake_ns=round(awake-gap-signal),
+                   mean_wake_gap_ns=round(gap), mean_system_wake_ns=round(mean("system")),
+                   mean_microphone_wake_ns=round(mean("mic")), wake_direction=direction)
 
 
 if __name__ == "__main__":
