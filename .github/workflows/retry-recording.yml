@@ -1,7 +1,7 @@
 name: Verify Linux edited MP4 offsets and two hours of offline timestamps
 on:
   push:
-    branches: [probe/linux-sync-soak-20261230]
+    branches: [probe/linux-soak-input-20261230]
 permissions:
   contents: read
 jobs:
@@ -55,4 +55,4 @@ jobs:
           print("::notice::Soak",hashlib.sha256(raw).hexdigest(),packed)
           PY
           SH
-          docker run --rm -v "$PWD:/project:ro" -w /tmp debian:trixie-slim bash /project/probe.sh 2>&1 | tee /tmp/soak.log || { tail -10 /tmp/soak.log | cut -c1-360 | tac | sed 's/^/::error::/'; exit 1; }
+          docker run --rm -v "$PWD:/project:ro" -w /tmp debian:trixie-slim bash /project/probe.sh 2>&1 | tee /tmp/soak.log || { grep -E "failed|Error|matched|Runtime|Sync check|mp4|File .*/project" /tmp/soak.log | tail -10 | cut -c1-360 | tac | sed 's/^/::error::/'; exit 1; }

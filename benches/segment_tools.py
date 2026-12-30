@@ -420,10 +420,10 @@ def inventory(directory, interrupted):
 
 
 @contextmanager
-def stream_output(command, *, text=True):
+def stream_output(command, *, text=True, stdin=None):
     # Keep only a few packets in memory even for long files. Stop the child
     # before closing its pipe if a check rejects an early packet.
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=text) as child:
+    with subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE, text=text) as child:
         try:
             yield child.stdout
             if child.wait():
