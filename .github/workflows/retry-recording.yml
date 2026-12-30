@@ -1,45 +1,40 @@
-name: Attribute boundary steps on decoded pulse pairs
+name: Check anonymous first-use observation rules
 on:
   push:
-    branches: [probe/pulse-decoded-boundary-20261230]
+    branches: [probe/lite-first-use-20261230]
 permissions:
   contents: read
 jobs:
-  pulse-trend:
+  observations:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Compare known drift with paired marker fits
+      - name: Reject invalid participants, dialog time and outcome shortcuts
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_pulse_trend test_pulse_age 2>&1 | tee "$RUNNER_TEMP/log" || {
-            tail -18 "$RUNNER_TEMP/log" | sed 's/^/::error::/'
-            exit 1
-          }
+          python3 -B -m unittest test_lite_first_use > "$RUNNER_TEMP/log" 2>&1 || { tail -22 "$RUNNER_TEMP/log" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/log" | sed 's/^/::notice::/'
-      - name: Install tools for AAC encoding and independent decoding
-        run: |
-          sudo apt-get -o Acquire::Retries=1 update -qq
-          sudo apt-get install -y --no-install-recommends ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-plugins-good
-          gst-inspect-1.0 voaacenc | grep Version | sed 's/^/::notice::/'
-      - name: Measure relative pulse and codec trends
-        working-directory: benches
-        shell: bash
-        run: |
-          python3 -B pulse_codec_replay.py --boundary-steps > "$RUNNER_TEMP/codec.json" 2> "$RUNNER_TEMP/log" || {
-            tail -16 "$RUNNER_TEMP/log" | cut -c1-240 | sed 's/^/::error::/'
-            exit 1
-          }
-          python3 - "$RUNNER_TEMP/codec.json" <<'PY'
-          import json, sys
-          with open(sys.argv[1]) as f:
-              data=json.load(f)
-          rows=data.pop("windows")
-          steps=[r["peak_decoded_step"] for r in rows]
-          assert len(steps)==12 and sum(r["steps"] for r in steps)==3599
-          print("::notice::"+json.dumps(dict(data,steps=steps)))
+          cat > "$RUNNER_TEMP/lite" <<'SH'
+          #!/bin/sh
+          test "$1" = "--version" || exit 1
+          echo 'RustStudio Lite 0.1.0 (linux x86_64) recording=enabled'
+          SH
+          chmod +x "$RUNNER_TEMP/lite"
+          python3 -B lite_first_use.py --prepare "$RUNNER_TEMP/lite" > "$RUNNER_TEMP/sheet.json"
+          if python3 -B lite_first_use.py --report "$RUNNER_TEMP/sheet.json"; then exit 1; fi
+          python3 -B - <<'PY' > "$RUNNER_TEMP/filled.json"
+          import json, test_lite_first_use
+          case = test_lite_first_use.FirstUse()
+          case.setUp()
+          try:
+              sheet = case.sheet()
+              sheet['observations'][0]['assisted'] = True
+              print(json.dumps(sheet))
+          finally:
+              case.doCleanups()
           PY
+          python3 -B lite_first_use.py --report "$RUNNER_TEMP/filled.json" | grep '"four_of_five": true' | sed 's/^/::notice::synthetic /'
