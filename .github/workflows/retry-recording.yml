@@ -1,62 +1,48 @@
-name: Reinstall Windows GNU Lite with the verified Windows notices
+name: Observe MSI directory ownership with inert files on Windows
 on:
   push:
-    branches: [probe/lite-windows-verified-removal-20261230]
+    branches: [probe/lite-empty-dir-state-20261230]
 permissions:
   contents: read
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_STRIP: symbols
-  PYTHONUTF8: '1'
 jobs:
-  notice:
+  directories:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Rebuild the Windows notice bytes from locked normal dependencies only
-        shell: bash
-        run: |
-          rustup target add x86_64-pc-windows-gnu
-          cargo fetch --locked
-          python -B - <<'PY' > notice.log 2>&1 || { head -4 notice.log | sed 's/^/::error::/'; tail -4 notice.log | sed 's/^/::error::/'; exit 1; }
-          import sys, hashlib
-          from pathlib import Path
-          sys.path.insert(0, 'packaging')
-          import cargo_notices as n
-          graphs, checksums, _ = n.locked_graphs(profile='Windows')
-          normal, full = graphs['Windows']
-          evidence = n.load_evidence({'Windows': (normal, normal)}, checksums, n.archives())
-          body = n.notices('Windows', normal, evidence, n.reconcile(evidence, complete=False))
-          digest = hashlib.sha256(body).hexdigest()
-          print(len(normal), len(full)-len(normal), len(body), digest)
-          assert len(body) == 391168 and digest == '96d5bcfe6dcb55888b5df78852082ec2c2a2f86e4b1a7fd678c8342ea9b9a5a1'
-          Path('windows-notice.txt').write_bytes(body)
-          PY
-          tail -1 notice.log | sed 's/^/::notice::/'
-      - name: Check cleanup failure paths
+      - name: Check parent, empty Lite directory and unrelated sibling separately
         shell: bash
         working-directory: packaging/windows
         run: |
-          python -B -m unittest test_native_install > checks.log 2>&1 || { tail -12 checks.log | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' checks.log | sed 's/^/::notice::/'
-      - name: Build the release binary and check font bytes
-        shell: bash
-        run: |
-          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p desktop --test version
-          python -B packaging/font_notices.py target/x86_64-pc-windows-gnu/release/desktop.exe --target x86_64-pc-windows-gnu --check packaging/FONT-NOTICES.txt 2>&1 | tee fonts.log || { tail -6 fonts.log | sed 's/^/::error::/'; exit 1; }
-      - name: Verify installed payload and both removals with no artifact publication
-        shell: pwsh
-        run: |
-          $program = "target/x86_64-pc-windows-gnu/release/desktop.exe"
-          $version = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages.Where({$_.name -eq "desktop"})[0].version
-          $lines = @(python -B packaging/windows/native_install.py $program windows-notice.txt $version 2>&1)
-          if ($LASTEXITCODE -ne 0) {
-            $lines | Select-Object -Last 8 | ForEach-Object { Write-Output "::error::$_" }
-            exit 1
-          }
-          $report = $lines[-1] | ConvertFrom-Json
-          if ($report.notices_sha256 -ne (Get-FileHash windows-notice.txt).Hash -or $report.msi_bytes -ge 50000000) { throw 'Check notice bytes and size' }
-          Write-Output "::notice::$($lines[-1])"
+          python -B - <<'PY' > paths.log 2>&1 || { tail -10 paths.log | sed 's/^/::error::/'; exit 1; }
+          from native_install import *
+          assert os.environ['RUNNER_ENVIRONMENT'] == 'github-hosted'
+          local = Path(os.environ['LOCALAPPDATA'])
+          folder = local / 'Programs' / NAME
+          menu = Path(os.environ['APPDATA']) / 'Microsoft/Windows/Start Menu/Programs'
+          shortcut = menu / (NAME + '.lnk')
+          def observe(label):
+              print(label, 'parent', folder.parent.is_dir(), 'lite', folder.is_dir(), 'children', len(list(folder.glob('*'))), 'shortcut', shortcut.is_file(), 'registered', bool(registry()),flush=True)
+          with tempfile.TemporaryDirectory() as tmp:
+              msi = make_installer(Path(tmp),Path('lite.wxs'),Path('lite.wxs'),'0.1.0')
+              observe('Before')
+              for index in range(3):
+                  if index:
+                      folder.parent.mkdir(exist_ok=True)
+                  if index==2:
+                      other=folder.parent/'rs-test-unrelated.txt'
+                      with other.open('xb') as stream:
+                          stream.write(b'other')
+                  assert not registry() and not folder.exists() and not shortcut.exists()
+                  subprocess.run(['msiexec.exe','/i',msi,'/qn','/norestart'],check=True,timeout=60)
+                  observe('Install '+str(index))
+                  subprocess.run(['msiexec.exe','/x',msi,'/qn','/norestart'],check=True,timeout=60)
+                  observe('After '+str(index))
+                  if folder.is_dir():
+                      folder.rmdir()
+              assert other.read_bytes()==b'other'
+              other.unlink()
+          PY
+          grep -E '^(Before|Install|After)' paths.log | sed 's/^/::notice::/'
