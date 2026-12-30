@@ -161,6 +161,9 @@ pub struct GraphGaps {
     pub unmarked: u64,
     /// Forward gaps with a stream pause marker, possibly overlapping EMPTY.
     pub pause_marked: u64,
+    /// Full widths of those raw gaps, including any overlapping EMPTY markers.
+    /// A pause need not account for the entire gap or survive mixing.
+    pub pause_gap_frames: u128,
     /// Gaps with a matching driver jump, within the 2 ms timestamp tolerance.
     pub driver_matches: u64,
     /// Gaps where a driver reset or rate change prevented comparison.

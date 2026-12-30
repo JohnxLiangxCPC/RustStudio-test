@@ -2256,7 +2256,9 @@ fn lite_session() {
         if let Some(saved) = saved {
             assert_eq!(saved, copy_saved(&mut desktop));
             for row in saved.lines() {
-                if row.starts_with("Input timestamp gaps  ·") {
+                if row.starts_with("Input timestamp gaps  ·")
+                    || row.starts_with("Pause-marked gaps  ·")
+                {
                     println!("Lite copied {row}");
                 } else if row.starts_with("Clock estimate  ·") {
                     println!("Lite saved clock {row}");

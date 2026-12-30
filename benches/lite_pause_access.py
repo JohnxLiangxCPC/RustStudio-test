@@ -108,11 +108,35 @@ def check_choice(text, switch):
     return first, retry
 
 
+def pause_width(text, name, row, *, archived):
+    action = "archived" if archived else "copied"
+    prefix = f"Lite {action} Pause-marked gaps  ·  {LABELS[name]}  ·  "
+    values = [s[len(prefix):] for s in text.splitlines() if s.startswith(prefix)]
+    if len(values) != int(row["marked"] > 0):
+        raise ValueError(f"unexpected {action} pause widths for {name}")
+    width = 0
+    if values:
+        matched = re.fullmatch(r"(\d+) raw frames before mixing \(full gap widths, may overlap EMPTY\)", values[0])
+        if not matched:
+            raise ValueError("invalid raw pause width")
+        width = int(matched[1])
+        if (not 96*row["marked"] < width <= row["marked"]*row["widest"]
+                or (row["gaps"] == row["marked"] and width < row["widest"])):
+            raise ValueError("pause widths disagree with raw gaps")
+    if not archived:
+        lines = [s for s in text.splitlines() if s.startswith(name+" pause gap frames:")]
+        if lines != ([f"{name} pause gap frames: {width} raw frames before mixing"] if width else []):
+            raise ValueError("saved pause widths disagree with capture")
+    return width
+
+
 def compare_reports(text, before, after, switch):
     first, retry = check_choice(text, switch)
     mix = interrupted_coverage(first)
     for name in LABELS:
         old = before[name]
+        old["pause_frames"] = pause_width(retry, name, old, archived=True)
+        after[name]["pause_frames"] = pause_width(retry, name, after[name], archived=False)
         old["clock"] = read_clock(retry, "prior", name)
         fresh = after[name]["clock"] = read_clock(retry, "saved", name)
         raw = re.findall(rf"^{name} clock coverage: (\d+) accepted frames, (\d+) measured, "

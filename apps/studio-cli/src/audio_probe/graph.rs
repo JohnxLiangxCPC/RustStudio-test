@@ -510,6 +510,7 @@ pub(super) struct Stats {
     raw_wait: raw_wait::Summary,
     unmarked: u64,
     pause_marked: u64,
+    pause_gap_frames: u128,
     unmapped: u64,
     cycle_matches: u64,
     first: Option<Gap>,
@@ -539,6 +540,7 @@ impl Stats {
             driver_matches: self.driver_matches,
             unmarked: self.unmarked,
             pause_marked: self.pause_marked,
+            pause_gap_frames: self.pause_gap_frames,
             unmapped: self.unmapped,
         }
     }
@@ -959,7 +961,10 @@ impl Stats {
             None
         };
         self.unmarked += u64::from(!current.native.reasons.marked());
-        self.pause_marked += u64::from(current.native.reasons.stream_paused());
+        if current.native.reasons.stream_paused() {
+            self.pause_marked += 1;
+            self.pause_gap_frames += u128::from(timestamp - length);
+        }
         if let Some(trace) = &mut self.trace
             && trace.len() < MAX_GAPS
         {
@@ -1323,6 +1328,13 @@ impl Stats {
             "{name} pause markers: {} of {gaps} forward gaps with a stream pause",
             self.pause_marked
         )?;
+        if self.pause_marked > 0 {
+            writeln!(
+                out,
+                "{name} pause gap frames: {} raw frames before mixing",
+                self.pause_gap_frames
+            )?;
+        }
         let first = describe(self.first);
         writeln!(out, "{name} widest graph gap: {}", describe(self.widest))?;
         writeln!(
@@ -2130,8 +2142,10 @@ mod tests {
                 stats.observe_boundary(edge);
             }
             assert_eq!(stats.snapshot().pause_marked, 0);
+            assert_eq!(stats.snapshot().pause_gap_frames, 0);
             for i in 1..=70 {
-                let first = 576 + i * 960;
+                // The extra width comes after the bounded trace has filled.
+                let first = 576 + i * 960 + if i == 70 { 240 } else { 0 };
                 let mut edge = Stats::test_boundary(time(first, first * 2), first, 480);
                 edge.native.reasons = match i {
                     1 => GapReasons::HEADER,
@@ -2142,11 +2156,13 @@ mod tests {
             }
             let summary = stats.snapshot();
             assert_eq!(summary.pause_marked, 68);
+            assert_eq!(summary.pause_gap_frames, 68 * 480 + 240);
             assert_eq!(summary.unmarked, 1);
             let mut report = Vec::new();
             stats.write_report(&mut report, "system", 70, 0).unwrap();
             let text = String::from_utf8(report).unwrap();
             assert!(text.contains("system pause markers: 68 of 70 forward gaps with a stream pause"));
+            assert!(text.contains("system pause gap frames: 32880 raw frames before mixing"));
             assert_eq!(
                 text.contains("system raw gap stream pauses: 68 of 70 gaps"),
                 traced

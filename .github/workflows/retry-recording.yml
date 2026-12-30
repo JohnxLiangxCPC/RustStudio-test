@@ -1,7 +1,7 @@
-name: Compare upstream and capture xrun visibility during Lite reconnection
+name: Verify recorded pause widths in Linux capture and Lite audio reports
 on:
   push:
-    branches: [probe/lite-upstream-absence-20261230]
+    branches: [probe/lite-pause-widths-20261230]
 permissions:
   contents: read
 env:
@@ -19,7 +19,7 @@ jobs:
       - name: Reject inconsistent copies and incomplete stereo recovery
         working-directory: benches
         run: |
-          python3 -B -m unittest test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_pause_report test_lite_pause_retry test_lite_pause_access test_lite_retry_visibility test_lite_access_schedule test_lite_gap_markers 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
@@ -40,6 +40,10 @@ jobs:
 
           "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
           test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
+      - name: Check raw pause totals with and without tracing
+        run: |
+          cargo test --locked --release -p studio-cli --lib --features linux-pipewire,linux-codecs -- pause_markers_survive_trace_limits_and_do_not_need_tracing 2>&1 | tee "$RUNNER_TEMP/raw" || { tail -15 "$RUNNER_TEMP/raw" | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 1 passed' "$RUNNER_TEMP/raw" | sed 's/^/::notice::Raw /'
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs

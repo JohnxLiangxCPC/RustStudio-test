@@ -488,6 +488,18 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                     write!(report, "  ·  {count} with a PipeWire stream pause").unwrap();
                 }
             }
+            let frames = graph.pause_gap_frames;
+            if let Some(count) = stream_pauses(&timing)
+                && frames >= u128::from(count)
+                && frames <= u128::from(count) * u128::from(timing.widest_frames)
+                && (count < timing.gaps || frames >= u128::from(timing.widest_frames))
+            {
+                write!(
+                    report,
+                    "\nPause-marked gaps  ·  {name}  ·  {frames} raw frames before mixing (full gap widths, may overlap EMPTY)"
+                )
+                .unwrap();
+            }
             let packets = graph.gap_packets;
             if packets.covers(timing.gaps) {
                 write!(
@@ -861,6 +873,46 @@ mod tests {
         app.recorder.saved_inputs = None;
         assert!(hints(&mut app, 1.3).is_empty());
         assert_eq!(app.recorder.missing, [2400, 2400]);
+    }
+
+    #[test]
+    fn raw_pause_widths_are_independent_of_missing_mix_frames() {
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
+        let input = |count, frames| InputDiagnostics {
+            timing: Some(InputTiming {
+                gaps: 2,
+                widest_frames: 720,
+                graph: Some(GraphGaps {
+                    pause_marked: count,
+                    pause_gap_frames: frames,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mic = input(2, 1200);
+        let mut app = Desktop::new(false);
+        app.recorder.saved_inputs = Some([input(0, 0), mic]);
+        let text = app.audio_report();
+        let label = "Pause-marked gaps  ·  Microphone  ·  1200 raw frames before mixing";
+        assert_eq!(text.matches("Pause-marked gaps").count(), 1);
+        assert!(text.contains(label));
+        let mut interrupted = String::new();
+        append_timing(&mut interrupted, "Microphone", &mic);
+        assert!(interrupted.contains(label));
+        for invalid in [
+            input(0, 720),
+            input(1, 0),
+            input(2, 719),
+            input(2, 1441),
+            input(3, 1200),
+            input(1, u128::MAX),
+        ] {
+            let mut out = String::new();
+            append_timing(&mut out, "System audio", &invalid);
+            assert!(!out.contains("Pause-marked gaps"));
+        }
     }
 
     #[test]

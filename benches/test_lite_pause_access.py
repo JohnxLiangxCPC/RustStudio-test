@@ -1,6 +1,6 @@
 import unittest
 
-from lite_pause_access import FIXED, SWITCH, REASON, check_choice, read_clock, verify_session
+from lite_pause_access import FIXED, SWITCH, REASON, check_choice, pause_width, read_clock, verify_session
 from worker_trace_pair import NODES
 
 
@@ -36,6 +36,23 @@ class LitePauseAccess(unittest.TestCase):
                     check_choice(bad, switch)
             with self.assertRaises(ValueError):
                 check_choice(failure+choice, not switch)
+
+    def test_pause_widths_use_only_the_matching_report_and_input(self):
+        text = ("Lite archived Pause-marked gaps  ·  System audio  ·  480 raw frames before mixing "
+                "(full gap widths, may overlap EMPTY)\n"
+                "Lite copied Pause-marked gaps  ·  Microphone  ·  960 raw frames before mixing "
+                "(full gap widths, may overlap EMPTY)\n"
+                "microphone pause gap frames: 960 raw frames before mixing")
+        before = dict(marked=1, gaps=1, widest=480)
+        after = dict(marked=1, gaps=1, widest=960)
+        self.assertEqual(pause_width(text, "system", before, archived=True), 480)
+        self.assertEqual(pause_width(text, "microphone", after, archived=False), 960)
+        self.assertEqual(pause_width(text, "system", dict(marked=0), archived=False), 0)
+        for bad in [text.replace("960", "961"), text.replace("960", "959"),
+                    text.replace("frames: 960", "frames: 480"), text+"\n"+text,
+                    text.replace("Microphone", "System audio")]:
+            with self.assertRaises(ValueError):
+                pause_width(bad, "microphone", after, archived=False)
 
     def test_clock_belongs_to_only_one_take(self):
         old = ("Lite prior clock Clock estimate  ·  Microphone  ·  unavailable  ·  "
