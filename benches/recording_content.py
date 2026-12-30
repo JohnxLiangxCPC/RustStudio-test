@@ -85,17 +85,40 @@ def joint_tone_windows(pcm, start, frames, captured_frames):
     return result
 
 
-def stereo_windows(pcm, offsets):
+ORIGINAL_MIC = 440
+ALTERNATE_MIC = 1160
+MARKER_LIMIT = 0.02
+
+
+def tone_window(pcm, offset, index):
+    pos = (LEAD_IN + offset) * 2 + index
+    return [x * w for x, w in zip(pcm[pos:pos + 2 * SHORT:2], HANN, strict=True)]
+
+
+def stereo_windows(pcm, offsets, *, microphone_marker=None):
     """Test both private tones in both speakers, using mix-relative offsets."""
+    forbidden = None
+    if microphone_marker is not None:
+        if microphone_marker not in (ORIGINAL_MIC, ALTERNATE_MIC):
+            raise ValueError("unknown private microphone marker")
+        forbidden = ALTERNATE_MIC if microphone_marker == ORIGINAL_MIC else ORIGINAL_MIC
     channels = {}
     for index, channel in enumerate(("left", "right")):
         flags = {"system": [], "microphone": []}
+        peak = None
         for offset in offsets:
-            pos = (LEAD_IN + offset) * 2 + index
-            samples = [x * w for x, w in zip(pcm[pos:pos + 2 * SHORT:2], HANN, strict=True)]
-            for name, hz in (("system", 660), ("microphone", 440)):
+            samples = tone_window(pcm, offset, index)
+            if forbidden:
+                level = tone_level(samples, forbidden)
+                if level >= MARKER_LIMIT:
+                    raise ValueError(f"unexpected {forbidden} Hz microphone on {channel} at frame {offset}")
+                if peak is None or level > peak["level"]:
+                    peak = dict(hz=forbidden, level=level, frame=offset)
+            for name, hz in (("system", 660), ("microphone", microphone_marker or ORIGINAL_MIC)):
                 flags[name].append("1" if tone_level(samples, hz) >= 0.02 else "0")
         channels[channel] = {key: "".join(bits) for key, bits in flags.items()}
+        if peak is not None:
+            channels[channel]["excluded_peak"] = peak
     return channels
 
 
@@ -227,13 +250,22 @@ def joined_aac(folder, segments, *, edited=False, timeout=15):
         yield packets
 
 
-def weak_stereo_windows(pcm, frames):
+def weak_stereo_windows(pcm, frames, *, microphone_marker=None):
     """Ignore the one-time AAC delay and final packet padding."""
     if frames < SHORT or len(pcm) != 2 * ((frames + LEAD_IN + 1023) // 1024) * 1024:
         raise ValueError("unexpected decoded stereo duration")
-    flags = stereo_windows(pcm, range(0, frames - SHORT + 1, SHORT))
-    return {name: {channel: [i for i, bit in enumerate(values[name]) if bit == "0"]
-                   for channel, values in flags.items()} for name in ("system", "microphone")}
+    flags = stereo_windows(pcm, range(0, frames - SHORT + 1, SHORT), microphone_marker=microphone_marker)
+    result = {name: {channel: [i for i, bit in enumerate(values[name]) if bit == "0"]
+                     for channel, values in flags.items()} for name in ("system", "microphone")}
+    if microphone_marker is not None:
+        result["excluded_peak"] = {channel: values["excluded_peak"] for channel, values in flags.items()}
+        # The last presented samples may lie past the regular 10 ms grid.
+        # Check the same full-length window ending exactly at the cut.
+        # Keep it out of weak-run counts because it overlaps the last bin.
+        if frames % SHORT:
+            tail = stereo_windows(pcm, [frames - SHORT], microphone_marker=microphone_marker)
+            result["excluded_tail"] = {side: values["excluded_peak"] for side, values in tail.items()}
+    return result
 
 
 def decode_gap_windows(folder, seconds, segments):
@@ -277,7 +309,8 @@ def recovery_edges(pcm, frames, ends):
     return result
 
 
-def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, on_decode=None):
+def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, on_decode=None,
+                         microphone_marker=None):
     """Decode the presented prefix, retaining only full analysis windows."""
     if type(frames) is not int or not SHORT <= frames <= 60 * 48000:
         raise ValueError("expected a short private audio prefix")
@@ -299,7 +332,7 @@ def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, on_dec
     separate = array("f")
     for index, count in enumerate(counts, 1):
         separate.extend(decode(["-i", folder / f"{index:05d}.mp4"], count))
-    independent = weak_stereo_windows(separate, frames)
+    independent = weak_stereo_windows(separate, frames, microphone_marker=microphone_marker)
     if recovery_ends is not None:
         edges = recovery_edges(separate, frames, recovery_ends)
     if on_decode is None:
@@ -308,7 +341,7 @@ def decode_stereo_frames(folder, frames, segments, *, recovery_ends=None, on_dec
         continuous = decode(["-f", "aac", "-i", "pipe:0"], sum(counts), packets)
     if on_decode is not None:
         on_decode(segments, [n*1024 for n in counts], separate, continuous)
-    result = dict(windows=frames // SHORT, independent=independent, continuous=weak_stereo_windows(continuous, frames))
+    result = dict(windows=frames // SHORT, independent=independent, continuous=weak_stereo_windows(continuous, frames, microphone_marker=microphone_marker))
     if recovery_ends is not None:
         result["edges"] = dict(independent=edges, continuous=recovery_edges(continuous, frames, recovery_ends))
     return result

@@ -1,7 +1,7 @@
-name: Verify playback after microphone access loss and manual recovery
+name: Check same-name microphone replacement and manual selection
 on:
   push:
-    branches: [probe/manual-access-20261230]
+    branches: [probe/replace-source-20261230]
 permissions:
   contents: read
 env:
@@ -50,6 +50,8 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-tools gstreamer1.0-libav
               failed=0
               dpkg-query -W pipewire-bin gstreamer1.0-libav gstreamer1.0-tools
+              python3 -B /project/benches/pipewire_manual_recovery.py /cli /portal --replace-mic || failed=1
+              python3 -B /project/benches/pipewire_manual_recovery.py /cli /portal --replace-mic --aac-edits || failed=1
               python3 -B /project/benches/pipewire_manual_recovery.py /cli /portal || failed=1
               python3 -B /project/benches/pipewire_manual_recovery.py /cli /portal --aac-edits || failed=1
               exit "$failed"
@@ -65,14 +67,14 @@ jobs:
                       continue
                   index += 1
                   row = json.loads(line)
-                  report = {k:row[k] for k in ("aac_edits","stage","preserved","first","fresh","mix") if k in row}
+                  report = {k:row[k] for k in ("manual_recovery","refusal","aac_edits","stage","preserved","first","fresh","mix") if k in row}
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
                   parts = [body[i:i+3600] for i in range(0,len(body),3600)]
                   for i, part in enumerate(parts):
                       print(f"::notice::GZIP {index} {i}/{len(parts)} {part}")
           PYTHON
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

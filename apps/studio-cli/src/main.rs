@@ -1056,19 +1056,23 @@ fn audio_restart_advice(error: &io::Error) -> Option<&'static str> {
         AudioFailure::FixedMicrophone => Some(
             "Restore microphone access and check the default input. Run record-linux again with a new directory and select a screen or window. A new command does not retain the previous microphone pin.",
         ),
+        AudioFailure::MicrophoneRemoved
+        | AudioFailure::MicrophoneServerChanged
+        | AudioFailure::MicrophoneRouteChanged => Some(
+            "Check the default input before starting a new recording. Run record-linux again with a new directory and select a screen or window. A new command does not retain the previous microphone pin.",
+        ),
         AudioFailure::Connect(_)
         | AudioFailure::AccessDenied(_)
         | AudioFailure::Service
         | AudioFailure::Stream(_) => Some(
             "After audio is restored, check the default playback device and microphone. Run record-linux again with a new directory and select a screen or window. A new command does not retain the previous microphone pin.",
         ),
-        _ => None,
     }
 }
 
 #[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
 #[test]
-fn manual_restart_advice_is_specific_to_audio_service_and_stream_failures() {
+fn manual_restart_advice_requires_a_typed_audio_failure() {
     use studio_platform::linux::audio::{AudioFailure, Endpoint};
     for failure in [
         AudioFailure::AccessDenied(io::ErrorKind::PermissionDenied.into()),
@@ -1082,7 +1086,7 @@ fn manual_restart_advice_is_specific_to_audio_service_and_stream_failures() {
         assert!(hint.contains("does not retain the previous microphone pin"));
         assert!(audio_restart_advice(&io::Error::other(error.to_string())).is_none());
     }
-    assert!(audio_restart_advice(&io::Error::other(AudioFailure::MicrophoneRemoved)).is_none());
+    assert!(audio_restart_advice(&io::Error::other(AudioFailure::MicrophoneRemoved)).is_some());
     assert!(
         audio_restart_advice(&io::Error::other(
             studio_platform::DeliveryStall::Microphone

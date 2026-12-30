@@ -1,19 +1,57 @@
-"""Revoke one private microphone permission, then record in a new CLI session."""
+"""Revoke or replace a private microphone, then record in a new CLI session."""
 import argparse
 from collections import Counter
 import json
 from pathlib import Path
 
 from full_hd_gst import playback
-from pipewire_retry_recording import (NODES, REMOTE, capture_task, inspect, inventory, snapshot,
-                                      take_report, trial, verify_recorder)
-from recording_content import LEAD_IN, SHORT, stereo_windows
+from pipewire_retry_recording import (NODES, REMOTE, capture_task, inspect, inventory, retry_attempts,
+                                      snapshot, take_report, trial, verify_recorder)
+from recording_content import ALTERNATE_MIC, LEAD_IN, ORIGINAL_MIC, SHORT, stereo_windows
 
 SOURCES = ("test-output", "tone-mic")
 REASON = ("record-linux: Cannot verify the original PipeWire microphone. "
           "Check the original microphone source, its routing and the app's audio permissions.")
 ADVICE = ("Restore microphone access and check the default input. Run record-linux again with "
           "a new directory and select a screen or window. A new command does not retain the previous microphone pin.")
+
+REMOVED = ("record-linux: Cannot verify the original PipeWire microphone. "
+           "The original microphone is no longer available. Check the default input before selecting a new microphone.")
+RESELECT = ("Check the default input before starting a new recording. Run record-linux again with "
+            "a new directory and select a screen or window. A new command does not retain the previous microphone pin.")
+
+
+def check_refusal(status, text):
+    _, after, submitted, remaining, saved = retry_attempts(text, 30)
+    if (status != 1 or [s for s in text.splitlines() if s.startswith("record-linux:")] != [REMOVED]
+            or REMOVED not in after or after.splitlines().count(RESELECT) != 1 or "Recovery completed" in text):
+        raise ValueError("expected pinned retry to reject the replacement and suggest reselection")
+    return dict(submitted=submitted, remaining=remaining, saved=saved)
+
+
+def replacement_port(listing):
+    names = [line.strip() for line in listing.splitlines() if line.strip().startswith("tone-mic:")]
+    for prefix in ("tone-mic:capture", "tone-mic:output"):
+        if sorted(names) == [prefix+"_FL", prefix+"_FR"]:
+            return prefix
+    raise ValueError("expected stereo ports from the replacement microphone")
+
+
+def check_replacement(objects, graph, replacement):
+    current = {}
+    for obj in objects:
+        if obj["type"] != "PipeWire:Interface:Node":
+            continue
+        props = obj["info"]["props"]
+        name = props["node.name"]
+        if name not in (*SOURCES, *NODES, "pw-play"):
+            continue
+        if name in current or (name == "tone-mic" and props.get("media.class") != "Audio/Source"):
+            raise ValueError("unexpected replacement graph")
+        current[name] = (obj["id"], props["object.serial"])
+    if (replacement[1] == graph["tone-mic"][1] or current.get("tone-mic") != replacement
+            or any(current.get(k) != graph[k] for k in (*NODES, "test-output", "pw-play"))):
+        raise ValueError("replacement must appear while the original recorder is active")
 
 
 def check_failure(status, text):
@@ -50,39 +88,40 @@ def active_client(objects, graph):
     return clients[0]
 
 
-def verify_fresh(before, after, old_pid, pid):
-    if (old_pid == pid or any(before[k] != after[k] for k in (*SOURCES, "pw-play"))
-            or any(before[k][1] == after[k][1] for k in NODES)):
-        raise ValueError("expected fresh capture nodes and process on the same private sources")
+def verify_fresh(before, after, old_pid, pid, replacement=None):
+    expected = replacement if replacement is not None else before["tone-mic"]
+    if (old_pid == pid or any(before[k] != after[k] for k in ("test-output", "pw-play"))
+            or after["tone-mic"] != expected or any(before[k][1] == after[k][1] for k in NODES)):
+        raise ValueError("expected fresh capture nodes and process on the selected private sources")
 
 
-def edges(samples, frames):
+def edges(samples, frames, marker=None):
     # End at the last published video frame, excluding trailing AAC padding.
     width = 10*SHORT
     if frames < 2*width or len(samples) < 2*(LEAD_IN+frames):
         raise ValueError("incomplete published audio")
-    return {key: stereo_windows(samples, range(start, start+width, SHORT))
+    return {key: stereo_windows(samples, range(start, start+width, SHORT), microphone_marker=marker)
             for key, start in (("first", 0), ("last", frames-width))}
 
 
-def decoded(folder, *, interrupted=False, edited=False):
+def decoded(folder, *, interrupted=False, edited=False, marker=None):
     report = {}
 
     def compare(segments, lengths, separate, continuous):
         frames = sum(s["video_packets"] for s in segments)*1600 - LEAD_IN
         report["padding"] = len(continuous)//2 - LEAD_IN - frames
-        report["independent"] = edges(separate, frames)
-        report["continuous"] = edges(continuous, frames)
+        report["independent"] = edges(separate, frames, marker)
+        report["continuous"] = edges(continuous, frames, marker)
         report["gst"] = playback(folder, segments, lengths, separate, continuous)
         if any(part["decoder_peak"] > .001 for part in report["gst"]):
             raise ValueError("GStreamer and FFmpeg presentations differ")
 
     result = inspect(folder, 30, 150 if interrupted else 90, interrupted=interrupted,
-                     edited=edited, on_decode=compare)
+                     edited=edited, on_decode=compare, microphone_marker=marker)
     return dict(result, **report)
 
 
-def exercise(row, folder, record, audio, run, portal, cli):
+def exercise(row, folder, record, audio, run, portal, cli, replace):
     root = folder.parent
     if (audio.get("PIPEWIRE_REMOTE") != REMOTE or audio.get("PIPEWIRE_RUNTIME_DIR") != str(root)
             or audio.get("XDG_RUNTIME_DIR") != str(root) or (root / REMOTE).is_symlink()
@@ -92,36 +131,54 @@ def exercise(row, folder, record, audio, run, portal, cli):
     def owner(proc, graph):
         objects = json.loads(run(audio, "pw-dump"))
         client = active_client(objects, graph)
+        if graph["tone-mic"] == original and replacing:
+            props, = [obj["info"]["props"] for obj in objects if obj["id"] == original[0]]
+            if props.get("factory.name") != "audiotestsrc" or props.get("media.class") != "Audio/Source":
+                raise ValueError("expected disposable test microphone")
         task = capture_task(objects, graph)
         verify_recorder(task, proc, portal, cli)
         return client, int(task.parents[2].name)
 
+    replacing = row["manual_recovery"] == "replace"
     row["stage"] = "publish"
-    proc, log, graph, wait = record("audio-server-fixed", folder, 5)
+    scenario = "retry-missing-mic" if replacing else "audio-server-fixed"
+    proc, log, graph, wait = record(scenario, folder, 5)
+    original = graph["tone-mic"]
     wait((folder / "00002.mp4").is_file)
     published = snapshot(folder)
-    row["stage"] = "revoke"
     client, pid = owner(proc, graph)
-    # Let the recorder run throughout. Confirm delivery through its typed
-    # failure since its client may be gone before a permissions readback.
-    run(audio, "pw-cli", "--", "permissions", str(client), str(graph["tone-mic"][0]), "-----")
-    code = proc.wait(timeout=10)
+    replacement = None
+    refused = root / "recovered"
+    if replacing:
+        row["stage"] = "replace"
+        run(audio, "pw-cli", "destroy", str(original[0]))
+        replacement = replace()
+        check_replacement(json.loads(run(audio, "pw-dump")), graph, replacement)
+        row["stage"] = "refuse"
+    else:
+        row["stage"] = "revoke"
+        # A permissions readback may race the CLI exit. Require the typed failure.
+        run(audio, "pw-cli", "--", "permissions", str(client), str(original[0]), "-----")
+    code = proc.wait(timeout=12)
     log.seek(0)
-    check_failure(code, log.read())
-    recovered = root / "recovered"
+    if replacing:
+        row["refusal"] = check_refusal(code, log.read())
+    else:
+        check_failure(code, log.read())
     paths = inventory(folder, True)
     saved = snapshot(folder)
-    if (recovered.exists() or len(paths) < 2 or any(saved.get(p.name) != published.get(p.name)
-                                                  for p in paths[:2])):
-        raise ValueError("unexpected retry or published file changed on permission loss")
+    if (len(paths) < 2 or any(saved.get(p.name) != published.get(p.name) for p in paths[:2])
+            or (refused.exists() and (not replacing or any(refused.iterdir())))):
+        raise ValueError("unexpected retry output or published file changed on interruption")
 
+    recovered = root / "selected" if replacing else refused
     row["stage"] = "restart"
     edited = row["aac_edits"]
     try:
         proc, log, current, wait = record("trace-edits" if edited else "trace-segments", recovered, 3)
         wait((recovered / "00001.mp4").is_file)
         _, new_pid = owner(proc, current)
-        verify_fresh(graph, current, pid, new_pid)
+        verify_fresh(graph, current, pid, new_pid, replacement)
         if proc.wait(timeout=12) != 0:
             raise ValueError("fresh command failed")
     finally:
@@ -134,9 +191,11 @@ def exercise(row, folder, record, audio, run, portal, cli):
     text = log.read()
     row["mix"] = take_report(text, 30, 3)
     row["stage"] = "published-playback"
-    row["first"] = decoded(folder, interrupted=True)
+    row["first"] = decoded(folder, interrupted=True, marker=ORIGINAL_MIC if replacing else None)
+    if replacing and row["first"]["pictures"] != row["refusal"]["saved"]:
+        raise ValueError("saved picture count differs from published prefix")
     row["stage"] = "recovered-playback"
-    row["fresh"] = decoded(recovered, edited=edited)
+    row["fresh"] = decoded(recovered, edited=edited, marker=ALTERNATE_MIC if replacing else None)
     if edited:
         from retry_edits import verify_report
         verify_report(text, row["fresh"]["edits"])
@@ -148,8 +207,9 @@ def main():
     parser.add_argument("cli", type=Path)
     parser.add_argument("portal", type=Path)
     parser.add_argument("--aac-edits", action="store_true", help="apply edits on the new recording")
+    parser.add_argument("--replace-mic", action="store_true", help="replace the microphone under its original name")
     args = parser.parse_args()
-    row = dict(manual_recovery=True, aac_edits=args.aac_edits)
+    row = dict(manual_recovery="replace" if args.replace_mic else "revoke", aac_edits=args.aac_edits)
     try:
         trial(args.cli.resolve(), args.portal.resolve(), 30, row)
     finally:

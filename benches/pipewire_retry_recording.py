@@ -1100,7 +1100,7 @@ def stereo_bookends(audio, gaps):
 
 
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
-            retry=False, history=False, edited=False, shared=None, on_decode=None):
+            retry=False, history=False, edited=False, shared=None, on_decode=None, microphone_marker=None):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -1144,19 +1144,24 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         ends = {key: g["start"] + g["length"] for key, g in sources.items()}
     if edited:
         audio = retry_edits.decode(folder, pictures * step, segments, step, ends,
-                                   on_decode=on_decode)
+                                   on_decode=on_decode, microphone_marker=microphone_marker)
     else:
         audio = decode_stereo_frames(folder, pictures * step, segments, recovery_ends=ends,
-                                     on_decode=on_decode)
+                                     on_decode=on_decode, microphone_marker=microphone_marker)
     weak = {}
     for mode in ("independent", "continuous"):
         weak[mode] = [[len(audio[mode][src][side]) for side in ("left", "right")]
                       for src in ("system", "microphone")]
-    for pair in audio["continuous"].values():
+    for src in ("system", "microphone"):
+        pair = audio["continuous"][src]
         for indices in pair.values():
             if sum(n < 50 for n in indices) >= 25 or (not interrupted and len(indices)*2 >= audio["windows"]):
                 raise ValueError(f"expected both tones on each speaker, weak windows {weak}")
     result = dict(segments=len(paths), pictures=pictures, windows=audio["windows"], weak=weak)
+    if microphone_marker is not None:
+        result["marker_hz"] = microphone_marker
+        result["excluded"] = {mode: {k: v for k, v in audio[mode].items() if k.startswith("excluded_")}
+                              for mode in ("independent", "continuous")}
     if shared is not None:
         if interrupted:
             raise ValueError("expected a complete continuous take")
@@ -1540,11 +1545,16 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         # Feed independently generated 660 Hz stereo through the monitor.
         row["stage"] = "playback"
         tone = root / "playback.wav"
-        with wave.open(str(tone), "wb") as out:
-            out.setparams((2, 2, 48000, 0, "NONE", ""))
-            period = b"".join(struct.pack("<h", round(4096*math.sin(math.tau*660*n/48000)))*2
-                              for n in range(800))
-            out.writeframes(period * (60*45))
+
+        def write_tone(path, hz):
+            with wave.open(str(path), "wb") as out:
+                out.setparams((2, 2, 48000, 0, "NONE", ""))
+                period = b"".join(struct.pack("<h", round(4096*math.sin(math.tau*hz*n/48000)))*2
+                                  for n in range(2400))
+                out.writeframes(period * (20*45))
+
+        write_tone(tone, 660)
+        mic_port = "tone-mic:capture"
         player = start(["pw-play", "--target", "0", tone], audio)
         source = wait_for(player, lambda: nodes(audio).get("pw-play"))
         run(audio, "pw-cli", "set-param", str(source[0]), "PortConfig", PORTS.replace("Input", "Output"))
@@ -1594,7 +1604,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             for name in NODES:
                 run(audio, "pw-cli", "set-param", str(graph[name][0]), "PortConfig", PORTS)
             link("test-output:monitor", "ruststudio-system:input")
-            link("tone-mic:capture", "ruststudio-mic:input")
+            link(mic_port, "ruststudio-mic:input")
             def ports(flag, name):
                 return [s.strip() for s in run(video, "pw-link", flag).splitlines()
                         if s.strip().startswith(name+":")]
@@ -1604,7 +1614,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             return graph
 
         if row.get("manual_recovery"):
-            from pipewire_manual_recovery import exercise
+            from pipewire_manual_recovery import exercise, replacement_port
             if fps != 30 or set(row) != {"manual_recovery", "aac_edits", "stage"}:
                 raise ValueError("expected an isolated manual recovery trial")
 
@@ -1615,7 +1625,25 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 graph = connect()
                 return proc, output, graph, wait
 
-            exercise(row, folder, record, audio, run, portal, cli)
+            def replace():
+                nonlocal mic, mic_port
+                from recording_content import ALTERNATE_MIC
+                path = root / "replacement.wav"
+                write_tone(path, ALTERNATE_MIC)
+                if "tone-mic" in nodes(audio):
+                    raise ValueError("original microphone still present")
+                with path.open("rb") as stream:
+                    replacement = start(["pw-play", "--target", "0", "-P",
+                                         "{ media.class=Audio/Source node.name=tone-mic }", "-"], audio, stdin=stream)
+                current = wait_for(replacement, lambda: nodes(audio).get("tone-mic"))
+                if current[1] == mic[1]:
+                    raise ValueError("expected a different source serial")
+                mic = current
+                run(audio, "pw-cli", "set-param", str(mic[0]), "PortConfig", PORTS.replace("Input", "Output"))
+                mic_port = replacement_port(run(audio, "pw-link", "-o"))
+                return mic
+
+            exercise(row, folder, record, audio, run, portal, cli, replace)
             return
 
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))

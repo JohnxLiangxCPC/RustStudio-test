@@ -49,9 +49,54 @@ class Recovery(unittest.TestCase):
 
     def test_edges_are_mix_relative_and_exclude_tail(self):
         frames = 94400
-        with patch.object(manual, "stereo_windows", side_effect=lambda samples, offsets: list(offsets)):
+        with patch.object(manual, "stereo_windows", side_effect=lambda samples, offsets, **kw: list(offsets)):
             result = manual.edges([0.] * (2*96256), frames)
             self.assertEqual(result["first"], list(range(0, 4800, 480)))
             self.assertEqual(result["last"], list(range(89600, 94400, 480)))
             with self.assertRaises(ValueError):
                 manual.edges([0.] * (2*95999), frames)
+
+    def test_only_the_pinned_retry_can_refuse_the_new_source(self):
+        from test_pipewire_retry_recording import output
+        log = output(30).split("Playout start:")[0]+manual.REMOVED+"\n"+manual.RESELECT
+        self.assertEqual(manual.check_refusal(1, log), dict(submitted=31, saved=29, remaining=3))
+        for case in (log.replace(manual.REMOVED, manual.REASON), log+"\nRecovery completed separately.",
+                     log.replace(manual.RESELECT, ""), log.replace("up to 3 s", "up to 4 s")):
+            with self.assertRaises(ValueError):
+                manual.check_refusal(1, case)
+
+    def test_same_node_id_requires_new_serial_before_capture_closes(self):
+        props = self.objects[1]["info"]["props"]
+        props["media.class"] = "Audio/Source"
+        with self.assertRaises(ValueError):
+            manual.check_replacement(self.objects, self.graph, (2, 22))
+        props["object.serial"] = 52
+        manual.check_replacement(self.objects, self.graph, (2, 52))
+        with self.assertRaises(ValueError):
+            manual.check_replacement(self.objects[:3], self.graph, (2, 52))
+        new = self.graph | {"tone-mic": (2, 52), manual.NODES[0]: (3, 56), manual.NODES[1]: (4, 57)}
+        manual.verify_fresh(self.graph, new, 11, 12, (2, 52))
+        with self.assertRaises(ValueError):
+            manual.verify_fresh(self.graph, new, 11, 12, (2, 55))
+
+    def test_ports_require_one_unambiguous_stereo_pair(self):
+        for name in ("capture", "output"):
+            prefix = "tone-mic:"+name
+            pair = prefix+"_FR\n"+prefix+"_FL"
+            self.assertEqual(manual.replacement_port("other:capture_FL\n"+pair), prefix)
+            for invalid in (pair+"\n"+pair, prefix+"_FR", "other:output_FR"):
+                with self.assertRaises(ValueError):
+                    manual.replacement_port(invalid)
+
+    def test_old_microphone_is_rejected_even_on_one_channel(self):
+        import math
+        samples = [0.] * (2*manual.LEAD_IN)
+        for n in range(9600):
+            new = .12*math.sin(math.tau*1160*n/48000)
+            samples.extend([new, new])
+        result = manual.edges(samples, 9600, manual.ALTERNATE_MIC)
+        self.assertEqual(result["last"]["right"]["microphone"], "1"*10)
+        for i in range(480):
+            samples[-959+i*2] += .1*math.sin(math.tau*440*i/48000)
+        with self.assertRaisesRegex(ValueError, "440 Hz microphone on right"):
+            manual.edges(samples, 9600, manual.ALTERNATE_MIC)
