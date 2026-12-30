@@ -84,7 +84,7 @@ def compare(attempt, takes):
     return delta
 
 
-def priority_pair(lite, portal, attempt, second_driver):
+def priority_pair(lite, portal, attempt, second_driver, *, wide=False):
     """Change only the external encoder's nice value on the shared CPU."""
     from lite_steady import run
     if attempt not in (3, 6) or second_driver not in ("system", "microphone"):
@@ -93,7 +93,7 @@ def priority_pair(lite, portal, attempt, second_driver):
     takes = []
     for target in order:
         take = run(lite, portal, 512, trace=True, pressure=attempt, tones=True, encoder_nice=target,
-                   second_driver=second_driver, second_period=128)
+                   second_driver=second_driver, second_period=128, wide=wide)
         if (take["stage"] != "complete" or take["mode"] != "shared" or take["worker_nice"] != 0
                 or take["attempt"] != attempt or take["encoder_nice"] != target or take["pause_encoder"]
                 or take["capture_cpu"] != take["encoder_cpu"] or take["second_driver"] != second_driver

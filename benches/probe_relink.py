@@ -182,6 +182,13 @@ def repeated_gaps(output, row, name, missing, runs, offsets):
     return last, tail
 
 
+def late_bucket(frames, dequeue, delivery):
+    """Return the index for dequeue only, delivery only, both or neither."""
+    limit = (frames * 1_000_000_000 + 47999) // 48000 + 2_000_000
+    bucket = {(True, False): 0, (False, True): 1, (True, True): 2, (False, False): 3}
+    return bucket[dequeue > limit, delivery > limit]
+
+
 def trace_timing(output, name, count):
     """Reconstruct both intervals on each jump using the previous buffer return as zero."""
     buffers = re.findall(rf"^{name} gap buffer: (\d+) prior (\d+) frames held (\d+) ns, "
@@ -200,9 +207,7 @@ def trace_timing(output, name, count):
         delivery = after + hold + enqueue + receive - producer - consumer
         if entry != index or pair != index or not frames or delivery < 0:
             raise ValueError("invalid gap timing record")
-        limit = (frames * 1_000_000_000 + 47999) // 48000 + 2_000_000
-        bucket = {(True, False): 0, (False, True): 1, (True, True): 2, (False, False): 3}
-        totals[bucket[dequeue > limit, delivery > limit]] += 1
+        totals[late_bucket(frames, dequeue, delivery)] += 1
         spans.append([frames, dequeue, delivery])
         elapsed.append(after - producer)
     return totals, spans, elapsed

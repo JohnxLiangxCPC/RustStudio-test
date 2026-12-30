@@ -25,6 +25,7 @@ def attach_native(text, name, rows):
         if "empty_zero" in reasons and empty["status"] == "none":
             empty = dict(status="zero_size")
         row.update(empty=empty, prior_frames=prior, driver_step=raw["driver"])
+    return spans
 
 
 def loss_coverage(rows, omitted, trace, missing):

@@ -11,6 +11,31 @@ def cycles():
 
 
 class SteadyEdges(unittest.TestCase):
+    def test_late_intervals_keep_unmatched_waits_and_only_subtract_known_totals(self):
+        from lite_steady_edges import late_by_wait
+
+        waits = [2666666, 2666667, 0, None]
+        rows = [dict(frames=128, start=i*256, prior_frames=128, scope=scope)
+                for i, scope in enumerate(("matched", "matched", "irregular", "outside"))]
+        rows[0].update(wait_ns=waits[0], xruns=2)
+        rows[1].update(wait_ns=waits[1], xruns=0)
+        edges = [dict(start=r["start"], frames=128, wait_ns=w) for r, w in zip(rows, waits)]
+        cutoff = 4666667
+        spans = [[128, cutoff+a, cutoff+b] for a, b in [(0, 1), (1, 0), (1, 1), (0, 0)]]
+        source = dict(retrieval=dict(gap=[3, 6]), delivery=dict(gap=[4, 6]))
+        result = late_by_wait(source, rows, edges, spans, 2)
+        self.assertEqual(result["groups"], dict(short_rise=[0, 1, 0, 0], long_flat=[1, 0, 0, 0],
+                                                short_unmatched=[0, 0, 1, 0], unknown_unmatched=[0, 0, 0, 1]))
+        self.assertEqual(result["omitted"], dict(retrieval=1, delivery=2))
+        for bad in ([1, 6], [5, 6], [2, 5]):
+            with self.assertRaises(ValueError):
+                late_by_wait(dict(source, delivery=dict(gap=bad)), rows, edges, spans, 2)
+        for bad in (dict(start=1), dict(wait_ns=None), dict(frames=129)):
+            with self.assertRaises(ValueError):
+                late_by_wait(source, rows, [dict(edges[0], **bad)]+edges[1:], spans, 2)
+        with self.assertRaises(ValueError):
+            late_by_wait(source, rows, edges, spans[:-1], 2)
+
     def test_unavailable_repeated_and_irregular_clocks_do_not_interpolate(self):
         ticks = cycles()
         by = {i*480: [i] for i in range(4)}

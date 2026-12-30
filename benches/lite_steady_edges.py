@@ -109,6 +109,40 @@ def adjacent_returns(rows, omitted, packets, counters):
                 repeated=repeated)
 
 
+def late_by_wait(source, rows, edges, spans, omitted):
+    """Retain local packet timing even when no driver counter can be paired."""
+    from probe_relink import late_bucket
+
+    groups = {}
+    totals = [0]*4
+    for row, edge, span in zip(rows, edges, spans, strict=True):
+        prior, dequeue, delivery = span
+        wait = edge["wait_ns"]
+        if (edge["frames"] != row["frames"] or edge["start"] != row["start"]
+                or prior != row["prior_frames"] or prior <= 0 or min(dequeue, delivery) < 0
+                or wait is not None and wait < 0):
+            raise ValueError("inconsistent packet timing")
+        if row["scope"] == "matched":
+            if wait != row["wait_ns"] or row["xruns"] < 0:
+                raise ValueError("inconsistent matched worker interval")
+            signal = "rise" if row["xruns"] else "flat"
+        else:
+            signal = "unmatched"
+        kind = ("unknown" if wait is None else
+                "long" if wait*48000 >= prior*10**9 else "short")
+        index = late_bucket(*span)
+        groups.setdefault(kind+"_"+signal, [0]*4)[index] += 1
+        totals[index] += 1
+    missing = {}
+    for name, single in zip(("retrieval", "delivery"), totals[:2], strict=True):
+        late, count = source[name]["gap"]
+        remaining = late-single-totals[2]
+        if count != len(rows)+omitted or not 0 <= remaining <= omitted:
+            raise ValueError("late gap trace disagrees with the whole input")
+        missing[name] = remaining
+    return dict(groups=groups, omitted=missing)
+
+
 def track_returns(inputs, text, clocks, records):
     both, = re.findall(r"^Lite both missing (\d+) frames$", text, re.M)
     lengths = re.findall(r"^(?:system|microphone): \d+/(\d+) aligned frames,", text, re.M)
@@ -157,7 +191,7 @@ def track_returns(inputs, text, clocks, records):
                        packet=packet, signals=signals,
                        bracket=[bracket(s, packet["callback_ns"]) for s in signals])
         adjacency = adjacent_returns(rows, omitted, inputs[name]["packets"], [t["inputs"][node] for t in ticks])
-        attach_native(text, name, rows)
+        spans = attach_native(text, name, rows)
         coverage = loss_coverage(rows, omitted, traces and traces[name], inputs[name]["missing"])
         result[name] = dict(omitted=omitted, summary=summarize(rows), adjacency=adjacency, rows=rows,
                             coverage=coverage, dispatch_rises=dispatch_rises(rows, ticks))
@@ -169,6 +203,7 @@ def track_returns(inputs, text, clocks, records):
             for edge, row in zip(edges, rows, strict=True):
                 edge["xrun_delta"] = row.get("xruns")
             waits = raw_wait_coverage(text, name, edges, omitted)
+            result[name]["late"] = late_by_wait(inputs[name], rows, edges, spans, omitted)
             if "ready_pairs" in waits:
                 result[name]["ready_pairs"] = waits["ready_pairs"]
             result[name]["short_total"] = waits["total"]["below"]

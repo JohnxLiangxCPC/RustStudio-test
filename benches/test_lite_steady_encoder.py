@@ -54,10 +54,11 @@ class EncoderPause(unittest.TestCase):
             return dict(take("shared", 1), attempt=pressure, worker_nice=0, encoder_nice=encoder_nice,
                         second_driver=second_driver, second_period=second_period, pause_encoder=False,
                         encoder=dict(cpu_ns=100))
-        with patch("lite_steady.run", side_effect=trial):
+        with patch("lite_steady.run", side_effect=trial) as runner:
             a, b = priority_pair(None, None, 3, "system")
             self.assertEqual([a["encoder_nice"], b["encoder_nice"]], [0, 10])
-            pair = priority_pair(None, None, 6, "microphone")
+            pair = priority_pair(None, None, 6, "microphone", wide=True)
+            self.assertEqual([c.kwargs["wide"] for c in runner.call_args_list], [False, False, True, True])
             self.assertEqual([r["encoder_nice"] for r in pair], [10, 0])
         for changed in (dict(encoder_nice=0), dict(capture_cpu=3, encoder_cpu=3), dict(encoder_frames=0),
                         dict(worker_nice=19), dict(second_driver="microphone"), dict(encoder=dict(cpu_ns=0))):
