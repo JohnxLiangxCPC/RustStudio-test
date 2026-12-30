@@ -1,0 +1,136 @@
+"""Check the Windows disposable installation verifier without invoking MSI."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+import native_install as trial
+
+
+class NativeInstall(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.folder = self.work / trial.NAME
+        self.shortcut = self.work / "Lite.lnk"
+        self.settings = self.work / "lite.json"
+        self.msi = self.work / "trial.msi"
+        self.run = self.enterContext(patch.object(subprocess, "run"))
+        self.registry = self.enterContext(patch.object(trial, "registry", return_value={}))
+        self.enterContext(patch.dict(os.environ, SystemRoot=str(self.work / "Windows")))
+        self.report = "RustStudio Lite 0.1.0 (windows x86_64) recording=enabled\n"
+        for filename in trial.FILES:
+            (self.work / filename).write_bytes(filename.encode())
+
+    def install(self):
+        self.folder.mkdir()
+        for filename in trial.FILES:
+            (self.folder / filename).write_bytes((self.work / filename).read_bytes())
+        self.shortcut.write_bytes(b"link")
+        self.registry.return_value = dict(Version="0.1.0", Shortcut=1, FontNotices=1, CargoNotices=1)
+
+    def exercise(self):
+        return trial.transaction(self.msi, self.folder, self.shortcut, self.settings, "0.1.0")
+
+    def test_wix_uses_same_file_and_component_identities_and_early_removal(self):
+        root = ET.fromstring(trial.template())
+        original = ET.parse(trial.HERE / "lite.wxs")
+        for name in ("Product", "Component", "File", "RegistryValue", "Shortcut"):
+            path = ".//{*}" + name
+            self.assertEqual([e.attrib for e in root.findall(path)],
+                             [e.attrib for e in original.findall(path)])
+        self.assertIsNone(root.find(".//{*}InstallExecuteSequence"))
+        self.assertEqual(root.find(".//{*}MajorUpgrade").get("Schedule"), "afterInstallInitialize")
+
+    def test_no_install_over_existing_data(self):
+        for path in (self.folder, self.settings, self.shortcut):
+            with self.subTest(path=path):
+                path.touch()
+                with self.assertRaises(FileExistsError):
+                    self.exercise()
+                path.unlink()
+        self.registry.return_value = {"Version": "0.1.0"}
+        with self.assertRaises(FileExistsError):
+            self.exercise()
+        self.run.assert_not_called()
+
+    def test_compare_registration_and_all_bytes_before_launch(self):
+        self.install()
+        for path in (self.folder / name for name in trial.FILES):
+            original = path.read_bytes()
+            path.write_bytes(b"!" + original[1:])
+            with self.assertRaisesRegex(ValueError, "payload"):
+                trial.verify_program(self.work, self.folder, self.shortcut, "0.1.0")
+            path.write_bytes(original)
+        self.registry.return_value["Version"] = "0.1.1"
+        with self.assertRaisesRegex(ValueError, "registry"):
+            trial.verify_program(self.work, self.folder, self.shortcut, "0.1.0")
+        self.run.assert_not_called()
+
+    def simulate(self, output, *, fault=None):
+        def invoke(command, **kwargs):
+            if command[1] == "/i":
+                self.install()
+            elif command[1] == "--version":
+                if fault == "preferences":
+                    self.settings.touch()
+                return subprocess.CompletedProcess(command, 0, output, "")
+            elif command[1] == "/x":
+                for filename in trial.FILES:
+                    (self.folder / filename).unlink()
+                if fault != "shortcut":
+                    self.shortcut.unlink()
+                if fault == "user data":
+                    (self.folder / "使用者資料.txt").write_bytes(b"changed")
+                self.registry.return_value = {}
+            else:
+                self.fail("unexpected process")
+
+        self.run.side_effect = invoke
+
+    def test_version_mismatch_still_uninstalls(self):
+        for output in (self.report.replace("enabled", "disabled"), self.report.replace("0.1", "0.2"),
+                       self.report.replace("x86_64", "aarch64"), self.report * 2):
+            with self.subTest(output=output):
+                self.simulate(output)
+                with self.assertRaisesRegex(ValueError, "recording build"):
+                    self.exercise()
+                self.assertEqual(self.run.call_args.args[0][1], "/x")
+                self.folder.rmdir()
+
+    def test_removal_rejects_user_file_changes(self):
+        self.simulate(self.report, fault="user data")
+        with self.assertRaisesRegex(ValueError, "user data"):
+            self.exercise()
+
+    def test_removal_rejects_leftover_shortcut(self):
+        self.simulate(self.report, fault="shortcut")
+        with self.assertRaisesRegex(ValueError, "managed"):
+            self.exercise()
+
+    def test_version_must_leave_preferences_absent(self):
+        self.simulate(self.report, fault="preferences")
+        with self.assertRaisesRegex(ValueError, "preferences"):
+            self.exercise()
+        self.assertEqual(self.run.call_args.args[0][1], "/x")
+
+    def test_success_removes_the_fixture_and_returns_the_report(self):
+        self.simulate(self.report)
+        self.assertEqual(self.exercise(), self.report.rstrip())
+        self.assertFalse(self.folder.exists())
+        self.assertEqual([c.args[0][1] for c in self.run.call_args_list], ["/i", "--version", "/x"])
+
+    def test_program_does_not_search_compiler_directories(self):
+        self.install()
+        self.run.return_value = subprocess.CompletedProcess([], 0, self.report, "")
+        report = trial.verify_program(self.work, self.folder, self.shortcut, "0.1.0")
+        self.assertEqual(report, self.report.rstrip())
+        args, options = self.run.call_args
+        self.assertEqual(args[0], [self.folder / trial.FILES[0], "--version"])
+        system = self.work / "Windows"
+        self.assertEqual(options["env"]["PATH"].split(os.pathsep), [str(system / "System32"), str(system)])
+        self.assertEqual(options["cwd"], self.folder)
+        self.assertTrue(options["check"])
+        self.assertEqual(options["timeout"], 10)
