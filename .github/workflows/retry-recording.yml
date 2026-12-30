@@ -1,7 +1,7 @@
 name: Compare Lite pause packets to both stereo commands in each channel order
 on:
   push:
-    branches: [probe/lite-pinned-packet-commands-20261230]
+    branches: [probe/lite-compact-clock-report-20261230]
 permissions:
   contents: read
 env:
@@ -78,7 +78,18 @@ jobs:
                              where=[(frame.name,frame.lineno) for frame in traceback.extract_tb(error.__traceback__)[-5:]])
                   if isinstance(error,ValueError):
                       row["reason"] = str(error)[:220]
+              if row.get("stage") == "complete":
+                  for sched in row["schedules"]:
+                      for key in ("system","microphone"):
+                          s=sched[key]
+                          sched[key]=dict(packet_edge=s["packet_edge"],xruns=s["xruns"])
+                  for label in ("archived","saved"):
+                      item=row[label]
+                      row[label]={k:item[k] for k in ("files","pictures","mp4","aac")}
+                      row[label]["inputs"]={key:{k:source[k] for k in ("marked","gaps","missing","pause_frames")} for key,source in item["inputs"].items()}
               row["trial_index"] = index
+              if len(json.dumps(row,separators=(",",":"))) > 4050:
+                  raise ValueError("observation too large for the check annotation")
               print(json.dumps(row,separators=(",",":")))
           raise SystemExit(int(errors>0))
           PYTEST
