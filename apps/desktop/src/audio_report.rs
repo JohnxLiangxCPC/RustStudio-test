@@ -73,6 +73,20 @@ fn append_preview_shared_gap(report: &mut String, snapshot: &studio_recorder::Pr
     }
 }
 
+fn preview_input_gap(snapshot: &studio_recorder::PreviewLoss, input: usize) -> Option<String> {
+    let (start, end) = snapshot.longest_input[input]?;
+    let frames = snapshot.missing[input];
+    if start >= end || end > snapshot.through || end - start > frames || frames > snapshot.through {
+        return None;
+    }
+    let name = ["System audio", "Microphone"][input];
+    Some(format!(
+        "{name}  ·  Longest gap  ·  {} ms at {}",
+        (end - start).div_ceil(48),
+        audio_time(start)
+    ))
+}
+
 fn joint_continuity(run: studio_recorder::PreviewRun) -> String {
     format!(
         "Both inputs complete (10 ms blocks)  ·  Current {}  ·  Longest {}",
@@ -107,10 +121,16 @@ impl Desktop {
             return;
         }
         if ui.small_button("Copy preview gaps")
-            .on_hover_text(format!(
-                "{}\nCopy pre-volume gaps without paths or device names. Muted and silent samples count as available.",
-                joint_continuity(self.recorder.preview_loss.joint)
-            ))
+            .on_hover_ui(|ui| {
+                let snapshot = &self.recorder.preview_loss;
+                ui.label(joint_continuity(snapshot.joint));
+                for input in 0..2 {
+                    if let Some(text) = preview_input_gap(snapshot, input) {
+                        ui.label(text);
+                    }
+                }
+                ui.label("Copy pre-volume gaps without paths or device names. Muted and silent samples count as available.");
+            })
             .clicked()
         {
             ui.ctx().copy_text(Self::preview_gap_report(
@@ -202,18 +222,9 @@ impl Desktop {
                 .unwrap();
             }
             if let Some((start, end)) = snapshot.longest_input[i]
-                && start < end
-                && end <= snapshot.through
-                && end - start <= frames
-                && frames <= snapshot.through
+                && let Some(text) = preview_input_gap(&snapshot, i)
             {
-                write!(
-                    report,
-                    "\n{name}  ·  Longest gap  ·  {} ms at {}  ·  Frames [{start}..{end})",
-                    (end - start).div_ceil(48),
-                    audio_time(start)
-                )
-                .unwrap();
+                write!(report, "\n{text}  ·  Frames [{start}..{end})").unwrap();
             }
             let run = snapshot.complete[i];
             write!(
@@ -985,6 +996,73 @@ mod tests {
         }));
         snapshot.longest_shared.as_mut().unwrap().inputs[1].expired = u64::MAX;
         assert!(omitted(snapshot));
+    }
+
+    #[test]
+    fn hover_preview_gaps_shows_only_affected_inputs_without_copying() {
+        let mut app = Desktop::new(false);
+        let (release, wait) = std::sync::mpsc::channel();
+        app.recorder
+            .launch("test".into(), [100; 2], move |_| {
+                let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+                Ok(studio_recorder::Outcome::Cancelled)
+            });
+        app.recorder.preview_loss = studio_recorder::PreviewLoss {
+            through: 68_160,
+            missing: [512, 0],
+            longest_input: [Some((66_858, 67_370)), None],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let draw = |app: &Desktop, time: f64, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                events,
+                time: Some(time),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| app.offer_preview_gaps(ui));
+            assert!(output.platform_output.commands.is_empty());
+            output.shapes
+        };
+        let button = draw(&app, 0.0, vec![])
+            .iter()
+            .find_map(|item| match &item.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Copy preview gaps" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap();
+        draw(&app, 0.1, vec![egui::Event::PointerMoved(button)]);
+        draw(&app, 1.0, vec![]);
+        let visible = |app: &Desktop, time| {
+            draw(app, time, vec![])
+                .into_iter()
+                .filter_map(|item| match item.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains("Longest gap") => {
+                        Some(t.galley.text().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            visible(&app, 1.1),
+            ["System audio  ·  Longest gap  ·  11 ms at 00:00:01.392"]
+        );
+        app.recorder.preview_loss.missing = [0, 48];
+        app.recorder.preview_loss.longest_input = [None, Some((48, 96))];
+        assert_eq!(
+            visible(&app, 1.2),
+            ["Microphone  ·  Longest gap  ·  1 ms at 00:00:00.001"]
+        );
+        app.recorder.control().unwrap().start();
+        assert!(visible(&app, 2.0).is_empty());
+        release.send(()).unwrap();
     }
 
     #[test]

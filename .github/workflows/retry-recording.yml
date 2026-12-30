@@ -1,7 +1,7 @@
-name: Verify per-input longest preview gap reports across platforms
+name: Hover over active preview gaps without accessing the clipboard
 on:
   push:
-    branches: [probe/lite-preview-gap-ranges-20261230]
+    branches: [probe/lite-hover-preview-loss-20261230]
 permissions:
   contents: read
 env:
@@ -19,36 +19,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Install Linux development libraries
-        timeout-minutes: 7
+      - name: Install desktop dependencies
         run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Check default Linux workspace
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libxkbcommon0 libfontconfig1 fonts-dejavu-core
+      - name: Hover over each preview gap and then start recording
         run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace
-      - name: Check all Linux features
-        if: success() || failure()
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features
-      - name: Check Lite joined failure phases and copy actions
-        if: success() || failure()
-        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --all-features -- audio_report::tests::preview_longest_input_gap preview_gap_copy_requires failure_title_follows_record_start failure_details_are_visible failed_preview_gaps cancelled_preview_copy preview_worker_failure
-  failure:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    env:
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      MACOSX_DEPLOYMENT_TARGET: '14.0'
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Check individual gap ranges and failed previews
-        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --all-features -- audio_report::tests::preview_longest_input_gap preview_gap_copy_requires failure_title_follows_record_start failure_details_are_visible failed_preview_gaps cancelled_preview_copy preview_worker_failure
+          python3 .github/cargo-check.py test --locked -p desktop --bin desktop -- hover_preview_gaps preview_longest_input_gap preview_gap_copy_requires failed_preview_gaps
