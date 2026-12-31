@@ -8,6 +8,33 @@ from probe_drivers import DRIVERS, configure
 
 
 class DualDriverLoad(unittest.TestCase):
+    def test_align_50_ms_onsets_repeated_clocks_and_unknown_edges(self):
+        from dual_driver_bins import timeline
+
+        def tick(ms, seq, count, source):
+            return dict(stamp=ms*1_000_000, sequence=seq, inputs=dict(a=count, b=source))
+        ticks = [tick(1001, 1, 0, 0), tick(1050, 2, 0, 1), tick(1050, 3, 1, 1),
+                 tick(1100, 4, 1, 1), tick(1150, 5, 1, 1), tick(1200, 7, 1, 2)]
+        ticks.extend(tick(1200 + i*50, 7+i, 1, 2) for i in range(1, 36))
+        spans = [dict(start=47999, frames=2), dict(start=52799, frames=2), dict(start=144000, frames=7)]
+        data = timeline(ticks, ("a", "b"), RATE, 1, spans, 3)
+        self.assertEqual(data["missing"], "+++" + "-"*37)
+        self.assertEqual(data["capture"], "?+-??" + "-"*34 + "?")
+        self.assertEqual(data["upstream"], data["capture"])
+        with self.assertRaisesRegex(ValueError, "totals"):
+            timeline(ticks, ("a", "b"), RATE, 1, spans, 4)
+        with self.assertRaisesRegex(ValueError, "order"):
+            timeline(ticks[::-1], ("a", "b"), RATE, 1, spans, 3)
+
+    def test_waits_need_35_ms_coverage_and_a_full_short_period(self):
+        from dual_driver_bins import waits
+
+        samples = [(0, 0, (0, 0, 0)), (35_000_000, 35_000_000, (0, 5333333, 0)),
+                   (49_999_999, 50_000_000, (0, 6000000, 0)), (50_000_000, 50_000_000, (0, 6000000, 0)),
+                   (85_000_000, 85_000_000, (0, 11333334, 0)), (100_000_000, 100_000_000, (0, 11333334, 0)),
+                   (134_999_999, 134_999_999, (0, 22333334, 0))]
+        self.assertEqual(waits(samples, 0), "-+" + "?"*38)
+
     def test_force_both_sources_without_changing_monitor_or_registration(self):
         text = Path(__file__).with_name("pipewire-audio.conf").read_text()
         for secondary in ("microphone", "system"):

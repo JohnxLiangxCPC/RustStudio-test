@@ -8,6 +8,9 @@ def interruptions(output, frames, either, spans=None):
     short = [line for line in output.splitlines() if line.startswith("Mix brief returns")]
     locations = [line for line in output.splitlines() if line.startswith("Longest recovered wait")]
     sources = [line for line in output.splitlines() if line.startswith("Recovered wait loss")]
+    zeros = [line for line in output.splitlines() if line.startswith("Stable return leading zeros")]
+    if zeros and not sources:
+        raise ValueError("orphan stable return zeros")
     if sources and not locations:
         raise ValueError("orphan recovered wait sources")
     if not rows and not short and not locations:  # Clean run or a report saved before these counters existed.
@@ -59,6 +62,14 @@ def interruptions(output, frames, either, spans=None):
         if not match or sum(map(int, match.groups())) != loss:
             raise ValueError("invalid recovered wait sources")
         result["wait_sources"] = dict(zip(("system", "microphone", "both"), map(int, match.groups()), strict=True))
+    if zeros:
+        pattern = (r"Stable return leading zeros before gain \(first 480 frames\): "
+                   r"system left (\d+), right (\d+), microphone left (\d+), right (\d+)")
+        match = re.fullmatch(pattern, zeros[0]) if len(zeros) == 1 else None
+        if not match or max(map(int, match.groups())) > 480:
+            raise ValueError("invalid stable return zeros")
+        sl, sr, ml, mr = map(int, match.groups())
+        result["return_zeros"] = [[sl, sr], [ml, mr]]
     if spans is not None:
         # Independently group the ordered union of per-input losses.
         waits = []

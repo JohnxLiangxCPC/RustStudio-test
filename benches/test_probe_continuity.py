@@ -116,6 +116,13 @@ class InterruptionTests(unittest.TestCase):
         ranges = ("\nsystem mix losses: unavailable\nsystem mix ranges: 1 spans\nsystem mix range: 5 for 4 frames"
                   "\nmicrophone mix losses: unavailable\nmicrophone mix ranges: 2 spans"
                   "\nmicrophone mix range: 8 for 2 frames\nmicrophone mix range: 490 for 2 frames")
+        zeros = ("\nStable return leading zeros before gain (first 480 frames): "
+                 "system left 1, right 0, microphone left 479, right 480")
+        self.assertEqual(summarize(text+sources+zeros+ranges, 5)["interruptions"]["return_zeros"],
+                         [[1, 0], [479, 480]])
+        for bad in (zeros, sources+zeros+zeros, sources+zeros[:-1]+"1", sources+zeros.replace("left 1", "1")):
+            with self.assertRaisesRegex(ValueError, "stable return zeros"):
+                summarize(text+bad+ranges, 5)
         values = summarize(text+sources+ranges, 5)["interruptions"]
         self.assertEqual(values["wait_sources"], dict(system=3, microphone=1, both=1))
         self.assertTrue(values["verified_ranges"])

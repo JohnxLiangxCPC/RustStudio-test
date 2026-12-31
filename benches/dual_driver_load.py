@@ -160,6 +160,13 @@ def match(output, epoch, row, observations, records, graph):
         raise ValueError("missing controlled interruption")
     schedules = [scheduling(values, start, len(series)) for values in samples]
     row["windows"] = []
+    if "primary_quantum" in row:
+        from dual_driver_bins import timeline, waits
+        from probe_continuity import loss_ranges
+
+        _, traces = loss_ranges(output, row) if row["either"] else ([], None)
+        if row["either"] and traces is None:
+            raise ValueError("need both complete loss traces for 50 ms comparison")
     for first in (1, 4):
         lower = ((start+first*RATE)*NS + RATE-1)//RATE
         options = dict(separate=row["separate"], quantum=row["quantum"],
@@ -175,6 +182,13 @@ def match(output, epoch, row, observations, records, graph):
             result["period"] = options["drivers"][name]["step_frames"]
             result["missing"] = sum(s[i] for s in series[first:first+2])
             window[name] = result
+        if "primary_quantum" in row:
+            origin = start + first * RATE
+            window["wait_bins"] = [waits(values, origin) for values in samples]
+            for i, name in enumerate(INPUTS):
+                spans = traces[name]["spans"] if traces else []
+                window[name]["bins"] = timeline(ticks[name], (NODES[i], *UPSTREAM[i]), origin,
+                                                first, spans, window[name]["missing"])
         row["windows"].append(window)
 
 
