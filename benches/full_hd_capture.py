@@ -255,7 +255,7 @@ def checkpoints(reference_pause, advance_ms):
 def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False,
           reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None,
           trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False,
-          temporary_player=None, lock_period=False, recorder_lock=False):
+          temporary_player=None, lock_period=False, recorder_lock=False, player_first=False):
     from cut_pressure import Load
     from native_priority import recorder_error
     schedule = checkpoints(reference_pause, pause_advance_ms)
@@ -267,8 +267,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         schedule = SCHEDULE
     if recorder_lock and lock_period:
         raise ValueError("choose the recorder or the private client rule")
-    if (lock_period or recorder_lock) and temporary_player not in (128, 256):
-        raise ValueError("period lock needs a temporary short-period player")
+    if (lock_period or recorder_lock or player_first) and temporary_player not in (128, 256):
+        raise ValueError("period lock or early playback needs a temporary short-period player")
     phase_points = []
     release = None
     with ExitStack() as stack:
@@ -348,6 +348,13 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                     encoder_nice=encoder_nice)
         raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, stdout=raw, stderr=sp.DEVNULL)
+        initial = None
+        if player_first:
+            extra = join(start, run, nodes, link, client, audio, silence, temporary_player)
+            time.sleep(0.5)
+            begin = time.monotonic_ns()
+            time.sleep(0.5)
+            initial = (begin, time.monotonic_ns())
         folder = root / "segments"
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         errors = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
@@ -408,10 +415,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                         proc.wait(timeout=max(0, epoch+second-time.monotonic()))
                     except sp.TimeoutExpired:
                         if temporary_player is not None:
-                            if second == 15:
+                            if second == (45 if player_first else 15):
                                 extra = join(start, run, nodes, link, client, audio, silence, temporary_player)
                                 continue
-                            if second == 45:
+                            if second == (15 if player_first else 45):
                                 leave(extra, proc, nodes, audio)
                                 continue
                             if second not in (1, SECONDS-2):
@@ -449,11 +456,14 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             if load.encoder.poll() is not None:
                 raise RuntimeError("external encoder stopped before the recorder")
             stop(load.encoder)
-        if lock_period or recorder_lock:
+        if lock_period or recorder_lock or player_first:
             report["stage"] = "release"
             if set(nodes(audio)).intersection(NODES):
                 raise ValueError("capture stream survived recorder exit")
-            extra = join(start, run, nodes, link, client, audio, silence, temporary_player)
+            if player_first:
+                leave(extra, player, nodes, audio)
+            release_frames = 512 if player_first else temporary_player
+            extra = join(start, run, nodes, link, client, audio, silence, release_frames)
             verify_locks(json.loads(run(audio, "pw-dump")), False)
             time.sleep(0.5)
             begin = time.monotonic_ns()
@@ -484,7 +494,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         try:
             finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause,
                    logs=logs, decode_audio_gaps=decode_audio_gaps, aac_edits=aac_edits, gst_aac=gst_aac,
-                   temporary_player=temporary_player, phase_points=phase_points, release=release)
+                   temporary_player=temporary_player, phase_points=phase_points, release=release,
+                   initial=initial)
         except ProfileBreak:
             if activity_rows is not None and "packets" in report:
                 from encoder_activity import activity
@@ -548,7 +559,7 @@ def clock_context(records, lower, upper, error):
 
 def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause, *, logs=None,
            decode_audio_gaps=False, aac_edits=False, gst_aac=False, temporary_player=None, phase_points=None,
-           release=None):
+           release=None, initial=None):
     """Check the files even when the profiler cannot prove cycle continuity."""
     report["stage"] = "profile"
     try:
@@ -560,17 +571,19 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         worker = observe(records, graph, *points, quantum)
         report["worker"] = worker
         if temporary_player is not None:
+            from full_hd_lock import capture_periods, verify_playback
             from full_hd_player import analyze
             report["stage"] = "temporary player"
-            expected = temporary_player
+            driver = graph["Dummy-Driver"][0]
+            if initial is not None:
+                report["initial"] = verify_playback(records, driver, *initial, temporary_player)
             if release is not None:
-                from full_hd_lock import verify_release
-                report["release"] = verify_release(records, graph["Dummy-Driver"][0], *release, temporary_player)
-                if len(worker["periods"]) != 1 or worker["periods"][0]["frames"] <= temporary_player:
-                    raise ValueError("capture lock did not keep a longer period")
-                expected = worker["periods"][0]["frames"]
-            report["temporary"] = analyze(records, phase_points, expected, report["input_sizes"], text,
-                                          baseline=expected if release is not None else 512)
+                frames = 512 if initial is not None else temporary_player
+                report["release"] = verify_playback(records, driver, *release, frames)
+            outer, middle = capture_periods(temporary_player, initial is not None, bool(report["locks"]),
+                                            worker["periods"])
+            report["temporary"] = analyze(records, phase_points, middle, report["input_sizes"], text,
+                                          baseline=outer)
         if trace_cycles:
             from full_hd_cycles import summarize
             from full_hd_dispatch import verify_recorder
@@ -679,6 +692,8 @@ if __name__ == "__main__":
     lock.add_argument("--recorder-lock", action="store_true", help="use the CLI --lock-quantum option")
     parser.add_argument("--temporary-player", type=int, choices=(128, 256, 512),
                         help="join a second silent playback client from 15 to 45 seconds")
+    parser.add_argument("--player-first", action="store_true",
+                        help="start that client before recording and remove it from 15 to 45 seconds")
     load = parser.add_mutually_exclusive_group()
     load.add_argument("--extra-encoder", dest="encoder_fps", action="store_const", const=30,
                       help="run a second synthetic 1080p30 x264 workload without pinning CPUs")
@@ -733,7 +748,7 @@ if __name__ == "__main__":
               encoder_nice=args.extra_encoder_nice, trace_wakeups=args.trace_wakeups,
               decode_audio_gaps=args.decode_audio_gaps, pause_advance_ms=args.pause_advance_ms,
               aac_edits=args.aac_edits, gst_aac=args.gst_aac, temporary_player=args.temporary_player,
-              lock_period=args.lock_period, recorder_lock=args.recorder_lock)
+              lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

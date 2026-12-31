@@ -37,13 +37,25 @@ def verify_locks(objects, enabled):
     return sorted(found)
 
 
-def verify_release(records, driver, start, end, frames):
-    """Check the same driver with another short-period player after capture exits."""
+def capture_periods(frames, first, locked, periods):
+    """Expected outer and middle periods, independently checked against the raw packets."""
+    if not locked:
+        return (frames, 512) if first else (512, frames)
+    if len(periods) != 1:
+        raise ValueError("driver changed period during lock")
+    actual = periods[0]["frames"]
+    if (first and actual != frames) or (not first and actual <= frames):
+        raise ValueError("capture lock did not retain the initial period")
+    return actual, actual
+
+
+def verify_playback(records, driver, start, end, frames):
+    """Verify a separate playback interval on the same clock before or after capture."""
     clocks = [r for r in records if r.get("type") == "clock" and start <= r["nsec"] <= end]
     if (len(clocks) < 2 or clocks[-1]["nsec"] - clocks[0]["nsec"] < 400_000_000
             or any(c["id"] != driver or c["duration"] != frames or c["rate"] != "1/48000" for c in clocks)):
-        raise ValueError("short playback period unavailable after recorder exit")
+        raise ValueError("requested playback period unavailable outside capture")
     steps = [round((b["nsec"] - a["nsec"]) * 48000 / 1e9) for a, b in zip(clocks, clocks[1:])]
     if min(steps) <= 0 or 2 * steps.count(frames) <= len(steps):
-        raise ValueError("missing post-recording clock cadence")
+        raise ValueError("missing playback clock cadence")
     return dict(frames=frames, cycles=len(clocks), regular=steps.count(frames))

@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from full_hd_lock import NODES, locked_client, verify_locks, verify_release
+from full_hd_lock import NODES, capture_periods, locked_client, verify_locks, verify_playback
 
 
 class QuantumLock(TestCase):
@@ -38,11 +38,30 @@ class QuantumLock(TestCase):
         with self.assertRaises(ValueError):
             verify_locks(pair, False)
 
+    def test_short_first_is_distinct_from_short_middle(self):
+        for frames in (128, 256):
+            short = [dict(frames=frames)]
+            long = [dict(frames=512)]
+            self.assertEqual(capture_periods(frames, True, False, short+long), (frames, 512))
+            self.assertEqual(capture_periods(frames, False, False, short+long), (512, frames))
+            self.assertEqual(capture_periods(frames, True, True, short), (frames, frames))
+            self.assertEqual(capture_periods(frames, False, True, long), (512, 512))
+            for first, wrong in ((True, long), (False, short), (True, []), (False, short+long)):
+                with self.assertRaises(ValueError):
+                    capture_periods(frames, first, True, wrong)
+
+    def test_release_to_longer_period_requires_a_new_clock_sample(self):
+        rows = [dict(type="clock", id=3, rate="1/48000", nsec=round(i*512e9/48000), duration=512)
+                for i in range(48)]
+        self.assertEqual(verify_playback(rows, 3, 0, 500_000_000, 512)["regular"], 46)
+        with self.assertRaises(ValueError):
+            verify_playback(rows, 3, 0, 500_000_000, 128)
+
     def test_released_clock_requires_full_coverage_and_cadence(self):
         rows = [dict(type="clock", id=3, rate="1/48000", nsec=round(i*128e9/48000), duration=128)
                 for i in range(190)]
         def read(records):
-            return verify_release(records, 3, 0, 500_000_000, 128)
+            return verify_playback(records, 3, 0, 500_000_000, 128)
         self.assertEqual(read(rows), dict(frames=128, cycles=188, regular=187))
         for bad in (rows[:50], rows[::2], [*rows[:2], *rows[1:]],
                     [dict(rows[0], id=4), *rows[1:]], [dict(rows[0], duration=512), *rows[1:]]):
