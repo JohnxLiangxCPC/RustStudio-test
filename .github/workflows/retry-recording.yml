@@ -1,7 +1,7 @@
 name: Check nominal and measured driver periods on shared losses
 on:
   push:
-    branches: [probe/slice-budget-controls-20261231]
+    branches: [probe/reverse-native-verified-20261231]
 permissions:
   contents: read
   checks: read
@@ -26,16 +26,16 @@ jobs:
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read synthetic measurements 164022292272
-        id: source164022292272
+      - name: Read synthetic measurements 164083428991
+        id: source164083428991
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164022292272" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '3a7fd6593d78e73bdf78cd6691d9e6667e44f9b3 success' || { echo "::error::source check failed"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164022292272/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164022292272
-        if: always() && steps.source164022292272.outcome == 'success'
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164083428991" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '3c5994f65f35412a5850889a88982893358b145d failure' || { echo "::error::source check failed"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164083428991/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164083428991
+        if: always() && steps.source164083428991.outcome == 'success'
         run: |
           python3 - "$RUNNER_TEMP" <<'PY'
           import base64,gzip,json,sys
@@ -47,6 +47,23 @@ jobs:
               parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          for position,row in enumerate(rows,1):
+              expected="native" if position in (1,4) else "inherited"
+              assert row["capture_slice"]["mode"]==expected
+              assert row["capture"]["frames"]==1800 and [s["video_packets"] for s in row["files"]]==[300]*6+[1]
+              assert row["aac_cuts"]["edited"] and [s["file"] for s in row["aac_cuts"]["cuts"]]==list(range(2,8))
+              assert row["driver_deadlines"]["profiler_only"]==0
+              assert row["driver_deadlines"]["requests"]-row["driver_deadlines"]["timer_only"]==row["driver_deadlines"]["clocks"]-row["driver_deadlines"]["duplicate_rows"]
+              if "discontinuity" in row:
+                  sched=row["discontinuity"]["schedule"]
+                  assert 56000000000 <= sched["inner_ns"] <= sched["outer_ns"] <=58000000000
+                  wait=sched["wait_ns"]/1e6
+                  xruns=list(row["discontinuity"]["unaligned"]["xruns"].values())
+              else:
+                  wait=row["worker"]["wait_us"]/1e3
+                  xruns=row["worker"]["xruns"]
+              c=row["capture"]
+              print("::notice::media "+str((position,row["capture_slice"]["active_ns"],row["priority"]["frames"],c["drops"],c["repeats"],c["late_slots"],c["encoder"]["over_budget"],c["encoder"]["slowest_ms"],c["system"],c["microphone"],c["both"],wait,xruns,row["driver_deadlines"]["duplicate_rows"],row["driver_deadlines"]["recovery"]["flagged"])))
           (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
           PY
           code=0
@@ -59,258 +76,19 @@ jobs:
           import json,sys
           data=json.load(open(sys.argv[1]))
           assert int(sys.argv[2])==int(bool(data["rejected"]))==int("comparison" not in data)
-          print("::notice::order 164022292272 "+str(data["rejected"]))
+          print("::notice::order 164083428991 "+str(data["rejected"]))
           for r in data["takes"]:
               from collections import Counter
+              print("::notice::paired "+str((r["take"],r["cells"])))
               rows=r.get("intervals",[])
               groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
               assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
-              print("::notice::164022292272 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
+              print("::notice::164083428991 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
               if any(x["nominal"]!="both_long" for x in rows):
                   vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"],x["capture_reaches_spacing"],x["signals_inside"],x["exit_to_dequeue_ns"]] for x in rows if x["nominal"]!="both_long"]
-                  print("::notice::bounds 164022292272 "+str((r["take"],vals)))
+                  print("::notice::bounds 164083428991 "+str((r["take"],vals)))
           if "comparison" in data:
               for mode in ("inherited",data["takes"][0 if data["takes"][0]["mode"]!="inherited" else 1]["mode"]):
                   d=data["comparison"][mode]
-                  print("::notice::164022292272 "+str((mode,d["wait_ms_per_second"],d["cpu_ms_per_second"],d["cells"])))
-          PY
-      - name: Read synthetic measurements 164026272312
-        id: source164026272312
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164026272312" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '71b3bac2dc100dbd97f648caf4a2cadb7c39e90e success' || { echo "::error::source check failed"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164026272312/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164026272312
-        if: always() && steps.source164026272312.outcome == 'success'
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,5):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
-          PY
-          code=0
-          python3 -B benches/capture_slice_waits.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/table" 2>"$RUNNER_TEMP/err" || code=$?
-          if test "$code" -ge 2 || ! test -s "$RUNNER_TEMP/table"; then
-            tail -7 "$RUNNER_TEMP/err" | sed 's/^/::error::/'
-            exit 1
-          fi
-          python3 -B - "$RUNNER_TEMP/table" "$code" <<'PY'
-          import json,sys
-          data=json.load(open(sys.argv[1]))
-          assert int(sys.argv[2])==int(bool(data["rejected"]))==int("comparison" not in data)
-          print("::notice::order 164026272312 "+str(data["rejected"]))
-          for r in data["takes"]:
-              from collections import Counter
-              rows=r.get("intervals",[])
-              groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
-              assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
-              print("::notice::164026272312 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
-              if any(x["nominal"]!="both_long" for x in rows):
-                  vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"],x["capture_reaches_spacing"],x["signals_inside"],x["exit_to_dequeue_ns"]] for x in rows if x["nominal"]!="both_long"]
-                  print("::notice::bounds 164026272312 "+str((r["take"],vals)))
-          if "comparison" in data:
-              for mode in ("inherited",data["takes"][0 if data["takes"][0]["mode"]!="inherited" else 1]["mode"]):
-                  d=data["comparison"][mode]
-                  print("::notice::164026272312 "+str((mode,d["wait_ms_per_second"],d["cpu_ms_per_second"],d["cells"])))
-          PY
-      - name: Read synthetic measurements 164039373908
-        id: source164039373908
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164039373908" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '6da1c84e9af27f9701ec2c1410d3e2338beadc80 failure' || { echo "::error::source check failed"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164039373908/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164039373908
-        if: always() && steps.source164039373908.outcome == 'success'
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,5):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
-          PY
-          code=0
-          python3 -B benches/capture_slice_waits.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/table" 2>"$RUNNER_TEMP/err" || code=$?
-          if test "$code" -ge 2 || ! test -s "$RUNNER_TEMP/table"; then
-            tail -7 "$RUNNER_TEMP/err" | sed 's/^/::error::/'
-            exit 1
-          fi
-          python3 -B - "$RUNNER_TEMP/table" "$code" <<'PY'
-          import json,sys
-          data=json.load(open(sys.argv[1]))
-          assert int(sys.argv[2])==int(bool(data["rejected"]))==int("comparison" not in data)
-          print("::notice::order 164039373908 "+str(data["rejected"]))
-          for r in data["takes"]:
-              from collections import Counter
-              rows=r.get("intervals",[])
-              groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
-              assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
-              print("::notice::164039373908 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
-              if any(x["nominal"]!="both_long" for x in rows):
-                  vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"],x["capture_reaches_spacing"],x["signals_inside"],x["exit_to_dequeue_ns"]] for x in rows if x["nominal"]!="both_long"]
-                  print("::notice::bounds 164039373908 "+str((r["take"],vals)))
-          if "comparison" in data:
-              for mode in ("inherited",data["takes"][0 if data["takes"][0]["mode"]!="inherited" else 1]["mode"]):
-                  d=data["comparison"][mode]
-                  print("::notice::164039373908 "+str((mode,d["wait_ms_per_second"],d["cpu_ms_per_second"],d["cells"])))
-          PY
-      - name: Read synthetic measurements 164039374158
-        id: source164039374158
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164039374158" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '6da1c84e9af27f9701ec2c1410d3e2338beadc80 failure' || { echo "::error::source check failed"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164039374158/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164039374158
-        if: always() && steps.source164039374158.outcome == 'success'
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,5):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
-          PY
-          code=0
-          python3 -B benches/capture_slice_waits.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/table" 2>"$RUNNER_TEMP/err" || code=$?
-          if test "$code" -ge 2 || ! test -s "$RUNNER_TEMP/table"; then
-            tail -7 "$RUNNER_TEMP/err" | sed 's/^/::error::/'
-            exit 1
-          fi
-          python3 -B - "$RUNNER_TEMP/table" "$code" <<'PY'
-          import json,sys
-          data=json.load(open(sys.argv[1]))
-          assert int(sys.argv[2])==int(bool(data["rejected"]))==int("comparison" not in data)
-          print("::notice::order 164039374158 "+str(data["rejected"]))
-          for r in data["takes"]:
-              from collections import Counter
-              rows=r.get("intervals",[])
-              groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
-              assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
-              print("::notice::164039374158 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
-              if any(x["nominal"]!="both_long" for x in rows):
-                  vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"],x["capture_reaches_spacing"],x["signals_inside"],x["exit_to_dequeue_ns"]] for x in rows if x["nominal"]!="both_long"]
-                  print("::notice::bounds 164039374158 "+str((r["take"],vals)))
-          if "comparison" in data:
-              for mode in ("inherited",data["takes"][0 if data["takes"][0]["mode"]!="inherited" else 1]["mode"]):
-                  d=data["comparison"][mode]
-                  print("::notice::164039374158 "+str((mode,d["wait_ms_per_second"],d["cpu_ms_per_second"],d["cells"])))
-          PY
-      - name: Read synthetic measurements 164043519961
-        id: source164043519961
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164043519961" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '123f200d302e2b303d55a1bb2739be19ddb05ea6 failure' || { echo "::error::source check failed"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164043519961/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164043519961
-        if: always() && steps.source164043519961.outcome == 'success'
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,5):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
-          PY
-          code=0
-          python3 -B benches/capture_slice_waits.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/table" 2>"$RUNNER_TEMP/err" || code=$?
-          if test "$code" -ge 2 || ! test -s "$RUNNER_TEMP/table"; then
-            tail -7 "$RUNNER_TEMP/err" | sed 's/^/::error::/'
-            exit 1
-          fi
-          python3 -B - "$RUNNER_TEMP/table" "$code" <<'PY'
-          import json,sys
-          data=json.load(open(sys.argv[1]))
-          assert int(sys.argv[2])==int(bool(data["rejected"]))==int("comparison" not in data)
-          print("::notice::order 164043519961 "+str(data["rejected"]))
-          for r in data["takes"]:
-              from collections import Counter
-              rows=r.get("intervals",[])
-              groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
-              assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
-              print("::notice::164043519961 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
-              if any(x["nominal"]!="both_long" for x in rows):
-                  vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"],x["capture_reaches_spacing"],x["signals_inside"],x["exit_to_dequeue_ns"]] for x in rows if x["nominal"]!="both_long"]
-                  print("::notice::bounds 164043519961 "+str((r["take"],vals)))
-          if "comparison" in data:
-              for mode in ("inherited",data["takes"][0 if data["takes"][0]["mode"]!="inherited" else 1]["mode"]):
-                  d=data["comparison"][mode]
-                  print("::notice::164043519961 "+str((mode,d["wait_ms_per_second"],d["cpu_ms_per_second"],d["cells"])))
-          PY
-      - name: Read synthetic measurements 164056519425
-        id: source164056519425
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164056519425" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'a90aba359541aad5f3facec6ffa1593d083a03d2 failure' || { echo "::error::source check failed"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164056519425/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164056519425
-        if: always() && steps.source164056519425.outcome == 'success'
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,5):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
-          PY
-          code=0
-          python3 -B benches/capture_slice_waits.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/table" 2>"$RUNNER_TEMP/err" || code=$?
-          if test "$code" -ge 2 || ! test -s "$RUNNER_TEMP/table"; then
-            tail -7 "$RUNNER_TEMP/err" | sed 's/^/::error::/'
-            exit 1
-          fi
-          python3 -B - "$RUNNER_TEMP/table" "$code" <<'PY'
-          import json,sys
-          data=json.load(open(sys.argv[1]))
-          assert int(sys.argv[2])==int(bool(data["rejected"]))==int("comparison" not in data)
-          print("::notice::order 164056519425 "+str(data["rejected"]))
-          for r in data["takes"]:
-              from collections import Counter
-              rows=r.get("intervals",[])
-              groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
-              assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
-              print("::notice::164056519425 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
-              if any(x["nominal"]!="both_long" for x in rows):
-                  vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"],x["capture_reaches_spacing"],x["signals_inside"],x["exit_to_dequeue_ns"]] for x in rows if x["nominal"]!="both_long"]
-                  print("::notice::bounds 164056519425 "+str((r["take"],vals)))
-          if "comparison" in data:
-              for mode in ("inherited",data["takes"][0 if data["takes"][0]["mode"]!="inherited" else 1]["mode"]):
-                  d=data["comparison"][mode]
-                  print("::notice::164056519425 "+str((mode,d["wait_ms_per_second"],d["cpu_ms_per_second"],d["cells"])))
+                  print("::notice::164083428991 "+str((mode,d["wait_ms_per_second"],d["cpu_ms_per_second"],d["cells"])))
           PY
