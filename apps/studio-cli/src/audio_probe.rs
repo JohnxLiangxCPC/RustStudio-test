@@ -3047,6 +3047,7 @@ fn raw_jumps_do_not_change_mixed_coverage_or_carry_across_attempts() {
     assert_eq!(
         timing.graph,
         Some(crate::GraphGaps {
+            packet_endpoints: Some([480, 480]),
             gap_runs: 1,
             longest_gap_run: 2,
             gap_packets: crate::GapPackets {
