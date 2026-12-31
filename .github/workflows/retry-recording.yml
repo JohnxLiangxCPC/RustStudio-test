@@ -1,7 +1,7 @@
 name: Check both PipeWire interval counters at single and double packet losses
 on:
   push:
-    branches: [probe/profile-control-replay-775-20261231]
+    branches: [probe/profile-control-replay-776-20261231]
 permissions:
   contents: read
   checks: read
@@ -61,17 +61,18 @@ jobs:
                   i=result["take"]
                   assert len(t["files"])==7 and t["capture"]["frames"]==1800
                   sched=result["schedule"]
-                  print("::notice::mix "+str((i,result["mode"],result["missing"],result["shared"],round(1000*sched["wait_ns"]/sched["inner_ns"],3),round(1000*sched["cpu_ns"]/sched["inner_ns"],3),t["capture"]["drops"],t["capture"]["repeats"])))
+
                   if not result["continuous_clock"]:
                       print("::notice::repeat "+str((i,result.get("repeated_edges"),result.get("interval_xruns"),result.get("repeats",{}).get("inside"),[(e["start"],e["xruns"],(e["poll"] or {}).get("first_repeat")) for e in result.get("double_windows",[])]))[:510])
                       continue
                   pattern=Counter()
                   for event in result["events"]:
                       if event["frames"] == 128:
+                          assert event["signals"]["both_reached"] is True
                           print("::notice::spacing "+str((i,event["start"],event["waited_period"],event["signals"])))
                       pattern[event["frames"],tuple(event["waited_period"]),tuple(event["gap"]),tuple(event["returning"]),tuple(event["following"])]+=1
                   assert result["other_shared"]+sum(e["frames"] for e in result["events"])==result["shared"]
-                  print("::notice::cycles "+str((i,result["other_shared"],[tuple(c[k] for k in ("worker","profile","returning","following","other","unpaired")) for c in result["counters"].values()],list(pattern.items())))[:720])
+
           except Exception:
               for line in traceback.format_exc().splitlines()[-9:]:
                   print("::error::"+line[:220])
