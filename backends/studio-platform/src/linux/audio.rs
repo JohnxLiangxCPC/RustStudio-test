@@ -10,6 +10,7 @@ mod failure;
 mod pcm;
 mod pin;
 mod reasons;
+mod slice;
 pub use dispatch::{
     BetweenPolls, DispatchHistory, DispatchKey, DispatchOverflowTiming, DispatchSample,
     DispatchTiming, DispatchWatch, DualInput, EarlierPolls, EmptyOutcomes, EmptyPolls, FirstBatch,
@@ -66,6 +67,7 @@ pub enum AudioLatency {
 struct InputRequest {
     latency: AudioLatency,
     lock_quantum: bool,
+    short_slice: bool,
     #[cfg(feature = "linux-pipewire-verify")]
     buffers: Option<u8>,
     #[cfg(feature = "linux-pipewire-verify")]

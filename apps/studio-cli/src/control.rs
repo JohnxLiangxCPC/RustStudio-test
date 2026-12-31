@@ -284,6 +284,8 @@ struct Commands {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     lock_quantum: bool,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    short_audio_slice: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     audio_latency: AudioLatency,
     #[cfg(all(
         target_os = "linux",
@@ -404,6 +406,20 @@ impl Shared {
 
 #[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
 #[test]
+fn short_audio_slice_is_scoped_to_one_session_including_retries() {
+    let fresh = || Control::with_profile(crate::RecordingProfile::FullHd30);
+    let shared = fresh();
+    assert!(shared.clone().with_short_audio_slice().is_none());
+    assert!(!shared.short_audio_slice());
+    let first = fresh().with_short_audio_slice().unwrap();
+    let retry = first.next_attempt();
+    assert!(first.short_audio_slice() && retry.short_audio_slice());
+    assert_eq!(retry.audio_latency(), shared.audio_latency());
+    assert!(!fresh().short_audio_slice());
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
+#[test]
 fn quantum_lock_is_scoped_to_one_session_including_retries() {
     let fresh = || Control::with_profile(crate::RecordingProfile::FullHd30);
     let shared = fresh();
@@ -471,6 +487,19 @@ impl Control {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub fn linux_quantum_lock(&self) -> bool {
         self.0.commands.lock_quantum
+    }
+
+    /// Request the experimental 500 µs normal scheduling slice before sharing.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn with_short_audio_slice(mut self) -> Option<Self> {
+        let shared = Arc::get_mut(&mut self.0)?;
+        Arc::get_mut(&mut shared.commands)?.short_audio_slice = true;
+        Some(self)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn short_audio_slice(&self) -> bool {
+        self.0.commands.short_audio_slice
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]

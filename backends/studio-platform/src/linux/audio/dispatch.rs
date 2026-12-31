@@ -1756,6 +1756,10 @@ impl Pending {
         let poll_request_ms = u32::try_from(timeout.as_millis())
             .expect("internal PipeWire timeouts fit in milliseconds");
         let mut streams = Streams::open(pin, requests)?;
+        // Apply after PipeWire has created its helpers, before the first poll.
+        if requests[0].short_slice {
+            super::slice::apply()?;
+        }
         let main = streams.main.clone();
         let _wake = interrupt.map(|reader| attach_stop(&main, reader));
         let mut end_dispatch = EndDispatch::new(self);
@@ -2169,11 +2173,23 @@ impl DualInput {
         latency: AudioLatency,
         lock_quantum: bool,
     ) -> io::Result<Self> {
+        Self::open_with_capture_policy(pin, latency, lock_quantum, false)
+    }
+
+    /// The optional short CPU slice applies only to the thread that polls both inputs.
+    /// Leave the PipeWire graph period and any helper threads independent of it.
+    pub fn open_with_capture_policy(
+        pin: Option<Arc<MicrophonePin>>,
+        latency: AudioLatency,
+        lock_quantum: bool,
+        short_slice: bool,
+    ) -> io::Result<Self> {
         Self::start(
             pin,
             InputRequest {
                 latency,
                 lock_quantum,
+                short_slice,
                 #[cfg(feature = "linux-pipewire-verify")]
                 buffers: None,
                 #[cfg(feature = "linux-pipewire-verify")]

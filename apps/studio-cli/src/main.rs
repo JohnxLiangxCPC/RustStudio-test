@@ -1227,6 +1227,7 @@ fn profile_is_fixed_before_capture_and_composes_with_stop_and_splits() {
 struct RecordingOptions<'a> {
     aac_edits: bool,
     lock_quantum: bool,
+    short_audio_slice: bool,
     slices: Option<u8>,
     encoder_nice: Option<u8>,
     trace_gaps: bool,
@@ -1276,6 +1277,11 @@ fn recording_profile(value: &std::ffi::OsStr) -> Option<RecordingProfile> {
 ))]
 impl RecordingOptions<'_> {
     fn linux_request(self, control: Control) -> Option<(Self, Control)> {
+        let control = if self.short_audio_slice {
+            control.with_short_audio_slice()?
+        } else {
+            control
+        };
         let control = if self.lock_quantum {
             control.with_linux_quantum_lock()?
         } else {
@@ -1294,6 +1300,7 @@ fn recording_options(options: &[std::ffi::OsString]) -> Option<RecordingOptions<
     let mut slices = None;
     let mut aac_edits = false;
     let mut lock_quantum = false;
+    let mut short_audio_slice = false;
     let mut encoder_nice = None;
     let mut trace_gaps = false;
     let mut profile = None;
@@ -1310,6 +1317,7 @@ fn recording_options(options: &[std::ffi::OsString]) -> Option<RecordingOptions<
             "--trace-gaps" if !trace_gaps => trace_gaps = true,
             "--aac-edits" if !aac_edits => aac_edits = true,
             "--lock-quantum" if !lock_quantum => lock_quantum = true,
+            "--short-audio-slice" if !short_audio_slice => short_audio_slice = true,
             "--encoder-nice" if encoder_nice.is_none() => {
                 encoder_nice = Some(match args.next()?.to_str()? {
                     "0" => 0,
@@ -1363,6 +1371,7 @@ fn recording_options(options: &[std::ffi::OsString]) -> Option<RecordingOptions<
     Some(RecordingOptions {
         aac_edits,
         lock_quantum,
+        short_audio_slice,
         slices,
         encoder_nice,
         trace_gaps,
@@ -1419,6 +1428,7 @@ fn recording_request<'a>(
             }
             if options.aac_edits
                 || options.lock_quantum
+                || options.short_audio_slice
                 || options.trace_gaps
                 || options.slices.is_some()
                 || options.encoder_nice.is_some()
@@ -1466,6 +1476,42 @@ fn recording_request<'a>(
             options.linux_request(control)
         }
         _ => None,
+    }
+}
+
+#[test]
+fn short_audio_slice_is_explicit_and_linux_only() {
+    use std::ffi::{OsStr, OsString};
+    let request = |cmd: &str, flags: &[&str]| {
+        let args = flags.iter().map(OsString::from).collect::<Vec<_>>();
+        recording_request(OsStr::new(cmd), &args).map(|(_, control)| control)
+    };
+    let flags = ["--software", "--system-and-mic", "--short-audio-slice"];
+    assert!(request("record-windows", &flags).is_none());
+    assert!(request("record-linux", &[&flags[..], &["--short-audio-slice"]].concat()).is_none());
+    for args in [
+        &flags[..],
+        &["--require", "vah264enc", "--system-and-mic", "--short-audio-slice"],
+    ] {
+        let control = request("record-linux", args);
+        assert_eq!(
+            control.is_some(),
+            cfg!(all(
+                target_os = "linux",
+                feature = "linux-codecs",
+                feature = "linux-pipewire"
+            ))
+        );
+        #[cfg(all(
+            target_os = "linux",
+            feature = "linux-codecs",
+            feature = "linux-pipewire"
+        ))]
+        {
+            assert!(control.unwrap().short_audio_slice());
+            let default = request("record-linux", &args[..args.len() - 1]).unwrap();
+            assert!(!default.short_audio_slice());
+        }
     }
 }
 
@@ -1990,7 +2036,7 @@ fn main() -> ExitCode {
             )) = recording_request(cmd, args)
             else {
                 eprintln!(
-                    "expected --software --system-and-mic [--no-cursor] [--profile 720p30|1080p30] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory>]. On Windows and Linux, --retry-output also accepts --same-microphone. Linux recording builds also accept --lock-quantum (hold the shared PipeWire period while capturing, which may increase playback latency), --trace-gaps for the first attempt, 720p60 or 1080p60 and --require vah264enc|vah264lpenc|nvh264enc in place of --software. Linux --software accepts --slices 2|4. Isolated --software --trace-gaps trials also accept --encoder-nice 0|5 without slices or retries. Linux --software at 60 fps accepts --retry-at-30fps <new-directory> instead of --retry-output."
+                    "expected --software --system-and-mic [--no-cursor] [--profile 720p30|1080p30] [--segment-seconds N] [--stop-on-enter] [--retry-output <new-directory>]. On Windows and Linux, --retry-output also accepts --same-microphone. Linux recording builds also accept --short-audio-slice (experimental 500 us CPU slice for the audio worker, requires kernel support), --lock-quantum (hold the shared PipeWire period while capturing, which may increase playback latency), --trace-gaps for the first attempt, 720p60 or 1080p60 and --require vah264enc|vah264lpenc|nvh264enc in place of --software. Linux --software accepts --slices 2|4. Isolated --software --trace-gaps trials also accept --encoder-nice 0|5 without slices or retries. Linux --software at 60 fps accepts --retry-at-30fps <new-directory> instead of --retry-output."
                 );
                 return ExitCode::from(2);
             };
