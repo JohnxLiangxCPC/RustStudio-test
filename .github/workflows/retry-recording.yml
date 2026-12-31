@@ -1,7 +1,7 @@
 name: Compare packet scheduler waits with driver spacing and SPA wait exit
 on:
   push:
-    branches: [probe/linux-paired-wake-replay-20261231]
+    branches: [probe/linux-loaded-wake-check-20261231]
 permissions:
   contents: read
   checks: read
@@ -19,12 +19,12 @@ jobs:
           set -o pipefail
           python3 -B -m unittest test_full_hd_wake test_full_hd_return_order test_full_hd_schedule test_steady_wait test_full_hd_cycles 2>&1 | tee "$RUNNER_TEMP/result" || { tail -12 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Check synthetic capture summaries from job 163932814349
+      - name: Check synthetic capture summaries from job 163938034672
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
-          for job in 163932814349; do
+          for job in 163938034672; do
             gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/parts"
             python3 - "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/takes" <<'PY'
           import base64, gzip, json, sys
@@ -53,12 +53,12 @@ jobs:
                   print(f"::notice::WAKE {sys.argv[1]} {i} "+data)
           PY
           done
-      - name: Check synthetic capture summaries from job 163933310520
+      - name: Check synthetic capture summaries from job 163939179191
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
-          for job in 163933310520; do
+          for job in 163939179191; do
             gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/parts"
             python3 - "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/takes" <<'PY'
           import base64, gzip, json, sys
@@ -87,12 +87,12 @@ jobs:
                   print(f"::notice::WAKE {sys.argv[1]} {i} "+data)
           PY
           done
-      - name: Check synthetic capture summaries from job 163933401855
+      - name: Check synthetic capture summaries from job 163939912046
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
-          for job in 163933401855; do
+          for job in 163939912046; do
             gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/parts"
             python3 - "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/takes" <<'PY'
           import base64, gzip, json, sys
