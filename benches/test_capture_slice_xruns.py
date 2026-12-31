@@ -1,7 +1,7 @@
 """Return, following and unlocated PipeWire increments are disjoint."""
 from unittest import TestCase
 
-from capture_slice_xruns import PHASES, individual, partition, report
+from capture_slice_xruns import PHASES, cycle_controls, individual, partition, report
 from test_full_hd_repeat_report import rejected_take
 from test_capture_slice_report import take
 
@@ -19,6 +19,91 @@ def example():
         dict(first=11, last=12, delta=1, gaps=[]),
     ]
     return dict(gaps=[gap], rises=rises, xruns=5, worker_xruns=4, xrun_intervals=phases)
+
+
+def cycle_take():
+    row = take(False)
+    for key in ("paired_workers", "one_packet", "aac_cuts", "aac_losses"):
+        del row[key]
+    row.update(gap_trace=True, slice_cycles_only=True,
+               capture_schedule=dict(inner_ns=57_000_000_000, outer_ns=57_000_001_000,
+                                     cpu_ns=570_000_000, wait_ns=57_000_000, slices=300),
+               packet_clocks=dict(matched=128, different=0, unverified=0),
+               double_clocks=dict(matched=0, different=0, unverified=0))
+    row["capture"].update(system=128, microphone=128, missing=128, both=128)
+    row["worker"].update(slices=300, xruns=[4, 4])
+    for i, name in enumerate(("system", "microphone")):
+        track = row["cycles"][name] = example()
+        track["losses"] = [dict(start=500, frames=128, gap=0, cycle=10)]
+        track["gaps"][0].update(start=500, shared_frames=128, driver_step=256,
+                                driver_minus_raw_start=0, driver_minus_raw_end=0, empty="none",
+                                wait_ns=2_666_666+i, dispatch=dict(waited_period=bool(i)))
+    return row
+
+
+class CycleControls(TestCase):
+    def test_count_shared_range_once_and_keep_distinct_window_totals(self):
+        take = cycle_take()
+        row, = cycle_controls([take])
+        self.assertTrue(row["continuous_clock"])
+        self.assertEqual(row["other_shared"], 0)
+        self.assertEqual(row["events"], [dict(start=500, frames=128, cycle=11, waited_period=[False, True],
+                                              gap=[2, 2], returning=[2, 2], following=[1, 1])])
+        self.assertEqual(row["counters"]["system"]["worker_following"], 0)
+        gap = take["cycles"]["system"]["gaps"][0]
+        gap["return_window"]["following"] = None
+        self.assertEqual(cycle_controls([take])[0]["events"][0]["following"], [None, 1])
+        gap["return_window"] = None
+        gap["aligned"] = False
+        row, = cycle_controls([take])
+        self.assertEqual(row["events"], [])
+        self.assertEqual(row["other_shared"], 128)
+
+    def test_double_control_uses_three_periods_and_reconciles_both_halves(self):
+        from test_full_hd_empty_returns import recorder_pair
+        take = cycle_take()
+        take["packet_clocks"]["matched"] = 0
+        take["double_clocks"]["matched"] = 256
+        take["capture"].update(system=256, microphone=256, missing=256, both=256)
+        for name, track in recorder_pair()["packets"].items():
+            target = take["cycles"][name]
+            gap = target["gaps"][0]
+            gap.update(track["gaps"][0], before=8)
+            gap["dispatch"].update(waited_period=False)
+            target["losses"] = [dict(start=40, frames=128, gap=0, cycle=9),
+                                dict(start=168, frames=128, gap=0, cycle=10)]
+        row, = cycle_controls([take])
+        self.assertEqual(row["events"][0]["frames"], 256)
+        self.assertEqual(row["other_shared"], 0)
+        gap["before"] = 9
+        self.assertEqual(cycle_controls([take])[0]["other_shared"], 256)
+
+    def test_inconsistent_counters_do_not_validate_a_profile(self):
+        for change in (dict(paired_workers={}), dict(aac_cuts={}), dict(profiler=False),
+                       dict(slice_cycles_only=False), dict(discontinuity={}), dict(stage="decoding")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                cycle_controls([cycle_take() | change])
+        t = cycle_take()
+        track = t["cycles"]["system"]
+        for obj, key, bad in ((t["worker"], "xruns", [2, 4]), (t["worker"], "cpu_us", 10),
+                              (t["packet_clocks"], "matched", 0), (track["losses"][0], "start", 501),
+                              (track["gaps"][0]["dispatch"], "waited_period", True)):
+            old = obj[key]
+            obj[key] = bad
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                cycle_controls([t])
+            obj[key] = old
+
+    def test_repeated_clock_stays_rejected(self):
+        t = cycle_take()
+        del t["worker"], t["cycles"], t["packet_clocks"], t["double_clocks"]
+        t.update(stage="profile", discontinuity=dict(schedule=t["capture_schedule"], clock_step_ns=0,
+                 unaligned=dict(repeated_edges=2, xruns=dict(system=9, microphone=8))))
+        row, = cycle_controls([t])
+        self.assertFalse(row["continuous_clock"])
+        self.assertEqual(row["interval_xruns"], dict(system=9, microphone=8))
+        self.assertNotIn("events", row)
+        self.assertNotIn("counters", row)
 
 
 class CounterReport(TestCase):

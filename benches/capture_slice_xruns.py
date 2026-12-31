@@ -4,7 +4,7 @@ from collections import Counter
 import json
 from pathlib import Path
 
-from capture_slice_report import compare, measure, recording_conditions
+from capture_slice_report import check_counts, compare, measure, recording_conditions
 from full_hd_repeat_report import audit
 
 
@@ -111,6 +111,126 @@ def partition(track):
         "both", "incomplete", "one_packet", "one_packet_both")}
 
 
+def joint_cycles(take):
+    """Compare full shared mix gaps only when both clocks and driver edges agree."""
+    from full_hd_empty_returns import double_events, waited_period
+
+    tracks = take["cycles"]
+    doubles = double_events(tracks)
+    if doubles["double_clocks"] != take["double_clocks"]:
+        raise ValueError("inconsistent double clock totals")
+    double = {(e["start"], e["frames"]): e["clocks"] for e in doubles["events"]}
+
+    def windows(name):
+        track = tracks[name]
+        count = end = 0
+        owners = Counter()
+        for loss in track["losses"]:
+            size, start = number(loss["frames"]), number(loss["start"])
+            if not size or start < end or start+size > 60*48000:
+                raise ValueError("invalid mixer coverage")
+            end, count = start+size, count+size
+            if "gap" in loss:
+                i = number(loss["gap"])
+                gap = track["gaps"][i]
+                if not gap["start"] <= start < end <= gap["start"]+gap["frames"]:
+                    raise ValueError("loss outside its input gap")
+                owners[i] += size
+        if count != take["capture"][name]:
+            raise ValueError("incomplete mixer coverage")
+        selected = {}
+        for i, gap in enumerate(track["gaps"]):
+            key = gap["start"], gap["frames"]
+            if gap["shared_frames"] != key[1] or (key[1] != 128 and key not in double):
+                continue
+            if key in selected or gap["prior_frames"] != 128 or owners[i] != key[1]:
+                raise ValueError("ambiguous shared packet")
+            selected[key] = gap
+        return selected
+
+    left, right = map(windows, TRACKS)
+    singles = dict(matched=0, different=0, unverified=0)
+    events = []
+    for key in sorted(left.keys() & right.keys()):
+        start, size = key
+        pair = left[key], right[key]
+        if size == 128:
+            offsets = [g.get("driver_minus_raw_start") for g in pair]
+            verified = all(type(x) is int and g.get("driver_minus_raw_end") == x
+                           and g["driver_step"] == 256 for x, g in zip(offsets, pair))
+            status = "unverified" if not verified else "matched" if offsets[0] == offsets[1] else "different"
+            singles[status] += size
+        else:
+            status = double[key]
+        if status != "matched":
+            continue
+        spans = [(g.get("before"), g.get("returning")) for g in pair]
+        if (not all(g.get("aligned") for g in pair) or spans[0] != spans[1]
+                or None in spans[0] or spans[0][1]-spans[0][0] != 1+size//128):
+            continue
+        wait = [waited_period(g) for g in pair]
+        if any(g["dispatch"]["waited_period"] is not w for g, w in zip(pair, wait)):
+            raise ValueError("inconsistent runnable wait")
+        # Deltas describe the two inputs separately. Only partition() may
+        # sum transitions. A missing edge is never a measured zero.
+        def deltas(label):
+            edges = [(g.get("return_window") or {}).get(label) for g in pair]
+            return [e["delta"] if e is not None else None for e in edges]
+
+        events.append(dict(start=start, frames=size, cycle=spans[0][1], waited_period=wait,
+                           gap=[g.get("xrun_delta") for g in pair],
+                           returning=deltas("returning"), following=deltas("following")))
+    if singles != take["packet_clocks"] or sum(singles.values())+sum(take["double_clocks"].values()) > take["capture"]["both"]:
+        raise ValueError("inconsistent single clock totals")
+    return events
+
+
+def cycle_controls(takes):
+    """Keep two-read controls separate from paired samplers. Never pool a failed clock."""
+    if not takes:
+        raise ValueError("no recordings")
+    rows = []
+    for i, take in enumerate(takes, 1):
+        mode, _, media = recording_conditions(take)
+        if (take.get("slice_cycles_only") is not True or take.get("gap_trace") is not True
+                or take.get("profiler") is False or mode not in ("inherited", "native")
+                or {"paired_workers", "one_packet", "aac_cuts", "aac_losses", "driver_deadlines"}.intersection(take)):
+            raise ValueError("expected startup slices with only cycle profiling")
+        sample = take["capture_schedule"]
+        check_counts(sample)
+        if (not 56_000_000_000 <= sample["inner_ns"] <= sample["outer_ns"] <= 58_000_000_000
+                or not sample["slices"] or sample["cpu_ns"] > sample["outer_ns"]):
+            raise ValueError("invalid capture counter interval")
+        row = dict(take=i, mode=mode, missing=media["missing"], shared=media["shared"], schedule=sample)
+        if take["stage"] == "profile":
+            broken = take["discontinuity"]
+            if "cycles" in take or "worker" in take or sample != broken["schedule"]:
+                raise ValueError("inconsistent rejected profile")
+            row.update(continuous_clock=False, step_ns=broken["clock_step_ns"])
+            if "unaligned" in broken:
+                # Count increments on the entire interval, never on a repeated edge.
+                totals = broken["unaligned"]
+                row["repeated_edges"] = number(totals["repeated_edges"])
+                row["interval_xruns"] = {n: number(totals["xruns"][n]) for n in TRACKS}
+        elif take["stage"] == "complete" and "discontinuity" not in take:
+            worker = take["worker"]
+            if (worker["periods"] != [dict(frames=128, cycles=worker["cycles"])]
+                    or worker["period_changes"] or not number(worker["cycles"])
+                    or worker["slices"] != sample["slices"] or worker["span_us"] != sample["inner_ns"]//1000
+                    or any(worker[k+"_us"] != sample[k+"_ns"]//1000 for k in ("cpu", "wait"))):
+                raise ValueError("inconsistent profiled worker interval")
+            counts = {n: partition(take["cycles"][n]) for n in TRACKS}
+            if worker["xruns"] != [counts[n]["worker"] for n in TRACKS]:
+                raise ValueError("inconsistent worker xrun counters")
+            events = joint_cycles(take)
+            row.update(continuous_clock=True, counters=counts, events=events,
+                       other_shared=media["shared"]-sum(e["frames"] for e in events))
+        else:
+            raise ValueError("incomplete profile")
+        rows.append(row)
+    return rows
+
+
 def individual(takes):
     """Report each original position without aggregating across a broken order."""
     if not takes:
@@ -147,11 +267,14 @@ def report(takes):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--per-take", action="store_true",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--cycle-controls", action="store_true",
+                       help="check per-take xrun counters without continuous scheduler sampling")
+    modes.add_argument("--per-take", action="store_true",
                         help="show separate observations including rejected repeat windows, without pooling")
     args = parser.parse_args()
     try:
-        analyze = individual if args.per_take else report
+        analyze = cycle_controls if args.cycle_controls else individual if args.per_take else report
         print(json.dumps(analyze(json.loads(args.report.read_bytes())["takes"]), indent=2))
     except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
         parser.error(str(exc))

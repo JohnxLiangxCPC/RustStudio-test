@@ -528,10 +528,19 @@ def recorder_clocks(take):
     if (take["stage"] != "complete" or take.get("profiler") is not False
             or take.get("gap_trace") is not True or "cycles" in take or "discontinuity" in take):
         raise ValueError("need a complete recorder-only trace")
+    result = double_events(take["packets"])
+    totals = result["double_clocks"]
+    if sum(totals.values()) > take["capture"]["both"] or take.get("double_clocks", totals) != totals:
+        raise ValueError("inconsistent paired clock coverage")
+    return result
+
+
+def double_events(tracks):
+    """Reconstruct matched packet ranges independently of any profiler counters."""
     selected = {}
     for name in INPUTS:
         records = {}
-        for gap in take["packets"][name]["gaps"]:
+        for gap in tracks[name]["gaps"]:
             if not trailing(gap) or waited_period(gap) is not False:
                 continue
             key = gap["start"], gap["frames"]
@@ -559,8 +568,6 @@ def recorder_clocks(take):
         totals[group] += frames
         poll = paired_empty_poll(rows, frames//2) if group == "matched" else None
         events.append(dict(start=start, frames=frames, clocks=group, poll=poll))
-    if sum(totals.values()) > take["capture"]["both"] or take.get("double_clocks", totals) != totals:
-        raise ValueError("inconsistent paired clock coverage")
     return dict(double_clocks=totals, events=events)
 
 
