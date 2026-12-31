@@ -1,6 +1,7 @@
 """Build a local Debian 13 amd64 Lite test package, without installing it."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -43,6 +44,40 @@ def build():
     subprocess.run([sys.executable, "-B", HERE.parent / "font_notices.py", binary,
                     "--target", "x86_64-unknown-linux-gnu", "--check", NOTICES], check=True)
     return binary, desktop["version"]
+
+
+def section_hashes(binary, directory):
+    """Extract from a read-only input. objcopy needs a separate ELF output too."""
+    sections = (".text", ".rodata", ".dynsym", ".dynstr")
+    directory.mkdir()
+    args = ["objcopy"]
+    for section in sections:
+        args.extend(["--dump-section", f"{section}={directory / section}"])
+    subprocess.run([*args, binary, directory / "copy"], check=True)
+    result = {}
+    for section in sections:
+        path = directory / section
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f"missing ELF section {section}")
+        with path.open("rb") as source:
+            result[section] = hashlib.file_digest(source, "sha256").hexdigest()
+    return result
+
+
+@contextmanager
+def payload(binary, *, keep_symbols=False):
+    """Strip only a disposable packaging copy. Never rewrite Cargo's output."""
+    if keep_symbols:
+        yield binary
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        output = work / "desktop"
+        subprocess.run(["strip", "--strip-all", "-o", output, binary], check=True)
+        if (output.stat().st_size > binary.stat().st_size
+                or section_hashes(binary, work / "original") != section_hashes(output, work / "stripped")):
+            raise ValueError("stripped program grew or changed a required ELF section")
+        yield output
 
 
 def dependencies(work, binary, plugins=()):
@@ -194,13 +229,16 @@ def main():
     parser.add_argument("output", type=Path, help="new .deb file in an existing directory")
     parser.add_argument("--local-plugins", type=Path, nargs=2, metavar=("DEB", "SOURCE"),
                         help="local trial only, rebuild the reviewed pair from trusted APT sources")
+    parser.add_argument("--keep-symbols", action="store_true",
+                        help="package the original Cargo executable for diagnostics")
     args = parser.parse_args()
     if args.output.suffix != ".deb":
         parser.error("choose a new .deb filename")
     epoch = os.getenv("SOURCE_DATE_EPOCH") or subprocess.check_output(
         ["git", "log", "-1", "--format=%ct"], cwd=ROOT, text=True).strip()
     binary, version = build()
-    package(binary, version, args.output, int(epoch), plugin_sources=args.local_plugins)
+    with payload(binary, keep_symbols=args.keep_symbols) as program:
+        package(program, version, args.output, int(epoch), plugin_sources=args.local_plugins)
     print(f"{args.output}: {args.output.stat().st_size} bytes")
 
 
