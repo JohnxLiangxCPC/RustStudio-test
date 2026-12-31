@@ -1,7 +1,7 @@
-name: Compare worker scheduling and saved audio loss during private route changes
+name: Compare input return cycles with recorded stereo gaps
 on:
   push:
-    branches: [probe/pipewire-cut-schedstat-20261231]
+    branches: [probe/pipewire-reconnect-delivery-20261231]
 permissions:
   contents: read
 env:
@@ -66,6 +66,8 @@ jobs:
                   result=run(Path("/probe"),Path("/portal"),plan)
                   held=result["profile"]["interruption"]["phases"]["hold"]
                   assert held["longest_overlap"]>0 and held["cycles"]>0
+                  delivery=result["profile"]["delivery"]
+                  assert not delivery["omitted"] and any(g["overlap"]>0 for g in delivery["gaps"])
                   observed=result["profile"]["retry_worker"]
                   assert observed["observations"]>=2 and observed["sample"]["span_ns"]>0
                   print(json.dumps(result,separators=(",",":"), allow_nan=False), flush=True)

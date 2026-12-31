@@ -65,3 +65,49 @@ def profile_cut(pairs, ticks, origin, gap, retry_start):
     assigned = sum(p["longest_overlap"] for p in phases.values())
     return dict(phases=phases, outside_or_unread=gap["frames"]-assigned,
                 before_retry_ns=retry_start-pairs[-1][1][1])
+
+
+class CutRoute:
+    """Match each raw gap to the two packet cycles without assuming continuous visibility."""
+
+    def __init__(self, cycles, origin):
+        from pipewire_cycles import ticks
+        self.cycles = cycles
+        self.origin = origin
+        self.indices = {ticks(t["stamp"]): i for i, t in enumerate(cycles)}
+        if len(self.indices) != len(cycles):
+            raise ValueError("ambiguous input cycle")
+
+    def gap(self, name, before, after):
+        from pipewire_retry_recording import match_cycles
+
+        left, right = self.indices.get(before), self.indices.get(after)
+        if left is None or right is None or left >= right:
+            raise ValueError("missing or reversed interruption boundary")
+        interval = self.cycles[left:right+1]
+        if any(b["sequence"] != a["sequence"]+1 for a, b in zip(interval, interval[1:])):
+            raise ValueError("missing profiler record inside input gap")
+        matched = match_cycles(interval, before, after, name)
+        # On this slice, 'outside' would only count the two endpoints.
+        del matched["outside"]
+        return dict(matched, prior_cycle=before-self.origin, return_cycle=after-self.origin)
+
+
+def cut_delivery(output, pairs, points, cycles, origin, loss):
+    """Use the raw delivery, common schedstat windows and longest verified mixer loss."""
+    from lite_gap_callbacks import gap_callbacks
+
+    source, = loss["inputs"]
+    gap = loss["longest"]
+    span = (gap["start"], gap["start"]+gap["frames"])
+    # Collapse each pair into the full time spent reading both schedstat files.
+    # Neither adjacent interval can claim a callback within that bracket.
+    samples = [points[0], *((a[0], b[1]) for a, b in pairs), points[-1]]
+    names = ("before", "disconnect", "hold", "restore", "after")
+    trace = gap_callbacks(output, samples, source, [span], route=CutRoute(cycles, origin))
+    for entry in trace["gaps"]:
+        for key in ("callback", "delivery"):
+            if entry[key] is not None:
+                entry[key] = names[entry[key]]
+        entry["return_minus_mix_end"] = entry["start"] + entry["frames"] - span[1]
+    return dict(source=source, **trace)

@@ -122,12 +122,14 @@ def deadline_profile(records, graph, start, output, blocked, points, *, extra=()
     cut = {}
     if cut_pairs is not None:
         from lite_connected import mix_origin
-        from timeout_cut import profile_cut
+        from timeout_cut import cut_delivery, profile_cut
 
         if (not loss or len(points) < 3 or len(cut_pairs) != 4
                 or not points[1][1] <= cut_pairs[0][0][0] < cut_pairs[-1][1][1] <= points[2][0]):
             raise ValueError("missing or misplaced interruption evidence")
-        cut["interruption"] = profile_cut(cut_pairs, ticks, mix_origin(output), loss["longest"], first)
+        origin = mix_origin(output)
+        cut["interruption"] = profile_cut(cut_pairs, ticks, origin, loss["longest"], first)
+        cut["delivery"] = cut_delivery(output, cut_pairs, points, ticks, origin, loss)
     return dict(startup=startup, observed_ns=end-capture, cycles=len(ticks), missed_cycles=sum(periods)-len(periods),
                 retry_cycles=sum(last <= t["stamp"] <= end for t in ticks),
                 uncertain_cycles=sum(first <= t["stamp"] < last for t in ticks),
