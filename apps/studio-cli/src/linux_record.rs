@@ -449,6 +449,7 @@ pub fn capture(
     // Selection releases the sender on every exit. Drain all accepted
     // intervals before deciding whether the last segment can be closed.
     let joined = worker.join();
+    control.record_queue_recovery(pressure.recovered, pressure.longest);
     // Report only after capture and worker teardown. Diagnostics must not
     // replace the original error or prevent sealing a drained prefix.
     if trace_gaps {
@@ -471,12 +472,8 @@ pub fn capture(
             probe.verified(pictures)
         );
     }
-    if pressure.recovered != 0 {
-        eprintln!(
-            "Encoder queue recovered on {} intervals, longest retry {:.3} ms",
-            pressure.recovered,
-            pressure.longest.as_secs_f64() * 1_000.0
-        );
+    if let Some(recovered) = control.encoder_recovery_report() {
+        eprintln!("{recovered}");
     }
     let report = match result {
         Ok(Some(report)) => report,

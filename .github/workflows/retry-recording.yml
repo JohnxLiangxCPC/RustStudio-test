@@ -1,7 +1,7 @@
-name: Verify Linux audio polling while MP4 synchronization fills the frame queue
+name: Verify Linux Lite queue recoveries on saved and interrupted attempts
 on:
   push:
-    branches: [probe/linux-sync-queue-thread-20261231]
+    branches: [probe/linux-lite-queue-recovery-20261231]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_rotation_delay test_native_external_load 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_rotation_delay test_native_external_load test_lite_pictures test_lite_pause_retry test_lite_steady 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9

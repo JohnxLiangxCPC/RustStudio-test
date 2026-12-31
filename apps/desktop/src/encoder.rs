@@ -130,10 +130,11 @@ pub(super) fn preview_status(ui: &Ui, rect: Rect, pause: Option<PreviewPause>) {
 /// Snapshot the actual worker and mode before the next selection can change them.
 /// Only include counters and codec names, never the destination or input identity.
 pub(super) fn take_report(control: &studio_recorder::Control, interrupted: bool) -> Option<String> {
+    let recovery = control.encoder_recovery_report();
     let timing = control.encoder_report();
     let pictures = control.picture_use();
     let finalization = control.slowest_finalization();
-    if timing.is_none() && pictures.is_none() && finalization.is_none() {
+    if timing.is_none() && recovery.is_none() && pictures.is_none() && finalization.is_none() {
         return None;
     }
     let status = if interrupted {
@@ -149,6 +150,10 @@ pub(super) fn take_report(control: &studio_recorder::Control, interrupted: bool)
     if let Some(pictures) = pictures {
         report.push('\n');
         report.push_str(&pictures.to_string());
+    }
+    if let Some(recovered) = recovery {
+        report.push('\n');
+        report.push_str(recovered);
     }
     if let Some(timing) = timing {
         report.push('\n');

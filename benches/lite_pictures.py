@@ -73,6 +73,13 @@ def verify(directory, text, seconds=300, *, check_seeks=False):
             raise ValueError("Finalization refers to a missing MP4")
         evidence["finalization"] = timing
     if platform == "Linux":
+        if worker and worker[0].startswith("Encoder queue recovered"):
+            summary = re.fullmatch(
+                r"Encoder queue recovered on ([1-9]\d{0,9}) intervals, longest retry (\d{1,3}\.\d{3}) ms",
+                worker.pop(0))
+            if not summary or int(summary[1]) > frames - 12 or float(summary[2]) > 100:
+                raise ValueError("Invalid encoder queue recovery")
+            evidence["queue_recovery"] = dict(intervals=int(summary[1]), longest_ms=float(summary[2]))
         if syncs:
             evidence["syncs"] = file_sync_timings(text, result["segments"], timing)
         if edited:

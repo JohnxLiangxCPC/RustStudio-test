@@ -49,6 +49,20 @@ OpenH264 on frame 0: 2.000 ms elapsed, 1.500 ms streaming thread CPU
             with self.assertRaises(ValueError):
                 check(bad)
 
+        recovery = "Encoder queue recovered on 1 intervals, longest retry 43.217 ms\n"
+        with self.assertRaisesRegex(ValueError, "queue recovery"):
+            check(recovery + worker)
+        inspect.return_value.update(captured_frames=13, video_frames_by_file=[14])
+        long = text.replace("12 submitted", "13 submitted").replace(
+            "Preview updates", recovery + worker.replace("12 frames", "13 frames").replace("0 of 1", "0 of 2")
+            + wait + self.timing + "Preview updates")
+        self.assertEqual(lite_pictures.verify(Path("folder"), long)["queue_recovery"],
+                         dict(intervals=1, longest_ms=43.217))
+        for invalid in (long.replace(recovery, recovery * 2), long.replace("43.217", "100.001"),
+                        long.replace("1 intervals", "2 intervals")):
+            with self.assertRaises(ValueError):
+                lite_pictures.verify(Path("folder"), invalid)
+
     @patch("lite_pictures.linux_segments.verify", create=True)
     def test_linux_lead_is_excluded_from_worker_and_source_counts(self, inspect):
         inspect.return_value = dict(profile="720p30", captured_frames=6, segments=1, video_frames_by_file=[7])

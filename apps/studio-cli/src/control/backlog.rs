@@ -16,9 +16,35 @@ pub(crate) struct ReceiverProgress {
     active_ns: AtomicU64,
     peak_window_ns: AtomicU64,
     report: std::sync::OnceLock<String>,
+    recovered: std::sync::OnceLock<String>,
 }
 
 impl Control {
+    /// Linux producer retries that eventually submitted the same mixed
+    /// interval. A later failed send has a separate timeout report.
+    pub fn encoder_recovery_report(&self) -> Option<&str> {
+        self.0.queue.get()?.recovered.get().map(String::as_str)
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            target_os = "linux",
+            feature = "linux-pipewire",
+            feature = "linux-codecs"
+        )
+    ))]
+    pub(crate) fn record_queue_recovery(&self, count: u32, longest: Duration) {
+        if let Some(queue) = self.0.queue.get().filter(|_| count != 0) {
+            queue.recovered.get_or_init(|| {
+                format!(
+                    "Encoder queue recovered on {count} intervals, longest retry {:.3} ms",
+                    longest.as_secs_f64() * 1_000.0
+                )
+            });
+        }
+    }
+
     /// Final Linux encoder measurements for this attempt. Read after join.
     /// Completed intervals may include media that could not be published.
     pub fn encoder_report(&self) -> Option<&str> {
@@ -126,6 +152,7 @@ impl Control {
             received: AtomicU32::new(0),
             peak_window_ns: AtomicU64::new(0),
             report: Default::default(),
+            recovered: Default::default(),
         });
         self.0.queue.set(progress.clone()).map_err(|_| {
             std::io::Error::new(
@@ -201,6 +228,27 @@ impl ReceiverProgress {
 
 #[cfg(test)]
 use studio_platform::Yuv420Layout::Nv12;
+
+#[test]
+fn recovered_sends_belong_to_one_attempt_including_a_measured_zero() {
+    let first = Control::with_preview();
+    let prior = first.clone();
+    let _worker = first.track_queue(12).unwrap();
+    first.record_queue_recovery(0, Duration::ZERO);
+    assert_eq!(prior.encoder_recovery_report(), None);
+    first.record_queue_recovery(2, Duration::from_micros(43_217));
+    let expected = "Encoder queue recovered on 2 intervals, longest retry 43.217 ms";
+    assert_eq!(prior.encoder_recovery_report(), Some(expected));
+    let retry = first.next_attempt();
+    let _worker = retry.track_queue(12).unwrap();
+    assert_eq!(retry.encoder_recovery_report(), None);
+    retry.record_queue_recovery(1, Duration::ZERO);
+    assert_eq!(
+        retry.encoder_recovery_report(),
+        Some("Encoder queue recovered on 1 intervals, longest retry 0.000 ms")
+    );
+    assert_eq!(prior.encoder_recovery_report(), Some(expected));
+}
 
 #[test]
 fn receiver_can_outrun_the_capture_counter_without_leaking_into_a_retry() {
