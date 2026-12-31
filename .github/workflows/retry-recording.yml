@@ -1,7 +1,7 @@
-name: Match native Linux MP4 rotation to encoding and queue costs
+name: Calibrate MP4 cut times with isolated output pauses
 on:
   push:
-    branches: [probe/rotation-cost-20261231]
+    branches: [probe/controlled-rotation-20261231]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_native_external_load test_native_priority 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_rotation_delay test_native_external_load 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -31,17 +31,22 @@ jobs:
       - name: Build release probe
         shell: bash
         run: |
+          mkdir "$RUNNER_TEMP/calibration"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/calibration"
+          cd "$RUNNER_TEMP/calibration"
+          git apply --no-index benches/rotation_delay.patch
           python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-pipewire,linux-codecs 2>&1 | tee "$RUNNER_TEMP/build" || { grep -A5 '^error' "$RUNNER_TEMP/build" | cut -c1-196 | sed 's/^/::error::/'; exit 1; }
       - name: Build test portal
         run: |
+          cd "$RUNNER_TEMP/calibration"
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
       - name: Check private capture and every MP4
         shell: bash
         run: |
           failed=0
           docker run --rm \
-            -v "$PWD/target/release/studio-cli:/probe:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$RUNNER_TEMP/calibration/target/release/studio-cli:/probe:ro" \
+            -v "$RUNNER_TEMP/calibration/target/release/examples/test_portal:/portal:ro" \
             -v "$PWD/benches:/project/benches:ro" \
             -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
             debian:trixie-slim sh -ec '
@@ -54,7 +59,7 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from native_external_load import plans, run
+          from rotation_delay import plans, run
           errors=0
           for plan in plans():
               try:
@@ -70,7 +75,7 @@ jobs:
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" > "$RUNNER_TEMP/summary" || true
           sed -n '1,8s/^/::notice::/p' "$RUNNER_TEMP/summary"
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 12 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 10 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -79,31 +84,4 @@ jobs:
       - name: Review the last recording cases
         if: always()
         run: |
-          if test -f "$RUNNER_TEMP/summary"; then sed -n '9,12s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi
-
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux recorder lints
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings
+          if test -f "$RUNNER_TEMP/summary"; then sed -n '9,10s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi
