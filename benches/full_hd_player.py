@@ -41,11 +41,11 @@ def schedule_report(points):
                 ("before", "join", "during", "leave", "after"), rows, strict=True)]
 
 
-def analyze(records, points, frames, sizes, text):
+def analyze(records, points, frames, sizes, text, *, baseline=512):
     """Check the counter at both sides of each change and retain relative times only."""
     windows = [(a[1], b[0]) for a, b in zip(points[::2], points[1::2], strict=True)]
     clocks = profiles(records)
-    result = dict(switch=[512, frames, 512], worker=schedule_report(points))
+    result = dict(switch=[baseline, frames, baseline], worker=schedule_report(points))
     observed = {}
     for source, node in zip(INPUTS, NODES, strict=True):
         cycles = [c for c in clocks[node] if windows[0][0] <= c["stamp"] <= windows[-1][1]]
