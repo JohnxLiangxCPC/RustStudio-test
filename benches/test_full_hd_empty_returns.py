@@ -68,6 +68,38 @@ class RecorderClocks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "callback waits"):
             recorder_clocks(take)
 
+    def test_peer_pcm_must_match_the_other_routes_final_poll(self):
+        from full_hd_empty_returns import recorder_clocks
+
+        take = recorder_pair()
+        first, last = (take["packets"][k]["gaps"][0]["dispatch"] for k in ("microphone", "system"))
+        first.update(intervening=1, poll_ns=dict(intervening=5_540_000, before=500, wait=2_000_000, after=2500,
+                                                between_polls=5000, first_to_input=0))
+        first["earlier"]["callback"] = dict(count=1, routes=["empty_sized"], wait_ns=5_500_000,
+                                            wall_ns=5_540_000, before_ns=3000, after_ns=37_000,
+                                            before_first_ns=5_510_000, last_route=dict(index=0, lead_ns=32_000))
+        last.update(callback_cycle_ns=[77_000, 77_050], poll_ns=dict(intervening=7_548_000, before=1000,
+                    wait=16_000, after=3000, between_polls=7000, first_to_input=0))
+        cb = last["earlier"]["callback"]
+        cb.update(routes=["empty_sized", "peer_pcm"], waits_ns=[5_500_000, 2_000_000], wait_ns=7_500_000,
+                  wall_ns=7_548_000, before_ns=3500, after_ns=44_500, before_first_ns=7_513_000,
+                  last_route=dict(index=0, lead_ns=2_040_000))
+
+        def poll():
+            return recorder_clocks(take)["events"][0]["poll"]
+
+        self.assertEqual(poll()["split_pcm"], dict(first="microphone", callback_delay_ns=[26950, 27050]))
+        self.assertEqual(poll()["wait_ns"], 5_500_000)
+        take["packets"]["microphone"], take["packets"]["system"] = (
+            take["packets"]["system"], take["packets"]["microphone"])
+        self.assertEqual(poll()["split_pcm"]["first"], "system")
+        for obj, key, bad in ((cb, "before_first_ns", 7_512_999), (cb, "waits_ns", [5_500_001, 1_999_999]),
+                              (first["poll_ns"], "first_to_input", 1), (last, "callback_cycle_ns", [53000, 53050])):
+            original = obj[key]
+            obj[key] = bad
+            self.assertIsNone(poll())
+            obj[key] = original
+
     def test_rounded_clock_and_one_shared_callback(self):
         from full_hd_empty_returns import recorder_clocks
         take = recorder_pair()

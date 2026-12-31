@@ -386,7 +386,7 @@ def first_empty_poll(gap):
         return None
     parts = data["poll_ns"]
     first = next(i for i, v in enumerate(routes) if v != "peer_pcm")
-    if "peer_pcm" in routes[first:] or routes.count("peer_empty") > 1:
+    if routes.count("peer_empty") > 1:
         return None
     # All intervening iterations had callbacks. Only the per-poll waits
     # are individually known. Allow all other work on either side.
@@ -404,6 +404,32 @@ def first_empty_poll(gap):
                 routes=routes[first:], local_ns=local, final_ns=final)
 
 
+def split_pcm_return(rows, name, early, late):
+    """One route's final PCM poll must be exactly the peer's extra iteration."""
+    other = "system" if name == "microphone" else "microphone"
+    a, b = (rows[n]["dispatch"] for n in (name, other))
+    first, second = (d["earlier"]["callback"] for d in (a, b))
+    source, target = a["poll_ns"], b["poll_ns"]
+    if (first["count"] != 1 or second["count"] != 2
+            or source.get("first_to_input") != 0 or target.get("first_to_input") != 0
+            or late["waits_ns"] != [early["waits_ns"][0], source["wait"]]
+            or second["before_ns"] != first["before_ns"]+source["before"]
+            or second["before_first_ns"] != first["before_first_ns"]+early["final_ns"]):
+        return None
+    # The early trace stops measuring at the first callback. The later
+    # trace covers the rest of that poll and some work between iterations.
+    tail = second["after_ns"]-first["after_ns"]-source["after"]
+    if tail < 0:
+        return None
+    a0, a1 = a["callback_cycle_ns"]
+    b0, b1 = b["callback_cycle_ns"]
+    lower = max(b0-a1, tail+late["final_ns"])
+    upper = min(b1-a0, tail+late["final_ns"]+target["between_polls"])
+    if lower > upper:
+        return None
+    return dict(first=name, callback_delay_ns=[lower, upper])
+
+
 def paired_empty_poll(rows, size):
     """Both gaps observe one capture worker. Intersect bounds, never sum the waits."""
     from full_hd_schedule import ROUNDING_NS
@@ -413,12 +439,19 @@ def paired_empty_poll(rows, size):
     if system is None or mic is None:
         return None
     paths = system["routes"], mic["routes"]
-    if paths not in ((["empty_sized"], ["empty_sized"]),
-                     (["peer_empty", "empty_sized"], ["empty_sized", "peer_empty"]),
-                     (["empty_sized", "peer_empty"], ["peer_empty", "empty_sized"])):
-        return None
-    if system["waits_ns"] != mic["waits_ns"] or system["final_ns"] != mic["final_ns"]:
-        return None
+    split = None
+    if paths in ((["empty_sized"], ["empty_sized"]),
+                 (["peer_empty", "empty_sized"], ["empty_sized", "peer_empty"]),
+                 (["empty_sized", "peer_empty"], ["peer_empty", "empty_sized"])):
+        if system["waits_ns"] != mic["waits_ns"] or system["final_ns"] != mic["final_ns"]:
+            return None
+    else:
+        if paths == (["empty_sized", "peer_pcm"], ["empty_sized"]):
+            split = split_pcm_return(rows, "microphone", mic, system)
+        elif paths == (["empty_sized"], ["empty_sized", "peer_pcm"]):
+            split = split_pcm_return(rows, "system", system, mic)
+        if split is None:
+            return None
     lo = max(system["exit_ns"][0], mic["exit_ns"][0])
     hi = min(system["exit_ns"][1], mic["exit_ns"][1])
     if lo > hi:
@@ -436,8 +469,11 @@ def paired_empty_poll(rows, size):
             return "outside"
         return "uncertain"
 
-    return dict(wait_ns=wait, exit_ns=[lo, hi], first=position(2*size), second=position(size),
-                system_ns=system["local_ns"], microphone_ns=mic["local_ns"])
+    result = dict(wait_ns=wait, exit_ns=[lo, hi], first=position(2*size), second=position(size),
+                  system_ns=system["local_ns"], microphone_ns=mic["local_ns"])
+    if split:
+        result["split_pcm"] = split
+    return result
 
 
 def recorder_clocks(take):

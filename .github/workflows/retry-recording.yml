@@ -1,7 +1,7 @@
-name: Replay paired EMPTY waits and compare the two unprofiled runs
+name: Verify the extra peer PCM poll against the first returning input
 on:
   push:
-    branches: [probe/replay-independent-double-loss-clocks-20261231]
+    branches: [probe/split-pcm-return-waits-20261231]
 permissions:
   contents: read
   checks: read
@@ -61,6 +61,11 @@ jobs:
                       assert verified==t["double_clocks"]
                       assert sum(verified.values())+sum(t["packet_clocks"].values())<=t["capture"]["both"]
                   print("::notice::coverage "+str((i,t["capture"]["both"],verified,len(parsed["events"]))))
+                  splits=[(e["start"],p["split_pcm"],p["first"],p["second"]) for e in parsed["events"] if (p:=e["poll"]) and "split_pcm" in p]
+                  print("::notice::split "+str(splits))
+                  if 164168761310==164168761310 and i==1:
+                      assert len(parsed["events"])==7 and all(e["poll"] for e in parsed["events"])
+                      assert [s[0] for s in splits]==[1284008,1840808]
                   print("::notice::offsets "+str([(e["start"],p["wait_ns"],p["first"],p["second"],p["system_ns"][0]-p["microphone_ns"][1],p["system_ns"][1]-p["microphone_ns"][0]) for e in parsed["events"] if (p:=e["poll"])])[:760])
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
@@ -102,6 +107,11 @@ jobs:
                       assert verified==t["double_clocks"]
                       assert sum(verified.values())+sum(t["packet_clocks"].values())<=t["capture"]["both"]
                   print("::notice::coverage "+str((i,t["capture"]["both"],verified,len(parsed["events"]))))
+                  splits=[(e["start"],p["split_pcm"],p["first"],p["second"]) for e in parsed["events"] if (p:=e["poll"]) and "split_pcm" in p]
+                  print("::notice::split "+str(splits))
+                  if 164163985821==164168761310 and i==1:
+                      assert len(parsed["events"])==7 and all(e["poll"] for e in parsed["events"])
+                      assert [s[0] for s in splits]==[1284008,1840808]
                   print("::notice::offsets "+str([(e["start"],p["wait_ns"],p["first"],p["second"],p["system_ns"][0]-p["microphone_ns"][1],p["system_ns"][1]-p["microphone_ns"][0]) for e in parsed["events"] if (p:=e["poll"])])[:760])
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
