@@ -1,7 +1,7 @@
-name: Verify rejected packet starts and both locked builds
+name: Read injected PipeWire returns through both report paths
 on:
   push:
-    branches: [probe/clock-return-checks-786-20261231]
+    branches: [probe/check-traced-returns-787-20261231]
 permissions:
   contents: read
 env:
@@ -26,27 +26,68 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Run the opt-in worker isolation check
-        run: |
-          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- short_audio_slice_is_thread_local --ignored --test-threads=1
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check repeated packet returns in the CLI and Lite
+      - name: Verify offline packet order and cycle controls
         shell: bash
         run: |
-          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording -- rejected_repeat_after_gap
-          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib -- rejected_repeat_after_gap
-          cargo clippy --locked -p studio-cli --lib --features linux-pipewire --no-deps --message-format=short -- -D warnings 2>&1 | tee "$RUNNER_TEMP/check" || {
-            tail -15 "$RUNNER_TEMP/check" | cut -c1-240 | sed 's/^/::error::/'
+          cd benches
+          python3 -B -m unittest test_clock_rejections test_worker_trace_pair test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
+            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
-          cargo clippy --locked -p desktop --features linux-recording --all-targets --no-deps -- -D warnings 2>&1 | tee "$RUNNER_TEMP/warnings" || {
-            tail -28 "$RUNNER_TEMP/warnings" | cut -c1-240 | paste -sd '|' | sed 's/^/::error::/'
-            exit 1
+          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Read real Rust trace output from injected packets
+        shell: bash
+        run: |
+          export TRACE_DIR="$RUNNER_TEMP"
+          cat >>apps/studio-cli/src/audio_probe.rs <<'RUST'
+
+          #[cfg(all(test, feature="linux-pipewire"))]
+          #[test]
+          fn trace_injected_returns() {
+              use studio_platform::linux::audio::GraphTime;
+              use std::io::Write;
+              for (start, copies) in [(143271u64,1u64), (904891,2)] {
+                  let mut stats = EndpointStats::default();
+                  stats.dispatch.graph.enable_trace();
+                  let mut buffer = studio_core::audio::ClockedInput::default();
+                  let mut out = Vec::new();
+                  let frames = [start-128,start+128,start+128,start+256];
+                  for (index, first) in frames.into_iter().enumerate() {
+                      let cycle = if index == 2 && copies == 1 { first + 128 } else { first };
+                      let graph = GraphTime { cycle, ticks: first, rate: (1,48000) };
+                      stats.dispatch.graph.observe(graph, first, 128);
+                      let sample = if index==2 { -0.5 } else { 0.5 };
+                      stats.observe(&mut buffer,first,&[[sample;2];128],false);
+                  }
+                  assert_eq!(stats.rejected_frames,128);
+                  assert_eq!(stats.stamps.gaps,1);
+                  writeln!(out,"microphone: test, rejected {}, latest rate unavailable",stats.rejected).unwrap();
+                  stats.dispatch.graph.write_report(&mut out,"microphone",stats.stamps.gaps,0).unwrap();
+                  stats.write_dequeue(&mut out,"microphone").unwrap();
+                  std::fs::write(std::path::PathBuf::from(std::env::var("TRACE_DIR").unwrap()).join(start.to_string()),out).unwrap();
+              }
           }
+          RUST
+          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib -- trace_injected_returns
+          cd benches
+          python3 -B - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          import traceback,os
+          from clock_rejections import annotate
+          try:
+              for gap,copies in [(143271,1),(904891,2)]:
+                  text=Path(os.environ["TRACE_DIR"],str(gap)).read_text()
+                  track=dict(gaps=[dict(start=gap,frames=128,prior_frames=128)],losses=[dict(start=gap,frames=128)])
+                  sizes=dict(packets=4,rejected_frames=128,min_frames=128,max_frames=128)
+                  row=annotate(text,"microphone",sizes,track,Counter({gap+128:copies}),1,gap+500)
+                  assert row["repeated_returns"]==dict(reported=1,located=1,upper=1)
+                  follow,=row["rows"]
+                  assert follow["mix_overlap"]==0 and follow["packet"]==2 and follow["start"]==gap+128
+                  assert follow["neighbors"]==[dict(gap=0,role="following")]
+                  print("::notice::matched",gap,row["repeated_returns"],follow["cycle_step"])
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-8:]:
+                  print("::error::"+line[:210])
+              raise
+          PY

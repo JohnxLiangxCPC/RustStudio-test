@@ -51,6 +51,41 @@ def rejected(text, name, sizes):
     return rows, dict(omitted=omitted, omitted_frames=frames)
 
 
+def repeat_count(text, name, sizes, gaps, returns, rows, omitted):
+    """Bound the live count using delivery indices, independent of driver ticks."""
+    prefix = f"{name} rejected repeated starts immediately after one-packet gaps"
+    lines = [line for line in text.splitlines() if line.startswith(prefix)]
+    if not lines:
+        return None  # Zero is suppressed. Older binaries have no counter.
+    if len(lines) != 1 or not (m := re.fullmatch(re.escape(prefix) + r": ([1-9]\d{0,19})", lines[0])):
+        raise ValueError("invalid rejected repeat count")
+    count = int(m[1])
+    fixed = sizes["min_frames"] == sizes["max_frames"]
+    last = max(rows, default=-1)
+    located = possible = unknown = 0
+    for gap, packet in zip(gaps, returns, strict=True):
+        length = gap["prior_frames"]
+        if (length <= 96 or length != gap["frames"] or packet-1 in rows or packet in rows
+                or packet+1 >= sizes["packets"]):
+            continue
+        if packet+1 not in rows:
+            # Rejections are retained in order. Only a later index could be omitted.
+            unknown += packet+1 > last
+            continue
+        row, _ = rows[packet+1]
+        if row["start_step"] or row["reasons"] or row["frames"] != length:
+            continue
+        if row["start"] != gap["start"]+length:
+            raise ValueError("rejected repeat disagrees with return position")
+        possible += 1
+        # A variable-sized stream does not tell us the accepted return's size.
+        located += fixed
+    upper = possible + min(omitted, unknown)
+    if not located <= count <= upper:
+        raise ValueError("rejected repeat count disagrees with packet order")
+    return dict(reported=count, located=located, upper=upper)
+
+
 def annotate(text, name, sizes, track, stamps, lower, upper):
     rows, result = rejected(text, name, sizes)
     pairs, _ = gap_history(text, name)
@@ -74,6 +109,10 @@ def annotate(text, name, sizes, track, stamps, lower, upper):
                                         or row["cycle_step"] != int(pair[1])-int(pair[0])):
                 raise ValueError("rejected returning packet disagrees with gap")
             links.setdefault(number, []).append(dict(gap=i, role=role))
+    repeats = repeat_count(text, name, sizes, track["gaps"], (int(p) for _, p in packets),
+                           rows, result["omitted"])
+    if repeats is not None:
+        result["repeated_returns"] = repeats
     result["rows"] = []
     for packet, (row, cycle) in rows.items():
         # A repeated raw position may already be covered by accepted PCM.

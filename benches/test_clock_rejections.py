@@ -2,7 +2,7 @@
 from collections import Counter
 import unittest
 
-from clock_rejections import annotate, correlate, rejected
+from clock_rejections import annotate, correlate, rejected, repeat_count
 
 
 class RejectionTests(unittest.TestCase):
@@ -49,6 +49,48 @@ microphone gap trace: 0 intervals, 0 omitted"""
                 annotate(self.text.replace(old, new), "system", self.sizes, self.track, Counter(), 1, 50000)
         with self.assertRaises(ValueError):
             rejected(self.text, "system", self.sizes | dict(rejected_frames=128))
+
+    def test_live_repeats_use_adjacent_packet_indices_even_when_cycles_advance(self):
+        text = """microphone: 128/256 aligned frames, rejected 1, latest rate unavailable
+microphone clock rejections: 1 retained, 0 omitted, 0 omitted frames
+microphone clock rejection: packet 7089 starts 905019 for 128 frames, cycle 48512, steps start 0 cycle 256, reasons none, empty none
+microphone gap trace: 1 intervals, 0 omitted
+microphone gap cycles: 48000 to 48256, missing 128 input frames
+microphone gap native: 0 packet 7088 driver 256, available 1 to 1
+microphone rejected repeated starts immediately after one-packet gaps: 1"""
+        sizes = self.sizes | dict(packets=7090, rejected_frames=128)
+        track = dict(gaps=[dict(start=904891, frames=128, prior_frames=128)], losses=[])
+        def read(data, sizes=sizes):
+            return annotate(data, "microphone", sizes, track, Counter(), 1, 50000)
+
+        self.assertEqual(read(text)["repeated_returns"], dict(reported=1, located=1, upper=1))
+        self.assertEqual(read(text, sizes | dict(max_frames=256))["repeated_returns"],
+                         dict(reported=1, located=0, upper=1))
+        old, line = text.rsplit("\n", 1)
+        self.assertNotIn("repeated_returns", read(old))
+        for bad in (text+"\n"+line, text[:-1]+"2", text[:-1]+"0", text+"x",
+                    text.replace("905019", "905018"), text.replace("7088", "7087"),
+                    text.replace("reasons none", "reasons header"), text.replace("start 0", "start 1")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                read(bad)
+
+    def test_rejected_prior_and_return_cannot_count_as_a_repeat(self):
+        with self.assertRaisesRegex(ValueError, "packet order"):
+            annotate(self.text+"\nsystem rejected repeated starts immediately after one-packet gaps: 1",
+                     "system", self.sizes, self.track, Counter(), 1, 50000)
+
+    def test_unlocated_repeats_require_an_omitted_rejection_after_the_prefix(self):
+        sizes = self.sizes | dict(packets=300)
+        gap = dict(start=128, frames=128, prior_frames=128)
+        rows = {100: (dict(), 0)}
+        text = "system rejected repeated starts immediately after one-packet gaps: 1"
+        self.assertEqual(repeat_count(text, "system", sizes, [gap], [200], rows, 1),
+                         dict(reported=1, located=0, upper=1))
+        for packet in (10, 100, 101, 299):
+            with self.subTest(packet=packet), self.assertRaisesRegex(ValueError, "packet order"):
+                repeat_count(text, "system", sizes, [gap], [packet], rows, 1)
+        with self.assertRaisesRegex(ValueError, "packet order"):
+            repeat_count(text[:-1]+"2", "system", sizes, [gap]*2, [200, 220], rows, 1)
 
     def test_omitted_rejections_remain_unlocated(self):
         header = ("system: 0/0 aligned frames, rejected 65, latest rate unavailable\n"
