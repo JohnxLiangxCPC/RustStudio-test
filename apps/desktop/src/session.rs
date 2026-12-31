@@ -861,7 +861,8 @@ mod tests {
             recorder.aac_preroll = !enabled;
             let text = cut_text(&recorder);
             assert!(text.contains("Show 00002.mp4"));
-            assert_eq!(text.contains("64 ms"), enabled);
+            assert_eq!(text.contains("three AAC packets (64 ms)"), enabled);
+            assert_eq!(text.contains("how much to skip"), enabled);
             assert_eq!(text.contains("MP4 edit lists"), enabled);
             assert_eq!(text.contains("first sound"), !enabled);
             assert!(!text.contains("private-take"));
@@ -902,7 +903,8 @@ mod tests {
             app.recorder.aac_preroll = !enabled;
             let report = app.audio_report();
             assert_eq!(report.matches("AAC preroll").count(), usize::from(warn));
-            assert_eq!(report.contains("64 ms"), warn);
+            assert_eq!(report.contains("three AAC packets (64 ms)"), warn);
+            assert_eq!(report.contains("cut can fall inside a packet"), warn);
             assert_eq!(report.contains("MP4 edit lists"), warn);
             assert!(!report.contains("private-take"));
         }

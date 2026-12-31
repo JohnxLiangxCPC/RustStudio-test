@@ -15,14 +15,14 @@ pub(super) fn configure(fresh: Control, enabled: bool) -> Control {
 pub(super) fn append_notice(report: &mut String, enabled: bool, files: u32) {
     if enabled && files > 1 {
         report.push_str(
-            "\nAAC preroll  ·  From the second MP4 onward, each file contains 64 ms of audio from the previous segment. Check that audio before sharing. Use a player that supports MP4 edit lists.",
+            "\nAAC preroll  ·  Each later MP4 repeats three AAC packets (64 ms). Check the previous audio before sharing. The cut can fall inside a packet. Follow MP4 edit lists instead of removing a fixed duration.",
         );
     }
 }
 
 pub(super) fn choose(ui: &mut Ui, recorder: &mut Recorder, editable: bool) {
     let unlocked = editable && recorder.control().is_none();
-    let help = "Help standalone playback at MP4 cuts. Later files carry three earlier AAC packets (64 ms). Players must honor MP4 edit lists to skip the extra audio.";
+    let help = "Help standalone playback at MP4 cuts. Later files repeat three AAC packets (64 ms). MP4 edit lists specify how much to skip in each file.";
     ui.add_enabled(
         unlocked,
         egui::Checkbox::new(&mut recorder.aac_preroll, "Include AAC preroll"),

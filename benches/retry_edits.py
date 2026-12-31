@@ -16,8 +16,16 @@ def verify_report(text, edits):
 
 def presentation(text, edits):
     """Validate the report from just this attempt against its published MP4s."""
-    return dict(frames=verify_report(text, edits), seeks=sum(s["seeks"] for s in edits),
-                peak=max(s["peak"] for s in edits), last=edits[-1]["frames"])
+    result = dict(frames=verify_report(text, edits), seeks=sum(s["seeks"] for s in edits),
+                  peak=max(s["peak"] for s in edits), last=edits[-1]["frames"])
+    summary, = (line for line in text.splitlines() if line.startswith("Linux AAC edits"))
+    if "For a full AAC decode without edits," in summary:
+        start = edits[-1]["leading"]
+        end = start+result["last"]
+        if f"keep frames {start}..{end} (zero-based, end excluded)" not in summary:
+            raise ValueError("last AAC window differs from MP4 edit")
+        result["last_window"] = [start, end]
+    return result
 
 
 def segment(path, fps, previous, *, expected_size=None):

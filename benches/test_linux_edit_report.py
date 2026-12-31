@@ -76,6 +76,19 @@ class EditReport(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify_edit_line(text.replace(window, bad), lengths)
 
+    def test_lite_window_must_match_actual_edit(self):
+        from retry_edits import presentation
+        edits = [dict(frames=48_000, leading=0, seeks=4, peak=0),
+                 dict(frames=1600, leading=2944, seeks=4, peak=0)]
+        old = line(49600, 2, 1600)
+        text = old.replace("Use a player", "For a full AAC decode without edits, keep frames "
+                           "2944..4544 (zero-based, end excluded). Use a player")
+        self.assertNotIn("last_window", presentation(old, edits))
+        self.assertEqual(presentation(text, edits)["last_window"], [2944, 4544])
+        edits[-1]["leading"] = 3072
+        with self.assertRaisesRegex(ValueError, "differs from MP4 edit"):
+            presentation(text, edits)
+
     def test_edited_or_legacy_report(self):
         for fps in (30, 60):
             for verify, log, media, summary, last in self.reports(fps):

@@ -92,7 +92,7 @@ impl Viewer {
             return;
         }
         let tip = if recorder.saved_aac_preroll {
-            "This file contains 64 ms from the previous segment. Check it before sharing. Use a player that supports MP4 edit lists."
+            "This file repeats three AAC packets (64 ms). Check the previous audio before sharing. MP4 edit lists specify how much to skip."
         } else {
             "Play this file alone. If the first sound is faint, try Include AAC preroll for the next recording."
         };
