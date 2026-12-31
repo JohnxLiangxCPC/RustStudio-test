@@ -65,6 +65,38 @@ class RotationDelay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing sync counters"):
             check(dict(row, **cases[3]))
 
+    def test_pressure_requires_the_blocked_slot_at_sixty_fps(self):
+        from rotation_delay import pressure_plans
+        cases = list(pressure_plans())
+        self.assertEqual(len(cases), 8)
+        rotation = dict(segment=1, frame=61, next_queue_ns=2, output_ns=260000000, trailer_ns=0,
+                        sync_ns=260000000, publication_ns=0, other_output_ns=0)
+        row = dict(rotation=rotation, queue_recovery=None, over_budget=1, residence=dict(over_100_ms=1))
+        check(dict(row, **cases[0]))
+        for retry in (None, dict(slot=73), dict(slot=75)):
+            row["queue_recovery"] = retry
+            with self.assertRaisesRegex(ValueError, "queue recovery"):
+                check(dict(row, **cases[3]))
+        row["queue_recovery"] = dict(slot=74)
+        check(dict(row, **cases[3]))
+
+    def test_queue_recovery_pairs_summary_and_poll_cost(self):
+        from rotation_timing import queue_recovery
+        summary = "Encoder queue recovered on 1 intervals, longest retry 10.000 ms"
+        cost = "CPU 500 ns, runnable wait 0 ns"
+        empty = "ready 0 to 0, gained 0, expired 0, invalidated 0"
+        trace = ("Encoder retry phases: recovered slot 74, elapsed 10000000 ns, budget 99000000 ns, "
+                 "2 waits, 1 polls, 1 signals, vacancy 9500000 ns, audio 499999 ns (lock 11, drain 30200), "
+                 "system 2 packets 0 gaps, microphone 1 packets 0 gaps, crossed none\n"
+                 f"Encoder retry thread: recovered slot 74, vacancy {cost}, audio {cost}\n"
+                 f"Encoder retry unread: recovered slot 74, system {empty}, microphone {empty}\n")
+        self.assertIsNone(queue_recovery("", 120))
+        row = queue_recovery(trace + summary, 120)
+        self.assertEqual((row["intervals"], row["slot"], row["polls"]), (1, 74, 1))
+        for invalid in (summary, trace, trace + summary.replace("10.000", "9.999")):
+            with self.assertRaises(ValueError):
+                queue_recovery(invalid, 120)
+
     def test_capture_failure_restores_control_environment(self):
         with patch.dict(os.environ, {}, clear=True), patch("rotation_delay.capture") as capture:
             def fail(*args):

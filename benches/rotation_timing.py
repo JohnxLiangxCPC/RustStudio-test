@@ -87,6 +87,22 @@ def file_sync_timings(output, segments, finalization, *, rotation=None, complete
     return phases
 
 
+def queue_recovery(output, frames):
+    """Preserve the longest producer wait, including audio polls and coverage."""
+    from linux_encoder import retry_phases
+
+    phases = retry_phases(output, frames)
+    summaries = [line for line in output.splitlines() if line.startswith("Encoder queue recovered")]
+    if phases is None and not summaries:
+        return None
+    if not phases or "recovered" not in phases or len(summaries) != 1:
+        raise ValueError("incomplete queue recovery")
+    recovered = phases["recovered"]
+    if not {"thread", "waits", "unread"} <= recovered.keys():
+        raise ValueError("incomplete queue recovery trace")
+    return dict(recovered, intervals=int(summaries[0].split()[4]))
+
+
 def cut_frame(output, worker):
     """Pair finalization with its own worker stages, even when another frame peaks."""
     peak = rotation_peak(output, worker, ())

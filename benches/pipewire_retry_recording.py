@@ -2376,6 +2376,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     if external is not None:
                         from rotation_timing import cut_frame
                         row["rotation"] = cut_frame(text, row["native"]["timing"])
+                        if row.get("sync_pressure"):
+                            from rotation_timing import queue_recovery
+                            row["queue_recovery"] = queue_recovery(text, row["native"]["timing"]["frames"])
             else:
                 if snapshot(folder) != preserved or hashlib.sha256(first.read_bytes()).digest() != saved:
                     raise ValueError("published segment changed")

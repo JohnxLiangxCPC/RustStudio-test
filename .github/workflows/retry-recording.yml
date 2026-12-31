@@ -1,7 +1,7 @@
-name: Calibrate Linux MP4 sync thread measurements during sleep and CPU work
+name: Verify Linux audio polling while MP4 synchronization fills the frame queue
 on:
   push:
-    branches: [probe/linux-sync-cpu-control-20261231]
+    branches: [probe/linux-sync-queue-recovery-20261231]
 permissions:
   contents: read
 env:
@@ -59,9 +59,9 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from rotation_delay import plans, run
+          from rotation_delay import pressure_plans, run
           errors=0
-          for plan in plans(sync_thread=True):
+          for plan in pressure_plans():
               try:
                   result=run(Path("/probe"),Path("/portal"),plan)
                   print(json.dumps(result,separators=(",",":"), allow_nan=False), flush=True)
@@ -74,8 +74,8 @@ jobs:
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" > "$RUNNER_TEMP/summary" || true
-          sed -n '1,10s/^/::notice::/p' "$RUNNER_TEMP/summary"
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 10 || failed=1
+          sed -n '1,8s/^/::notice::/p' "$RUNNER_TEMP/summary"
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

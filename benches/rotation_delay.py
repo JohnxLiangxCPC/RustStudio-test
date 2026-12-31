@@ -25,6 +25,15 @@ def plans(*, sync_phases=False, sync_thread=False):
                    **(dict(sync_thread=True) if sync_thread else {}))
 
 
+def pressure_plans():
+    # At 60 fps, 13 frame intervals cover about 217 ms. The producer has
+    # 100 ms of lateness allowance while it waits for an open queue slot.
+    order = ((30, "pressure"), (60, None), (60, "sync1"), (60, "pressure"))
+    for number, (fps, pause) in enumerate(order + order[::-1], 1):
+        yield dict(number=number, fps=fps, nice=0, external_nice=0, worker_nice=0, period=256,
+                   pause=pause, sync_pressure=True)
+
+
 def check(row):
     rotation = row["rotation"]
     if rotation["segment"] != 1 or rotation["next_queue_ns"] is None:
@@ -35,7 +44,14 @@ def check(row):
     if pause is None:
         return
     sync = pause.removeprefix("cpu-") if row.get("sync_thread") else pause
-    if sync in SYNC_PAUSES:
+    if row.get("sync_pressure") and pause == "pressure":
+        if rotation["sync_ns"] < 260_000_000:
+            raise ValueError("missing extended file sync")
+        if row["fps"] == 60:
+            retry = row["queue_recovery"]
+            if not retry or retry["slot"] != rotation["frame"] + 13:
+                raise ValueError("missing queue recovery on first blocked submission")
+    elif sync in SYNC_PAUSES:
         target = SYNC_PAUSES.index(sync) + 1
         phases = row["syncs"]
         if phases["encoding"]["segments"] != 1 or phases["drain"]["segments"] != 2:
@@ -68,6 +84,8 @@ def run(cli, portal, plan):
     pause = plan["pause"]
     if pause is not None:
         allowed = THREAD_CASES if plan.get("sync_thread") else STAGES + SYNC_PAUSES
+        if plan.get("sync_pressure"):
+            allowed = ("sync1", "pressure")
         if pause not in allowed:
             raise ValueError("unknown pause")
         os.environ[VARIABLE] = pause
@@ -84,8 +102,10 @@ if __name__ == "__main__":
     parser.add_argument("cli", type=Path)
     parser.add_argument("portal", type=Path)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--sync-pressure", action="store_true", help="compare producer retries at 30 and 60 fps")
     group.add_argument("--sync-thread", action="store_true", help="compare sleep and CPU time in encoding and drain")
     group.add_argument("--sync-phases", action="store_true", help="delay sync in each of the three MP4 files")
     args = parser.parse_args()
-    for plan in plans(sync_phases=args.sync_phases, sync_thread=args.sync_thread):
+    cases = pressure_plans() if args.sync_pressure else plans(sync_phases=args.sync_phases, sync_thread=args.sync_thread)
+    for plan in cases:
         print(json.dumps(run(args.cli.resolve(), args.portal.resolve(), plan), allow_nan=False), flush=True)

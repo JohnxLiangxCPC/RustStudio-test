@@ -144,6 +144,8 @@ def run(cli, portal, plan):
         "stage", "verified_pictures", "repeats", "over", "peak_ms", "slowest", "over_budget",
         "residence", "p95_ms", "system", "microphone", "both", "any_missing", "xruns",
         "weak", "capture_wait_ns", "measured_ns", "encoder_wait_ns")}
+    if plan.get("sync_pressure"):
+        metrics["queue_recovery"] = row["queue_recovery"]
     return dict(plan, **metrics, load=row["load"], startup=row["profile_startup"],
                 rotation=row["rotation"], syncs=row["syncs"],
                 finalization=verified["finalization"], pictures=row["standalone"]["pictures"],
