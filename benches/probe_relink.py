@@ -786,6 +786,9 @@ def trial(binary, row):
             if "separate" in row:
                 from probe_drivers import configure
                 text = configure(text, row["separate"], row.get("quantum"))
+                if "first_period" in row:
+                    from dual_driver_load import registration
+                    text = registration(text, row["first_period"])
             config = root / "profile.conf"
             config.write_text(text.replace(marker, marker + "\n    { name = libpipewire-module-profiler }"))
         daemon = sp.Popen(["pipewire", "-c", config],

@@ -1,7 +1,7 @@
-name: Verify full mix recovery positions against both inputs and continuous controls
+name: Reverse driver registration order while preserving both periods and CPU placements
 on:
   push:
-    branches: [probe/stable-return-controls-20261231]
+    branches: [probe/driver-order-load-20261231]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
         shell: bash
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-pipewire,linux-codecs 2>&1 | tee "$RUNNER_TEMP/build" || { grep -A5 '^error' "$RUNNER_TEMP/build" | cut -c1-196 | sed 's/^/::error::/'; exit 1; }
-      - name: Compare shared and separate CPU placement across dual driver interruptions
+      - name: Compare continuous capture with reversed virtual driver order
         shell: bash
         run: |
           failed=0
@@ -48,17 +48,16 @@ jobs:
               python3 -B - <<PYTEST
           import json, traceback
           from pathlib import Path
-          from dual_driver_load import cases
+          from dual_driver_load import order_cases
           from probe_relink import trial
           failures=0
-          for case in cases(controls=True):
+          for case in order_cases():
               try:
                   trial(Path("/probe"),case)
                   assert case["stage"]=="complete"
-                  data={k:case.get(k) for k in ("stage","slot","shared_cpu","separate","cut","load","change_frames","mix","windows","interruptions")}
-                  if case["cut"]:
+                  data={k:case.get(k) for k in ("stage","slot","shared_cpu","separate","first_period","cut","load","change_frames","mix","windows","interruptions")}
+                  if data["interruptions"] and data["interruptions"]["confirmed"]:
                       assert data["interruptions"]["verified_ranges"]
-                      assert data["interruptions"]["longest_wait"]["missing"]>0
                   print(json.dumps(data),flush=True)
               except Exception as error:
                   failures+=1

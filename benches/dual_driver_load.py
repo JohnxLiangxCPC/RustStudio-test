@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 
 from daemon_schedule import worker as server_worker
-from probe_drivers import INPUTS, verify
+from probe_drivers import DRIVERS, INPUTS, verify
 from probe_schedule import RATE, NS, mix_rows, scheduling
 from worker_trace_pair import NODES, sample
 
@@ -26,6 +26,34 @@ def cases(*, controls=False):
             yield dict(options, cut=source)
             if controls and slot:
                 yield dict(options, cut=None)
+
+
+def order_cases():
+    """Compare driver registration order without deliberately cutting either source."""
+    for case in cases():
+        for first in ((512, 256) if not case["slot"] else (256, 512)):
+            yield dict(case, cut=None, first_period=first)
+
+
+def registration(text, first_period):
+    """Move the whole driver definition. Its group, priority and followers stay the same."""
+    lines = text.splitlines(keepends=True)
+    indexes = [i for i, line in enumerate(lines) if "factory.name = support.node.driver" in line]
+    if (first_period not in (256, 512) or len(indexes) != 2 or indexes[1] != indexes[0]+1
+            or any(f"node.name = {name} " not in lines[i] for name, i in zip(DRIVERS, indexes, strict=True))):
+        raise ValueError("unexpected driver definitions")
+    if first_period == 256:
+        a, b = indexes
+        lines[a], lines[b] = lines[b], lines[a]
+    return "".join(lines)
+
+
+def verify_registration(graph, first_period):
+    # Registry IDs can be reused. Compare creation serials, never publish the IDs.
+    slow, fast = (graph[name][1] for name in DRIVERS)
+    if (any(type(n) is not int or n <= 0 for n in (slow, fast)) or slow == fast
+            or first_period != (256 if fast < slow else 512)):
+        raise ValueError("unexpected driver creation order")
 
 
 def observe(cli, daemon, load, row, toggle):
@@ -98,6 +126,8 @@ def match(output, epoch, row, observations, records, graph):
     samples, edges = observations
     if len(series) != 7 or row["separate"] not in INPUTS or row["cut"] not in (None, row["separate"]):
         raise ValueError("invalid dual driver setup")
+    if "first_period" in row:
+        verify_registration(graph, row["first_period"])
     row["change_frames"] = phases(start, edges) if row["cut"] else None
     row["mix"] = [s[:3] for s in series]
     if row["cut"] and not series[3][INPUTS.index(row["cut"])]:
@@ -121,18 +151,25 @@ def match(output, epoch, row, observations, records, graph):
         row["windows"].append(window)
 
 
-def collect(binary, *, controls=False):
+def collect(binary, *, controls=False, driver_order=False):
     from probe_relink import trial
-    for case in cases(controls=controls):
+    if controls and driver_order:
+        raise ValueError("select only one comparison")
+    for case in order_cases() if driver_order else cases(controls=controls):
         trial(binary, case)
-        yield {k: case.get(k) for k in ("slot", "shared_cpu", "separate", "cut", "load", "change_frames",
-                                        "mix", "windows", "interruptions")}
+        result = {k: case.get(k) for k in ("slot", "shared_cpu", "separate", "cut", "load", "change_frames",
+                                          "mix", "windows", "interruptions")}
+        if driver_order:
+            result["first_period"] = case["first_period"]
+        yield result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
-    parser.add_argument("--controls", action="store_true", help="pair each cut with a continuously linked probe")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--controls", action="store_true", help="pair each cut with a continuously linked probe")
+    mode.add_argument("--driver-order", action="store_true", help="reverse driver registration on continuous inputs")
     args = parser.parse_args()
-    for result in collect(args.cli.resolve(), controls=args.controls):
+    for result in collect(args.cli.resolve(), controls=args.controls, driver_order=args.driver_order):
         print(json.dumps(result), flush=True)

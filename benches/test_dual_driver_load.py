@@ -1,9 +1,39 @@
 import unittest
 
-from dual_driver_load import cases, counters, phases, RATE, NS
+from pathlib import Path
+
+from dual_driver_load import cases, counters, phases, order_cases, registration, verify_registration, RATE, NS
+from probe_drivers import DRIVERS, configure
 
 
 class DualDriverLoad(unittest.TestCase):
+    def test_registration_is_the_only_change_in_each_pair(self):
+        text = Path(__file__).with_name("pipewire-audio.conf").read_text()
+        rows = list(order_cases())
+        self.assertEqual(len(rows), 16)
+        for a, b in zip(rows[::2], rows[1::2], strict=True):
+            self.assertIsNone(a["cut"])
+            self.assertEqual(a["first_period"], 256 if a["slot"] else 512)
+            self.assertEqual(dict(a, first_period=768-a["first_period"]), b)
+            conf = configure(text, a["separate"], a["quantum"])
+            self.assertEqual(registration(conf, 512), conf)
+            changed = registration(conf, 256)
+            self.assertEqual(sorted(changed.splitlines()), sorted(conf.splitlines()))
+            self.assertLess(changed.index(DRIVERS[1]), changed.index(DRIVERS[0]))
+            with self.assertRaises(ValueError):
+                registration(changed, 256)
+        with self.assertRaises(ValueError):
+            registration(text, 256)
+
+    def test_reused_registry_ids_cannot_establish_order(self):
+        graph = {DRIVERS[0]: (3, 45), DRIVERS[1]: (11, 23)}
+        verify_registration(graph, 256)
+        with self.assertRaises(ValueError):
+            verify_registration(graph, 512)
+        graph[DRIVERS[0]] = (3, 23)
+        with self.assertRaises(ValueError):
+            verify_registration(graph, 256)
+
     def test_compare_placement_in_both_orders(self):
         trials = list(cases())
         self.assertEqual(len(trials), 8)
