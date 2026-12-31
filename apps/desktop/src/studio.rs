@@ -27,7 +27,7 @@ struct Draft {
     selected: Option<SceneItemId>,
     deleting: Option<SceneId>,
     loading: Option<still::Loading>,
-    caption: caption::Caption,
+    caption: caption::Captions,
     texture: Option<egui::TextureHandle>,
     error: Option<String>,
 }
@@ -97,7 +97,9 @@ impl Draft {
             ui.strong("Studio draft");
             if let Some(control) = control {
                 ui.horizontal_wrapped(|ui| {
-                    let ready = self.deleting.is_none() && self.loading.is_none();
+                    let ready = self.deleting.is_none()
+                        && self.loading.is_none()
+                        && !self.caption.editing();
                     let apply = ui
                         .add_enabled(ready, egui::Button::new("Apply overlay"))
                         .on_hover_text(
@@ -153,11 +155,15 @@ impl Draft {
                 ui.label("Select a source to apply an overlay. Drafts close with Lite.");
             }
             let before = self.editor.snapshot();
-            ui.add_enabled_ui(self.loading.is_none(), |ui| self.scenes(ui));
-            if self.deleting.is_none() {
-                self.image_drop(ui);
+            if self.caption.editing() {
                 self.caption_controls(ui);
-                self.layers(ui);
+            } else {
+                ui.add_enabled_ui(self.loading.is_none(), |ui| self.scenes(ui));
+                if self.deleting.is_none() {
+                    self.image_drop(ui);
+                    self.caption_controls(ui);
+                    self.layers(ui);
+                }
             }
             let current = self.editor.snapshot();
             if !std::sync::Arc::ptr_eq(&before, &current) {
@@ -231,7 +237,9 @@ impl Draft {
                         .collect();
                     if self.editor.remove_active().is_ok() {
                         for source in sources {
-                            self.editor.release_unused_image(source);
+                            if self.editor.release_unused_image(source) {
+                                self.caption.forget(source);
+                            }
                         }
                         self.selected = None;
                     } else {
@@ -348,6 +356,8 @@ impl Draft {
                 {
                     edit.position = Some(index - 1);
                 }
+                self.caption
+                    .edit_button(ui, id, item.source, self.loading.is_none());
                 remove = ui.button("Remove").clicked();
             });
         });
@@ -371,8 +381,10 @@ impl Draft {
         }
         let result = if remove {
             self.editor.remove_layer(scene, id).map(|()| {
-                if let Some(id) = source {
-                    self.editor.release_unused_image(id);
+                if let Some(id) = source
+                    && self.editor.release_unused_image(id)
+                {
+                    self.caption.forget(id);
                 }
                 self.selected = None;
             })

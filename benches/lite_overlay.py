@@ -94,6 +94,8 @@ def caption_match(folder, text, *, fps=30):
     import json
     import re
 
+    if text.splitlines().count("Lite edited caption and kept the placement") != 1:
+        raise ValueError("missing live text edit")
     reference, = re.findall(r"^Lite synthetic caption luma (.*)$", text, re.M)
     expected = json.loads(reference)
     if (len(expected) != 384 or not all(type(v) is int and 16 <= v <= 235 for v in expected)

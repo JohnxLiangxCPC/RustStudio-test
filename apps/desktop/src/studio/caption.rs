@@ -1,13 +1,14 @@
-//! Turn a short label into one straight-alpha still on explicit insertion.
+//! Turn a short label into one straight-alpha still on explicit insertion or update.
 //! Use the same font fallback as the editor. Never sample the screen or
 //! copy a text field, selection highlight, caret or other widget.
-use super::{Canvas, Draft, Ui, egui};
-use studio_core::scene::StaticImage;
+use super::{Canvas, Draft, SceneItemId, SourceId, Ui, egui};
+use studio_core::scene::{EditError, GeometryError, StaticImage};
 
 const MAX_CHARS: usize = 256;
 const LIMIT: &str = "Text does not fit. Use a smaller size or fewer lines.";
 
-pub(super) struct Caption {
+#[derive(Clone)]
+struct Caption {
     text: String,
     size: u32,
     shadow: bool,
@@ -23,42 +24,136 @@ impl Default for Caption {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Captions {
+    new: Caption,
+    // Only this temporary editor holds the wording. Program snapshots
+    // and layer names contain no editable text or font information.
+    saved: std::collections::HashMap<SourceId, Caption>,
+    editing: Option<(SceneItemId, SourceId, Caption)>,
+}
+
+impl Captions {
+    #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+    pub(super) fn updated(&self, source: SourceId, text: &str) -> bool {
+        !self.editing()
+            && self
+                .saved
+                .get(&source)
+                .is_some_and(|c| c.text == text && c.shadow)
+    }
+
+    pub(super) fn editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    pub(super) fn forget(&mut self, source: SourceId) {
+        self.saved.remove(&source);
+    }
+
+    pub(super) fn edit_button(
+        &mut self,
+        ui: &mut Ui,
+        id: SceneItemId,
+        source: Option<SourceId>,
+        ready: bool,
+    ) {
+        if let Some(source) = source
+            && let Some(caption) = self.saved.get(&source)
+            && ui
+                .add_enabled(ready, egui::Button::new("Edit text"))
+                .on_hover_text("Change only this layer. Other scenes keep their text.")
+                .clicked()
+        {
+            self.editing = Some((id, source, caption.clone()));
+        }
+    }
+}
+
 impl Draft {
     pub(super) fn caption_controls(&mut self, ui: &mut Ui) {
+        if let Some((id, _, text)) = &mut self.caption.editing {
+            ui.label(format!("Editing Text #{}", id.0 + 1));
+            let (update, cancel) = ui
+                .push_id(("caption", id.0), |ui| {
+                    let update = text.controls(ui, "Update text", true);
+                    (update, ui.button("Cancel edit").clicked())
+                })
+                .inner;
+            if cancel {
+                self.caption.editing = None;
+                self.error = None;
+            } else if update {
+                self.error = self.update_caption(ui.ctx()).err().map(String::from);
+            }
+            return;
+        }
         ui.collapsing("Text layer", |ui| {
-            let caption = &mut self.caption;
-            let field = egui::TextEdit::multiline(&mut caption.text)
-                .desired_width(ui.available_width())
-                .desired_rows(2)
-                .char_limit(MAX_CHARS)
-                .hint_text("Title or caption");
-            ui.add(field);
-            let add = ui.horizontal_wrapped(|ui| {
-                let size = egui::DragValue::new(&mut caption.size)
-                    .range(10..=56)
-                    .suffix(" px");
-                ui.add(size);
-                ui.checkbox(&mut caption.shadow, "Shadow");
-                let ready = self.loading.is_none() && !caption.text.trim().is_empty();
-                ui.add_enabled(ready, egui::Button::new("Add text"))
-                    .on_hover_text("Creates a static white text layer. Remove and add again to change the wording.")
-                    .clicked()
-            });
-            if add.inner {
-                let scene = self.editor.snapshot().root().scene;
-                let placed = caption.render(ui.ctx()).and_then(|image| {
-                    self.editor.place_caption(scene, image)
-                        .map_err(|_| "Could not add text. Check the image budget.")
-                });
-                match placed {
-                    Ok(id) => {
-                        self.selected = Some(id);
-                        caption.text.clear();
-                    }
-                    Err(error) => self.error = Some(error.into()),
-                }
+            if self
+                .caption
+                .new
+                .controls(ui, "Add text", self.loading.is_none())
+            {
+                self.error = self.add_caption(ui.ctx()).err().map(String::from);
             }
         });
+    }
+
+    fn add_caption(&mut self, ctx: &egui::Context) -> Result<(), &'static str> {
+        let scene = self.editor.snapshot().root().scene;
+        let image = self.caption.new.render(ctx)?;
+        let id = self
+            .editor
+            .place_caption(scene, image)
+            .map_err(|_| "Could not add text. Check the image budget.")?;
+        let layer = self.editor.draft().scenes[scene.0]
+            .items
+            .last()
+            .expect("new top layer");
+        let source = layer.source.expect("bound caption");
+        self.caption.saved.insert(source, self.caption.new.clone());
+        self.caption.new.text.clear();
+        self.selected = Some(id);
+        Ok(())
+    }
+
+    fn update_caption(&mut self, ctx: &egui::Context) -> Result<(), &'static str> {
+        let (id, source, caption) = self.caption.editing.as_ref().expect("editing caption");
+        let scene = self.editor.snapshot().root().scene;
+        let image = caption.render(ctx)?;
+        let binding = self.editor.replace_caption(scene, *id, *source, image).map_err(|e| match e {
+            EditError::Geometry(GeometryError::EmptyCrop) => "The current crop would hide all the text. Cancel and reduce the crop, or enter longer text.",
+            EditError::Image(_) => "Could not update text. Check the image budget.",
+            _ => "Could not update this text layer. Cancel and select it again.",
+        })?;
+        self.caption.saved.insert(binding, caption.clone());
+        self.caption.editing = None;
+        Ok(())
+    }
+}
+
+impl Caption {
+    fn controls(&mut self, ui: &mut Ui, label: &str, ready: bool) -> bool {
+        let field = egui::TextEdit::multiline(&mut self.text)
+            .desired_width(ui.available_width())
+            .desired_rows(2)
+            .char_limit(MAX_CHARS)
+            .hint_text("Title or caption");
+        ui.add(field);
+        ui.horizontal_wrapped(|ui| {
+            let size = egui::DragValue::new(&mut self.size)
+                .range(10..=56)
+                .suffix(" px");
+            ui.add(size);
+            ui.checkbox(&mut self.shadow, "Shadow");
+            ui.add_enabled(
+                ready && !self.text.trim().is_empty(),
+                egui::Button::new(label),
+            )
+            .on_hover_text("Update the draft. Apply or fade to show it on the recording.")
+            .clicked()
+        })
+        .inner
     }
 }
 
@@ -69,7 +164,7 @@ impl Caption {
             return Err("Enter up to 256 characters.");
         }
         // Font sizes, wrap width and the output texture all use draft pixels,
-        // independently of desktop scaling. Only copy the atlas on insertion.
+        // independently of desktop scaling. Only copy the atlas on an explicit change.
         let ppp = ctx.pixels_per_point();
         let font = egui::FontId::proportional(self.size as f32 / ppp);
         let (galley, atlas) = ctx.fonts_mut(|fonts| {
@@ -169,6 +264,62 @@ mod tests {
         .textures_delta
         .clear();
         result.unwrap()
+    }
+
+    #[test]
+    fn caption_edit_keeps_copies_separate_and_rejects_invalid_updates() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let mut draft = Draft::new();
+        let mut ran = false;
+        ctx.run_ui(Default::default(), |ui| {
+            if ran {
+                return;
+            }
+            ran = true;
+            draft.caption.new.text = "First".into();
+            draft.add_caption(ui.ctx()).unwrap();
+            let first = draft.editor.snapshot();
+            let source = draft.editor.draft().scenes[0].items[0].source.unwrap();
+            draft.editor.duplicate_active("Copy".into()).unwrap();
+            draft.editor.cut_to(1).unwrap();
+            let copy = draft.editor.snapshot();
+            let id = draft.editor.draft().scenes[1].items[0].id;
+            draft.caption.editing = Some((id, source, draft.caption.saved[&source].clone()));
+            draft.caption.editing.as_mut().unwrap().2.text = "X\n".repeat(20);
+            assert!(draft.update_caption(&ctx).is_err());
+            assert!(std::sync::Arc::ptr_eq(&copy, &draft.editor.snapshot()));
+            let text = &mut draft.caption.editing.as_mut().unwrap().2;
+            text.text = "Replacement".into();
+            text.shadow = false;
+            text.size = 24;
+            draft.update_caption(&ctx).unwrap();
+            assert!(!draft.caption.editing());
+            let layer = &draft.editor.draft().scenes[1].items[0];
+            let new = layer.source.unwrap();
+            assert_ne!(new, source);
+            assert_eq!(id, layer.id);
+            assert_eq!(draft.caption.saved[&source].text, "First");
+            assert_eq!(draft.caption.saved[&new].text, "Replacement");
+            assert_eq!(draft.caption.saved[&new].size, 24);
+            assert!(!draft.caption.saved[&new].shadow);
+            assert_eq!(
+                draft.editor.draft().sources[new.0].name.as_deref(),
+                Some("Text")
+            );
+            assert_ne!(
+                first.render_reference().unwrap().pixels,
+                draft.editor.snapshot().render_reference().unwrap().pixels
+            );
+            draft.editor.cut_to(0).unwrap();
+            assert_eq!(
+                first.render_reference().unwrap().pixels,
+                draft.editor.snapshot().render_reference().unwrap().pixels
+            );
+        })
+        .textures_delta
+        .clear();
+        assert!(ran);
     }
 
     #[test]

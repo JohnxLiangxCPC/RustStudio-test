@@ -93,11 +93,58 @@ fn caption(ctx: &egui::Context, app: &mut Desktop) {
             egui::Pos2::ZERO,
             egui::vec2(900., 1250.),
         )),
-        events: vec![egui::Event::Text("繁中".into())],
+        events: vec![egui::Event::Text("Start".into())],
         ..Default::default()
     };
     ctx.run_ui(input, |ui| app.view(ui)).textures_delta.clear();
     edit(ctx, app, "Add text");
+    let draft = app.studio.draft.as_ref().unwrap();
+    let original = draft.editor.snapshot();
+    let selection = draft.selected;
+    edit(ctx, app, "Edit text");
+    edit(ctx, app, "Shadow");
+    edit(ctx, app, "Cancel edit");
+    assert!(std::sync::Arc::ptr_eq(
+        &original,
+        &app.studio.draft.as_ref().unwrap().editor.snapshot()
+    ));
+    edit(ctx, app, "Edit text");
+    edit(ctx, app, "Start");
+    let modifiers = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    let select = |pressed| egui::Event::Key {
+        key: egui::Key::A,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900., 1250.),
+        )),
+        events: vec![
+            select(true),
+            select(false),
+            egui::Event::Text("繁中".into()),
+        ],
+        ..Default::default()
+    };
+    ctx.run_ui(input, |ui| app.view(ui)).textures_delta.clear();
+    edit(ctx, app, "Update text");
+    let draft = app.studio.draft.as_ref().unwrap();
+    assert_eq!(draft.selected, selection);
+    let layer = draft.editor.draft().scenes[original.root().scene.0]
+        .items
+        .last()
+        .unwrap();
+    assert_eq!(Some(layer.id), selection);
+    assert!(draft.caption.updated(layer.source.unwrap(), "繁中"));
+    println!("Lite edited caption and kept the placement");
     edit(ctx, app, "Center");
     let draft = app.studio.draft.as_ref().unwrap();
     assert_eq!(draft.error, None);
