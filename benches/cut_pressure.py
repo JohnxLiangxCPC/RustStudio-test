@@ -31,20 +31,25 @@ def encoder_source(fps):
     return f"testsrc2=size=1920x1080:rate={fps}"
 
 
-def priority_prefix(target):
+def priority_prefix(target, *, batch=False):
     """Start FFmpeg at the requested nice value before it creates its threads."""
+    if type(batch) is not bool or batch and target != 0:
+        raise ValueError("batch trial needs unchanged nice")
     if target is None:
         return []
     if (type(target) is not int or target not in (0, 10, 19)
             or os.getpriority(os.PRIO_PROCESS, 0) != 0 or os.sched_getscheduler(0) != os.SCHED_OTHER):
         raise ValueError("invalid encoder priority comparison")
-    return ["nice", "-n", str(target)]
+    return ["chrt", "--batch", "0"] if batch else ["nice", "-n", str(target)]
 
 
 class Load:
-    def __init__(self, stack, index, shared, quantum, *, unpinned=False, encoder_fps=30, encoder_nice=None):
+    def __init__(self, stack, index, shared, quantum, *, unpinned=False, encoder_fps=30, encoder_nice=None,
+                 encoder_batch=False):
         self.quantum = quantum
         self.encoder_nice = encoder_nice
+        self.encoder_batch = encoder_batch
+        launch = priority_prefix(encoder_nice, batch=encoder_batch)
         self.allowed = os.sched_getaffinity(0)
         cpus = sorted(self.allowed)
         if len(cpus) < 2:
@@ -68,7 +73,7 @@ class Load:
             prefix = ["taskset", "-c", str(external)]
         self.progress = stack.enter_context(tempfile.TemporaryFile())
         self.encoder = sp.Popen([
-            *prefix, *priority_prefix(encoder_nice), "ffmpeg", "-nostdin", "-loglevel", "error",
+            *prefix, *launch, "ffmpeg", "-nostdin", "-loglevel", "error",
             "-nostats", "-stats_period", "0.1", "-progress", "pipe:1", "-re",
             "-f", "lavfi", "-i", encoder_source(encoder_fps),
             "-an", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2",
@@ -96,7 +101,7 @@ class Load:
             for tid in (0, cli.pid, int(worker.name)):
                 if os.getpriority(os.PRIO_PROCESS, tid) != 0 or os.sched_getscheduler(tid) != os.SCHED_OTHER:
                     raise ValueError("controller or recorder priority changed")
-            check_encoder_nice(self.encoder, self.handles, self.encoder_nice)
+            check_encoder_nice(self.encoder, self.handles, self.encoder_nice, batch=self.encoder_batch)
 
     def begin(self, cli, worker):
         if (worker.parent != Path(f"/proc/{cli.pid}/task") or int(worker.name) == cli.pid
@@ -123,6 +128,7 @@ class Load:
             raise ValueError("external encoder did not advance")
         if self.encoder_nice is not None:
             self.priority = dict(encoder_nice=self.encoder_nice, capture_nice=0, frames=frames, **totals)
+            self.priority["encoder_policy"] = "batch" if self.encoder_batch else "other"
         self.summary = (f"{self.placement} encoded={frames} "
                         f"load_us={totals['cpu_ns']//1000}")
 

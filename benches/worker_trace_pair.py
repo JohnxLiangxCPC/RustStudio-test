@@ -149,14 +149,17 @@ def check_placement(probe, path, encoder, cpus, *, apply=False):
         raise ValueError("encoder placement changed")
 
 
-def check_encoder_nice(encoder, tasks, target):
+def check_encoder_nice(encoder, tasks, target, *, batch=False):
     """Check all FFmpeg threads, including sleeping helpers, at both snapshots."""
     if type(target) is not int or target not in (0, 10, 19):
         raise ValueError("invalid encoder nice value")
+    if type(batch) is not bool or batch and target != 0:
+        raise ValueError("batch trial needs unchanged nice")
+    policy = os.SCHED_BATCH if batch else os.SCHED_OTHER
     tids = {int(task.name) for task in tasks}
     if (encoder.poll() is not None or encoder.pid not in tids
             or any(os.getpriority(os.PRIO_PROCESS, tid) != target
-                   or os.sched_getscheduler(tid) != os.SCHED_OTHER for tid in tids)):
+                   or os.sched_getscheduler(tid) != policy for tid in tids)):
         raise ValueError("encoder priority or scheduling policy changed")
 
 

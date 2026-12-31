@@ -43,10 +43,31 @@ class MinuteTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "requires an encoder"):
                     Load(None, 0, False, 128, unpinned=True, encoder_nice=0)
 
+    def test_batch_changes_only_the_external_policy_and_checks_every_thread(self):
+        from cut_pressure import priority_prefix
+        from worker_trace_pair import check_encoder_nice
+        with (patch("cut_pressure.os.getpriority", return_value=0),
+              patch("cut_pressure.os.sched_getscheduler", return_value=hd.os.SCHED_OTHER) as policy):
+            self.assertEqual(priority_prefix(0, batch=True), ["chrt", "--batch", "0"])
+            for other in (None, 10, 19, False):
+                with self.assertRaises(ValueError):
+                    priority_prefix(other, batch=True)
+            encoder = hd.SimpleNamespace(pid=31, poll=lambda: None)
+            tasks = [hd.Path(f"/proc/31/task/{tid}") for tid in (31, 32)]
+            policy.side_effect = lambda tid: hd.os.SCHED_BATCH if tid == 31 else hd.os.SCHED_OTHER
+            with self.assertRaisesRegex(ValueError, "policy"):
+                check_encoder_nice(encoder, tasks, 0, batch=True)
+            policy.side_effect = None
+            policy.return_value = hd.os.SCHED_BATCH
+            check_encoder_nice(encoder, tasks, 0, batch=True)
+            with self.assertRaisesRegex(ValueError, "policy"):
+                check_encoder_nice(encoder, tasks, 0)
+
     def test_priority_check_includes_capture_and_every_encoder_thread(self):
         from cut_pressure import Load
         load = Load.__new__(Load)
         load.encoder_nice = 10
+        load.encoder_batch = False
         load.worker = hd.Path("/proc/21/task/22")
         load.allowed = load.capture = load.external = {0, 1}
         load.handles = {hd.Path(f"/proc/31/task/{i}"): None for i in (31, 32)}

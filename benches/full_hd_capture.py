@@ -274,7 +274,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False,
           temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
           recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False,
-          paired_delay_us=None):
+          paired_delay_us=None, encoder_batch=False):
     from cut_pressure import Load
     from native_priority import recorder_error
     if no_gap_trace and (trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
@@ -382,7 +382,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         # The extra encoder consumes only its private test pattern. The
         # baseline must exercise exactly the same affinity checks.
         load = Load(stack, 0, extra_encoder, quantum, unpinned=True, encoder_fps=encoder_fps,
-                    encoder_nice=encoder_nice)
+                    encoder_nice=encoder_nice, encoder_batch=encoder_batch)
         raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
         profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, stdout=raw, stderr=sp.DEVNULL)
         initial = None
@@ -783,6 +783,8 @@ if __name__ == "__main__":
                       help="run a second synthetic 1080p30 x264 workload without pinning CPUs")
     load.add_argument("--extra-encoder-fps", dest="encoder_fps", type=int, choices=(25, 30),
                       help="enable the extra x264 workload at this frame rate, keeping capture at 30 fps")
+    parser.add_argument("--extra-encoder-batch", action="store_true",
+                        help="start only the extra test encoder with SCHED_BATCH and nice 0")
     parser.add_argument("--extra-encoder-nice", type=int, choices=(0, 10, 19),
                         help="set and verify only the extra encoder's nice value")
     parser.add_argument("--no-gap-trace", action="store_true",
@@ -828,6 +830,8 @@ if __name__ == "__main__":
         parser.error("--aac-edits requires --decode-audio-gaps")
     if args.gst_aac and not args.decode_audio_gaps:
         parser.error("--gst-aac requires --decode-audio-gaps")
+    if args.extra_encoder_batch and args.extra_encoder_nice != 0:
+        parser.error("--extra-encoder-batch requires --extra-encoder-nice 0")
     if args.extra_encoder_nice is not None and not enabled:
         parser.error("--extra-encoder-nice requires an extra encoder")
     if args.trace_encoder and (not enabled or not args.trace_cycles or args.reference_pause):
@@ -839,7 +843,8 @@ if __name__ == "__main__":
         trial(*(p.resolve(strict=True) for p in (args.cli, args.portal, args.pattern)),
               args.quantum, result, extra_encoder=enabled, encoder_fps=args.encoder_fps, trace_cycles=args.trace_cycles,
               reference_pause=args.reference_pause, player_frames=args.player_frames, trace_encoder=args.trace_encoder,
-              encoder_nice=args.extra_encoder_nice, trace_wakeups=args.trace_wakeups,
+              encoder_nice=args.extra_encoder_nice, encoder_batch=args.extra_encoder_batch,
+              trace_wakeups=args.trace_wakeups,
               decode_audio_gaps=args.decode_audio_gaps, pause_advance_ms=args.pause_advance_ms,
               aac_edits=args.aac_edits, gst_aac=args.gst_aac, temporary_player=args.temporary_player,
               lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first,

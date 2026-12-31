@@ -1,7 +1,7 @@
-name: Bound sampler overhead and late charges with two resolutions
+name: Compare normal and batch scheduling only on the extra test encoder
 on:
   push:
-    branches: [probe/linux-paired-resolution-20261231]
+    branches: [probe/linux-batch-worker-20261231]
 permissions:
   contents: read
 env:
@@ -33,6 +33,8 @@ jobs:
           grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
           if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 100 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
           grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --extra-encoder --extra-encoder-batch 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--extra-encoder-batch requires --extra-encoder-nice 0' "$RUNNER_TEMP/invalid"
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
@@ -63,8 +65,10 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for delay in 1000 100 100 1000; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --negotiated-quantum --player-frames 128 --paired-delay-us "$delay" --decode-audio-gaps --aac-edits --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
+              for policy in other batch batch other; do
+                option=""
+                if test "$policy" = batch; then option="--extra-encoder-batch"; fi
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --negotiated-quantum --player-frames 128 $option --decode-audio-gaps --aac-edits --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -96,6 +100,7 @@ jobs:
                       assert "repeat_details" in row["discontinuity"]["unaligned"]
                   if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
                       assert "packets" in row["paired_workers"]
+                      assert row["priority"]["encoder_policy"] == ("batch" if index in (2,3) else "other")
                       assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
@@ -126,6 +131,7 @@ jobs:
                       assert "repeat_details" in row["discontinuity"]["unaligned"]
                   if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
                       assert "packets" in row["paired_workers"]
+                      assert row["priority"]["encoder_policy"] == ("batch" if index in (2,3) else "other")
                       assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
@@ -156,6 +162,7 @@ jobs:
                       assert "repeat_details" in row["discontinuity"]["unaligned"]
                   if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
                       assert "packets" in row["paired_workers"]
+                      assert row["priority"]["encoder_policy"] == ("batch" if index in (2,3) else "other")
                       assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
@@ -186,6 +193,7 @@ jobs:
                       assert "repeat_details" in row["discontinuity"]["unaligned"]
                   if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
                       assert "packets" in row["paired_workers"]
+                      assert row["priority"]["encoder_policy"] == ("batch" if index in (2,3) else "other")
                       assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
