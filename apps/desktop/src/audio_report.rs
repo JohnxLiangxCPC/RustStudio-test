@@ -115,15 +115,55 @@ const PAUSE_ROUTES: [(&str, &str); 2] = [
     ("Microphone", "Check the microphone connection and routing."),
 ];
 
+// Count the intersection only. The same timestamp gap may carry both flags.
+fn pause_empty_hint(timing: &studio_recorder::InputTiming) -> Option<String> {
+    let pauses = stream_pauses(timing)?;
+    let graph = timing.graph.as_ref()?;
+    let shared = graph.pause_empty_marked;
+    let frames = graph.pause_gap_frames;
+    let known = graph.pause_empty_positioned;
+    let overlap = graph.pause_empty_overlap;
+    let widest = u128::from(timing.widest_frames);
+    let min = u128::from(studio_core::audio::TIMESTAMP_TOLERANCE + 1);
+    let marked = timing.gaps - graph.unmarked;
+    if shared == 0
+        || shared > pauses.min(graph.empty_marked)
+        || graph.empty_marked > marked
+        || pauses - shared > marked - graph.empty_marked
+        || frames < u128::from(pauses) * min
+        || frames > u128::from(pauses) * widest
+        || (pauses == timing.gaps && frames < widest)
+        || known > frames - u128::from(pauses - shared) * min
+        || known > u128::from(shared) * widest
+        || (known != 0 && (known < min || (known != frames && (pauses == 1 || frames - known < min))))
+        || overlap > known
+    {
+        return None;
+    }
+    if known == 0 {
+        let noun = if pauses == 1 { "gap" } else { "gaps" };
+        return Some(format!(
+            "PipeWire also flagged empty buffers in {shared} of {pauses} pause-marked {noun}. Their duration is unknown."
+        ));
+    }
+    Some(format!(
+        "Empty buffers overlap {overlap} of {known} input frames in the gaps with known positions. Play the recording to check for silence."
+    ))
+}
+
 fn pause_guidance(ui: &mut Ui, missing: [u64; 2], inputs: &[studio_recorder::InputDiagnostics; 2]) {
     for (i, (name, action)) in PAUSE_ROUTES.into_iter().enumerate() {
         if missing[i] > 0
-            && let Some(count) = inputs[i].timing.as_ref().and_then(stream_pauses)
+            && let Some(timing) = inputs[i].timing.as_ref()
+            && let Some(count) = stream_pauses(timing)
         {
             let noun = if count == 1 { "gap" } else { "gaps" };
             ui.label(format!(
                 "{name}  ·  {count} timestamp {noun} with a PipeWire stream pause before mixing. {action}"
             ));
+            if let Some(hint) = pause_empty_hint(timing) {
+                ui.label(hint);
+            }
         }
     }
 }
@@ -1859,6 +1899,68 @@ mod tests {
             render(4, 3840, 960, 0),
         ] {
             assert!(!invalid.contains(label));
+        }
+    }
+
+    #[test]
+    fn pause_hint_separates_empty_input_from_saved_silence() {
+        use studio_recorder::{GraphGaps, InputTiming};
+        let timing = |known, overlap| InputTiming {
+            gaps: 1,
+            widest_frames: 3584,
+            graph: Some(GraphGaps {
+                pause_marked: 1,
+                empty_marked: 1,
+                pause_gap_frames: 3584,
+                pause_empty_marked: 1,
+                pause_empty_positioned: known,
+                pause_empty_overlap: overlap,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let text = pause_empty_hint(&timing(3584, 256)).unwrap();
+        assert!(text.contains("256 of 3584 input frames"));
+        assert!(pause_empty_hint(&timing(0, 0)).unwrap().contains("unknown"));
+        for (known, overlap) in [(0, 1), (3584, 3585), (3585, 0), (96, 96), (512, 256)] {
+            assert_eq!(pause_empty_hint(&timing(known, overlap)), None);
+        }
+        let mut unrelated = timing(3584, 256);
+        unrelated.graph.as_mut().unwrap().pause_empty_marked = 0;
+        assert_eq!(pause_empty_hint(&unrelated), None);
+        unrelated.graph.as_mut().unwrap().unmarked = u64::MAX;
+        assert_eq!(pause_empty_hint(&unrelated), None);
+    }
+
+    #[test]
+    fn empty_buffer_tooltip_follows_the_input_with_loss() {
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
+        let input = InputDiagnostics {
+            timing: Some(InputTiming {
+                gaps: 1,
+                widest_frames: 3584,
+                graph: Some(GraphGaps {
+                    pause_marked: 1,
+                    empty_marked: 1,
+                    pause_gap_frames: 3584,
+                    pause_empty_marked: 1,
+                    pause_empty_positioned: 3584,
+                    pause_empty_overlap: 256,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ctx = eframe::egui::Context::default();
+        for (missing, expected) in [([0, 0], 0), ([0, 48], 1), ([48, 48], 2)] {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                pause_guidance(ui, missing, &[input, input]);
+            });
+            let hints = output.shapes.iter().filter(|s| {
+                matches!(&s.shape, eframe::egui::Shape::Text(t) if t.galley.text().contains("256 of 3584"))
+            });
+            assert_eq!(hints.count(), expected);
         }
     }
 
