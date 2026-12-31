@@ -44,6 +44,16 @@ class CompareSaved(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(sample, ["a", "b"], self.inspect)
 
+    def test_reverse_steady_order_uses_the_matching_saved_controls(self):
+        tag = "Lite comparison Keep audio period steady  ·  Previous on  ·  Latest off\n"
+        anchor = "Lite comparison System audio packets were longer"
+        sample = REPORT.replace(anchor, tag+anchor)
+        pair = check(sample, ["a", "b"], self.inspect, hold_first=True)
+        self.assertEqual([r["steady_requested"] for r in pair], [True, False])
+        for flags in (dict(hold_second=True), dict(hold_first=True, hold_second=True)):
+            with self.assertRaises(ValueError):
+                check(sample, ["a", "b"], self.inspect, **flags)
+
     def test_steady_reports_unchanged_short_packets_for_the_latest_gap(self):
         text = REPORT.replace("Lite saved holes 0 0 0", "Lite saved holes 0 96 0")
         text = text.replace("150.00 → 0.00 ms/min  ·  down 150.00", "150.00 → 60.00 ms/min  ·  down 90.00")

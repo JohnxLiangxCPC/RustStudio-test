@@ -1641,6 +1641,11 @@ fn lite_session() {
         desktop.recorder.trace_preview = desktop.recorder.trace_recording_gaps;
     }
     let scenario = env::var("RUSTSTUDIO_PRIVATE_CASE").unwrap_or_default();
+    let period_pair = if parent.is_some() && scenario == "lite-repeat" {
+        repeat::period_pair()
+    } else {
+        None
+    };
     let preroll_trial = parent.is_some()
         && (matches!(
             scenario.as_str(),
@@ -1800,6 +1805,10 @@ fn lite_session() {
         }),
         _ => None,
     };
+    if period_pair == Some(true) {
+        retry::click_text(&ctx, &mut desktop, "Keep audio period steady");
+        assert!(desktop.recorder.hold_period);
+    }
     let prior_take = if let (Some(_), Some(cause)) = (&parent, interruption) {
         Some(retry::retry_private(&ctx, &mut desktop, cause, refused_pin))
     } else if let Some(expected) = parent.as_deref()
@@ -1871,7 +1880,9 @@ fn lite_session() {
     let (mut passes, mut adjusted) = (0u32, 0u32);
     let mut longest = Duration::ZERO;
     let fps = desktop.recorder.mode().fps();
-    let target = if steady {
+    let target = if period_pair.is_some() {
+        repeat::PAIR_FRAMES
+    } else if steady {
         24 * fps
     } else if shorter_split {
         31 * fps

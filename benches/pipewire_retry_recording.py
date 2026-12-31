@@ -1736,7 +1736,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             from preview_pressure import EncoderLoad, period_settings
             from saved_player import exercise
 
-            if (fps != 30 or not profile or set(row) != {"stage", "save_player", "load_case"}):
+            if (fps != 30 or not profile or set(row) - {"stage", "save_player", "load_case", "hold_first"}
+                    or type(row.get("hold_first", False)) is not bool):
                 raise ValueError("unexpected continuous player options")
             config = period_settings(row["load_case"], False, row["save_player"])
             extra = join(start, run, nodes, link, audio, root, row["save_player"])
@@ -1745,6 +1746,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             folder.mkdir()
             row["stage"] = "save-player"
             audio.update(RUSTSTUDIO_PRIVATE_COMPARE="1", RUSTSTUDIO_PRIVATE_REPEAT_LOCK="1")
+            audio.pop("RUSTSTUDIO_PRIVATE_PERIOD_ORDER", None)
+            if "hold_first" in row:
+                audio["RUSTSTUDIO_PRIVATE_PERIOD_ORDER"] = "on-first" if row["hold_first"] else "off-first"
             audio.pop("RUSTSTUDIO_PRIVATE_REPEAT_FRAMES", None)
             log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
             proc = launch(2, ["lite-repeat", folder], log)

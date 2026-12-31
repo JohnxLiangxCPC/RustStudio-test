@@ -90,6 +90,17 @@ fn edit_folder(ctx: &egui::Context, app: &mut Desktop, original: &str) {
     println!("Lite confirmed the edited folder before repeat.");
 }
 
+pub(super) const PAIR_FRAMES: u32 = 123;
+
+pub(super) fn period_pair() -> Option<bool> {
+    match std::env::var("RUSTSTUDIO_PRIVATE_PERIOD_ORDER").as_deref() {
+        Ok("on-first") => Some(true),
+        Ok("off-first") => Some(false),
+        Err(std::env::VarError::NotPresent) => None,
+        _ => panic!("invalid period order"),
+    }
+}
+
 pub(super) fn check(
     ctx: &egui::Context,
     app: &mut Desktop,
@@ -156,10 +167,11 @@ pub(super) fn check(
     if compare {
         print_holes(app);
         if std::env::var_os("RUSTSTUDIO_PRIVATE_REPEAT_LOCK").is_some() {
-            assert!(!app.recorder.hold_period);
+            let initial = period_pair().unwrap_or(false);
+            assert_eq!(app.recorder.hold_period, initial);
             let saved = app.audio_report();
             retry::click_text(ctx, app, "Keep audio period steady");
-            assert!(app.recorder.hold_period);
+            assert_ne!(app.recorder.hold_period, initial);
             assert_eq!(saved, app.audio_report());
         }
         if let Ok(frames) = std::env::var("RUSTSTUDIO_PRIVATE_REPEAT_FRAMES") {
@@ -192,10 +204,15 @@ pub(super) fn check(
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut saw_preview = false;
     let mut stopped = false;
+    let target = if period_pair().is_some() {
+        PAIR_FRAMES
+    } else {
+        33
+    };
     while app.recorder.control().is_some() {
         assert!(Instant::now() < deadline, "repeat stalled");
         // No F9 or manual Record action until the second take needs stopping.
-        let stop = !stopped && app.recorder.frames >= 33;
+        let stop = !stopped && app.recorder.frames >= target;
         if stop {
             assert!(saw_preview && !cancel);
             stopped = true;

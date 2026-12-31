@@ -37,14 +37,16 @@ def worker_rates(raw, scope="incl. preview"):
 
 
 def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin_first=False,
-          hold_second=False, require_first_gap=True):
+          hold_second=False, hold_first=False, require_first_gap=True):
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
     packets = re.findall(r"^Lite saved packets (\d+) (\d+)$", text, re.M)
     lines = re.findall(r"^Lite comparison (.*)$", text, re.M)
-    if hold_second:
-        # The previous and latest settings belong to two separate saved controls.
-        tag = "Keep audio period steady  ·  Previous off  ·  Latest on"
+    if hold_second and hold_first:
+        raise ValueError("expected a change of period setting")
+    if hold_second or hold_first:
+        order = "Previous on  ·  Latest off" if hold_first else "Previous off  ·  Latest on"
+        tag = "Keep audio period steady  ·  " + order
         if lines.count(tag) != 1:
             raise ValueError("missing or incorrect period comparison")
         lines.remove(tag)
@@ -141,9 +143,9 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             outputs[-1]["worker_cpus_at_open"] = opened[index]
         if cpus:
             outputs[-1]["worker_cpus_at_stop"] = cpus[index]
-    if hold_second:
-        outputs[0]["steady_requested"] = False
-        outputs[1]["steady_requested"] = True
+    if hold_second or hold_first:
+        outputs[0]["steady_requested"] = hold_first
+        outputs[1]["steady_requested"] = hold_second
     notes = []
     if second_request != 960:
         for i, name in enumerate(("System audio", "Microphone")):

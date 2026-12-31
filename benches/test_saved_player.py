@@ -1,12 +1,12 @@
 """Validate naturally clean saves without requiring a forced pause."""
 import unittest
 
-from saved_player import review
+from saved_player import order_cases, review
 
 
-def fixture():
+def fixture(order=(0, 1)):
     lines = []
-    for locked in (0, 1):
+    for locked in order:
         lines.extend(["Lite period request " + str(locked), "Lite saved 33 frames",
                       "Lite saved holes 0 0 0", "Lite opened worker CPUs 2", "Lite saved worker CPUs 2",
                       "Lite saved scheduling 2000000000 10000 1000",
@@ -19,12 +19,29 @@ def fixture():
 
 
 class SavedPlayer(unittest.TestCase):
-    def evaluate(self, text):
+    def test_opposite_order_with_fresh_players_on_each_cpu(self):
+        cases = order_cases()
+        self.assertEqual(len(cases), 16)
+        self.assertEqual([i for i, _ in cases[::2]], [2, 3, 4, 5, 8, 9, 10, 11])
+        for (i, a), (j, b) in zip(cases[::2], cases[1::2], strict=True):
+            self.assertEqual(i, j)
+            self.assertIs(a, not b)
+        for (i, a), (j, b) in zip(cases[:8:2], cases[14:6:-2], strict=True):
+            self.assertEqual(i+j, 13)
+            self.assertIs(a, not b)
+
+    def test_reverse_order_without_holes(self):
+        pair = self.evaluate(fixture((1, 0)), True)
+        self.assertEqual([t["steady_requested"] for t in pair], [True, False])
+        with self.assertRaises(ValueError):
+            self.evaluate(fixture(), True)
+
+    def evaluate(self, text, hold_first=False):
         def inspect(path, fps, count):
             self.assertEqual((fps, count), (30, 33))
             return dict(pictures=count, path=path)
 
-        return review(text, ["first", "second"], inspect, 256, 2)
+        return review(text, ["first", "second"], inspect, 256, 2, hold_first=hold_first)
 
     def test_both_clean(self):
         pair = self.evaluate(fixture())

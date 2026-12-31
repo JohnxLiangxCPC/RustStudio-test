@@ -17,8 +17,8 @@ from preview_watch import timeline
 from worker_trace_pair import NODES, REMOTE, sample, stop
 
 
-def observe(graph, task, period, audio, load):
-    """Observe a portion of the active first segment. Times do not locate decoded samples."""
+def observe(graph, task, period, audio, load, *, extended=False):
+    """Sample the running graph. These timestamps do not locate decoded samples."""
     with tempfile.TemporaryFile() as raw, task.open("rb", buffering=0) as capture, \
             (load.server[0] / "schedstat").open("rb", buffering=0) as server:
         profiler = subprocess.Popen(["pw-profiler", "-J", "-r", REMOTE], env=audio,
@@ -27,7 +27,7 @@ def observe(graph, task, period, audio, load):
             time.sleep(.12)
             load.checkpoint(task)
             before = [sample(f) for f in (capture, server)]
-            time.sleep(.36)
+            time.sleep(3.36 if extended else .36)
             after = [sample(f) for f in (capture, server)]
             load.checkpoint(task)
             time.sleep(.10)
@@ -57,7 +57,7 @@ def observe(graph, task, period, audio, load):
                 capture_wait_ns=waits[0], server_wait_ns=waits[1])
 
 
-def clean_pair(text, folders, inspect, period, cpus):
+def clean_pair(text, folders, inspect, period, cpus, hold_first):
     """A pair without saved holes has per-take rates but no comparison button."""
     def lines(prefix):
         return re.findall(r"^Lite " + prefix + r" (.*)$", text, re.M)
@@ -78,17 +78,19 @@ def clean_pair(text, folders, inspect, period, cpus):
             raise ValueError("clean rate disagrees with decoded duration")
         result.append(dict(holes=[0, 0, 0], packets=[str(period)] * 2, decoded=decoded, rates=rate,
                            worker=worker_rates(saved), recording_worker=worker_rates(recording, "after preview"),
-                           worker_cpus_at_open=cpus, worker_cpus_at_stop=cpus, steady_requested=bool(result)))
+                           worker_cpus_at_open=cpus, worker_cpus_at_stop=cpus, steady_requested=hold_first != bool(result)))
     return result
 
 
-def review(text, folders, inspect, period, cpus):
-    if len(folders) != 2 or re.findall(r"^Lite period request (.*)$", text, re.M) != ["0", "1"]:
+def review(text, folders, inspect, period, cpus, *, hold_first=False):
+    requests = ["1", "0"] if hold_first else ["0", "1"]
+    if len(folders) != 2 or re.findall(r"^Lite period request (.*)$", text, re.M) != requests:
         raise ValueError("expected ordinary and locked saves")
     if "Lite clean pair" in text:
-        takes = clean_pair(text, folders, inspect, period, cpus)
+        takes = clean_pair(text, folders, inspect, period, cpus, hold_first)
     else:
-        takes = check(text, folders, inspect, expected_cpus=cpus, hold_second=True, require_first_gap=False)
+        takes = check(text, folders, inspect, expected_cpus=cpus, hold_second=not hold_first,
+                      hold_first=hold_first, require_first_gap=False)
         if not any(any(t["holes"]) for t in takes):
             raise ValueError("unexpected empty comparison")
     verify_return(text, period, period, takes)
@@ -105,7 +107,9 @@ def exercise(row, folder, proc, log, connect, wait, dump, audio, load, player, e
     owners, folders, samples = [], [], []
     previous = None
     try:
-        for locked in (False, True):
+        extended = "hold_first" in row
+        hold_first = row.get("hold_first", False)
+        for locked in (hold_first, not hold_first):
             graph = connect(previous[NODES[1]][1] if previous else None)
             if previous and (any(previous[k][1] == graph[k][1] for k in NODES)
                              or any(previous[k] != graph[k] for k in ("tone-mic", "pw-play", EXTRA))):
@@ -118,9 +122,10 @@ def exercise(row, folder, proc, log, connect, wait, dump, audio, load, player, e
             objects = dump()
             verify_player(objects, graph, period)
             owners.append(verify_locks(objects, locked))
-            samples.append(observe(graph, capture_task(objects, graph), period, audio, load))
-            if not (take / "00001.partial.mp4").exists():
-                raise ValueError("clock observation crossed the first cut")
+            samples.append(observe(graph, capture_task(objects, graph), period, audio, load, extended=extended))
+            segment = 4 if extended else 1
+            if not (take / f"{segment:05d}.partial.mp4").exists():
+                raise ValueError("clock observation ended in the wrong segment")
         if proc.wait(timeout=12) or set(folder.iterdir()) != set(folders):
             raise ValueError("incomplete pair of saves")
         objects = dump()
@@ -140,18 +145,35 @@ def exercise(row, folder, proc, log, connect, wait, dump, audio, load, player, e
                        on_audio=lambda audio, _: {m: audio[m] for m in ("independent", "continuous")})
 
     log.seek(0)
-    takes = review(log.read(), folders, decode, period, len(load.allowed))
+    takes = review(log.read(), folders, decode, period, len(load.allowed), hold_first=hold_first)
     for take, point, progress in zip(takes, samples, frame_deltas(load.frames), strict=True):
+        if extended and (take["decoded"]["segments"] != 5 or take["decoded"]["pictures"] < 123
+                         or point["observed_ns"] < 3_300_000_000):
+            raise ValueError("incomplete extended save")
         take.update(sample=point, encoder_progress=progress)
     row.update(owners=owners, takes=takes)
 
 
-def run(lite, portal, index):
+def order_cases():
+    """Interleave opposite orders on the same worker and reverse precedence on CPU one."""
+    pairs = []
+    for index, (period, _) in enumerate(period_cases(), 1):
+        if period in (256, 512):
+            first = index % 2 == 0
+            pairs.extend(((index, first), (index, not first)))
+    return pairs
+
+
+def run(lite, portal, index, *, hold_first=None):
     from pipewire_retry_recording import trial
 
     if type(index) is not int or not 1 <= index <= len(period_cases()):
         raise ValueError("invalid recording load case")
     row = dict(save_player=period_cases()[index-1][0], load_case=index)
+    if hold_first is not None:
+        if type(hold_first) is not bool or (index, hold_first) not in order_cases():
+            raise ValueError("unexpected period order case")
+        row["hold_first"] = hold_first
     trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row, profile=True)
     return row
 
@@ -160,6 +182,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lite", type=Path)
     parser.add_argument("portal", type=Path)
+    parser.add_argument("--both-orders", action="store_true", help="compare four cuts in both toggle orders")
     args = parser.parse_args()
-    for index in range(1, len(period_cases())+1):
-        print(json.dumps(run(args.lite, args.portal, index)), flush=True)
+    cases = order_cases() if args.both_orders else [(i, None) for i in range(1, len(period_cases())+1)]
+    for index, first in cases:
+        print(json.dumps(run(args.lite, args.portal, index, hold_first=first)), flush=True)
