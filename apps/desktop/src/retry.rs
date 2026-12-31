@@ -783,10 +783,16 @@ pub(super) fn retry_private(
             );
         }
         Interruption::Input(_) | Interruption::AudioServer | Interruption::Access => {
-            assert!(message.contains("Published MP4: 00001.mp4"), "{message}");
-            assert!(message.contains("00002.partial.mp4"), "{message}");
-            assert_eq!(files.count.get(), 1);
-            assert_eq!(files.video_duration, Duration::from_secs(1));
+            let confirmed = files.count.get();
+            if desktop.recorder.aac_preroll && confirmed == 2 {
+                assert!(message.contains("Published MP4 files: 00001.mp4 through 00002.mp4"));
+                assert!(message.contains("00003.partial.mp4"), "{message}");
+            } else {
+                assert!(message.contains("Published MP4: 00001.mp4"), "{message}");
+                assert!(message.contains("00002.partial.mp4"), "{message}");
+                assert_eq!(confirmed, 1);
+            }
+            assert_eq!(files.video_duration, Duration::from_secs(confirmed.into()));
         }
     }
     if let Interruption::Input(hint) = cause
@@ -821,10 +827,10 @@ pub(super) fn retry_private(
     assert!(audio.contains(&format!("{submitted} stereo frames sent to the encoder.")));
     // The private Linux source has one 1600-sample black lead-in per take.
     // A clean deadline drain saves every submission. Losing the input
-    // instead leaves only the first one-second MP4 confirmed.
+    // instead leaves only the complete one-second files confirmed.
     let saved = match cause {
         Interruption::Playout { .. } => submitted,
-        Interruption::Input(_) | Interruption::AudioServer | Interruption::Access => 48_000 - 1_600,
+        Interruption::Input(_) | Interruption::AudioServer | Interruption::Access => u64::from(segments) * 48_000 - 1_600,
     };
     let outside = submitted.checked_sub(saved).unwrap();
     assert!(audio.contains(&format!(

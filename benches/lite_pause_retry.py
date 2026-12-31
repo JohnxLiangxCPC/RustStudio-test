@@ -39,7 +39,8 @@ def fail_first(row, parent, wait, graph, dump, link, source):
     start = time.monotonic_ns()
     time.sleep(.14)
     row["first_link"] = interrupt("relink-"+source, graph, dump, link)
-    remaining = start+590_000_000-time.monotonic_ns()
+    delay_ns = 1_590_000_000 if row.get("two_files") else 590_000_000
+    remaining = start+delay_ns-time.monotonic_ns()
     if remaining <= 0:
         raise ValueError("missed terminal disconnection")
     time.sleep(remaining/1e9)
@@ -190,6 +191,17 @@ def paired_marker(separate, continuous, sizes, frames, offset, channel, *, syste
                 continuous_levels=marker_context(continuous, offset, index, frames, system_hz=system_hz))
 
 
+def interrupted_pictures(text, files):
+    """Count the single black lead once, even with multiple published files."""
+    line, = re.findall(r"^Lite submitted audio: (\d+) stereo frames, (\d+) published, (\d+) outside$", text, re.M)
+    submitted, published, outside = map(int, line)
+    frames, rest = divmod(submitted, 1600)
+    if (files not in (1, 2) or rest or not outside or submitted != published+outside
+            or published != files*48000-LEAD_IN):
+        raise ValueError("invalid interrupted submission coverage")
+    return frames
+
+
 def review(row, text, first, saved, inspect):
     scenario, source, retry = CASES[row["lite_pause_retry"]]
     access = scenario == "lite-retry-source-hidden"
@@ -213,11 +225,9 @@ def review(row, text, first, saved, inspect):
             for name in LABELS:
                 verify_runs(replacement, original, "archived", name, before[name])
                 verify_runs(replacement, replacement, "copied", name, after[name])
-    submitted, = re.findall(r"^Lite submitted audio: (\d+) stereo frames, 46400 published, \d+ outside$", text, re.M)
+    retained = 2 if row.get("two_files") else 1
+    frames = interrupted_pictures(text, retained)
     pictures, = re.findall(r"^Lite saved (\d+) frames$", text, re.M)
-    frames, rest = divmod(int(submitted), 1600)
-    if rest or frames <= 29:
-        raise ValueError("invalid first submission count")
 
     def verify(path, failed, count, report):
         result = dict(inputs=report, submitted=count)
@@ -283,7 +293,7 @@ def review(row, text, first, saved, inspect):
         if edited:
             from retry_edits import presentation
             result["presentation"] = presentation(first_report if failed else retry_report, checked["edits"])
-        if "mp4" not in result or (checked["segments"] != 1 if failed else checked["segments"] < 2):
+        if "mp4" not in result or (checked["segments"] != retained if failed else checked["segments"] < 2):
             raise ValueError("unexpected number of verified MP4s")
         result.update(files=checked["segments"], pictures=checked["pictures"], windows=checked["windows"])
         return result
@@ -294,9 +304,13 @@ def review(row, text, first, saved, inspect):
 
 def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None,
         system_hz=660, retry_delay_ms=300, first_delay_ms=200, input_marker=False, aac_edits=False,
-        players=False):
+        players=False, two_files=False):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
+    if two_files:
+        if not aac_edits or case not in ("clean", "mic", "system"):
+            raise ValueError("two published files require an edited link interruption")
+        row["two_files"] = True
     if players:
         if not aac_edits:
             raise ValueError("players require --aac-edits")
@@ -351,6 +365,7 @@ if __name__ == "__main__":
     parser.add_argument("--repeat", choices=("first", "retry", "both"), help="repeat the selected temporary outage")
     parser.add_argument("--system-hz", type=int, choices=(660, 2640), default=660)
     parser.add_argument("--input-marker", action="store_true")
+    parser.add_argument("--two-files", action="store_true", help="retain two edited MP4s before retry")
     parser.add_argument("--players", action="store_true", help="compare edited audio in mpv and GStreamer")
     parser.add_argument("--aac-edits", action="store_true", help="check edited MP4s and both Lite reports")
     parser.add_argument("--first-delay-ms", type=int, choices=(100, 200), default=200)
@@ -360,4 +375,4 @@ if __name__ == "__main__":
                          packet_edges=args.packet_edges, right_first=args.right_first, repeat=args.repeat,
                          system_hz=args.system_hz, retry_delay_ms=args.retry_delay_ms,
                          first_delay_ms=args.first_delay_ms, input_marker=args.input_marker,
-                         aac_edits=args.aac_edits, players=args.players)))
+                         aac_edits=args.aac_edits, players=args.players, two_files=args.two_files)))

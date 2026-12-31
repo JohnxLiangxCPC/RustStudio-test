@@ -68,6 +68,23 @@ class LitePauseRetry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "players require"):
             run(None, None, "mic", players=True)
 
+    def test_interrupted_duration_excludes_one_lead_and_all_unpublished_frames(self):
+        from lite_pause_retry import interrupted_pictures, run
+
+        for n in (1, 2):
+            frames = (n+1)*30-1
+            text = f"Lite submitted audio: {frames*1600} stereo frames, {n*48000-1600} published, 48000 outside"
+            self.assertEqual(interrupted_pictures(text, n), frames)
+            for bad in (text.replace("48000 outside", "0 outside"), text.replace("48000 outside", "1 outside"),
+                        text.replace(" published", "0 published"), text+"\n"+text):
+                with self.assertRaises(ValueError):
+                    interrupted_pictures(bad, n)
+            with self.assertRaises(ValueError):
+                interrupted_pictures(text, 3-n)
+        for case, edited in [("mic", False), ("access-clean", True)]:
+            with self.assertRaisesRegex(ValueError, "two published files"):
+                run(None, None, case, aac_edits=edited, two_files=True)
+
     def test_original_needs_a_return_before_the_terminal_loss(self):
         self.assertEqual(interrupted(self.weak, 96, "microphone"), [[26, 44], [72, 96]])
         self.weak["microphone"]["right"] = list(range(26, 44))
