@@ -1,7 +1,7 @@
-name: Replay independent clocks through two missing microphone packets
+name: Measure one hour of mixer recovery at each microphone period
 on:
   push:
-    branches: [probe/clock-paired-packet-loss-20261231]
+    branches: [probe/clock-paired-packet-results-20261231]
 permissions:
   contents: read
 env:
@@ -17,19 +17,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Install FFmpeg for ignored recording tests
-        run: |
-          sudo apt-get -o Acquire::Retries=2 update -qq
-          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends ffmpeg
-      - name: Run short and simulated one hour clock recovery tests
+      - name: Run simulated one hour clock recovery tests
         run: |
           set -o pipefail
-          python3 .github/cargo-check.py test --locked --release -p studio-core --test clock_recovery -- --include-ignored --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/replay" || { tail -28 "$RUNNER_TEMP/replay" | sed 's/^/::error::/'; exit 1; }
+          python3 .github/cargo-check.py test --locked --release -p studio-core --test clock_recovery -- replay_one_hour_per_period_with_unmarked_microphone_loss --exact --ignored --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/replay" || { tail -28 "$RUNNER_TEMP/replay" | sed 's/^/::error::/'; exit 1; }
           sed -n 's/^.*replay \(channel .*\|mic period .*\|[0-9].*pairs,.*\)$/::notice::replay \1/p' "$RUNNER_TEMP/replay"
-          grep '^test result: ok. 4 passed' "$RUNNER_TEMP/replay"
-      - name: Verify release core and platform tests including normally ignored media tests
-        run: |
-          python3 .github/cargo-check.py test --locked --release -p studio-core -p studio-platform --no-fail-fast -- --include-ignored --skip replay_one_hour --test-threads=1
-      - name: Lint the clock replay
-        run: |
-          python3 .github/cargo-check.py clippy --locked -p studio-core --test clock_recovery -- -D warnings
+          grep '^test result: ok. 1 passed' "$RUNNER_TEMP/replay"
