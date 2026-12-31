@@ -17,6 +17,20 @@ class ProgramCost(unittest.TestCase):
 
 
 class Transition(unittest.TestCase):
+    def test_fade_replay_keeps_resolution_and_cadence(self):
+        from unittest.mock import patch
+        from lite_overlay import fade_trial
+        with patch("pipewire_retry_recording.trial") as trial:
+            for height, fps in [(1080, 30), (1080, 60), (720, 60)]:
+                row = fade_trial("lite", "portal", 512, fps, height=height, replay=True)
+                trial.assert_called_with("lite", "portal", fps, row, profile=True)
+                self.assertEqual(row["draft_height"], height)
+                self.assertTrue(row["draft"] and row["draft_replay"])
+                self.assertFalse(row["restart"])
+            self.assertFalse(fade_trial("lite", "portal", 512, 30)["draft_replay"])
+            with self.assertRaises(ValueError):
+                fade_trial("lite", "portal", 512, 30, replay=1)
+
     def test_mint_and_fade_probes_follow_the_output_size(self):
         from lite_overlay import patch
         for height, point, expected in [(720, (32, 16), "128:64"), (1080, (32, 16), "192:96"),

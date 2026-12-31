@@ -33,13 +33,14 @@ def image_trial(lite, portal, period):
         return row
 
 
-def fade_trial(lite, portal, period, fps, *, height=720):
+def fade_trial(lite, portal, period, fps, *, height=720, replay=False):
     """Exercise the same live scene edits with both output sizes and cadences."""
     from pipewire_retry_recording import trial
 
-    if fps not in (30, 60) or period not in (128, 512) or height not in (720, 1080):
+    if type(replay) is not bool or fps not in (30, 60) or period not in (128, 512) or height not in (720, 1080):
         raise ValueError("expected a private draft profile")
-    row = dict(lite_steady=period, trace=True, restart=False, draft=True, draft_height=height)
+    row = dict(lite_steady=period, trace=True, restart=False, draft=True, draft_height=height,
+               draft_replay=replay)
     trial(lite, portal, fps, row, profile=True)
     return row
 

@@ -510,7 +510,13 @@ def review_steady(row, take, text, records, graph, points):
         from lite_overlay import check, costs
         row["overlay"] = check(take, text, fps=fps, height=height)
         row["program_cost"] = costs(text, int(count))
-    if row.get("restart_60"):
+    if row.get("draft_replay"):
+        from lite_steady_cuts import boundary_replay
+        if not row.get("draft") or row.get("aac_edits") or fps not in (30, 60) or int(count) % 3:
+            raise ValueError("expected unedited Studio segments with whole 10 ms windows")
+        decoded = inspect(take, fps, int(count), shared=set(), expected_size=(height*16//9, height))
+        row["decoded"] = boundary_replay(decoded)
+    elif row.get("restart_60"):
         from lite_steady_cuts import boundary_replay
         if fps != 60 or int(count) % 3:
             raise ValueError("expected whole 10 ms windows at 60 fps")
