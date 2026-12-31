@@ -108,6 +108,10 @@ fn windows_idle_loopback_mp4() {
         assert_eq!(control.frames(), 240);
         let missing = if late { 7 * 48_000 } else { 8 * 48_000 };
         assert_eq!(control.missing_audio_frames(), [missing, 0]);
+        assert_eq!(control.system_audio_seen(), late);
+        assert!(!control.next_attempt().system_audio_seen());
+        control.reset_audio();
+        assert!(!control.system_audio_seen());
         for index in 0..2 {
             let file = path.join(format!("{:05}.mp4", index + 1));
             verify(&file, index, late);

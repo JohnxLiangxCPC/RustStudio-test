@@ -533,7 +533,7 @@ impl Desktop {
         Some(format!("{scope}  ·  {duration} {detail}"))
     }
 
-    fn interruption_hint(&self, index: usize) -> Option<&'static str> {
+    fn interruption_hint(&self, index: usize) -> Option<(&'static str, Color32)> {
         let signal = self.recorder.control()?;
         if self.gains()[index] == 0
             || signal.stop_requested()
@@ -541,8 +541,16 @@ impl Desktop {
         {
             return None;
         }
-        interrupted_input(index, signal.current_audio_gaps()[index])
-            .or_else(|| dropout_hint(index, signal.recent_audio_loss()[index]))
+        #[cfg(windows)]
+        let waiting_for_playback = !signal.system_audio_seen();
+        #[cfg(not(windows))]
+        let waiting_for_playback = false;
+        input_notice(
+            index,
+            signal.current_audio_gaps()[index],
+            waiting_for_playback,
+        )
+        .or_else(|| dropout_hint(index, signal.recent_audio_loss()[index]).map(|s| (s, CORAL)))
     }
 
     // Separate short gaps on different inputs can keep the mix incomplete
@@ -618,8 +626,8 @@ impl Desktop {
                             !self.muted[i],
                             egui::Slider::new(&mut self.volume[i], 0..=100).suffix("%"),
                         );
-                        if let Some(text) = hints[i] {
-                            ui.label(RichText::new(text).color(CORAL).size(12.0));
+                        if let Some((text, color)) = hints[i] {
+                            ui.label(RichText::new(text).color(color).size(12.0));
                         } else if let Some(text) = self.silent_hint(i) {
                             ui.label(RichText::new(text).color(AMBER).size(12.0));
                         }
@@ -948,6 +956,30 @@ fn dropout_hint(index: usize, loss: studio_core::audio::RecentLoss) -> Option<&'
     } else {
         "Mic audio dropped out repeatedly. Check the mic and CPU load."
     })
+}
+
+fn input_notice(
+    index: usize,
+    missing: u64,
+    waiting_for_playback: bool,
+) -> Option<(&'static str, Color32)> {
+    let warning = interrupted_input(index, missing)?;
+    if index == 0 && waiting_for_playback {
+        Some(("Waiting for playback. You can still record.", MUTED))
+    } else {
+        Some((warning, CORAL))
+    }
+}
+
+#[test]
+fn waiting_for_playback_only_softens_the_first_system_gap() {
+    assert_eq!(input_notice(0, 2399, true), None);
+    let (text, color) = input_notice(0, 2400, true).unwrap();
+    assert!(text.contains("Waiting for playback"));
+    assert_eq!(color, MUTED);
+    assert_eq!(input_notice(0, 2400, false).unwrap().1, CORAL);
+    assert_eq!(input_notice(1, 2400, true).unwrap().1, CORAL);
+    assert_eq!(input_notice(0, 0, false), None);
 }
 
 fn interrupted_input(index: usize, missing: u64) -> Option<&'static str> {
@@ -2037,7 +2069,7 @@ fn lite_session() {
                 // The repeated-loss hint can persist after the current
                 // interruption ends. Check that interruption separately.
                 if let Some(expected) = interrupted_input(i, signal.current_audio_gaps()[i])
-                    && desktop.interruption_hint(i) == Some(expected)
+                    && desktop.interruption_hint(i) == Some((expected, CORAL))
                 {
                     interrupted[i] = true;
                 } else if interrupted[i]

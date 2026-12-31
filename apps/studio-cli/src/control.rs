@@ -327,6 +327,8 @@ struct Shared {
     dispatch_watch: OnceLock<DispatchWatch>,
     commands: Arc<Commands>,
     waiting: AtomicBool,
+    #[cfg(windows)]
+    system_audio_seen: AtomicBool,
     preview: Option<Mutex<Option<PreviewImage>>>,
     preview_hidden: AtomicBool,
     preview_delivered: AtomicBool,
@@ -1317,6 +1319,12 @@ impl Control {
         }
     }
 
+    /// Whether this timeline has mixed any system samples, even silent or muted ones.
+    #[cfg(windows)]
+    pub fn system_audio_seen(&self) -> bool {
+        self.0.system_audio_seen.load(Ordering::Relaxed)
+    }
+
     /// Current uninterrupted loss at the last mixed sample, in 48 kHz
     /// frames before gain. Zero means the gap has ended or never started.
     pub fn current_audio_gaps(&self) -> [u64; 2] {
@@ -1388,6 +1396,10 @@ impl Control {
         origin: u64,
         gaps: &studio_core::audio::GapStats,
     ) {
+        #[cfg(windows)]
+        if index == 0 && received > 0 && !self.system_audio_seen() {
+            self.0.system_audio_seen.store(true, Ordering::Relaxed);
+        }
         self.0.current_gap[index].store(gaps.current_frames, Ordering::Relaxed);
         let missing = studio_core::audio::FRAMES - received;
         if missing > 0 {
@@ -1460,6 +1472,8 @@ impl Control {
         all(target_os = "linux", feature = "linux-pipewire")
     ))]
     pub(crate) fn reset_audio(&self) {
+        #[cfg(windows)]
+        self.0.system_audio_seen.store(false, Ordering::Relaxed);
         if let Ok(mut diagnostics) = self.0.diagnostics.lock() {
             *diagnostics = None;
         }
