@@ -57,6 +57,7 @@ class LinkSize(unittest.TestCase):
                                            "other-rlib": [2, 0], "other-input": [0, 0]})
         self.assertNotIn("/private", json.dumps(report))
         self.assertEqual(owner("crt.o:(.text)", {}, "desktop@1"), "other-input")
+        self.assertEqual(owner("desktop.abc-cgu.3.rcgu.o:(.text)", {}, "desktop@1"), "desktop@1")
 
     def test_mismatched_map(self):
         for i, replacement in ((0, "GNU ld"), (1, line(16, 17, ".text")),

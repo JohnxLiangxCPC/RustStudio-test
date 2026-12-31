@@ -1,18 +1,38 @@
-name: Check Cargo contributions to Linux release code and read-only data
+name: Capture the Linux Lite release link footprint
 on:
   push:
-    branches: [probe/lite-linux-link-ownership-20261231]
+    branches: [probe/linux-lite-map-and-elf-20261231]
 permissions:
-  actions: read
   contents: read
 jobs:
   lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Prepare recording headers
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Build the recording GUI with an LLD map
+        run: |
+          set -eo pipefail
+          mkdir -p "$RUNNER_TEMP/inputs"
+          dir="$RUNNER_TEMP/inputs"
+          cargo rustc --locked --release -p desktop --bin desktop --features linux-recording --message-format=json-render-diagnostics -- -C "link-arg=-Wl,-Map=$dir/lite.map" > "$dir/artifacts.jsonl" 2> "$RUNNER_TEMP/build" || { tail -12 "$RUNNER_TEMP/build" | sed 's/^/::error::/'; exit 1; }
+          rustc --version | sed 's/^/::notice::/'
+          readelf -WS target/release/desktop > "$dir/sections.txt"
+          grep -E ' \.text | \.rodata ' "$dir/sections.txt" | sed 's/^/::notice::/'
+          head -1 "$dir/lite.map" | sed 's/^/::notice::/'
+          grep -Em1 '\.rlib.*:\(\.text' "$dir/lite.map" | cut -c1-240 | sed 's/^/::notice::/'
+          awk '/desktop.*rcgu.o:/ && !/rlib/ {print "::notice::" substr($0,1,350);exit}' "$dir/lite.map"
+          awk '/compiler-artifact/ && /libegui_system_font_provider/ {print "::notice::" substr($0,1,320);exit}' "$dir/artifacts.jsonl"
+          stat -c '::notice::bytes %s' target/release/desktop
+          sha256sum target/release/desktop | sed 's/^/::notice::/'
+          sha256sum "$dir"/{artifacts.jsonl,lite.map,sections.txt} > "$RUNNER_TEMP/files"
+
       - name: Check map accounting and invalid data
         run: |
           set -eo pipefail
@@ -27,29 +47,12 @@ jobs:
           python3 -B packaging/cargo_notices.py > "$out/evidence" 2> "$out/log"
           python3 -B packaging/cargo_sbom.py Debian --evidence "$out/evidence" > "$out/sbom" 2> "$out/log"
           echo 'd6038a1c23147df1cd8b68d69cdfd128be981cda9b33cab98df2fe2c0597d552  '"$out/sbom" | sha256sum -c
-      - name: Read only the matching public measurement
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eo pipefail
-          out="$RUNNER_TEMP"
-          trap 'tail -10 "$out/log" | sed "s/^/::error::/"' ERR
-          for n in $(seq 1 50); do
-            res=$(gh api repos/$GITHUB_REPOSITORY/actions/runs/52952973298 --jq '[.head_sha,.status,.conclusion]|join(" ")' 2> "$out/log")
-            case "$res" in
-              "c25931028f247821ad92171eb142cea6c2b0d9c2 completed success") break;;
-              "c25931028f247821ad92171eb142cea6c2b0d9c2 in_progress "*) sleep 15;;
-              *) echo "::error::unexpected source $res"; exit 1;;
-            esac
-          done
-          test "$res" = "c25931028f247821ad92171eb142cea6c2b0d9c2 completed success"
-          gh run download 52952973298 --name link-measurements --dir "$out/m" 2> "$out/log"
       - name: Reconcile both sections and retain only aggregate package sizes
         run: |
           set -eo pipefail
           out="$RUNNER_TEMP"
           trap 'tail -12 "$out/log" | sed "s/^/::error::/"' ERR
-          python3 -B benches/linux_link_size.py "$out/sbom" "$out/m/artifacts.jsonl" "$out/m/sections.txt" "$out/m/lite.map" > "$out/report" 2> "$out/log"
+          python3 -B benches/linux_link_size.py "$out/sbom" "$out/inputs/artifacts.jsonl" "$out/inputs/sections.txt" "$out/inputs/lite.map" > "$out/report" 2> "$out/log"
           python3 - "$out/report" 2> "$out/log" <<'PY'
           from pathlib import Path
           import json, sys, hashlib, gzip, base64
@@ -68,3 +71,10 @@ jobs:
           for i,part in enumerate(parts,1):
               print(f"::notice::BYTES {i}/{len(parts)} {part}")
           PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: link-measurements
+          path: ${{ runner.temp }}/inputs
+          retention-days: 1
+          if-no-files-found: error

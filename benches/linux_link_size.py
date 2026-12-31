@@ -61,7 +61,7 @@ def owner(source, owners, app):
     archive = re.search(r"(?:^|/)([^/()]+\.rlib)\(", source)
     if archive:
         return owners.get(archive[1], "other-rlib")
-    if re.search(r"(?:^|/)desktop-[0-9a-f]+\.[^/]+\.rcgu\.o:\(", source):
+    if re.search(r"(?:^|/)desktop(?:-[0-9a-f]+)?\.[^/]+\.rcgu\.o:\(", source):
         return app
     if source.startswith("<internal>:"):
         return "linker"
