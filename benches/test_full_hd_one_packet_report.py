@@ -81,6 +81,36 @@ class PacketSummary(TestCase):
             with self.subTest(lo=lo, hi=hi), self.assertRaisesRegex(ValueError, "server wait"):
                 summarize(t)
 
+    def test_unmatched_return_windows_stay_separate_from_paired_counts(self):
+        t = trial()
+        self.assertNotIn("unmatched_windows", summarize(t))
+        t["one_packet"][0]["matched"] = False
+        left, right = [track["gaps"][0] for track in t["cycles"].values()]
+        for gap in (left, right):
+            gap["returning"] = 557
+            gap["return_window"]["returning"]["in_worker"] = True
+            gap["return_window"]["following"]["in_worker"] = False
+        row = summarize(t)
+        self.assertEqual(row["unmatched_windows"], [
+            dict(start=500, frames=128, returning="inside", following="outside")])
+        self.assertEqual((row["matched"], row["unmatched"], row["groups"]), (0, 128, []))
+        for gap in (left, right):
+            gap["return_window"]["returning"]["in_worker"] = False
+        self.assertEqual(summarize(t)["unmatched_windows"][0]["returning"], "outside")
+        right["return_window"]["following"] = None
+        self.assertEqual(summarize(t)["unmatched_windows"][0]["following"], "unknown")
+        right["returning"] += 1
+        self.assertEqual(summarize(t)["unmatched_windows"][0]["returning"], "unknown")
+        right["returning"] -= 1
+        for bad in (True, 0):
+            right["return_window"]["returning"]["in_worker"] = bad
+            with self.assertRaisesRegex(ValueError, "worker coverage"):
+                summarize(t)
+        t["stage"] = "profile"
+        t["discontinuity"] = {}
+        t["packets"] = t.pop("cycles")
+        self.assertEqual(summarize(t)["unmatched_windows"][0]["returning"], "unknown")
+
     def test_reject_inconsistent_reports(self):
         for case in ("edge", "order", "threshold", "scheduler", "mix", "summary"):
             t = trial()

@@ -1,7 +1,7 @@
-name: Compare PipeWire driver wait intervals against controls
+name: Check uncovered audio losses near recording boundaries
 on:
   push:
-    branches: [probe/driver-wait-summary-20261231]
+    branches: [probe/worker-coverage-20261231]
 permissions:
   contents: read
 env:
@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_full_hd_one_packet test_full_hd_preceding test_full_hd_one_packet_report test_full_hd_empty_schedule test_recording_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_full_hd_one_packet test_full_hd_preceding test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_empty_schedule test_recording_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }

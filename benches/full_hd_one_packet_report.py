@@ -66,6 +66,24 @@ def driver_group(take, entry, gap):
             higher("through_signal"), higher("until_next_tick"))
 
 
+def worker_coverage(gaps, edge):
+    """Both inputs must report the same return edge relative to the worker span."""
+    flags = []
+    for gap in gaps.values():
+        row = (gap.get("return_window") or {}).get(edge)
+        flag = row.get("in_worker") if row is not None else None
+        if flag is not None and type(flag) is not bool:
+            raise ValueError("invalid worker coverage")
+        flags.append(flag)
+    if None in flags or gaps["system"].get("returning") is None:
+        return "unknown"
+    if gaps["system"]["returning"] != gaps["microphone"].get("returning"):
+        return "unknown"
+    if flags[0] != flags[1]:
+        raise ValueError("inconsistent worker coverage")
+    return "inside" if flags[0] else "outside"
+
+
 def summarize(take):
     strict = take["stage"] == "complete"
     if (not strict and take["stage"] != "profile") or strict == ("discontinuity" in take):
@@ -88,12 +106,16 @@ def summarize(take):
     frames = Counter()
     groups = Counter()
     drivers = Counter()
+    unmatched = []
     for (start, size, indices, gaps), entry in zip(expected, take["one_packet"], strict=True):
         if (entry["start"], entry["frames"], entry["indices"]) != (start, size, indices):
             raise ValueError("decoded loss disagrees with single packet trace")
         frames["decoded"] += size
         if not entry["matched"]:
             frames["unmatched"] += size
+            coverage = {edge: worker_coverage(gaps, edge) if strict else "unknown"
+                        for edge in ("returning", "following")}
+            unmatched.append(dict(start=start, frames=size, **coverage))
             continue
         verify_counts(take, entry, gaps)
         if "driver" in entry:
@@ -125,6 +147,8 @@ def summarize(take):
                   decoded=frames["decoded"], matched=frames["matched"], unmatched=frames["unmatched"],
                   groups=[dict(recorder=r, xruns=x, server=s, capture=c, frames=n)
                           for (r, x, s, c), n in sorted(groups.items())])
+    if unmatched:
+        result["unmatched_windows"] = unmatched
     if drivers:
         result["driver_groups"] = [
             dict(waits=w, spacing=s, signal=d, through_signal=a, until_next_tick=b, events=n)
