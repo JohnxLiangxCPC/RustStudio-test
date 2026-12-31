@@ -1,0 +1,120 @@
+"""Compare final SPA waits with driver spacing at fully shared one-packet losses."""
+import argparse
+import json
+from pathlib import Path
+
+from full_hd_return_order import INPUTS, bounds, summarize as shared_order
+
+RATE = 48_000
+NS = 1_000_000_000
+
+
+def offsets(values, reference):
+    return [x-reference for x in values]
+
+
+def timing(gap, packet):
+    """All times are relative to the rounded clock of the returning packet."""
+    dispatch = gap["dispatch"]
+    order = dispatch["order"]
+    a, b = order.get("prior_driver_ns"), order.get("return_driver_ns")
+    exit_time = bounds(order, "exit_ns")
+    dequeue = bounds(order, "dequeue_ns")
+    wait = gap["wait_ns"]
+    if None in (a, b, exit_time, dequeue, wait) or packet["read"] is None:
+        return None
+    size = gap["prior_frames"]
+    if type(wait) is not int or wait < 0 or dispatch["waited_period"] != (wait*RATE >= size*NS):
+        raise ValueError("inconsistent recorder wait")
+    if dequeue != bounds(packet, "returning_ns"):
+        raise ValueError("dequeue anchor changed")
+    parts = dispatch["poll_ns"]
+    delay = parts.get("callback_to_dequeue")
+    if delay is None:
+        delay = parts["first_to_input"]+parts["input_to_dequeue"]
+    if (offsets(dequeue, delay) != bounds(dispatch, "callback_cycle_ns")
+            or offsets(dequeue, delay+parts["after"]) != exit_time):
+        raise ValueError("event exit and packet clocks disagree")
+    if type(a) is not int or type(b) is not int or a >= b:
+        raise ValueError("invalid driver order")
+    # Only accept signals demonstrably inside adjacent cycles. Each edge
+    # may be half a 48 kHz tick away from its rounded reference.
+    if not (a < order["scheduled_ns"] <= b
+            and max(-a, b)*RATE < size*NS-500_024_000):
+        return None
+    lo, hi = packet["read"]["capture"]
+    if (lo is not None and wait < lo) or (hi is not None and wait > hi):
+        raise ValueError("worker wait outside measurement")
+    after = packet.get("after_driver_min_ns")
+    limit = packet.get("through_driver_max_ns")
+    if (limit is None) != (after is None) or limit is not None and (
+            limit < 0 or after != max(0, wait-limit)):
+        raise ValueError("inconsistent later charge")
+
+    def inside(signal):
+        # Preserve uncertainty if the signal touches either endpoint.
+        if signal < exit_time[0]-parts["wait"] or signal > exit_time[1]:
+            return False
+        if exit_time[1]-parts["wait"] < signal < exit_time[0]:
+            return True
+        return None
+
+    phases = [inside(t) for t in (a, b)]
+    span = b-a
+    row = dict(spacing_ns=span, return_driver_ns=b, compressed=2*span*RATE < size*NS,
+               wait_ns=wait, long=dispatch["waited_period"], after_driver_min_ns=after,
+               both_inside=False if False in phases else None if None in phases else True,
+               exit_minus_return_ns=offsets(exit_time, b), dequeue_minus_exit_ns=delay+parts["after"],
+               driver_residual_ns=offsets(exit_time, a+wait))
+    # These signed differences describe durations, not the start of a
+    # kernel scheduling interval. Do not assign an absent signal to a peer.
+    signal = order.get("prior_input_ns")
+    if signal is not None:
+        earlier = dispatch["signals"]["preceding"]
+        if (earlier is None or earlier["cycle"] != gap["returning"]-1
+                or earlier["exit_minus_signal_ns"] != offsets(exit_time, signal)):
+            raise ValueError("prior input signal disagrees")
+        row["input_residual_ns"] = offsets(exit_time, signal+wait)
+    return row
+
+
+def summarize(take):
+    linked = shared_order(take)
+    result = dict(shared=linked["shared"], unmatched=linked["shared"], events=[])
+    if not linked["matched"]:
+        return result
+    by_start = {}
+    for name in INPUTS:
+        track = take["cycles"][name]
+        pairs = take["paired_workers"]["packets"][name]
+        lookups = {}
+        for index, (gap, packet) in enumerate(zip(track["gaps"], pairs, strict=True)):
+            if gap["shared_frames"] != gap["frames"]:
+                continue
+            key = gap["start"], gap["frames"]
+            if key in lookups:
+                raise ValueError("duplicate shared loss")
+            lookups[key] = index, gap, packet
+        by_start[name] = lookups
+    for item in linked["matched"]:
+        start, width = item["start"], item["frames"]
+        event = dict(start=start, frames=width)
+        for name in INPUTS:
+            index, gap, packet = by_start[name][start, width]
+            row = timing(gap, packet)
+            if row is None:
+                break
+            event[name] = dict(index=index, **row)
+        else:
+            if any(event["system"][k] != event["microphone"][k] for k in ("spacing_ns", "return_driver_ns")):
+                raise ValueError("shared driver signals disagree")
+            result["events"].append(event)
+            result["unmatched"] -= width
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path)
+    data = json.loads(parser.parse_args().report.read_text(encoding="utf-8"))
+    print(json.dumps([summarize(take) for take in data["takes"]], separators=(",", ":")))
