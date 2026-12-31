@@ -94,6 +94,31 @@ def read_interval(row, start, end):
     return row
 
 
+def split_charge(logs, head, tail):
+    """Counter change between the last read before a split and the first after it."""
+    if not logs or not head or not tail:
+        return None
+    result = {}
+    for name in WORKERS:
+        # Inner spans exclude the crossing. Outer spans include it twice.
+        # Cancellation is exact because both splits use the same timeline.
+        estimates = []
+        for edge, sign in ((0, 1), (1, -1)):
+            whole, first, last = [row[name][edge] for row in (logs, head, tail)]
+            if None in (whole, first, last):
+                continue
+            change = sign*(whole-first-last)
+            if change < 0 or max(first, last) > whole:
+                raise ValueError("timer split disagrees with enclosing observations")
+            estimates.append(change)
+        if not estimates:
+            return None
+        if len(set(estimates)) != 1:
+            raise ValueError("inner and outer crossing charges disagree")
+        result[name] = estimates[0]
+    return result
+
+
 def details(trace, paired):
     """Reject incomplete rows instead of treating an older report as measured zero."""
     if "timer_charges" not in paired:
@@ -107,10 +132,11 @@ def details(trace, paired):
         if (offset in output or count(data["offset_ns"]) != offset
                 or count(data["copies"]) != timer["copies"]):
             raise ValueError("misplaced timer observation")
-        output[offset] = data
+        output[offset] = dict(data)
         fields = {"offset_ns", "copies"}
         if "next_log_minus_target_ns" in timer:
             a, b = timer["log_minus_target_ns"]+999, timer["next_log_minus_target_ns"]
+            output[offset].update(log_ns=[a-999, a], next_log_ns=[b, b+999])
             fields.add("logs")
             logs = read_interval(data["logs"], a, b)
             splits = []
@@ -128,14 +154,8 @@ def details(trace, paired):
                 fields.update((left, right))
                 head = read_interval(data[left], a, split)
                 tail = read_interval(data[right], split, b)
-                if logs and head and tail:
-                    for name in WORKERS:
-                        lows = (head[name][0], tail[name][0])
-                        highs = (head[name][1], tail[name][1])
-                        lo, hi = logs[name]
-                        if (lo is not None and sum(v or 0 for v in lows) > lo
-                                or hi is not None and None not in highs and sum(highs) < hi):
-                            raise ValueError("timer split disagrees with enclosing observations")
+                key = "target_charge_ns" if left == "before_target" else "ready_charge_ns"
+                output[offset][key] = split_charge(logs, head, tail)
         if set(data) != fields:
             raise ValueError("unexpected timer evidence")
     return output

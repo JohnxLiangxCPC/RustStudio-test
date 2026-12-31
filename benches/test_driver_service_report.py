@@ -1,7 +1,7 @@
 import unittest
 
 from driver_service import observe
-from driver_service_report import analyze, crossing, details, difference, read_interval
+from driver_service_report import analyze, crossing, details, difference, read_interval, split_charge
 from lite_paired_schedule import Timeline
 from test_full_hd_repeat_report import with_timers
 
@@ -89,6 +89,31 @@ class ServiceReport(unittest.TestCase):
         rows[0]["ready_ns"] += 1
         with self.assertRaisesRegex(ValueError, "entry time"):
             analyze(t)
+
+    def test_crossing_charge_matches_known_reads_despite_truncated_log_times(self):
+        rows = [(j*1000, j*1000+50, (0, 100000*(j//3), j), (0, 7*j, j)) for j in range(14)]
+        times = Timeline(rows)
+        for t in range(2100, 10001, 37):
+            trace = dict(repeats=[], absent=[dict(offset_ns=t, copies=0, log_minus_target_ns=1000-t,
+                                                  next_log_minus_target_ns=11000-t)])
+            data = dict(timer_charges=observe(trace, times, 0, 13000))
+            entry = details(trace, data)[t]
+            left = max(i for i, x in enumerate(rows) if x[1] <= t)
+            right = min(i for i, x in enumerate(rows) if x[0] >= t)
+            for i, worker in enumerate(("server", "capture"), 2):
+                self.assertEqual(entry["target_charge_ns"][worker], rows[right][i][1]-rows[left][i][1])
+            self.assertNotIn("target_charge_ns", data["timer_charges"][0])
+
+    def test_split_requires_consistent_inner_and_outer_results(self):
+        def sample(a, b):
+            return dict(server=[a, b], capture=[0, 0])
+
+        self.assertEqual(split_charge(sample(90, 130), sample(30, 70), sample(40, 80))["server"], 20)
+        self.assertEqual(split_charge(sample(90, 130), sample(None, 70), sample(40, 80))["server"], 20)
+        self.assertEqual(split_charge(sample(90, 130), sample(30, None), sample(40, 80))["server"], 20)
+        self.assertIsNone(split_charge(sample(90, 130), sample(30, None), sample(None, 80)))
+        with self.assertRaisesRegex(ValueError, "charges disagree"):
+            split_charge(sample(90, 130), sample(30, 71), sample(40, 80))
 
     def test_reject_missing_displaced_or_impossible_bounds(self):
         for patch in (dict(copies=1), dict(offset_ns=1337), dict(from_ready={}), dict(before_target={})):
