@@ -220,6 +220,19 @@ class RotationDelay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "decreasing"):
             counter_window(readings + [(17, 2)], 13, 15, 17)
 
+    def test_worker_retry_excludes_partial_reads_and_drain(self):
+        from timeout_profile import retry_worker
+        points = [(8, 11, (0, 0, 0)), (14, 15, (10, 20, 30)), (20, 22, (11, 20, 31)),
+                  (28, 30, (13, 24, 31)), (31, 33, (25, 25, 35)), (41, 43, (30, 30, 37))]
+        row = retry_worker(points, 10, 32)
+        self.assertEqual(row["observations"], 3)
+        self.assertEqual(row["sample"], dict(start_after_ns=5, end_before_ns=4, span_ns=13,
+                         read_uncertainty_ns=3, largest_interval_ns=6, cpu_ns=3, runnable_wait_ns=4, slices=1))
+        self.assertEqual(retry_worker(points, 11, 21), dict(observations=1, sample=None))
+        self.assertIsNone(retry_worker([], 10, 32)["sample"])
+        with self.assertRaisesRegex(ValueError, "invalid worker interval"):
+            retry_worker(points[::-1], 10, 32)
+
     def test_timeout_profile_keeps_worker_window_and_drops_post_timeout_cycles(self):
         from probe_drivers import DRIVERS, NODES
         from timeout_profile import deadline_profile

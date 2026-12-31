@@ -2353,7 +2353,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 proc.stdin.write(b"\n")
                 proc.stdin.flush()
             row["stage"] = "finish"
+            extra = ()
+            if external is not None and row.get("sync_timeout"):
+                from timeout_profile import sample_timeout_worker
+                extra = sample_timeout_worker(proc, handle)
             status = proc.wait(timeout=20)
+
             def timeout_evidence(text, *, controlled):
                 from rotation_timing import queue_timeout
                 from timeout_profile import deadline_profile
@@ -2364,7 +2369,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     raise RuntimeError("timeout profiler exit")
                 raw.seek(0)
                 prefix["profile"] = deadline_profile(json.load(raw), graph, driver_start, text,
-                                                      prefix["timeout"], points)
+                                                      prefix["timeout"], points, extra=extra)
                 return prefix
 
             if external is not None and row.get("sync_timeout"):

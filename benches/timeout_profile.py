@@ -23,7 +23,43 @@ def counter_window(readings, first, last, end):
                 unassigned=None if total is None else total-(before or 0)-(during or 0))
 
 
-def deadline_profile(records, graph, start, output, blocked, points):
+def sample_timeout_worker(proc, handle):
+    """Only sample the disposable timeout fixture, never a normal pressure take."""
+    import time
+    from worker_trace_pair import sample
+
+    readings = []
+    stop = time.monotonic() + .45
+    while time.monotonic() < stop and proc.poll() is None:
+        try:
+            readings.append(sample(handle))
+        except ProcessLookupError:
+            # The recorder may release the capture thread before draining the MP4.
+            break
+        time.sleep(.01)
+    return readings
+
+
+def retry_worker(readings, start, end):
+    """Only count complete schedstat reads strictly within the known retry."""
+    from pipewire_retry_recording import worker_intervals
+
+    covered = [point for point in readings if start <= point[0] and point[1] <= end]
+    result = dict(observations=len(covered), sample=None)
+    if len(covered) < 2:
+        return result
+    costs = worker_intervals(covered)
+    first, last = covered[0], covered[-1]
+    result["sample"] = dict(
+        start_after_ns=first[1]-start, end_before_ns=end-last[0],
+        span_ns=last[0]-first[1], read_uncertainty_ns=first[1]-first[0]+last[1]-last[0],
+        largest_interval_ns=max(x[0] for x in costs),
+        cpu_ns=sum(x[1] for x in costs), runnable_wait_ns=sum(x[2] for x in costs),
+        slices=sum(x[3] for x in costs))
+    return result
+
+
+def deadline_profile(records, graph, start, output, blocked, points, *, extra=()):
     from native_external_load import Competition
     from pipewire_retry_recording import worker_intervals
 
@@ -59,4 +95,5 @@ def deadline_profile(records, graph, start, output, blocked, points):
     return dict(startup=startup, observed_ns=end-capture, cycles=len(ticks), missed_cycles=sum(periods)-len(periods),
                 retry_cycles=sum(last <= t["stamp"] <= end for t in ticks),
                 uncertain_cycles=sum(first <= t["stamp"] < last for t in ticks),
-                last_cycle_before_ns=end-ticks[-1]["stamp"], counters=counters, worker=worker)
+                last_cycle_before_ns=end-ticks[-1]["stamp"], counters=counters, worker=worker,
+                retry_worker=retry_worker(extra, last, end))

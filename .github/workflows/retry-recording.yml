@@ -1,7 +1,7 @@
-name: Locate one interrupted PipeWire input before the Linux queue timeout
+name: Bound PipeWire worker scheduling inside the rejected Linux queue retry
 on:
   push:
-    branches: [probe/linux-timeout-input-loss-20261231]
+    branches: [probe/linux-queue-retry-schedstat-20261231]
 permissions:
   contents: read
 env:
@@ -61,9 +61,11 @@ jobs:
           import traceback
           from rotation_delay import timeout_plans, run
           errors=0
-          for plan in timeout_plans(interrupt=True):
+          for plan in timeout_plans():
               try:
                   result=run(Path("/probe"),Path("/portal"),plan)
+                  observed=result["profile"]["retry_worker"]
+                  assert observed["observations"]>=2 and observed["sample"]["span_ns"]>0
                   print(json.dumps(result,separators=(",",":"), allow_nan=False), flush=True)
               except Exception as error:
                   errors+=1
