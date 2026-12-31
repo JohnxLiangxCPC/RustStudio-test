@@ -4,7 +4,7 @@ from collections import Counter
 import json
 from pathlib import Path
 
-from preview_pressure import cases
+from preview_pressure import cases, period_cases
 from preview_watch import ROLES
 
 
@@ -57,22 +57,37 @@ def preview(p, period):
         raise ValueError("inconsistent preview totals")
 
 
-def summarize(rows, *, loaded):
-    order = cases() if loaded else [(flag, None) for flag in (False, True, True, False)]
+def summarize(rows, *, loaded, fixed_player=False):
+    if fixed_player:
+        loaded = True
+        order = [(False, nice) for _, nice in period_cases()]
+    else:
+        order = cases() if loaded else [(flag, None) for flag in (False, True, True, False)]
     groups = {}
     owners = [sorted([ROLES["mic"], ROLES["system"]]), []] * 2
     for i, (row, (removed, nice)) in enumerate(zip(rows, order, strict=True)):
         if (row["stage"] != "complete" or row["observe_preview"] is not True or row["pauses"]
                 or row["preview_restart"] is not removed or row["owners"] != owners or row["request"] != 960):
             raise ValueError("unexpected preview conditions")
+        if fixed_player:
+            if natural(row["extra_period"]) != period_cases()[i][0]:
+                raise ValueError("unexpected player period")
+        elif "extra_period" in row:
+            raise ValueError("use --fixed-player for continuous playback trials")
         if loaded:
-            if (row["load_case"], row["encoder_nice"], row["encoder_slot"], row["server_slot"]) != (
-                    i + 1, nice, i // 4, i // 4):
+            slot = i // (len(order) // 2)
+            actual = tuple(natural(row[k]) for k in ("load_case", "encoder_nice", "encoder_slot", "server_slot"))
+            if actual != (i + 1, nice, slot, slot):
                 raise ValueError("mismatched load condition")
         elif any(k in row for k in ("load_case", "encoder_nice", "server_slot", "encoder_slot")):
             raise ValueError("unexpected load")
         for phase, p in zip(("initial", "reopened"), row["previews"], strict=True):
-            period = 512 if phase == "reopened" and removed else 128
+            if fixed_player:
+                period = row["extra_period"]
+                if label(p["background_xruns"]) == "unavailable":
+                    raise ValueError("missing background player counters")
+            else:
+                period = 512 if phase == "reopened" and removed else 128
             key = f"{phase}-{period}" + (f"-nice{nice}" if loaded else "")
             g = groups.setdefault(key, dict(previews=0, missing=[0, 0], elapsed_ns=0, repeated_stamps=0,
                                             loss={}, clear={}))
@@ -90,16 +105,50 @@ def summarize(rows, *, loaded):
                 if not natural(p["encoder_progress"]):
                     raise ValueError("encoder stopped")
                 g["encoder_progress"] = g.get("encoder_progress", 0) + p["encoder_progress"]
-    return groups
+    return fixed_comparison(rows, groups) if fixed_player else groups
+
+
+def rate_change(first, second, route):
+    """Compare new loss per observed second without rounding."""
+    left = first["missing"][route] * second["elapsed_ns"]
+    right = second["missing"][route] * first["elapsed_ns"]
+    return "lower" if right < left else "higher" if right > left else "same"
+
+
+def fixed_comparison(rows, groups):
+    """Keep worker slot, nice and selection number fixed across the three requests."""
+    pairs = {}
+    for row in rows:
+        for phase, p in zip(("initial", "reopened"), row["previews"], strict=True):
+            match = (row["server_slot"], row["encoder_nice"], phase)
+            periods = pairs.setdefault(match, {})
+            if p["period"] in periods:
+                raise ValueError("duplicate playback condition")
+            periods[p["period"]] = p
+    if len(pairs) != 8 or any(set(series) != {128, 256, 512} for series in pairs.values()):
+        raise ValueError("missing playback condition")
+    changes = {}
+    for a, b in ((128, 256), (256, 512), (128, 512)):
+        changes[f"{a}-{b}"] = {
+            name: Counter(rate_change(series[a], series[b], i) for series in pairs.values())
+            for i, name in enumerate(("system", "mic"))
+        }
+    for g in groups.values():
+        # One millisecond is 48 stereo frames. Always normalize from counts and duration.
+        g["missing_ms_per_second"] = [round(frames * 10**9 / (48 * g["elapsed_ns"]), 3)
+                                      for frames in g["missing"]]
+    return dict(groups=groups, matched_rates=changes)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--loaded", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--loaded", action="store_true")
+    mode.add_argument("--fixed-player", action="store_true", help="compare the three retained player periods")
     args = parser.parse_args()
     try:
-        result = summarize(json.loads(args.report.read_bytes()), loaded=args.loaded)
+        result = summarize(json.loads(args.report.read_bytes()), loaded=args.loaded, fixed_player=args.fixed_player)
     except (KeyError, ValueError, TypeError, OSError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))

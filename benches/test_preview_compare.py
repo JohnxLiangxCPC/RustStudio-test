@@ -1,17 +1,25 @@
 import unittest
 
-from preview_compare import ROLES, cases, label, summarize
+from preview_compare import ROLES, cases, label, period_cases, rate_change, summarize
 
 
-def fixture(loaded=False):
+def fixture(loaded=False, fixed=False):
     result = []
     order = cases() if loaded else [(flag, None) for flag in (False, True, True, False)]
+    if fixed:
+        loaded = True
+        order = [(False, nice) for _, nice in period_cases()]
     for i, (remove, nice) in enumerate(order):
         row = dict(stage="complete", observe_preview=True, pauses=[], preview_restart=remove, request=960,
                    owners=[sorted([ROLES["mic"], ROLES["system"]]), []] * 2, previews=[])
         if loaded:
-            row.update(load_case=i+1, encoder_nice=nice, encoder_slot=i//4, server_slot=i//4)
-        for period in (128, 512 if remove else 128):
+            slot = i // (len(order) // 2)
+            row.update(load_case=i+1, encoder_nice=nice, encoder_slot=slot, server_slot=slot)
+        periods = (128, 512 if remove else 128)
+        if fixed:
+            row["extra_period"] = period_cases()[i][0]
+            periods = (row["extra_period"],) * 2
+        for period in periods:
             counters = dict(xruns={k: [0, 0] for k in ROLES},
                             runnable_wait_ns=dict(server=[3_000_000, 4_000_000], capture=[0, 300]))
             windows = [dict(**counters, missing=[0, 0], end_ns=i*20_000_000) for i in range(1, 121)]
@@ -20,12 +28,48 @@ def fixture(loaded=False):
                         initial_missing=[0, 128], last_missing=[128, 128], missing=[128, 0], intervals=windows)
             if loaded:
                 item["encoder_progress"] = 80
+            if fixed:
+                item["background_xruns"] = [0, 1]
             row["previews"].append(item)
         result.append(row)
     return result
 
 
 class Comparison(unittest.TestCase):
+    def test_compare_with_player_still_active(self):
+        rows = fixture(fixed=True)
+        for row in rows:
+            if row["extra_period"] == 512:
+                for p in row["previews"]:
+                    p["missing"] = [0, 0]
+                    p["last_missing"] = [0, 128]
+                    p["intervals"][0]["missing"] = [0, 0]
+        result = summarize(rows, loaded=False, fixed_player=True)
+        self.assertEqual(len(result["groups"]), 12)
+        self.assertEqual(result["groups"]["initial-128-nice0"]["missing_ms_per_second"], [1.111, 0])
+        self.assertEqual(result["matched_rates"]["128-256"]["system"], {"same": 8})
+        self.assertEqual(result["matched_rates"]["256-512"], {"system": {"lower": 8}, "mic": {"same": 8}})
+
+    def test_equal_counts_can_mean_different_rates(self):
+        first = dict(missing=[2, 0], elapsed_ns=10**10)
+        second = dict(missing=[2, 0], elapsed_ns=10**10 + 1)
+        self.assertEqual(rate_change(first, second, 0), "lower")
+        self.assertEqual(rate_change(second, first, 0), "higher")
+        self.assertEqual(rate_change(first, second, 1), "same")
+
+    def test_reject_incomplete_or_mixed_period_runs(self):
+        rows = fixture(fixed=True)
+        with self.assertRaises(ValueError):
+            summarize(rows, loaded=True)
+        for bad in (dict(extra_period=256), dict(server_slot=1), dict(preview_restart=True),
+                    dict(encoder_nice=10), dict(encoder_slot=False)):
+            with self.assertRaises(ValueError):
+                summarize([rows[0] | bad, *rows[1:]], loaded=False, fixed_player=True)
+        for bad in (dict(period=256), dict(background_xruns=None), dict(background_xruns=[3, 1])):
+            row = rows[0] | {"previews": [rows[0]["previews"][0] | bad, rows[0]["previews"][1]]}
+            with self.assertRaises(ValueError):
+                summarize([row, *rows[1:]], loaded=False, fixed_player=True)
+
     def test_threshold_and_unknown(self):
         self.assertEqual(label([0, 0]), "no")
         self.assertEqual(label([0, 1]), "uncertain")
