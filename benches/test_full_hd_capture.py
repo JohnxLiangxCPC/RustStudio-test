@@ -433,6 +433,42 @@ class InterruptedProfile(unittest.TestCase):
         self.assertEqual(local["windows"]["microphone"], [dict(gap_delta=1, returning=1, following=None)])
         self.assertEqual(local["mix_frames"]["unknown"], 520)
 
+    @patch("full_hd_capture.verify_files", return_value=[])
+    def test_local_driver_order_needs_independent_unique_closed_intervals(self, verify):
+        text = self.packet_evidence().replace("poll: 0 unavailable", (
+            "poll: 0 0 intervening, before final poll 99 ns, until dequeue 24999900 ns, "
+            "intervening time 0 ns, first callback 24999800 ns, callback relative to cycle 299 to 301 ns, "
+            "input after first 10 ns, CPU before callback 6 ns, "
+            "SPA before/wait/after 5/24999786/9 ns, CPU 1/3/2 ns, poll request 10 ms"))
+        graph = {name: (i, 100+i) for i, name in enumerate(("Dummy-Driver", *hd.NODES))}
+        points = [(0, 10, (0, 0, 0)), (58_000_000_000, 58_000_000_010, (1, 0, 1))]
+
+        def inspect(*, duplicate=6, sample=text, **change):
+            report, records = {}, []
+            stamps = [10**9+i*10**7 for i in sorted([*range(8), duplicate])] + [57_000_000_100]
+            for i, stamp in enumerate(stamps):
+                driver = dict(type="driver", id=0, signal=stamp+130, status="finished")
+                if stamp == 1_040_000_000:
+                    driver.update(change)
+                records.extend([dict(type="info", count=i),
+                                dict(type="clock", id=0, duration=480, rate="1/48000", nsec=stamp), driver])
+                for name in hd.NODES:
+                    records.append(dict(type="follower", name=name, id=graph[name][0], xrun_count=0))
+            with self.assertRaises(hd.ProfileBreak):
+                hd.finish(report, "folder", io.StringIO(json.dumps(records)), graph, points, None, sample, True, None)
+            self.assertNotIn("cycles", report)
+            self.assertIsNone(report["packets"]["microphone"]["gaps"][0]["xrun_delta"])
+            return report["discontinuity"]["unaligned"]["local"]["windows"]["microphone"][0]
+
+        self.assertEqual(inspect()["driver_order"], dict(scheduled_ns=0, prior_driver_ns=-9999870,
+                                                          return_driver_ns=130, exit_ns=[290, 292],
+                                                          dequeue_ns=[399, 401]))
+        for option in (dict(duplicate=5), dict(signal=1_039_999_999), dict(signal=1_050_000_000),
+                       dict(id=1), dict(status="triggered"), dict(signal=True), dict(sample=self.packet_evidence())):
+            with self.subTest(option=option):
+                self.assertNotIn("driver_order", inspect(**option))
+        self.assertIsNone(inspect(duplicate=3))
+
     def test_local_mixer_union_requires_both_tracks_and_one_owner_per_transition(self):
         from full_hd_cycles import local_returns
         from test_full_hd_cycles import LOG

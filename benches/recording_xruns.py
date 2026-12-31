@@ -40,7 +40,8 @@ def profile_cycles(records):
                 raise ValueError("missing clock or duplicate driver")
             current["driver"] = unsigned(item, "id")
             signal = item.get("signal")
-            if item.get("status") == "finished" and type(signal) is int and 0 < signal < 2**64:
+            if (current["driver"] == clock and item.get("status") == "finished"
+                    and type(signal) is int and 0 < signal < 2**64):
                 current["driver_signal"] = signal
         elif kind == "follower" and item.get("name") in NODES:
             node = item["name"]

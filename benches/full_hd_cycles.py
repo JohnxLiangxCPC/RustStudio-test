@@ -1,5 +1,5 @@
 """Align Full HD recording losses with bounded packet and profiler evidence."""
-from full_hd_dispatch import attach
+from full_hd_dispatch import attach, delivery_order
 from pipewire_cycles import ticks
 from probe_pressure import counter_timeline, pressure_edges, xrun_intervals
 from recording_xruns import NODES, follower_report, gap_history, mixer_report, profiles
@@ -82,7 +82,17 @@ def local_returns(text, records, lower, upper, pairs, packets, bounds):
         following = None
         if adjacent(right) and not owners(stamps[right+1]):
             following = value(right+1) - value(right)
-        return dict(gap_delta=delta, returning=value(right) - value(right-1), following=following)
+        sample = dict(gap_delta=delta, returning=value(right) - value(right-1), following=following)
+        # A duplicate elsewhere must not establish a cycle number here. Require
+        # both signals to be inside locally unique, closed clock intervals.
+        if following is not None and "dispatch" in gap:
+            previous, current = rows[right-1:right+1]
+            if (previous["stamp"] <= previous.get("driver_signal", 0) < current["stamp"]
+                    <= current.get("driver_signal", 0) < rows[right+1]["stamp"]):
+                order = delivery_order(rows, right, dict(preceding=None, returning=None), gap["dispatch"])
+                if order and "dequeue_ns" in order:
+                    sample["driver_order"] = order
+        return sample
 
     result = {}
     for name, node in zip(TRACKS, NODES, strict=True):
