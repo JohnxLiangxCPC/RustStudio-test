@@ -2521,6 +2521,7 @@ fn lite_session() {
             report.lines().filter(|line| *line == finalization).count(),
             1
         );
+        encoder::check_file_sync(&signal, report);
         println!("{finalization}");
         assert!(report.ends_with(&format!(
             "{} for encoder backlog ({} early), {} for deadlines",

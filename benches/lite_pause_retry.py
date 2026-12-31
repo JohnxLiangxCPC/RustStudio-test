@@ -507,6 +507,17 @@ def review(row, text, first, saved, inspect):
 
     row["archived"] = verify(first, True, frames, before)
     row["saved"] = verify(saved, False, int(pictures), after)
+    if "Lite MP4 sync during" in text:
+        from linux_encoder import finalization_report
+        from rotation_timing import file_sync_timings
+        for key, part in zip(("archived", "saved"), text.split("Lite finished first attempt."), strict=True):
+            copied_timing = "\n".join(line[5:] for line in part.splitlines()
+                                      if line.startswith(("Lite MP4 sync during", "Lite Slowest MP4 finalization")))
+            peak = finalization_report(copied_timing)
+            if not peak:
+                raise ValueError("missing Lite finalization timing")
+            row[key]["syncs"] = file_sync_timings(copied_timing, row[key]["files"], peak, complete=key == "saved")
+            row[key]["finalization"] = peak
     if "Lite last packets ns" in text:
         original, replacement = text.split("Lite finished first attempt.")
         offsets = re.findall(r"^Lite last packets ns (-?[0-9]{1,20}) (-?[0-9]{1,20})$", original, re.M)

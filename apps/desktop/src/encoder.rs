@@ -154,6 +154,10 @@ pub(super) fn take_report(control: &studio_recorder::Control, interrupted: bool)
         report.push('\n');
         report.push_str(timing);
     }
+    if let Some(sync) = control.file_sync_report() {
+        report.push('\n');
+        report.push_str(&sync);
+    }
     if let Some(segment) = finalization {
         report.push('\n');
         report.push_str(&studio_recorder::finalization_report(segment));
@@ -185,6 +189,18 @@ pub(super) fn report(ui: &mut Ui, text: &str, previous: bool) {
         ui.label("Repeats reuse the previous source picture. A static screen or a slower source can cause repeats. Frame numbers start at zero.");
         ui.add(eframe::egui::Label::new(text).wrap().selectable(true));
     });
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+pub(super) fn check_file_sync(control: &studio_recorder::Control, report: &str) {
+    let sync = control.file_sync_report().expect("completed MP4 sync");
+    let lines = report.lines().filter(|line| line.starts_with("MP4 sync during "));
+    assert!(lines.eq(sync.lines()));
+    for line in sync.lines() {
+        println!("Lite {line}");
+    }
+    let peak = control.slowest_finalization().unwrap();
+    println!("Lite {}", studio_recorder::finalization_report(peak));
 }
 
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]

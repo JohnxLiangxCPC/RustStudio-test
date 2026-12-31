@@ -875,6 +875,7 @@ pub(super) fn retry_private(
     let segment = signal.slowest_finalization().unwrap();
     assert!((1..=segments).contains(&segment.segment));
     assert!(timing.contains(&studio_recorder::finalization_report(segment)));
+    super::encoder::check_file_sync(&signal, &timing);
     let pictures = timing
         .lines()
         .find(|line| line.starts_with("Source pictures: "))
