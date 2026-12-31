@@ -231,11 +231,22 @@ fn run_with(
         #[cfg(windows)]
         std::thread::sleep(Duration::from_millis(3));
     }
-    #[cfg(windows)]
+    // Stop dispatch before reporting, even on long or untraced probes.
+    // This also makes the optional lifetime counters available on Linux.
     inputs.shutdown()?;
     let frames = total * FRAMES as u64;
     let report = inputs.finish(frames)?;
     report.print();
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    if let Some(timing) = control.audio_worker_timing() {
+        println!(
+            "PipeWire probe worker: elapsed {} ns, CPU {} ns, runnable wait {} ns, timeslices {}",
+            timing.elapsed.as_nanos(),
+            timing.runtime_ns,
+            timing.runnable_wait_ns,
+            timing.timeslices,
+        );
+    }
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     if let (Some(series), Some((_, first))) = (series, epoch) {
         series.write(first, std::io::stdout().lock())?;

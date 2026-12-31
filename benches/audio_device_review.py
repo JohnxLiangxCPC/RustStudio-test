@@ -6,6 +6,7 @@ from pathlib import Path
 
 from mix_buckets import RATE, check_intersection
 from pulse_pairs import MAX_TRACE_SECONDS, checked_pulses, pulse_excursion
+from worker_clock import rates as worker_rates
 
 INPUTS = ("system", "microphone")
 HOUR = 3600 * RATE
@@ -187,8 +188,13 @@ def capture(report, *, baseline):
         pulses = comparison(report["pulses"], seconds, frames)
     else:
         needs.append("no_pulse_comparison")
-    return dict(requested_seconds=seconds, mixed_frames=frames, any_missing=system+mic-both,
-                both_missing=both, tracks=tracks, pulses=pulses, limitations=needs)
+    result = dict(requested_seconds=seconds, mixed_frames=frames, any_missing=system+mic-both,
+                  both_missing=both, tracks=tracks, pulses=pulses, limitations=needs)
+    if "worker" in report:
+        if report.get("report_type") is not None:
+            raise ValueError("unexpected worker counters in offline replay")
+        result["worker"] = worker_rates(report["worker"])
+    return result
 
 
 def stopped(report):
@@ -196,6 +202,7 @@ def stopped(report):
     seconds, frames = bounds(report)
     rows = report.get("seconds")
     if (report.get("interrupted") is not True or report.get("report_type") is not None
+            or "worker" in report
             or not isinstance(rows, list) or seconds < 3 or frames >= seconds*RATE
             or len(rows) != (frames+RATE-1)//RATE):
         raise ValueError("invalid interruption prefix")

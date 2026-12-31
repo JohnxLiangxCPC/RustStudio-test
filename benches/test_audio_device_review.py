@@ -23,6 +23,52 @@ def fixture(seconds=3600):
     return row
 
 
+class WorkerClock(unittest.TestCase):
+    line = "PipeWire probe worker: elapsed 4000000000 ns, CPU 80000000 ns, runnable wait 12000000 ns, timeslices 420"
+
+    def test_one_shared_worker_with_its_own_duration(self):
+        from worker_clock import attach
+
+        data = fixture()
+        self.assertNotIn("worker", review(data, "unknown")["baseline"])
+        attach(data, "unrelated line\n"+self.line)
+        result = review(data, "synthetic")
+        worker = result["baseline"]["worker"]
+        self.assertEqual((worker["cpu_ms_per_second"], worker["wait_ms_per_second"]), (20, 3))
+        self.assertTrue(worker["wait_observed"])
+        self.assertFalse(result["physical_hour_for_review"])
+        self.assertNotIn("worker", result["baseline"]["tracks"]["system"])
+
+    def test_wait_can_be_zero_or_charged_after_the_interval(self):
+        from worker_clock import attach, rates
+
+        data = {}
+        attach(data, self.line.replace("12000000", "0"))
+        self.assertFalse(rates(data["worker"])["wait_observed"])
+        data["worker"]["runnable_wait_ns"] = 5_000_000_000
+        self.assertEqual(rates(data["worker"])["wait_ms_per_second"], 1250)
+
+    def test_reject_malformed_duplicate_and_misplaced_counters(self):
+        from worker_clock import attach
+
+        for text in (self.line+"\n"+self.line, self.line+" extra", self.line.replace("420", "-1"),
+                     self.line.replace("420", str(2**64)), self.line.replace("4000000000", "0")):
+            with self.assertRaisesRegex(ValueError, "worker"):
+                attach({}, text)
+        for options in (dict(host=True), dict(replay=True)):
+            with self.assertRaisesRegex(ValueError, "worker"):
+                attach({}, self.line, **options)
+        data = fixture()
+        attach(data, self.line)
+        data["report_type"] = "offline_clock_replay"
+        with self.assertRaisesRegex(ValueError, "worker"):
+            review(data, "physical")
+        del data["report_type"]
+        data["worker"]["timeslices"] = True
+        with self.assertRaisesRegex(ValueError, "worker"):
+            review(data, "unknown")
+
+
 class DeviceReview(unittest.TestCase):
     def test_completed_report_does_not_prove_hardware_origin(self):
         row = fixture()
