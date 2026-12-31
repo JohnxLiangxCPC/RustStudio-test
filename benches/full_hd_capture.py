@@ -616,6 +616,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 packets = packet_only(text, SECONDS * RATE)
                 verify_recorder(text, packets)
                 report["packet_clocks"] = verify_packet_clocks(text, packets)
+                report["double_clocks"] = verify_packet_clocks(text, packets, double=True)
                 report["packets"] = packets
             finish_ordinary(report, folder, points)
             return

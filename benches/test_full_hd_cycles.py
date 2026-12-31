@@ -673,6 +673,34 @@ class ReferencePause(unittest.TestCase):
 
 
 class SharedPacketReport(unittest.TestCase):
+    def test_double_clocks_require_two_matching_trailing_marks_and_short_waits(self):
+        from full_hd_dispatch import verify_packet_clocks
+
+        text = ""
+        tracks = {}
+        for name in ("system", "microphone"):
+            text += (f"{name} gap trace: 1 intervals, 0 omitted\n"
+                     f"{name} gap cycles: 128 to 512, missing 256 input frames\n")
+            span = dict(chunks=1, offset=128, frames=128, overlap=128, uncovered=128, trailing=0)
+            gap = dict(start=500, frames=256, shared_frames=256, prior_frames=128, driver_step=384,
+                       wait_ns=2_666_666, empty="positioned", empty_span=span)
+            tracks[name] = dict(gaps=[gap])
+        line = ("Shared two-packet gaps with short runnable waits and EMPTY only on the second packet on "
+                "both inputs covered 256 frames. Graph timestamps matched for 256, differed for 0 and "
+                "could not be verified for 0.\n")
+        self.assertEqual(verify_packet_clocks(text+line, tracks, double=True)["matched"], 256)
+        self.assertEqual(sum(verify_packet_clocks(text+line, tracks).values()), 0)
+        shifted = text.replace("microphone gap cycles: 128 to 512", "microphone gap cycles: 129 to 513")
+        different = line.replace("for 256, differed for 0", "for 0, differed for 256")
+        self.assertEqual(verify_packet_clocks(shifted+different, tracks, double=True)["different"], 256)
+        for wrong in (text, text+line*2, shifted+line):
+            with self.assertRaisesRegex(ValueError, "wrong shared"):
+                verify_packet_clocks(wrong, tracks, double=True)
+        for update in (dict(wait_ns=None), dict(wait_ns=2_666_667), dict(shared_frames=255),
+                       dict(empty_span=dict(span, chunks=2)), dict(start=501)):
+            tracks["microphone"]["gaps"] = [dict(gap, **update)]
+            self.assertEqual(sum(verify_packet_clocks(text, tracks, double=True).values()), 0)
+
     def test_packet_clocks_require_raw_driver_and_mix_agreement(self):
         from full_hd_dispatch import verify_packet_clocks
         text = ""

@@ -276,8 +276,9 @@ def shared_packet_lines(tracks):
             f"on one for {one}, on neither for {neither}. Incomplete timing for {unknown} frames."]
 
 
-def verify_packet_clocks(text, tracks):
+def verify_packet_clocks(text, tracks, *, double=False):
     """Compare the recorder's 48 kHz boundaries without using profiler indices."""
+    from full_hd_empty_returns import trailing, waited_period
     from recording_xruns import gap_history
 
     def windows(name):
@@ -285,13 +286,16 @@ def verify_packet_clocks(text, tracks):
         pairs, _ = gap_history(text, name)
         for (a, b), gap in zip(pairs, tracks[name]["gaps"], strict=True):
             size = gap["frames"]
-            if size <= 0 or not size == gap["prior_frames"] == gap["shared_frames"]:
+            if double:
+                if not trailing(gap) or waited_period(gap) is not False:
+                    continue
+            elif size <= 0 or not size == gap["prior_frames"] == gap["shared_frames"]:
                 continue
             key = gap["start"], size
             if key in result:
                 raise ValueError("duplicate shared packet clock")
             span = int(b)-int(a)
-            result[key] = (int(a), int(b)) if span == gap["driver_step"] == 2*size else None
+            result[key] = (int(a), int(b)) if span == gap["driver_step"] == size+gap["prior_frames"] else None
         return result
 
     left, right = windows("system"), windows("microphone")
@@ -303,10 +307,17 @@ def verify_packet_clocks(text, tracks):
             group = "matched" if left[key] == right[key] else "different"
         totals[group] += key[1]
     expected = []
-    if sum(totals.values()):
-        expected.append(f"Graph timestamps matched for {totals['matched']} shared frames, "
-                        f"differed for {totals['different']} and could not be verified for {totals['unverified']}.")
-    if re.findall(r"^Graph timestamps matched .*$", text, re.M) != expected:
+    prefix = "Shared two-packet gaps " if double else "Graph timestamps matched "
+    if total := sum(totals.values()):
+        if double:
+            expected.append("Shared two-packet gaps with short runnable waits and EMPTY only on the second "
+                            f"packet on both inputs covered {total} frames. Graph timestamps matched for "
+                            f"{totals['matched']}, differed for {totals['different']} and could not be verified "
+                            f"for {totals['unverified']}.")
+        else:
+            expected.append(f"Graph timestamps matched for {totals['matched']} shared frames, "
+                            f"differed for {totals['different']} and could not be verified for {totals['unverified']}.")
+    if [line for line in text.splitlines() if line.startswith(prefix)] != expected:
         raise ValueError("wrong shared packet clocks")
     return totals
 
