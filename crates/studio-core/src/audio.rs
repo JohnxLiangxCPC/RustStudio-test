@@ -249,6 +249,6 @@ pub use timeline::{
 
 mod clock;
 pub use clock::{
-    ClockReading, ClockResets, ClockedInput, DeviceClock, MAX_PPM as MAX_CLOCK_CORRECTION_PPM,
-    RateStats, ResampleStats, TIMESTAMP_TOLERANCE,
+    ClockReading, ClockResets, ClockedInput, DeviceClock, LatePrefix,
+    MAX_PPM as MAX_CLOCK_CORRECTION_PPM, RateStats, ResampleStats, TIMESTAMP_TOLERANCE,
 };

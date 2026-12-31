@@ -696,6 +696,10 @@ impl TimelineBuffer {
         self.read_coverage(first, output).received()
     }
 
+    pub(super) fn consumed(&self) -> u64 {
+        self.consumed
+    }
+
     pub(super) fn unread_coverage(&self) -> Option<BlockCoverage> {
         if self.consumed == 0 {
             return None;

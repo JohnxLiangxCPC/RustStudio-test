@@ -949,6 +949,22 @@ impl EndpointStats {
         let late = self.dispatch.graph.late_snapshot(buffer);
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
         let prior_end = buffer.corrected_end();
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        let reading = if late.is_some() {
+            buffer
+                .push_with_late_prefix(first, samples, discontinuity)
+                .map(|(reading, prefix)| {
+                    if let Some(prefix) = prefix {
+                        self.dispatch
+                            .graph
+                            .observe_prefix(self.stamps.packets - 1, prefix);
+                    }
+                    reading
+                })
+        } else {
+            buffer.push(first, samples, discontinuity)
+        };
+        #[cfg(not(all(target_os = "linux", feature = "linux-pipewire")))]
         let reading = buffer.push(first, samples, discontinuity);
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
         if let Some(late) = late {

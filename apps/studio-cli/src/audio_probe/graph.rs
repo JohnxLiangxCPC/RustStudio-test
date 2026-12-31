@@ -156,6 +156,7 @@ struct Interval {
     recovery: Option<RecoveryRead>,
     late: Option<[LatePacket; 2]>,
     following_late: Option<LatePacket>,
+    late_prefix: Option<studio_core::audio::LatePrefix>,
     // Zero-based delivery index immediately after the gap.
     packet: u64,
     driver: Option<u64>,
@@ -800,6 +801,16 @@ impl Stats {
         self.trace.as_ref().map(|_| buffer.late_frames())
     }
 
+    pub(super) fn observe_prefix(&mut self, sequence: u64, prefix: studio_core::audio::LatePrefix) {
+        // A contiguous delivery or a gap beyond the trace budget must
+        // never update the last retained return.
+        if let Some(gap) = self.trace.as_mut().and_then(|rows| rows.last_mut())
+            && gap.packet == sequence
+        {
+            gap.late_prefix = Some(prefix);
+        }
+    }
+
     pub(super) fn observe_late(
         &mut self,
         sequence: u64,
@@ -1159,6 +1170,7 @@ impl Stats {
                 recovery: None,
                 late: None,
                 following_late: None,
+                late_prefix: None,
                 packet: self.packets - 1,
                 driver,
                 native: [prior.native, current.native],
@@ -1515,6 +1527,19 @@ impl Stats {
                 } else {
                     writeln!(out, "unavailable")?;
                 }
+                if let Some(split) = interval.late_prefix {
+                    let relative = |position| i128::from(position) - i128::from(origin);
+                    writeln!(
+                        out,
+                        "{name} gap late prefix: {index} packet {} corrected {} to {}, mix cursor {}, late {}, ahead {} frames",
+                        interval.packet,
+                        relative(split.first),
+                        relative(split.end),
+                        relative(split.cursor),
+                        split.cursor - split.first,
+                        split.end - split.cursor,
+                    )?;
+                }
                 write!(out, "{name} gap following: {index} ")?;
                 if let Some(packet) = interval.following_late {
                     writeln!(out, "packet {} {packet}", interval.packet + 1)?;
@@ -1832,6 +1857,40 @@ mod tests {
                 "gap late: 1 packet 2 prior rejected [0, 0, 0], next accepted [10, 12, 2]"
             )
         );
+    }
+
+    #[test]
+    fn late_prefix_reports_a_split_only_on_the_returning_packet() {
+        let mut stats = super::super::EndpointStats::default();
+        let mut buffer = ClockedInput::default();
+        stats.dispatch.graph.enable_trace();
+        let origin = 8_640;
+        let now = Instant::now();
+        let mut pcm = [[0.0; 2]; 480];
+        for (i, offset) in [86, 470, 598].into_iter().enumerate() {
+            let first = origin + offset;
+            stats.dispatch.graph.observe(time(first, first), first, 128);
+            stats.observe_at(&mut buffer, first, &[[0.5; 2]; 128], false, now, now);
+            if i == 0 {
+                assert_eq!(buffer.read(origin, &mut pcm), 128);
+            }
+        }
+        assert_eq!(buffer.read(origin + 480, &mut pcm), 246);
+        assert_eq!(pcm[..118], [[0.5; 2]; 118]);
+        let mut out = Vec::new();
+        stats
+            .dispatch
+            .graph
+            .write_report(&mut out, "microphone", 1, origin)
+            .unwrap();
+        let report = String::from_utf8(out).unwrap();
+        assert!(
+            report.contains(
+                "gap late: 0 packet 1 prior accepted [0, 0, 0], next accepted [10, 0, 0]"
+            )
+        );
+        assert_eq!(report.matches("gap late prefix:").count(), 1);
+        assert!(report.contains("microphone gap late prefix: 0 packet 1 corrected 470 to 598, mix cursor 480, late 10, ahead 118 frames\n"));
     }
 
     #[test]

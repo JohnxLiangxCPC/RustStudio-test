@@ -1,232 +1,47 @@
-name: Verify local packet counter ranges and waits against decoded inputs
+name: Check saved and interrupted mixer state reports on Linux across workspace builds
 on:
   push:
-    branches: [probe/verify-decoded-counter-order-20261231]
+    branches: [probe/trace-return-prefix-20261231]
 permissions:
   contents: read
-  checks: read
-  actions: read
 env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  retry:
+  linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check strict recording and scheduling evidence
-        shell: bash
+      - name: Identify locked workspace
         run: |
-          cd benches
-          python3 -B -m unittest test_worker_trace_pair test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
-            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read synthetic measurements 164120018384
-        id: source164120018384
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164120018384" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '15887d683ea976308276eadb2da5f3035194bffd failure' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164120018384/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164120018384
-        if: always() && steps.source164120018384.outcome == 'success'
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Run the opt-in worker isolation check
         run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          sys.path.insert(0,"benches")
-          from full_hd_empty_returns import summarize
-          from full_hd_dispatch import pending_lines
-          from audio_hold_report import overlap
-          import traceback
-          try:
-              for i,t in enumerate(rows):
-                  out=summarize(t)
-                  tr=t["cycles" if out["continuous_clock"] else "packets"]
-                  cap=t["capture"]
-                  assert cap["frames"]==1800 and cap["missing"]==cap["microphone"]+cap["system"]-cap["both"]
-                  print("::notice::counter "+str((i,t["player_frames"],t["stage"],out["counter_coverage"])))
-                  if t.get("audio_server_pause"):
-                      p=t["audio_server_pause"]
-                      hits=overlap(p,tr)
-                      print("::notice::hold "+str((i,p["observed_ns"],{n:[(g["index"],g["ticks"]) for g in hits[n]] for n in hits}))[:640])
-                  reads=out["reads_outside_holes"] or []
-                  if cap["both"]:
-                      assert out["reads_outside_holes"] is not None
-                      assert sum(r["frames"] for r in reads)+sum(out["buffered_by_empty"].values())==cap["both"]
-                  for n,label in (("system","System audio"),("microphone","Microphone")):
-                      r=[v for v in reads if v[n]["state"]=="underrun"]
-                      total=sum(v["frames"] for v in r)
-                      owned=sum(v["frames"] for v in r if v[n]["packet_gap"] is not None)
-                      assert any(s.startswith(f"{label} pending during shared loss: {owned} of {total} ") for s in pending_lines(tr))==bool(total)
-                  print("::notice::pending "+str((i,pending_lines(tr))))
-                  if t.get("audio_server_pause",{}).get("requested_ms")==90:
-                      lone=[(r["start"],r["frames"]) for r in reads if r["microphone"]["packet_gap"] is None]
-                      assert lone==[(1199990,10)] and (1200000,118,["system"]) in [(x["start"],x["frames"],list(x["inputs"])) for x in t["aac_losses"]]
-                      assert out["counter_coverage"]["microphone"]["unknown"]["unknown"]>=10
-                  cuts=t["aac_losses"]
-                  print("::notice::decoded "+str((i,len(cuts),sum(x["missing"]["restart_frames"] for x in cuts),max((x["missing"]["max_difference"] for x in cuts),default=None))))
-                  data=t.get("discontinuity",{}).get("uninterrupted")
-                  if not data: continue
-                  print("::notice::skips "+str((i,data["skips"]))[:430])
-                  for n in ("system","microphone"):
-                      for (x,y),bound in zip(p["packet_offsets"][n],data["gap_bounds"][n],strict=True):
-                          if bound is None: continue
-                          for s in data["skips"]:
-                              a=(s["offset_ns"]-p["offset_ns"])*48000
-                              b=a+s["span_ns"]*48000
-                              assert (y+p["confirmed_ticks"])*10**9<a or x*10**9>b
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-7:]:
-                  print("::error::"+line[:220])
-              raise
-          PY
-      - name: Read synthetic measurements 164123419301
-        id: source164123419301
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- short_audio_slice_is_thread_local --ignored --test-threads=1
+      - name: Verify default workspace
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164123419301" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '0e66ddac9c8ae34a5301993a81426c316098bddb failure' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164123419301/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164123419301
-        if: always() && steps.source164123419301.outcome == 'success'
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
         run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          sys.path.insert(0,"benches")
-          from full_hd_empty_returns import summarize
-          from full_hd_dispatch import pending_lines
-          from audio_hold_report import overlap
-          import traceback
-          try:
-              for i,t in enumerate(rows):
-                  out=summarize(t)
-                  tr=t["cycles" if out["continuous_clock"] else "packets"]
-                  cap=t["capture"]
-                  assert cap["frames"]==1800 and cap["missing"]==cap["microphone"]+cap["system"]-cap["both"]
-                  print("::notice::counter "+str((i,t["player_frames"],t["stage"],out["counter_coverage"])))
-                  if t.get("audio_server_pause"):
-                      p=t["audio_server_pause"]
-                      hits=overlap(p,tr)
-                      print("::notice::hold "+str((i,p["observed_ns"],{n:[(g["index"],g["ticks"]) for g in hits[n]] for n in hits}))[:640])
-                  reads=out["reads_outside_holes"] or []
-                  if cap["both"]:
-                      assert out["reads_outside_holes"] is not None
-                      assert sum(r["frames"] for r in reads)+sum(out["buffered_by_empty"].values())==cap["both"]
-                  for n,label in (("system","System audio"),("microphone","Microphone")):
-                      r=[v for v in reads if v[n]["state"]=="underrun"]
-                      total=sum(v["frames"] for v in r)
-                      owned=sum(v["frames"] for v in r if v[n]["packet_gap"] is not None)
-                      assert any(s.startswith(f"{label} pending during shared loss: {owned} of {total} ") for s in pending_lines(tr))==bool(total)
-                  print("::notice::pending "+str((i,pending_lines(tr))))
-                  if t.get("audio_server_pause",{}).get("requested_ms")==90:
-                      lone=[(r["start"],r["frames"]) for r in reads if r["microphone"]["packet_gap"] is None]
-                      assert lone==[(1199990,10)] and (1200000,118,["system"]) in [(x["start"],x["frames"],list(x["inputs"])) for x in t["aac_losses"]]
-                      assert out["counter_coverage"]["microphone"]["unknown"]["unknown"]>=10
-                  cuts=t["aac_losses"]
-                  print("::notice::decoded "+str((i,len(cuts),sum(x["missing"]["restart_frames"] for x in cuts),max((x["missing"]["max_difference"] for x in cuts),default=None))))
-                  data=t.get("discontinuity",{}).get("uninterrupted")
-                  if not data: continue
-                  print("::notice::skips "+str((i,data["skips"]))[:430])
-                  for n in ("system","microphone"):
-                      for (x,y),bound in zip(p["packet_offsets"][n],data["gap_bounds"][n],strict=True):
-                          if bound is None: continue
-                          for s in data["skips"]:
-                              a=(s["offset_ns"]-p["offset_ns"])*48000
-                              b=a+s["span_ns"]*48000
-                              assert (y+p["confirmed_ticks"])*10**9<a or x*10**9>b
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-7:]:
-                  print("::error::"+line[:220])
-              raise
-          PY
-      - name: Read synthetic measurements 164124988768
-        id: source164124988768
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Verify corrected packet positions and raw return attribution
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164124988768" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '098f7b797f4697ef5db435788d2b760fd63f1530 failure' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164124988768/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164124988768
-        if: always() && steps.source164124988768.outcome == 'success'
+          python3 .github/cargo-check.py test --locked -p studio-core --lib -- late_prefix_
+          python3 .github/cargo-check.py test --locked -p studio-cli --all-features -- late_prefix_
+      - name: Check example portal and recording code
         run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          sys.path.insert(0,"benches")
-          from full_hd_empty_returns import summarize
-          from full_hd_dispatch import pending_lines
-          from audio_hold_report import overlap
-          import traceback
-          try:
-              for i,t in enumerate(rows):
-                  out=summarize(t)
-                  tr=t["cycles" if out["continuous_clock"] else "packets"]
-                  cap=t["capture"]
-                  assert cap["frames"]==1800 and cap["missing"]==cap["microphone"]+cap["system"]-cap["both"]
-                  print("::notice::counter "+str((i,t["player_frames"],t["stage"],out["counter_coverage"])))
-                  if t.get("audio_server_pause"):
-                      p=t["audio_server_pause"]
-                      hits=overlap(p,tr)
-                      print("::notice::hold "+str((i,p["observed_ns"],{n:[(g["index"],g["ticks"]) for g in hits[n]] for n in hits}))[:640])
-                  reads=out["reads_outside_holes"] or []
-                  if cap["both"]:
-                      assert out["reads_outside_holes"] is not None
-                      assert sum(r["frames"] for r in reads)+sum(out["buffered_by_empty"].values())==cap["both"]
-                  for n,label in (("system","System audio"),("microphone","Microphone")):
-                      r=[v for v in reads if v[n]["state"]=="underrun"]
-                      total=sum(v["frames"] for v in r)
-                      owned=sum(v["frames"] for v in r if v[n]["packet_gap"] is not None)
-                      assert any(s.startswith(f"{label} pending during shared loss: {owned} of {total} ") for s in pending_lines(tr))==bool(total)
-                  print("::notice::pending "+str((i,pending_lines(tr))))
-                  if t.get("audio_server_pause",{}).get("requested_ms")==90:
-                      lone=[(r["start"],r["frames"]) for r in reads if r["microphone"]["packet_gap"] is None]
-                      assert lone==[(1199990,10)] and (1200000,118,["system"]) in [(x["start"],x["frames"],list(x["inputs"])) for x in t["aac_losses"]]
-                      assert out["counter_coverage"]["microphone"]["unknown"]["unknown"]>=10
-                  cuts=t["aac_losses"]
-                  print("::notice::decoded "+str((i,len(cuts),sum(x["missing"]["restart_frames"] for x in cuts),max((x["missing"]["max_difference"] for x in cuts),default=None))))
-                  data=t.get("discontinuity",{}).get("uninterrupted")
-                  if not data: continue
-                  print("::notice::skips "+str((i,data["skips"]))[:430])
-                  for n in ("system","microphone"):
-                      for (x,y),bound in zip(p["packet_offsets"][n],data["gap_bounds"][n],strict=True):
-                          if bound is None: continue
-                          for s in data["skips"]:
-                              a=(s["offset_ns"]-p["offset_ns"])*48000
-                              b=a+s["span_ns"]*48000
-                              assert (y+p["confirmed_ticks"])*10**9<a or x*10**9>b
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-7:]:
-                  print("::error::"+line[:220])
-              raise
-          PY
+          python3 .github/cargo-check.py clippy --locked -p studio-platform --example test_portal --features linux-pipewire,linux-codecs --no-deps -- -D warnings
+          python3 .github/cargo-check.py clippy --locked -p studio-cli --bin studio-cli --features linux-wait-trace,linux-codecs -- -D warnings
