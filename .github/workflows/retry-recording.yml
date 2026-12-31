@@ -1,7 +1,7 @@
 name: Bound repeated return readings against actual rejected packets
 on:
   push:
-    branches: [probe/check-repeated-return-784-20261231]
+    branches: [probe/check-repeated-return-785-20261231]
 permissions:
   contents: read
   checks: read
@@ -78,7 +78,8 @@ jobs:
               for line in traceback.format_exc().splitlines()[-9:]:
                   print("::error::"+line[:220])
               raise
-          PY      - name: Read synthetic measurements 164180335913
+          PY
+      - name: Read synthetic measurements 164180335913
         id: source164180335913
         if: always()
         env:
