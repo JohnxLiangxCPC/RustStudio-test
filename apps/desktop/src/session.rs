@@ -148,6 +148,8 @@ pub struct Recorder {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) audio_latency: studio_platform::linux::audio::AudioLatency,
     pub saved_inputs: Option<[studio_recorder::InputDiagnostics; 2]>,
+    #[cfg(windows)]
+    pub(super) saved_playback_notice: Option<&'static str>,
     pub(super) saved_mix_returns: Option<String>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_playout: Option<String>,
@@ -174,6 +176,10 @@ impl Recorder {
         self.missing = [0; 2];
         self.both_missing = 0;
         self.saved_inputs = None;
+        #[cfg(windows)]
+        {
+            self.saved_playback_notice = None;
+        }
         self.saved_mix_returns = None;
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         {
@@ -596,6 +602,10 @@ impl Recorder {
                 self.take_latency = job.control.audio_latency();
             }
             self.saved_inputs = job.control.input_diagnostics();
+            #[cfg(windows)]
+            {
+                self.saved_playback_notice = job.control.playback_notice();
+            }
             self.saved_mix_returns = job.control.mix_interruption_report();
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             {

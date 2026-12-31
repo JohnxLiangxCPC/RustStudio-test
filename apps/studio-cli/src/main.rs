@@ -2055,6 +2055,10 @@ fn main() -> ExitCode {
                                     } else if let Some(advice) = current.linux_aac_restart_advice() {
                                         eprintln!("{advice}");
                                     }
+                                    #[cfg(windows)]
+                                    if let Some(notice) = current.playback_notice() {
+                                        println!("{notice}");
+                                    }
                                     if let Some(pictures) = current.picture_use() {
                                         println!("{pictures}");
                                         if let Some(cadence) = pictures.cadence_report(current.mode()) {

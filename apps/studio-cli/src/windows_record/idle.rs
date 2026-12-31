@@ -150,8 +150,17 @@ fn trial(late: bool, cadence: bool) {
     let missing = if late { 7 * 48_000 } else { 8 * 48_000 };
     assert_eq!(control.missing_audio_frames(), [missing, 0]);
     assert_eq!(control.system_audio_seen(), late);
+    if late {
+        assert_eq!(control.playback_notice(), None);
+    } else {
+        let notice = control.playback_notice().unwrap();
+        assert!(notice.contains("nothing is playing"));
+        assert!(notice.contains("default Windows playback device"));
+    }
+    assert_eq!(control.next_attempt().playback_notice(), None);
     assert!(!control.next_attempt().system_audio_seen());
     control.reset_audio();
+    assert_eq!(control.playback_notice(), None);
     assert!(!control.system_audio_seen());
     for index in 0..2 {
         let file = path.join(format!("{:05}.mp4", index + 1));

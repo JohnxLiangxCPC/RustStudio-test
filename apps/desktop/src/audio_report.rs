@@ -194,6 +194,10 @@ impl Desktop {
         {
             ui.ctx().copy_text(self.audio_report());
         }
+        #[cfg(windows)]
+        if let Some(notice) = take.saved_playback_notice {
+            ui.add(eframe::egui::Label::new(super::RichText::new(notice).size(12.0)).wrap());
+        }
         take.gap_comparison.show(ui);
         if let Some(clip) = take.master_clipping() {
             let text = format!("Mix clipped  ·  First at {}", audio_time(clip.first));
@@ -244,6 +248,10 @@ impl Desktop {
              Overlap is already included in each input total.",
         );
         let take = &self.recorder;
+        #[cfg(windows)]
+        if let Some(notice) = take.saved_playback_notice {
+            write!(report, "\n{notice}").unwrap();
+        }
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         if take.saved_period_request {
             report.push_str("\nRequested a steady PipeWire period during preview and recording.");
@@ -1671,6 +1679,19 @@ mod tests {
                 .any(|s| matches!(&s.shape, egui::Shape::Text(t)
             if t.galley.text() == "Copy interrupted audio report"))
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_playback_notice_resets_on_selection_without_hiding_microphone_gaps() {
+        let mut app = Desktop::new(false);
+        app.recorder.saved_playback_notice = Some("No system audio reached the mix.");
+        app.recorder.missing = [48_000, 480];
+        let report = app.audio_report();
+        assert_eq!(report.matches("No system audio reached the mix.").count(), 1);
+        assert!(report.contains("Microphone  ·  480 missing stereo frames"));
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert!(!app.audio_report().contains("No system audio reached the mix."));
     }
 
     #[test]

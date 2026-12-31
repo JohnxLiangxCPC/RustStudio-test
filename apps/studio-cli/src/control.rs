@@ -1416,6 +1416,20 @@ impl Control {
         self.0.system_audio_seen.load(Ordering::Relaxed)
     }
 
+    /// Read after joining a saved Windows take. A silent or muted packet
+    /// still counts as received. Never infer a device failure from silence.
+    #[cfg(windows)]
+    pub fn playback_notice(&self) -> Option<&'static str> {
+        let saved = self.published_mix_range()?;
+        if saved.is_empty() || self.system_audio_seen() || self.missing_audio_frames()[0] < saved.end
+        {
+            return None;
+        }
+        Some(
+            "No system audio reached the mix. This can happen when nothing is playing. If you expected sound, check the default Windows playback device.",
+        )
+    }
+
     /// Current uninterrupted loss at the last mixed sample, in 48 kHz
     /// frames before gain. Zero means the gap has ended or never started.
     pub fn current_audio_gaps(&self) -> [u64; 2] {
