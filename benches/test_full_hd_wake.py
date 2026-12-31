@@ -131,6 +131,63 @@ class PairedReads(unittest.TestCase):
                                             continuous_clock=False, capture_excess_frames=0))
 
 
+class SignalWindows(unittest.TestCase):
+    def setUp(self):
+        from full_hd_wake import signal_windows
+        self.analyze = signal_windows
+        self.take = example()
+        for side in self.take["cycles"].values():
+            g, = side["gaps"]
+            g["xrun_delta"] = 1
+            g["dispatch"]["spacing"] = dict(gap=dict(input_ns=1215, driver_ns=1250))
+
+    def test_short_wait_can_cover_actual_spacing_with_no_paired_reads(self):
+        p, = self.take["paired_workers"]["packets"]["system"]
+        p["read"] = None
+        self.assertEqual(summarize(self.take)["unmatched"], 128)
+        result = self.analyze(self.take)
+        self.assertEqual(result["paired_frames"], 0)
+        self.assertEqual(result["unmatched"], 0)
+        self.assertEqual(result["shorter_than_period_frames"], 128)
+        self.assertEqual(result["reaches_signal_spacing_frames"], 128)
+        row, = result["events"]
+        self.assertTrue(row["microphone"]["paired_read"])
+        self.assertFalse(row["system"]["paired_read"])
+        self.assertIsNone(row["system"]["after_driver_min_ns"])
+        self.assertEqual(row["system"]["wait_minus_input_spacing_ns"], 35)
+        self.assertEqual(row["system"]["cycle_position"], "uncertain")
+        p["returning_ns"][0] -= 1
+        with self.assertRaisesRegex(ValueError, "anchor"):
+            self.analyze(self.take)
+
+    def test_local_only_preserves_unknown_and_rejects_changed_cycle_or_counter(self):
+        del self.take["paired_workers"]
+        g, = self.take["cycles"]["microphone"]["gaps"]
+        d = g["dispatch"]
+        d["spacing"]["gap"] = None
+        result = self.analyze(self.take)
+        self.assertEqual(result["reaches_signal_spacing_frames"], 0)
+        self.assertIsNone(result["events"][0]["microphone"]["wait_minus_input_spacing_ns"])
+        d["wait_cycle"] = {}
+        with self.assertRaisesRegex(ValueError, "stored wait cycle"):
+            self.analyze(self.take)
+        del d["wait_cycle"]
+        g["xrun_delta"] = True
+        with self.assertRaisesRegex(ValueError, "xrun"):
+            self.analyze(self.take)
+
+    def test_require_two_strictly_inside_notification_pairs(self):
+        g, = self.take["cycles"]["system"]["gaps"]
+        d = g["dispatch"]
+        d["poll_ns"]["wait"] = 1265
+        self.assertEqual(self.analyze(self.take)["reaches_signal_spacing_frames"], 0)
+        d["poll_ns"]["wait"] += 1
+        self.assertEqual(self.analyze(self.take)["reaches_signal_spacing_frames"], 128)
+        self.take.pop("cycles")
+        self.take.update(stage="profile", discontinuity={})
+        self.assertEqual(self.analyze(self.take)["unmatched"], 128)
+
+
 class WakeTiming(unittest.TestCase):
     def test_return_uses_own_callback_and_signed_calibration_bounds(self):
         take = example()

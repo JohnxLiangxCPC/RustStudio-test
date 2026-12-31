@@ -98,19 +98,20 @@ def delivery(gap, exit_time, dequeue):
     return dict(state=state, **result)
 
 
-def read_timing(gap, packet):
+def read_timing(gap, packet, *, require_pair=True):
     """Validate the worker interval independently of driver signal placement."""
     dispatch = gap["dispatch"]
     order = dispatch["order"]
     exit_time = bounds(order, "exit_ns")
     dequeue = bounds(order, "dequeue_ns")
     wait = gap["wait_ns"]
-    if None in (exit_time, dequeue, wait) or packet["read"] is None:
+    paired = packet is not None and packet["read"] is not None
+    if None in (exit_time, dequeue, wait) or (require_pair and not paired):
         return None
     size = gap["prior_frames"]
     if type(wait) is not int or wait < 0 or dispatch["waited_period"] != (wait*RATE >= size*NS):
         raise ValueError("inconsistent recorder wait")
-    if dequeue != bounds(packet, "returning_ns"):
+    if packet is not None and dequeue != bounds(packet, "returning_ns"):
         raise ValueError("dequeue anchor changed")
     parts = dispatch["poll_ns"]
     delay = parts.get("callback_to_dequeue")
@@ -119,6 +120,10 @@ def read_timing(gap, packet):
     if (offsets(dequeue, delay) != bounds(dispatch, "callback_cycle_ns")
             or offsets(dequeue, delay+parts["after"]) != exit_time):
         raise ValueError("event exit and packet clocks disagree")
+    result = dict(wait_ns=wait, long=dispatch["waited_period"], after_driver_min_ns=None,
+                  dequeue_minus_exit_ns=delay+parts["after"])
+    if not paired:
+        return result
     lo, hi = packet["read"]["capture"]
     if (lo is not None and wait < lo) or (hi is not None and wait > hi):
         raise ValueError("worker wait outside measurement")
@@ -128,18 +133,18 @@ def read_timing(gap, packet):
             limit < 0 or after != max(0, wait-limit)):
         raise ValueError("inconsistent later charge")
 
-    return dict(wait_ns=wait, long=dispatch["waited_period"], after_driver_min_ns=after,
-                dequeue_minus_exit_ns=delay+parts["after"])
+    result["after_driver_min_ns"] = after
+    return result
 
 
-def timing(gap, packet):
+def timing(gap, packet, *, require_pair=True):
     """Only accept signals demonstrably inside adjacent cycles of the rounded clock."""
     dispatch = gap["dispatch"]
     order = dispatch["order"]
     a, b = order.get("prior_driver_ns"), order.get("return_driver_ns")
     if a is None or b is None:
         return None
-    row = read_timing(gap, packet)
+    row = read_timing(gap, packet, require_pair=require_pair)
     if row is None:
         return None
     if type(a) is not int or type(b) is not int or a >= b:
@@ -188,7 +193,7 @@ def timing(gap, packet):
     return row
 
 
-def summarize(take, *, include_reads=False):
+def summarize(take, *, include_reads=False, require_pair=True):
     linked = shared_order(take)
     result = dict(shared=linked["shared"], unmatched=linked["shared"], events=[])
     if not linked["matched"]:
@@ -196,7 +201,10 @@ def summarize(take, *, include_reads=False):
     by_start = {}
     for name in INPUTS:
         track = take["cycles"][name]
-        pairs = take["paired_workers"]["packets"][name]
+        packets = take.get("paired_workers", {}).get("packets")
+        if packets is None and require_pair:
+            raise ValueError("missing paired observations")
+        pairs = packets[name] if packets is not None else [None]*len(track["gaps"])
         lookups = {}
         for index, (gap, packet) in enumerate(zip(track["gaps"], pairs, strict=True)):
             if gap["shared_frames"] != gap["frames"]:
@@ -211,12 +219,14 @@ def summarize(take, *, include_reads=False):
         event = dict(start=start, frames=width)
         for name in INPUTS:
             index, gap, packet = by_start[name][start, width]
-            row = timing(gap, packet)
+            row = timing(gap, packet, require_pair=require_pair)
             if row is None and include_reads:
                 row = read_timing(gap, packet)
             if row is None:
                 break
             event[name] = dict(index=index, **row)
+            if not require_pair:
+                event[name]["paired_read"] = packet is not None and packet["read"] is not None
         else:
             if all("spacing_ns" in event[n] for n in INPUTS):
                 if any(event["system"][k] != event["microphone"][k] for k in ("spacing_ns", "return_driver_ns")):
@@ -232,6 +242,43 @@ def summarize(take, *, include_reads=False):
                     event[name].pop("prior_in_ready", None)
             result["events"].append(event)
             result["unmatched"] -= width
+    return result
+
+
+def signal_windows(take):
+    """Compare local worker timing with actual notifications even without external counters."""
+    from full_hd_dispatch import wait_cycle
+
+    if "discontinuity" in take and (take["stage"] != "profile" or "cycles" in take):
+        raise ValueError("inconsistent rejected capture")
+    result = summarize(take, require_pair=False)
+    result.update(continuous_clock="discontinuity" not in take, paired_frames=0,
+                  shorter_than_period_frames=0, reaches_signal_spacing_frames=0)
+    for event in result["events"]:
+        rows = []
+        for name in INPUTS:
+            row = event[name]
+            gap = take["cycles"][name]["gaps"][row["index"]]
+            dispatch = gap["dispatch"]
+            cycle = wait_cycle(dispatch)
+            if "wait_cycle" in dispatch and dispatch["wait_cycle"] != cycle:
+                raise ValueError("stored wait cycle disagrees")
+            delta = gap.get("xrun_delta")
+            if delta is not None and (type(delta) is not int or delta < 0):
+                raise ValueError("invalid xrun increment")
+            spacing = row.get("input_spacing_ns")
+            row.update(xrun_delta=delta, cycle_position=cycle["position"],
+                       wait_minus_input_spacing_ns=None if spacing is None else row["wait_ns"]-spacing)
+            rows.append(row)
+        # A shared loss occupies one mix interval. Neither timing nor xrun
+        # counters are summed across the two views of the capture thread.
+        width = event["frames"]
+        if all(r["paired_read"] for r in rows):
+            result["paired_frames"] += width
+        if all(not r["long"] for r in rows):
+            result["shorter_than_period_frames"] += width
+            if all(r.get("inputs_inside") is True and r["wait_minus_input_spacing_ns"] >= 0 for r in rows):
+                result["reaches_signal_spacing_frames"] += width
     return result
 
 
@@ -340,7 +387,10 @@ if __name__ == "__main__":
                          help="group each input by wait length and keep unmatched observations separate")
     options.add_argument("--worker-waits", action="store_true",
                          help="bound the worker wait difference over each recorder read interval")
+    options.add_argument("--signal-windows", action="store_true",
+                         help="compare notifications even where the external counter reader missed the interval")
     args = parser.parse_args()
     data = json.loads(args.report.read_text(encoding="utf-8"))
-    analyze = worker_waits if args.worker_waits else delivery_summary if args.summary else summarize
+    analyze = (signal_windows if args.signal_windows else worker_waits if args.worker_waits
+               else delivery_summary if args.summary else summarize)
     print(json.dumps([analyze(take) for take in data["takes"]], separators=(",", ":")))
