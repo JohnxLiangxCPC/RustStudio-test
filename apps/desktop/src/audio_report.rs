@@ -2081,7 +2081,7 @@ mod tests {
         let label = "Both waiting for input  ·  480 frames";
         app.recorder.saved_shared_reads = Some(label.to_owned());
         let labels = hover_input_gaps(&mut app, egui::vec2(900.0, 600.0));
-        assert!(labels(&mut app, 1.1).contains(label));
+        assert!(labels(&mut app, 1.1).iter().any(|s| s == label));
         assert_eq!(app.audio_report().matches(label).count(), 1);
         app.recorder.select("", true, 1, 1, [100; 2]);
         assert!(app.recorder.saved_shared_reads.is_none());

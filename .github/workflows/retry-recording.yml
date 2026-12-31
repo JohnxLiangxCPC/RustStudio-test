@@ -1,7 +1,7 @@
 name: Check saved and interrupted mixer state reports on Linux across workspace builds
 on:
   push:
-    branches: [probe/saved-read-summary-20261231]
+    branches: [probe/verify-lite-read-summary-20261231]
 permissions:
   contents: read
 env:
