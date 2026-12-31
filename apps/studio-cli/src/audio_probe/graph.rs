@@ -1949,9 +1949,10 @@ mod tests {
         stats
             .dispatch
             .graph
-            .write_report(&mut out, "system", 1, origin)
+            .write_report(&mut out, "system", stats.stamps.gaps, origin)
             .unwrap();
         let report = String::from_utf8(out).unwrap();
+        assert!(report.contains("system gap trace: 3 intervals, 0 omitted"));
         assert_eq!(report.matches("gap late whole:").count(), 2);
         assert!(!report.contains("gap late prefix:"));
         assert!(report.contains("system gap late whole: 0 packet 1 corrected 960 to 1088, mix cursor 1920, late 128, ahead 0 frames\n"));
