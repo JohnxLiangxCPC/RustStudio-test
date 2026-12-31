@@ -361,6 +361,126 @@ def return_context(take, tracks, returns):
                  after=edge(r["input"], r["gap"]+1)) for r in returns]
 
 
+def first_empty_poll(gap):
+    """Bound the first wait ending in EMPTY on either route, relative to the return tick."""
+    from full_hd_schedule import empty_callback_bounds
+
+    data = gap["dispatch"]
+    cb = (data.get("earlier") or {}).get("callback") or {}
+    routes = cb.get("routes") or []
+    count = cb.get("count")
+    if (not routes or count != data.get("intervening") or routes.count("empty_sized") != 1
+            or any(v not in ("peer_pcm", "peer_empty", "empty_sized") for v in routes)):
+        return None
+    local = empty_callback_bounds(data)
+    if local is None:
+        return None
+    times = waits(gap)
+    if count == 1:
+        durations = [times["earlier_ns"]]
+    elif "callbacks" in times:
+        durations = [c["wait_ns"] for c in times["callbacks"]]
+    else:
+        return None
+    if None in durations:
+        return None
+    parts = data["poll_ns"]
+    first = next(i for i, v in enumerate(routes) if v != "peer_pcm")
+    if "peer_pcm" in routes[first:] or routes.count("peer_empty") > 1:
+        return None
+    # All intervening iterations had callbacks. Only the per-poll waits
+    # are individually known. Allow all other work on either side.
+    other = parts["intervening"] - sum(durations)
+    if other < 0 or other != cb["before_ns"] + cb["after_ns"]:
+        raise ValueError("inconsistent callback durations")
+    final = sum(parts[k] for k in ("before", "wait", "after"))
+    a, b = data["callback_cycle_ns"]
+    tail = final + sum(durations[first+1:])
+    lo = a-tail-other-parts["between_polls"]
+    hi = b-tail
+    if local[1] < lo:
+        raise ValueError("EMPTY callback before its poll exit")
+    return dict(exit_ns=[lo, min(hi, local[1])], waits_ns=durations[first:],
+                routes=routes[first:], local_ns=local, final_ns=final)
+
+
+def paired_empty_poll(rows, size):
+    """Both gaps observe one capture worker. Intersect bounds, never sum the waits."""
+    from full_hd_schedule import ROUNDING_NS
+    from pipewire_cycles import cycle_reference_ns
+
+    system, mic = [first_empty_poll(rows[name]) for name in INPUTS]
+    if system is None or mic is None:
+        return None
+    paths = system["routes"], mic["routes"]
+    if paths not in ((["empty_sized"], ["empty_sized"]),
+                     (["peer_empty", "empty_sized"], ["empty_sized", "peer_empty"]),
+                     (["empty_sized", "peer_empty"], ["peer_empty", "empty_sized"])):
+        return None
+    if system["waits_ns"] != mic["waits_ns"] or system["final_ns"] != mic["final_ns"]:
+        return None
+    lo = max(system["exit_ns"][0], mic["exit_ns"][0])
+    hi = min(system["exit_ns"][1], mic["exit_ns"][1])
+    if lo > hi:
+        return None
+    wait = system["waits_ns"][0]
+
+    def position(frames):
+        # The two timestamps were independently rounded to a sample.
+        # These are expected positions, not observed driver signals.
+        center = -cycle_reference_ns(frames)
+        error = ROUNDING_NS+1
+        if hi-wait < center-error and center+error < lo:
+            return "inside"
+        if center+error < lo-wait or center-error > hi:
+            return "outside"
+        return "uncertain"
+
+    return dict(wait_ns=wait, exit_ns=[lo, hi], first=position(2*size), second=position(size),
+                system_ns=system["local_ns"], microphone_ns=mic["local_ns"])
+
+
+def recorder_clocks(take):
+    """Replay recorder-only captures without inferring profiler cycles or xrun counters."""
+    if (take["stage"] != "complete" or take.get("profiler") is not False
+            or take.get("gap_trace") is not True or "cycles" in take or "discontinuity" in take):
+        raise ValueError("need a complete recorder-only trace")
+    selected = {}
+    for name in INPUTS:
+        records = {}
+        for gap in take["packets"][name]["gaps"]:
+            if not trailing(gap) or waited_period(gap) is not False:
+                continue
+            key = gap["start"], gap["frames"]
+            if key in records:
+                raise ValueError("ambiguous double loss")
+            records[key] = gap
+        selected[name] = records
+    totals = dict(matched=0, different=0, unverified=0)
+    events = []
+    end = None
+    for start, frames in sorted(selected["system"].keys() & selected["microphone"].keys()):
+        if end is not None and start < end:
+            raise ValueError("overlapping shared gaps")
+        end = start+frames
+        rows = {n: selected[n][start, frames] for n in INPUTS}
+        # Stored offsets use a common mix origin. Equal offsets on a route
+        # require the graph span to equal the raw prior packet plus the gap.
+        offsets = []
+        for gap in rows.values():
+            left, right = gap.get("driver_minus_raw_start"), gap.get("driver_minus_raw_end")
+            if (type(left) is int and type(right) is int and left == right
+                    and gap["driver_step"] == frames + gap["prior_frames"]):
+                offsets.append(left)
+        group = "unverified" if len(offsets) < 2 else "matched" if offsets[0] == offsets[1] else "different"
+        totals[group] += frames
+        poll = paired_empty_poll(rows, frames//2) if group == "matched" else None
+        events.append(dict(start=start, frames=frames, clocks=group, poll=poll))
+    if sum(totals.values()) > take["capture"]["both"] or take.get("double_clocks", totals) != totals:
+        raise ValueError("inconsistent paired clock coverage")
+    return dict(double_clocks=totals, events=events)
+
+
 def summarize(take):
     """Pair only identical mix ranges and retain rejected clocks as rejected."""
     strict = take["stage"] == "complete"
@@ -411,10 +531,12 @@ def summarize(take):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recorder-clocks", action="store_true", help="replay unprofiled packet clocks")
     parser.add_argument("report", type=Path)
     args = parser.parse_args()
     try:
         data = json.loads(args.report.read_bytes())
-        print(json.dumps([summarize(t) for t in data["takes"]], indent=2))
+        analyze = recorder_clocks if args.recorder_clocks else summarize
+        print(json.dumps([analyze(t) for t in data["takes"]], indent=2))
     except (OSError, KeyError, ValueError, TypeError) as error:
         parser.error(str(error))

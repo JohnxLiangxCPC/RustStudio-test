@@ -19,6 +19,82 @@ def fixture():
                 aac_losses=[dict(start=40, frames=256, inputs=dict(system=[0], microphone=[0]))])
 
 
+def recorder_pair():
+    take = fixture()
+    del take["discontinuity"]
+    take.update(stage="complete", gap_trace=True, profiler=False, capture=dict(both=256))
+    for route, track in take["packets"].items():
+        gap, = track["gaps"]
+        gap.update(driver_minus_raw_start=0, driver_minus_raw_end=0)
+        system = route == "system"
+        routes = ["peer_empty", "empty_sized"] if system else ["empty_sized", "peer_empty"]
+        gap["dispatch"].update(
+            intervening=2, callback_cycle_ns=[50_000, 50_050],
+            poll_ns=dict(intervening=5_542_000, before=500, wait=2_000_000, after=2500, between_polls=5000),
+            earlier=dict(callback=dict(count=2, routes=routes, waits_ns=[5_500_000, 2000],
+                                       wait_ns=5_502_000, wall_ns=5_542_000, before_ns=3000, after_ns=37_000,
+                                       before_first_ns=5_530_000,
+                                       last_route=dict(index=int(system), lead_ns=1000 if system else 15_000))))
+    return take
+
+
+class RecorderClocks(unittest.TestCase):
+    def test_shared_wait_intersects_both_expected_ticks(self):
+        from full_hd_empty_returns import recorder_clocks
+        take = recorder_pair()
+        row = recorder_clocks(take)
+        self.assertEqual(row["double_clocks"], dict(matched=256, different=0, unverified=0))
+        event, = row["events"]
+        self.assertEqual(event["poll"], dict(wait_ns=5_500_000, exit_ns=[-2_000_000, -1_967_950],
+                                             first="inside", second="inside", system_ns=[-1_954_000, -1_953_950],
+                                             microphone_ns=[-1_968_000, -1_967_950]))
+        gap = take["packets"]["microphone"]["gaps"][0]
+        gap.update(driver_minus_raw_start=1, driver_minus_raw_end=1)
+        event, = recorder_clocks(take)["events"]
+        self.assertIsNone(event["poll"])
+        self.assertEqual(event["clocks"], "different")
+        gap["driver_step"] = 383
+        self.assertEqual(recorder_clocks(take)["double_clocks"]["unverified"], 256)
+
+    def test_missing_and_ambiguous_waits_do_not_become_zero(self):
+        from full_hd_empty_returns import recorder_clocks
+        take = recorder_pair()
+        cb = take["packets"]["system"]["gaps"][0]["dispatch"]["earlier"]["callback"]
+        cb["waits_ns"] = [5_499_999, 2001]
+        self.assertIsNone(recorder_clocks(take)["events"][0]["poll"])
+        del cb["waits_ns"]
+        self.assertIsNone(recorder_clocks(take)["events"][0]["poll"])
+        cb["waits_ns"] = [5_500_000, 2001]
+        with self.assertRaisesRegex(ValueError, "callback waits"):
+            recorder_clocks(take)
+
+    def test_rounded_clock_and_one_shared_callback(self):
+        from full_hd_empty_returns import recorder_clocks
+        take = recorder_pair()
+        for track in take["packets"].values():
+            data = track["gaps"][0]["dispatch"]
+            data["intervening"] = 1
+            data["callback_cycle_ns"] = [0, 0]
+            data["poll_ns"].update(wait=2_663_667, intervening=500_000, between_polls=0)
+            data["earlier"]["callback"] = dict(count=1, routes=["empty_sized"], before_ns=5000,
+                                                wait_ns=490_000, after_ns=5000, wall_ns=500_000,
+                                                before_first_ns=495_000)
+        poll = recorder_clocks(take)["events"][0]["poll"]
+        self.assertEqual((poll["first"], poll["second"]), ("outside", "uncertain"))
+
+    def test_reject_wrong_scope_and_reused_mix_frames(self):
+        from full_hd_empty_returns import recorder_clocks
+        for change in (dict(profiler=True), dict(cycles={}), dict(gap_trace=False), dict(stage="profile"),
+                       dict(capture=dict(both=255)), dict(double_clocks=dict(matched=0))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                recorder_clocks(dict(recorder_pair(), **change))
+        take = recorder_pair()
+        for track in take["packets"].values():
+            track["gaps"].append(dict(track["gaps"][0], start=41))
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            recorder_clocks(take)
+
+
 class EmptyPair(unittest.TestCase):
     def test_packet_geometry_is_not_a_measured_late_arrival(self):
         from full_hd_empty_returns import pending_returns
