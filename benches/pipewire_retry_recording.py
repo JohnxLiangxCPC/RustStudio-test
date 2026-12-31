@@ -2347,13 +2347,25 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 proc.stdin.flush()
             row["stage"] = "finish"
             status = proc.wait(timeout=20)
+            def timeout_evidence(text, *, controlled):
+                from rotation_timing import queue_timeout
+                from timeout_profile import deadline_profile
+
+                prefix = queue_timeout(text, folder, fps, controlled=controlled)
+                profiler.send_signal(signal.SIGINT)
+                if profiler.wait(timeout=3):
+                    raise RuntimeError("timeout profiler exit")
+                raw.seek(0)
+                prefix["profile"] = deadline_profile(json.load(raw), graph, driver_start, text,
+                                                      prefix["timeout"], points)
+                return prefix
+
             if external is not None and row.get("sync_timeout"):
                 if not standalone or status != 1:
                     raise ValueError("expected a controlled queue failure")
-                from rotation_timing import queue_timeout
                 row["load"] = external.finish()
                 log.seek(0)
-                row["prefix"] = queue_timeout(log.read(), folder, fps)
+                row["prefix"] = timeout_evidence(log.read(), controlled=True)
                 row["stage"] = "complete"
                 return
             if status != int(collision):
@@ -2363,8 +2375,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     failure_log = log.read()
                     if (external is not None and standalone and row.get("sync_pressure") and status == 1
                             and "encoder queue full at playout deadline" in failure_log):
-                        from rotation_timing import UnexpectedQueueTimeout, queue_timeout
-                        prefix = queue_timeout(failure_log, folder, fps, controlled=False)
+                        from rotation_timing import UnexpectedQueueTimeout
+                        prefix = timeout_evidence(failure_log, controlled=False)
                         raise UnexpectedQueueTimeout(prefix)
                     raise RuntimeError(recorder_error(status, failure_log))
                 raise RuntimeError("recorder failed")

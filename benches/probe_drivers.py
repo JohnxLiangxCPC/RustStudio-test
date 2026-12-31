@@ -104,7 +104,8 @@ class DriverClockError(ValueError):
                         f"neighbor ns/frames {neighbor(index-1)} {neighbor(index+1)}")
 
 
-def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=(), repeated=False):
+def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=(), repeated=False,
+           driver_counts=False):
     upstream_ids = {nodes[name][0]: name for name in upstream}
     if len(upstream_ids) != len(upstream) or set(upstream).intersection(NODES):
         raise ValueError("ambiguous upstream selection")
@@ -135,6 +136,8 @@ def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=(), re
             if "driver" in current or unsigned(item, "id") != current["clock"]:
                 raise ValueError("inconsistent driver")
             current["driver"] = unsigned(item, "id")
+            if driver_counts and "xrun_count" in item:
+                current["driver_xruns"] = unsigned(item, "xrun_count")
         elif current is not None and kind == "follower" and item.get("name") in NODES:
             name = item["name"]
             if name in current["inputs"] or unsigned(item, "id") != nodes[name][0]:

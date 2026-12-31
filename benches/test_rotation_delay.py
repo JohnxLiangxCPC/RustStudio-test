@@ -175,6 +175,38 @@ class RotationDelay(unittest.TestCase):
             with self.assertRaises(ValueError):
                 retry_clock(wrong, blocked)
 
+    def test_timeout_xruns_exclude_unresolved_edges_and_unknown_counters(self):
+        from timeout_profile import counter_window
+        readings = [(10, 0), (12, 1), (13, 2), (14, None), (15, 3), (16, 5)]
+        result = counter_window(readings, 13, 15, 17)
+        self.assertEqual((result["xruns"], result["before"], result["retry"], result["unassigned"]),
+                         (5, 1, 2, 2))
+        self.assertEqual((result["absent"], result["last_before_timeout_ns"]), (1, 1))
+        self.assertIsNone(counter_window(readings[:5], 13, 15, 17)["retry"])
+        self.assertIsNone(counter_window([(10, None)], 13, 15, 17)["xruns"])
+        with self.assertRaisesRegex(ValueError, "decreasing"):
+            counter_window(readings + [(17, 2)], 13, 15, 17)
+
+    def test_timeout_profile_keeps_worker_window_and_drops_post_timeout_cycles(self):
+        from probe_drivers import DRIVERS, NODES
+        from timeout_profile import deadline_profile
+        graph = {name: (i, 100+i) for i, name in enumerate(DRIVERS + NODES + ("test-output", "tone-mic"))}
+        records = []
+        for i in range(12):
+            records.extend([dict(type="info", count=i+(i >= 6)), dict(type="clock", id=0,
+                            nsec=10*i+10, duration=256, rate="1/48000"), dict(type="driver", id=0, xrun_count=i)])
+            for name in NODES + ("tone-mic",):
+                records.append(dict(type="follower", name=name, id=graph[name][0], xrun_count=i))
+        text = "Encoder timeout clock: slot 43, rejected between 100 and 102 ns"
+        row = deadline_profile(records, graph, 10, text, dict(slot=43, elapsed_ns=30),
+                               [(20, 21, (1, 5, 2)), (40, 42, (4, 7, 3))])
+        self.assertEqual((row["cycles"], row["missed_cycles"], row["retry_cycles"], row["uncertain_cycles"]),
+                         (10, 1, 3, 1))
+        self.assertEqual(row["counters"]["driver"]["xruns"], 9)
+        self.assertEqual(row["counters"]["system"]["retry"], 2)
+        self.assertIsNone(row["counters"]["monitor"]["xruns"])
+        self.assertEqual((row["worker"][0]["runnable_wait_ns"], row["worker"][0]["end_before_ns"]), (2, 60))
+
     def test_timeout_needs_the_exact_drained_prefix(self):
         from rotation_delay import timeout_plans
         from rotation_timing import queue_timeout
