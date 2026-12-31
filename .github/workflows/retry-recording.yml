@@ -1,7 +1,7 @@
-name: Verify baseline preview report against the original job log
+name: Verify loaded preview report against the original job log
 on:
   push:
-    branches: [probe/lite-preview-replay-534-20261231]
+    branches: [probe/lite-preview-replay-535-20261231]
 permissions:
   contents: read
   checks: read
@@ -30,14 +30,15 @@ jobs:
         run: |
           set -eo pipefail
           out="$RUNNER_TEMP"
-          id=163961008577
+          id=163961562889
           for n in $(seq 1 60); do
             status=$(gh api repos/$GITHUB_REPOSITORY/actions/jobs/$id --jq '.status')
             if test "$status" = completed;then break;fi
             sleep 12
           done
-          test "$(gh api repos/$GITHUB_REPOSITORY/actions/jobs/$id --jq '.head_sha')" = "19da8d96b8a12be7ce91ff1abf06d59ef5e7480a"
-          if gh api "repos/$GITHUB_REPOSITORY/actions/runs/52957206445/logs" > "$out/archive.zip" 2>"$out/err"; then
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/jobs/$id --jq '.head_sha')" = "07b5339d381d1edd9a3498a1fac7e60f9180a1e4"
+          sleep 15
+          if gh api "repos/$GITHUB_REPOSITORY/actions/runs/52957376037/logs" > "$out/archive.zip" 2>"$out/err"; then
             unzip -p "$out/archive.zip" > "$out/original"
           else
             echo "::warning::Archive unavailable $(grep -Eo 'HTTP [0-9]{3}' "$out/err" || true)"
@@ -61,7 +62,7 @@ jobs:
           assert rows and all(x.get("stage")=="complete" for x in rows)
           PY
           test "$(gh api repos/$GITHUB_REPOSITORY/actions/jobs/$id --jq '.conclusion')" = success
-          python3 -B benches/preview_compare.py "$out/report" > "$out/summary" 2> "$out/log" || { tail -12 "$out/log" | sed 's/^/::error::/';exit 1; }
+          python3 -B benches/preview_compare.py "$out/report" --loaded > "$out/summary" 2> "$out/log" || { tail -12 "$out/log" | sed 's/^/::error::/';exit 1; }
           python3 - "$out" <<'PY'
           import base64,gzip,hashlib,sys,json
           from pathlib import Path
