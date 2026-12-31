@@ -86,13 +86,31 @@ def unsigned(item, key):
     return value
 
 
+class DriverClockError(ValueError):
+    """Keep only relative evidence for the failed transition on this driver."""
+    def __init__(self, message, stamps, observations, index):
+        super().__init__(message)
+
+        def step(a, b):
+            return str(b-a) if all(type(x) is int and x >= 0 for x in (a, b)) else "?"
+
+        def neighbor(i):
+            if not 0 < i < len(stamps):
+                return "?"
+            return f"{stamps[i]-stamps[i-1]}/{step(observations[i-1][1], observations[i][1])}"
+
+        left, right = observations[index-1:index+1]
+        self.context = (f"position delta {step(left[1], right[1])}, cycle delta {step(left[2], right[2])}, "
+                        f"neighbor ns/frames {neighbor(index-1)} {neighbor(index+1)}")
+
+
 def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=(), repeated=False):
     upstream_ids = {nodes[name][0]: name for name in upstream}
     if len(upstream_ids) != len(upstream) or set(upstream).intersection(NODES):
         raise ValueError("ambiguous upstream selection")
     # Profiler records for distinct clocks can interleave. A new info
     # record ends the preceding cycle, even if its clock was out of range.
-    counts_by_clock = {}
+    observations = {}
     cycles = []
     current = info = None
     for item in records:
@@ -110,7 +128,8 @@ def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=(), re
                 current = dict(clock=unsigned(item, "id"), stamp=stamp, duration=item["duration"], inputs={})
                 if sequence:
                     current["sequence"] = unsigned(header or {}, "count")
-                counts_by_clock.setdefault(current["clock"], []).append((header or {}).get("count"))
+                observations.setdefault(current["clock"], []).append(
+                    ((header or {}).get("count"), item.get("position"), item.get("cycle")))
                 cycles.append(current)
         elif current is not None and kind == "driver":
             if "driver" in current or unsigned(item, "id") != current["clock"]:
@@ -157,12 +176,23 @@ def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=(), re
                 kind = "duplicate" if after == before else "backward"
                 # A repeated scheduled time alone cannot distinguish a repeated
                 # profiler sample from a new cycle with the same timestamp.
-                a, b = counts_by_clock[driver][index-1:index+1]
+                a, b = (entry[0] for entry in observations[driver][index-1:index+1])
                 advance = b-a if all(type(n) is int and n >= 0 for n in (a, b)) else "unknown"
                 left, right = (tick["inputs"] for tick in ticks[index-1:index+1])
                 rises = [str(right[n]-left[n]) if n in left and n in right else "?" for n in NODES]
-                raise ValueError(f"{key} {kind} driver clock at cycle {index}, delta {after-before} ns, "
-                                 f"sequence delta {advance}, xrun deltas {'/'.join(rises)}")
+                # A missing delta cannot say whether this is startup, teardown
+                # or a gap within the observed follower lifetime. Check only
+                # this clock, in profiler order, including both edge readings.
+                def visibility(node):
+                    prior = any(node in ticks[i]["inputs"] for i in range(index - 1))
+                    later = any(node in ticks[i]["inputs"] for i in range(index + 1, len(ticks)))
+                    return "".join("1" if seen else "0" for seen in (prior, node in left, node in right, later))
+
+                seen = "/".join(visibility(n) for n in NODES)
+                raise DriverClockError(
+                    f"{key} {kind} driver clock at cycle {index}, delta {after-before} ns, "
+                    f"sequence delta {advance}, xrun deltas {'/'.join(rises)}, followers {seen}",
+                    stamps, observations[driver], index)
         for index, (before, after) in enumerate(zip(counts, counts[1:]), 1):
             if after < before:
                 raise ValueError(f"{key} xrun counter decreased at follower sample {index}, delta {after-before}")

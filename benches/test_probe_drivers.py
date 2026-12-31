@@ -34,8 +34,8 @@ class DriverTests(unittest.TestCase):
 
     def test_clock_and_follower_failures_retain_only_relative_evidence(self):
         for index, change, message in [
-                (17, dict(nsec=10), "system duplicate driver clock at cycle 2, delta 0 ns, sequence delta unknown, xrun deltas 0/?"),
-                (21, dict(nsec=3), "microphone backward driver clock at cycle 2, delta -7 ns, sequence delta unknown, xrun deltas ?/1"),
+                (17, dict(nsec=10), "system duplicate driver clock at cycle 2, delta 0 ns, sequence delta unknown, xrun deltas 0/?, followers 1110/0000"),
+                (21, dict(nsec=3), "microphone backward driver clock at cycle 2, delta -7 ns, sequence delta unknown, xrun deltas ?/1, followers 0000/1110"),
                 (23, dict(xrun_count=0), "microphone xrun counter decreased at follower sample 2, delta -1")]:
             items = self.items.copy()
             items[index] = dict(items[index], **change)
@@ -56,7 +56,41 @@ class DriverTests(unittest.TestCase):
             with self.assertRaises(ValueError) as error:
                 verify(items, 90, 110, self.nodes, dict(separate="shared"))
             self.assertEqual(str(error.exception), "system duplicate driver clock at cycle 1, delta 0 ns, "
-                             f"sequence delta {advance}, xrun deltas 1/0")
+                             f"sequence delta {advance}, xrun deltas 1/0, followers 0110/0110")
+
+    def test_clock_context_uses_only_steps_on_the_affected_driver(self):
+        from probe_drivers import DriverClockError
+        items = self.items.copy()
+        for i, stamp in enumerate((0, 10, 10, 30)):
+            if i == 3:
+                items.extend(self.items[-8:])
+            items[i*8+1] = dict(items[i*8+1], nsec=stamp, cycle=1200+i, position=400000+i*128)
+        with self.assertRaises(DriverClockError) as error:
+            verify(items, 0, 30, self.nodes, dict(separate="microphone"))
+        self.assertEqual(error.exception.context, "position delta 128, cycle delta 1, neighbor ns/frames 10/128 20/128")
+        items[17]["position"] = False
+        items[17]["cycle"] = "private"
+        with self.assertRaises(DriverClockError) as error:
+            verify(items[8:24], 0, 30, self.nodes, dict(separate="microphone"))
+        self.assertEqual(error.exception.context, "position delta ?, cycle delta ?, neighbor ns/frames ? ?")
+
+    def test_missing_counter_distinguishes_startup_shutdown_and_interior_holes(self):
+        for system, mic, expected in [
+                ({4, 5}, {3, 4, 5}, "0001/0011"),
+                ({0, 1}, {0, 1, 2}, "1000/1100"),
+                ({0, 5}, {1, 4}, "1001/1001"),
+                ({0, 3, 5}, {0, 2, 5}, "1011/1101")]:
+            items = []
+            for i, stamp in enumerate((1, 2, 3, 3, 4, 5)):
+                items.extend([dict(type="info", count=800+i),
+                              dict(type="clock", id=0, rate="1/48000", duration=256, nsec=stamp),
+                              dict(type="driver", id=0)])
+                for j, active in enumerate((system, mic)):
+                    if i in active:
+                        items.append(dict(type="follower", name=NODES[j], id=j+2, xrun_count=23))
+            with self.subTest(expected=expected), self.assertRaisesRegex(
+                    ValueError, r"sequence delta 1, xrun deltas \?/\?, followers " + expected + "$"):
+                verify(items, 1, 5, self.nodes, dict(separate="shared", switch=True))
 
     def test_follower_counter_uses_sample_index_across_an_absent_cycle(self):
         items = self.items.copy()
