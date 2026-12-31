@@ -1,7 +1,7 @@
-name: Check submitted video and audio after a controlled Linux sync timeout
+name: Verify both tones and the last partial audio block at Linux queue timeout
 on:
   push:
-    branches: [probe/linux-sync-queue-prefix-20261231]
+    branches: [probe/linux-timeout-audio-end-20261231]
 permissions:
   contents: read
 env:

@@ -87,6 +87,31 @@ def file_sync_timings(output, segments, finalization, *, rotation=None, complete
     return phases
 
 
+def audio_end(pcm, frames):
+    """Inspect the very end of a two-tone take, excluding AAC priming and padding."""
+    import math
+    from recording_content import LEAD_IN, SHORT, stereo_windows
+
+    stop = LEAD_IN + frames
+    if frames < SHORT or len(pcm) != 2 * ((stop + 1023) // 1024) * 1024:
+        raise ValueError("inconsistent decoded audio length at stop")
+    # Keep a full Hann window for frequency separation. Energy over the
+    # non-overlapping remainder alone catches a silent fractional block.
+    tail = frames % SHORT
+    tones = stereo_windows(pcm, [frames - SHORT])
+    rms = {}
+    for i, side in enumerate(("left", "right")):
+        if any(tones[side][source] != "1" for source in ("system", "microphone")):
+            raise ValueError("missing input tone at end of saved audio")
+        if tail:
+            samples = pcm[2 * (stop - tail) + i:2 * stop:2]
+            level = math.sqrt(math.fsum(x * x for x in samples) / tail)
+            if not math.isfinite(level) or level < 0.02:
+                raise ValueError("invalid or weak fractional audio block")
+            rms[side] = round(level, 6)
+    return dict(start=frames - SHORT, end=frames, remainder=tail, tones=tones, remainder_rms=rms or None)
+
+
 def queue_timeout(output, folder, fps):
     """A deliberate 400 ms stall during frame 61 must preserve all 74 accepted pictures."""
     from linux_encoder import finalization_report, retry_phases
@@ -117,11 +142,19 @@ def queue_timeout(output, folder, fps):
     syncs = file_sync_timings(output, 2, finalization_report(output))
     if syncs["encoding"]["thread"]["sync_ns"] < 400_000_000 or syncs["encoding"]["segment"] != 1:
         raise ValueError("missing extended sync at timeout")
-    decoded = inspect(folder, fps, int(saved))
+    audio = {}
+
+    def verify_end(_segments, _counts, separate, continuous):
+        frames = int(saved) * (48000 // fps)
+        audio.update(independent=audio_end(separate, frames), continuous=audio_end(continuous, frames))
+
+    decoded = inspect(folder, fps, int(saved), on_decode=verify_end)
+    if not audio:
+        raise ValueError("missing decoded audio at timeout")
     if decoded["segments"] != 2 or decoded["pictures"] != int(saved):
         raise ValueError("incomplete queue timeout prefix")
     return dict(timeout=blocked, active_frame=int(active), active_ms=float(elapsed), syncs=syncs,
-                published_ms=int(duration), **decoded)
+                published_ms=int(duration), audio_end=audio, **decoded)
 
 
 def queue_recovery(output, frames):

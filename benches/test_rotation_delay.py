@@ -97,6 +97,37 @@ class RotationDelay(unittest.TestCase):
             with self.assertRaises(ValueError):
                 queue_recovery(invalid, 120)
 
+    def test_fractional_final_window_excludes_lead_and_padding(self):
+        import math
+        from recording_content import LEAD_IN, SHORT
+        from rotation_timing import audio_end
+
+        def signal(frames, right=True):
+            pcm = [0.0] * (LEAD_IN * 2)
+            for n in range(frames):
+                value = sum(0.15 * math.sin(2 * math.pi * hz * n / 48000) for hz in (440, 660))
+                pcm.extend([value, value if right else 0.0])
+            return pcm + [float("nan")] * (-len(pcm) % 2048)
+
+        for tail in (0, 160, 320):
+            frames = 2 * SHORT + tail
+            pcm = signal(frames)
+            end = audio_end(pcm, frames)
+            self.assertEqual((end["start"], end["end"], end["remainder"]), (frames - SHORT, frames, tail))
+            self.assertEqual(end["remainder_rms"] is None, tail == 0)
+            with self.assertRaisesRegex(ValueError, "length"):
+                audio_end(pcm[:-1], frames)
+            with self.assertRaisesRegex(ValueError, "tone"):
+                audio_end(signal(frames, right=False), frames)
+
+        # The full window still has both tones when just the last 160 frames
+        # of one channel vanish. Check that the residual cannot pass on energy
+        # from the preceding block or the padded end of the last AAC packet.
+        pcm = signal(1120)
+        pcm[2*(LEAD_IN + 960)+1:2*(LEAD_IN + 1120):2] = [0.0] * 160
+        with self.assertRaisesRegex(ValueError, "fractional"):
+            audio_end(pcm, 1120)
+
     def test_timeout_needs_the_exact_drained_prefix(self):
         from rotation_delay import timeout_plans
         from rotation_timing import queue_timeout
