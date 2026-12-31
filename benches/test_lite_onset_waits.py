@@ -78,6 +78,45 @@ class MatchedWaits(TestCase):
         self.assertEqual(trial(runs, origin=None)["selection"], {"unanchored": dict(runs=5, frames=59)})
         self.assertEqual(trial([])["selection"], {})
 
+    def test_control_order_can_swap_the_only_matched_onset(self):
+        result = trial([(480, 500), (864, 935)], load=(8_500_000, 20_500_000), capture=(185,))
+        groups = result["order"]
+        self.assertEqual(set(groups), {"forward_only", "reverse_only"})
+        first, last = groups["forward_only"], groups["reverse_only"]
+        self.assertEqual((first["frames"], last["frames"]), (20, 71))
+        self.assertEqual(first["forward"]["capture"][0], 1)
+        self.assertEqual(last["reverse"]["capture"][6], 1)
+        self.assertNotIn("reverse", first)
+        self.assertNotIn("forward", last)
+
+    def test_order_can_change_a_control_while_preserving_the_same_onsets(self):
+        # The first visited start uses the earlier side of a tie. The
+        # second uses the later side. Only the 6 ms control has a wait.
+        groups = trial([(480, 496), (960, 980)], server=(60,))["order"]
+        self.assertEqual(set(groups), {"changed"})
+        changed = groups["changed"]
+        self.assertEqual((changed["runs"], changed["frames"]), (2, 36))
+        self.assertEqual(changed["forward"]["server"][2], 1)
+        self.assertEqual(changed["reverse"]["server"][0], 2)
+        self.assertEqual(changed["forward"]["capture"], changed["reverse"]["capture"])
+
+    def test_second_start_can_use_a_more_distant_control(self):
+        # Two controls at 14 and 22 ms. Visiting 18 ms first takes
+        # 14 ms, but 22 ms is also reachable from 10 ms.
+        runs = [(480, 500), (864, 935)]
+        groups = trial(runs, load=(8_500_000, 24_500_000))["order"]
+        self.assertEqual(sum(g["runs"] for g in groups.values()), 2)
+        self.assertEqual(groups["changed"]["runs"], 2)
+
+    def test_order_does_not_recover_shared_or_unanchored_starts(self):
+        runs = [(480, 489), (624, 630)]
+        self.assertEqual(trial(runs, origin=None)["order"], {})
+        same = trial(runs)["order"]
+        self.assertEqual(set(same), {"same"})
+        self.assertEqual(same["same"]["forward"], same["same"]["reverse"])
+        narrow = trial([(480, 500)], load=(8_500_000, 12_500_000))
+        self.assertEqual(narrow["order"], {"neither": dict(runs=1, frames=20)})
+
     def test_bounds_anchor_and_invalid_runs(self):
         self.assertEqual(trial([(480, 500)], origin=None)["omitted"], {"unanchored": 1})
         self.assertEqual(trial([(480, 500)], load=(9_000_000, 20_000_000))["omitted"], {"outside": 1})

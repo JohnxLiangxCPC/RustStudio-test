@@ -79,6 +79,51 @@ def compare(runs, origin, timeline, load, period, frames):
         omitted[reason] += 1
         account(reason, end-start)
 
+    # Both orders start from exactly the same reserved onset reads.
+    # Do not pool the two passes as independent observations.
+    forward = _allocate(cases, runs, reserved, origin, timeline, load, period, frames)
+    reverse = _allocate(reversed(cases), runs, reserved, origin, timeline, load, period, frames)
+    earlier = later = farthest = 0
+    counts = {name: {} for name in ("server", "capture")}
+    order = {}
+    for start, length, edges in cases:
+        reason, point, intact = forward[start]
+        _, back, alternate = reverse[start]
+        loss = _labels(edges, timeline, period)
+        account(reason, length, loss)
+        if point is None:
+            key = "neither" if back is None else "reverse_only"
+        elif back is None:
+            key = "forward_only"
+        else:
+            key = "same" if back == point else "changed"
+        group = order.setdefault(key, dict(runs=0, frames=0))
+        group["runs"] += 1
+        group["frames"] += length
+        for direction, labels in (("forward", intact), ("reverse", alternate)):
+            if labels is None:
+                continue
+            side = group.setdefault(direction, {})
+            for i, worker in enumerate(counts):
+                cell = 3*rank[loss["whole"][i]]+rank[labels["whole"][i]]
+                side.setdefault(worker, [0]*9)[cell] += 1
+
+        if point is None:
+            omitted["unmatched"] += 1
+            continue
+        earlier += point < start
+        later += point > start
+        farthest = max(farthest, abs(point-start))
+        for k, worker in enumerate(counts.values()):
+            for phase in loss:
+                cell = 3*rank[loss[phase][k]]+rank[intact[phase][k]]
+                worker.setdefault(phase, [0]*9)[cell] += 1
+
+    return dict(pairs=earlier+later, earlier=earlier, later=later, farthest_frames=farthest,
+                omitted=dict(omitted), counts=counts, selection=selection, order=order)
+
+
+def _allocate(cases, runs, reserved, origin, timeline, load, period, frames):
     used_controls = set()
 
     def control(start):
@@ -103,26 +148,16 @@ def compare(runs, origin, timeline, load, period, frames):
                     return "paired", (point, other)
         return reason, None
 
-    earlier = later = farthest = 0
-    # Rows represent the loss window, columns its matched intact window.
-    counts = {name: {} for name in ("server", "capture")}
-    for start, length, edges in cases:
+    earlier = later = 0
+    result = {}
+    for start, _, _ in cases:
         reason, match = control(start)
-        loss = _labels(edges, timeline, period)
-        account(reason, length, loss)
         if match is None:
-            omitted["unmatched"] += 1
+            result[start] = (reason, None, None)
             continue
         point, (reference, indexes) = match
         used_controls.update(indexes)
         earlier += point < start
         later += point > start
-        farthest = max(farthest, abs(point-start))
-        intact = _labels(reference, timeline, period)
-        for k, worker in enumerate(counts.values()):
-            for phase in loss:
-                cell = 3*rank[loss[phase][k]]+rank[intact[phase][k]]
-                worker.setdefault(phase, [0]*9)[cell] += 1
-
-    return dict(pairs=earlier+later, earlier=earlier, later=later, farthest_frames=farthest,
-                omitted=dict(omitted), counts=counts, selection=selection)
+        result[start] = (reason, point, _labels(reference, timeline, period))
+    return result
