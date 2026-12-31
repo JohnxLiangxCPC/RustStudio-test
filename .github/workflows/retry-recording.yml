@@ -1,7 +1,7 @@
 name: Observe mpv playback clocks at Linux segment boundaries
 on:
   push:
-    branches: [probe/mpv-playback-clock-20261231]
+    branches: [probe/mpv-position-clock-20261231]
 permissions:
   contents: read
 env:

@@ -13,7 +13,7 @@ PROBE = """
 local utils = require("mp.utils")
 local function sample()
     local row = {}
-    for _, key in ipairs({"audio-pts", "video-pts", "time-pos", "avsync"}) do
+    for _, key in ipairs({"audio-pts", "time-pos", "avsync"}) do
         row[key] = mp.get_property_number(key)
     end
     if row["time-pos"] then
@@ -25,8 +25,8 @@ mp.add_periodic_timer(0.01, sample)
 
 
 def report(rows):
-    pairs = [(r["audio-pts"], r["video-pts"], r["avsync"]) for r in rows
-             if all(k in r for k in ("audio-pts", "video-pts", "avsync"))]
+    pairs = [(r["audio-pts"], r["time-pos"], r["avsync"]) for r in rows
+             if all(k in r for k in ("audio-pts", "time-pos", "avsync"))]
     if not pairs or not all(math.isfinite(x) for pair in pairs for x in pair):
         raise ValueError(f"incomplete mpv clock observations ({len(rows)} polls, "
                          f"fields {sorted(set().union(*(set(r) for r in rows)))})")
@@ -34,7 +34,7 @@ def report(rows):
         raise ValueError("less than half a second of simultaneous readings")
     return dict(polls=len(rows), paired=len(pairs), first=list(pairs[0]), last=list(pairs[-1]),
                 peak_avsync=max(abs(sync) for _, _, sync in pairs),
-                peak_pts_delta=max(abs(a-v) for a, v, _ in pairs))
+                peak_position_delta=max(abs(a-position) for a, position, _ in pairs))
 
 
 def play(path, script, start):
