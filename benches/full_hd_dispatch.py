@@ -214,6 +214,7 @@ def verify_recorder(text, tracks):
         raise ValueError("EMPTY report disagrees with mixed frames")
     if [s for s in text.splitlines() if " EMPTY marks only the last " in s] != trailing:
         raise ValueError("trailing EMPTY report disagrees with mixed frames")
+    verify_long_waits(text, tracks)
     verify_short_waits(text, tracks)
     for name in ("system", "microphone"):
         tracks[name]["ready_pairs"] = ready_pairs(text, name, tracks[name]["gaps"])
@@ -222,6 +223,40 @@ def verify_recorder(text, tracks):
             check_totals(tracks[name]["contiguous_timing"], tracks[name]["ready_pairs"]["contiguous"])
         tracks[name]["gap_widths"] = gap_widths(text, name, tracks[name]["gaps"])
         tracks[name]["raw_gap_waits"] = raw_gap_waits(text, name, tracks[name]["gaps"])
+
+
+def verify_long_waits(text, tracks):
+    """Count each unique lost mix position once, with the original packet's period."""
+    expected = []
+    for name, label in (("system", "System audio"), ("microphone", "Microphone")):
+        track = tracks[name]
+        for kind in ("single-input", "shared"):
+            total = measured = quick = 0
+            for index, gap in enumerate(track["gaps"]):
+                data = gap["dispatch"]
+                if data["waited_period"] is not True:
+                    continue
+                lost = sum(row["frames"] for row in track["losses"] if row.get("gap") == index)
+                shared = gap["shared_frames"]
+                if not 0 <= shared <= lost:
+                    raise ValueError("shared loss outside mixer coverage")
+                n = shared if kind == "shared" else lost-shared
+                total += n
+                parts = data["poll_ns"] or {}
+                if not n or "wait" not in parts:
+                    continue
+                measured += n
+                delay = parts.get("callback_to_dequeue")
+                if delay is None:
+                    delay = parts["first_to_input"] + parts["input_to_dequeue"]
+                if (parts["after"]+delay)*48000 < gap["prior_frames"]*10**9 <= parts["wait"]*48000:
+                    quick += n
+            if measured:
+                expected.append(f"{label} long runnable wait covered {total} {kind} missing frames. "
+                                f"For {quick} of {measured} measured frames the final event wait lasted "
+                                "at least one packet period and dequeue followed in less than one period.")
+    if [line for line in text.splitlines() if " long runnable wait covered " in line] != expected:
+        raise ValueError("long wait timing disagrees with mixed frames")
 
 
 def verify_short_waits(text, tracks):

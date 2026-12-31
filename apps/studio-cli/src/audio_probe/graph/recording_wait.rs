@@ -13,6 +13,8 @@ struct EventWait {
     // From the return of the SPA wait to the first callback on either input.
     after_ns: u32,
     after_cpu_ns: Option<u32>,
+    // Include the first callback even if it served only the peer input.
+    to_dequeue_ns: u128,
 }
 
 impl EventWait {
@@ -37,6 +39,7 @@ impl EventWait {
             cpu_ns,
             after_ns: after,
             after_cpu_ns: phases.cpu_ns.map(|cpu| cpu[2]).filter(|&ns| ns <= after),
+            to_dequeue_ns: u128::from(after) + (poll.until_dequeue - first).as_nanos(),
         })
     }
 }
@@ -45,11 +48,7 @@ impl EventWait {
 // that callback through this input's dequeue, even when its wait was zero.
 pub(super) fn final_event_ns(poll: &NativePollTiming) -> Option<(u32, u128)> {
     let event = EventWait::read(poll)?;
-    let from_callback = poll.until_dequeue.checked_sub(poll.until_first_process?)?;
-    Some((
-        event.wall_ns,
-        u128::from(event.after_ns) + from_callback.as_nanos(),
-    ))
+    Some((event.wall_ns, event.to_dequeue_ns))
 }
 
 // SPA durations are accumulated by class. Only one intervening poll
@@ -140,6 +139,8 @@ struct Counts {
     measured_frames: u64,
     worker: Option<WorkerPeak>,
     long: u64,
+    long_measured: u64,
+    long_event_quick_dequeue: u64,
     shorter: u64,
     // Within shorter, count uniquely attributed mix positions. Rank by
     // elapsed event wait, never by CPU time or number of affected frames.
@@ -219,6 +220,14 @@ impl Counts {
             let period = u128::from(jump.prior) * 1_000_000_000;
             if u128::from(ns) * rate >= period {
                 self.long += frames;
+                if let Some(event) = jump.event {
+                    self.long_measured += frames;
+                    if u128::from(event.wall_ns) * rate >= period
+                        && event.to_dequeue_ns * rate < period
+                    {
+                        self.long_event_quick_dequeue += frames;
+                    }
+                }
             } else {
                 self.shorter += frames;
                 if let EmptySpan::Positioned {
@@ -314,6 +323,13 @@ impl Counts {
                     peak.minimum.as_nanos(),
                     peak.maximum.as_nanos(),
                     peak.cpu.as_nanos()
+                )?;
+            }
+            if self.long_measured > 0 {
+                writeln!(
+                    out,
+                    "{name} long runnable wait covered {} {kind} missing frames. For {} of {} measured frames the final event wait lasted at least one packet period and dequeue followed in less than one period.",
+                    self.long, self.long_event_quick_dequeue, self.long_measured
                 )?;
             }
             if self.intervening_frames > 0 {
@@ -675,6 +691,7 @@ mod tests {
                 cpu_ns: None,
                 after_ns: 8,
                 after_cpu_ns: None,
+                to_dequeue_ns: 11,
             })
         );
         let mut phases = poll.phases.unwrap();
@@ -848,6 +865,7 @@ mod tests {
             jump.peer_wait_ns = Some(2_666_667);
             jump.event = Some(EventWait {
                 wall_ns: 2_966,
+                to_dequeue_ns: 0,
                 cpu_ns: None,
                 after_ns: 0,
                 after_cpu_ns: None,
@@ -900,6 +918,47 @@ mod tests {
     }
 
     #[test]
+    fn long_wait_uses_both_sides_of_the_final_event_and_only_unique_loss() {
+        let make = |range, wait, wall_ns, to_dequeue_ns| Jump {
+            prior: 128,
+            event: Some(EventWait {
+                wall_ns,
+                cpu_ns: None,
+                after_ns: 0,
+                after_cpu_ns: None,
+                to_dequeue_ns,
+            }),
+            ..jump(range, Some(wait))
+        };
+        let period = 2_666_667;
+        let mut jumps = [
+            make(0..8, period, 2_666_667, 2_666_666),
+            make(8..10, period, 2_666_667, 2_666_667),
+            make(10..12, period, 2_666_666, 0),
+            make(12..15, period, 2_666_667, 0),
+            make(15..17, period - 1, 2_666_667, 0),
+            jump(2..4, None),
+        ];
+        jumps[3].event = None;
+        let [only, shared] = classify(
+            from_ref(&(0..17)),
+            from_ref(&(5..15)),
+            &jumps,
+            0..17,
+            [7, 10],
+        )
+        .unwrap();
+        assert_eq!(only.ambiguous, 2);
+        assert_eq!(only.shorter, 2);
+        assert_eq!(only.long_event_quick_dequeue, 3);
+        let mut out = Vec::new();
+        shared.write(&mut out, "Microphone", "shared").unwrap();
+        assert!(String::from_utf8(out).unwrap().contains(
+            "Microphone long runnable wait covered 10 shared missing frames. For 3 of 7 measured frames the final event wait lasted at least one packet period and dequeue followed in less than one period."
+        ));
+    }
+
+    #[test]
     fn short_wait_peak_counts_positions_and_keeps_the_earliest_tie() {
         let mut jumps = [
             jump(6..12, Some(0)),
@@ -912,6 +971,7 @@ mod tests {
             jumps[index].event = Some(EventWait {
                 wall_ns,
                 cpu_ns: (index != 0).then_some(0),
+                to_dequeue_ns: 0,
                 after_ns: 0,
                 after_cpu_ns: None,
             });
@@ -954,6 +1014,7 @@ mod tests {
                 cpu_ns: Some(10_748),
                 after_ns,
                 after_cpu_ns,
+                to_dequeue_ns: after_ns.into(),
             });
         }
         let [only, both] = classify(&[0..640], &[128..640], &jumps, 0..640, [128, 512]).unwrap();
