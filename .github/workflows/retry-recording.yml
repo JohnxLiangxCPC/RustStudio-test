@@ -1,7 +1,7 @@
-name: Distinguish idle playback from interruptions in Lite and verify saved segments
+name: Verify workspace and input notices with default and all Linux features
 on:
   push:
-    branches: [probe/idle-playback-notice-20261231]
+    branches: [probe/check-input-notices-20261231]
 permissions:
   contents: read
 env:
@@ -10,112 +10,38 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  windows:
-    runs-on: windows-2025
-    env:
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      PYTHONUTF8: '1'
-    timeout-minutes: 18
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Locate the FFmpeg decoder
-        shell: pwsh
+      - name: Identify locked workspace
         run: |
-          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          ffmpeg -version | Select-Object -First 1 | ForEach-Object { Write-Host "::notice::$_" }
-      - name: Check timestamps and decode four Media Foundation segments
-        shell: bash
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 7
         run: |
-          set -eo pipefail
-          rustup target add x86_64-pc-windows-gnu
-          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p studio-cli --lib -- windows_idle_playback windows_only_times_out_a_previously_live_microphone_clock startup_diagnostics_identify_the_missing_input
-          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p studio-cli --lib -- windows_idle_loopback_mp4 --ignored --nocapture --test-threads=1 2>&1 | tee trial.log || {
-            tail -28 trial.log | cut -c1-225 | sed 's/^/::error::/'
-            exit 1
-          }
-          grep 'Idle MP4 late=' trial.log | sed 's/^.*Idle MP4/::notice::Idle MP4/'
-          test "$(grep -c 'Idle MP4 late=' trial.log)" = 4
-          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p desktop --test version
-      - name: Supply a verified software OpenGL driver only for the hosted display
-        shell: pwsh
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Check waiting and interruption thresholds in the desktop
         run: |
-          $package = Join-Path $env:RUNNER_TEMP mesa.7z
-          $dir = Join-Path $env:RUNNER_TEMP mesa
-          Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $package
-          if ((Get-FileHash $package -Algorithm SHA256).Hash -ne "13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c") { throw "Wrong Mesa archive" }
-          7z x $package "-o$dir" "x64/*"
-          if ($LASTEXITCODE -ne 0) { throw "Extraction failed" }
-          "GALLIUM_DRIVER=llvmpipe" >> $env:GITHUB_ENV
-      - name: Open the extracted app and require its first frame without starting a capture
-        shell: pwsh
+          export RUSTSTUDIO_REQUIRE_TC_FONT=1
+          set -o pipefail
+          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording -- waiting_for_playback_only_softens_the_first_system_gap 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 1 passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
+      - name: Exercise remaining Lite interactions
+        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording
+
+      - name: Verify default workspace
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'RustStudio 測試'
-          $zip = Join-Path $env:RUNNER_TEMP lite.zip
-          Copy-Item target/x86_64-pc-windows-gnu/release/desktop.exe RustStudio.exe
-          Compress-Archive RustStudio.exe -DestinationPath $zip
-          Expand-Archive $zip -DestinationPath $dir
-          $app = Join-Path $dir RustStudio.exe
-          if ((Get-FileHash $app).Hash -ne (Get-FileHash RustStudio.exe).Hash) { throw 'File mismatch' }
-          $version = & $app --version | Out-String
-          if ($LASTEXITCODE -ne 0 -or $version.Trim() -ne 'RustStudio Lite 0.1.0 (windows x86_64) recording=enabled') { throw "Unexpected version $version" }
-          Write-Output "::notice::$version"
-          Copy-Item "$env:RUNNER_TEMP/mesa/x64/*" -Destination $dir -Recurse
-          $env:TRIAL_EXE = $app
-          @'
-          import ctypes as c, os, subprocess as sp, time, tempfile
-          from ctypes import wintypes as t
-          user=c.WinDLL("user32",use_last_error=True)
-          cb=c.WINFUNCTYPE(t.BOOL,t.HWND,t.LPARAM)
-          user.GetWindowThreadProcessId.argtypes=[t.HWND,c.POINTER(t.DWORD)]
-          user.GetWindowTextW.argtypes=[t.HWND,t.LPWSTR,c.c_int]
-          user.IsWindowVisible.argtypes=[t.HWND]
-          user.PostMessageW.argtypes=[t.HWND,t.UINT,t.WPARAM,t.LPARAM]
-          with tempfile.TemporaryFile() as log:
-              p=sp.Popen([os.environ["TRIAL_EXE"],"--benchmark"],stdout=log,stderr=sp.PIPE)
-              seen=[]
-              @cb
-              def visit(h,l):
-                  pid=t.DWORD()
-                  user.GetWindowThreadProcessId(h,c.byref(pid))
-                  if pid.value==p.pid and user.IsWindowVisible(h):
-                      title=c.create_unicode_buffer(128)
-                      user.GetWindowTextW(h,title,128)
-                      if title.value=="RustStudio":
-                          seen.append(h)
-                  return True
-              try:
-                  for i in range(100):
-                      time.sleep(.2)
-                      assert p.poll() is None, p.returncode
-                      seen.clear()
-                      user.EnumWindows(visit,0)
-                      log.seek(0)
-                      if len(seen)==1 and b"RUSTSTUDIO_FIRST_FRAME" in log.read():
-                          break
-                  else:
-                      raise RuntimeError("no visible RustStudio frame")
-                  print("::notice::Observed first frame in one visible RustStudio window",flush=True)
-                  time.sleep(2)
-                  assert user.PostMessageW(seen[0],0x10,0,0)
-                  code=p.wait(timeout=20)
-                  print("::notice::RustStudio exit after WM_CLOSE",code,flush=True)
-                  assert code==0
-              except Exception as e:
-                  print("::error::Window",repr(e))
-                  raise
-              finally:
-                  if p.poll() is None:
-                      p.kill()
-                      p.wait()
-                  print(p.stderr.read()[:300])
-          '@ | python -B -
-          if ($LASTEXITCODE -ne 0) { throw 'Windows GUI probe failed' }
-      - name: Run desktop tests on Windows x64
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p desktop --bin desktop
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check Linux recorder lints
+        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings
