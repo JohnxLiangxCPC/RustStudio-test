@@ -1351,6 +1351,7 @@ fn recording_options(options: &[std::ffi::OsString]) -> Option<RecordingOptions<
     }
     let mode = profile.unwrap_or_default();
     if (encoder_nice.is_some() && (!trace_gaps || slices.is_some() || retry.is_some()))
+        || (encoder_nice.is_some() && lock_quantum)
         || (same_microphone && retry.is_none())
         || (matches!(retry, Some(Retry::At30Fps(_))) && mode.fps() != 60)
     {
@@ -1569,6 +1570,7 @@ fn encoder_nice_requires_an_isolated_software_trace() {
             value.parse::<i32>().unwrap()
         );
         assert!(request("record-windows", &flags).is_none());
+        assert!(request(linux, &[flags.as_slice(), &["--lock-quantum"]].concat()).is_none());
         for extra in [
             ["--encoder-nice", value],
             ["--slices", "2"],
