@@ -70,7 +70,8 @@ class PairedReads(unittest.TestCase):
             return driver_comparison(self.check(self.take)["events"][0])["inputs"]
 
         self.assertEqual(inputs()["system"], dict(spacing_ns=1215, capture_minus_spacing_ns=2665485,
-                                                  inside=True, difference="reaches"))
+                                                  inside=True, difference="reaches",
+                                                  prior_in_ready=None, return_in_final=True))
         self.assertEqual(inputs()["microphone"]["spacing_ns"], 1220)
         self.packet["read"]["server"] = [0, None]
         self.packet["read"]["pair"] = "unknown_unknown"
@@ -83,6 +84,28 @@ class PairedReads(unittest.TestCase):
         d["spacing"]["gap"] = None
         self.assertIsNone(inputs()["microphone"])
         self.assertEqual(inputs()["system"]["spacing_ns"], 1215)
+
+    def test_split_notifications_use_driver_reference_and_strict_bounds(self):
+        from capture_slice_waits import driver_comparison
+
+        d = self.take["cycles"]["system"]["gaps"][0]["dispatch"]
+        d["spacing"] = dict(gap=dict(driver_ns=1250, input_ns=1215))
+        d["poll_ns"].update(wait=80, before=2, between_polls=3, intervening=1300)
+        ready = dict(count=1, wall_ns=1300, wait_ns=1290)
+        d["earlier"] = dict(other=dict(count=1, interrupted=0, before_ns=4, after_ns=6,
+                                       wall_ns=1300, wait_ns=1290, ready=ready))
+
+        def read():
+            return driver_comparison(self.check(self.take)["events"][0])["inputs"]["system"]
+
+        # Exit [100,110] and a tail of 88 ns give an earlier exit of [9,22].
+        self.assertFalse(read()["inside"])
+        self.assertTrue(read()["return_in_final"])
+        self.assertTrue(read()["prior_in_ready"])
+        d["poll_ns"]["intervening"] += 1300
+        self.assertIsNone(read()["prior_in_ready"])
+        d["poll_ns"]["wait"] = 50
+        self.assertIsNone(read()["return_in_final"])
 
     def test_missing_bound_is_not_a_measured_zero(self):
         self.packet["read"].update(pair="unknown_unknown", server=[0, None])

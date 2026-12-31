@@ -177,7 +177,14 @@ def timing(gap, packet):
                     or pair["driver_ns"] != span or not 0 < pair["input_ns"] == returned-signal):
                 raise ValueError("inconsistent adjacent input signals")
             row["input_spacing_ns"] = returned-signal
-            row["inputs_inside"] = both_inside(exit_time, dispatch["poll_ns"]["wait"], signal, returned)
+            final_wait = dispatch["poll_ns"]["wait"]
+            row["inputs_inside"] = both_inside(exit_time, final_wait, signal, returned)
+            row["return_in_final"] = both_inside(exit_time, final_wait, returned, returned)
+            if ready is not None:
+                # The earlier exit was expressed relative to the returning
+                # driver signal, not the returning follower notification.
+                end = [x+b for x in ready["exit_minus_return_ns"]]
+                row["prior_in_ready"] = both_inside(end, ready["wait_ns"], signal, signal)
     return row
 
 
@@ -221,6 +228,8 @@ def summarize(take, *, include_reads=False):
                     event[name].pop("input_residual_ns", None)
                     event[name].pop("input_spacing_ns", None)
                     event[name].pop("inputs_inside", None)
+                    event[name].pop("return_in_final", None)
+                    event[name].pop("prior_in_ready", None)
             result["events"].append(event)
             result["unmatched"] -= width
     return result
@@ -311,6 +320,8 @@ def worker_waits(take):
                              input_residual_ns=sample.get("input_residual_ns"),
                              input_spacing_ns=sample.get("input_spacing_ns"),
                              both_input_signals_inside=sample.get("inputs_inside"),
+                             prior_in_ready=sample.get("prior_in_ready"),
+                             return_in_final=sample.get("return_in_final"),
                              exit_to_dequeue_ns=sample["dequeue_minus_exit_ns"])
         # A shared worker can service both routes in a single poll. Never
         # add waits or count the same mix frames twice.

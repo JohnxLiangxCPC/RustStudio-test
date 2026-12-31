@@ -1,7 +1,7 @@
 name: Check driver spacing and return order during matched CPU trials
 on:
   push:
-    branches: [probe/input-notification-spacing-20261231]
+    branches: [probe/follower-wait-locations-20261231]
 permissions:
   contents: read
   checks: read
@@ -59,6 +59,7 @@ jobs:
                   if c["continuous_clock"] is not True:
                       continue
                   gaps=[driver_comparison(e) for e in worker_waits(t)["events"]]
+                  assert gaps==c["intervals"]
                   pairs=[partition(t["cycles"][k]) for k in ("system","microphone")]
                   print("::notice::"+str((c["take"],[[p["worker"],p["worker_returning"],p["worker_following"],p["worker_unpaired"],p["worker_other"]] for p in pairs])))
                   assert sum(g["frames"] for g in gaps)+c["unmatched_shared"]==c["media"]["shared"]

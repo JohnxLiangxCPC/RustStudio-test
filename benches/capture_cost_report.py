@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from capture_slice_report import check_counts, ordinary_schedule, recording_conditions
-from capture_slice_waits import coverage, table
+from capture_slice_waits import coverage, driver_comparison, table
 from driver_service_report import analyze
 from full_hd_wake import worker_waits
 
@@ -56,6 +56,7 @@ def observation(take):
         # Classify a shared hole only once, even if both follower counters
         # increase on return. No per-gap attribution after a repeated clock.
         trace["shared_waits"] = table(coverage(read))
+        trace["intervals"] = [driver_comparison(event) for event in read["events"]]
         worker = take["worker"]
         if (worker["periods"] != [dict(frames=128, cycles=worker["cycles"])]
                 or worker["cycles"] <= 0 or worker["period_changes"]

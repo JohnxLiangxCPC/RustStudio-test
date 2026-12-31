@@ -45,7 +45,8 @@ def input_comparison(sample):
     else:
         result = "unknown"
     return dict(spacing_ns=span, capture_minus_spacing_ns=sample["capture_ns"]-span,
-                inside=sample["both_input_signals_inside"], difference=result)
+                inside=sample["both_input_signals_inside"], difference=result,
+                prior_in_ready=sample["prior_in_ready"], return_in_final=sample["return_in_final"])
 
 
 def driver_comparison(event):
