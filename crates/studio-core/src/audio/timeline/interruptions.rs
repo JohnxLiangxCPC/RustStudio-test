@@ -20,14 +20,26 @@ pub struct InterruptionStats {
     pub max_wait_frames: u64,
 }
 
+/// First longest recovered interruption on the full mix timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveredWait {
+    /// First missing frame up to (excluding) the start of the stable return.
+    pub span: Range<u64>,
+    /// Complete frames between missing runs, including valid silence.
+    pub brief_frames: u64,
+    /// Disjoint losses in this wait: left input only, right input only, both.
+    pub missing: [u64; 3],
+}
+
 #[derive(Default)]
 pub(super) struct Tracker {
     pub(super) stats: InterruptionStats,
-    pub(super) longest: Option<(Range<u64>, u64)>,
+    pub(super) longest: Option<RecoveredWait>,
     // First miss through the end of the most recent missing run. The
     // healthy suffix after this range is a candidate until it reaches 10 ms.
     pending: Range<u64>,
     brief: u64,
+    pending_missing: [u64; 3],
 }
 
 impl Tracker {
@@ -36,6 +48,13 @@ impl Tracker {
         // through skipped reads or when replaying an earlier interval.
         self.pending = 0..0;
         self.brief = 0;
+        self.pending_missing = [0; 3];
+    }
+
+    pub(super) fn missing_word(&mut self, left: u64, right: u64) {
+        self.pending_missing[0] += u64::from((left & !right).count_ones());
+        self.pending_missing[1] += u64::from((right & !left).count_ones());
+        self.pending_missing[2] += u64::from((left & right).count_ones());
     }
 
     pub(super) fn advance(&mut self, until: u64) {
@@ -48,10 +67,13 @@ impl Tracker {
         self.stats.brief_return_frames += self.brief;
         if wait > self.stats.max_wait_frames {
             self.stats.max_wait_frames = wait;
-            self.longest = Some((self.pending.clone(), self.brief));
+            self.longest = Some(RecoveredWait {
+                span: self.pending.clone(),
+                brief_frames: self.brief,
+                missing: self.pending_missing,
+            });
         }
-        self.pending = 0..0;
-        self.brief = 0;
+        self.discontinuity();
     }
 
     pub(super) fn miss(&mut self, run: &Range<u64>) {
@@ -146,6 +168,31 @@ mod tests {
         gaps.observe(&block(0, &[]), &block(0, &[]));
         assert_eq!(gaps.longest_confirmed_wait(), None);
         assert_eq!(gaps.interruptions().max_wait_frames, 8);
+    }
+
+    #[test]
+    fn separate_sources_across_words_after_an_exact_window() {
+        let mut gaps = SharedGaps::default();
+        for (i, (left, right)) in [
+            (&[0][..], &[][..]),
+            (&[1, 2, 63, 64, 479], &[2, 63, 65, 479]),
+            (&[], &[]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let first = 9000 + (i * FRAMES) as u64;
+            gaps.observe(&block(first, left), &block(first, right)).unwrap();
+        }
+        assert_eq!(gaps.interruptions().confirmed, 2);
+        assert_eq!(
+            gaps.longest_confirmed_wait_detail(),
+            Some(RecoveredWait {
+                span: 481..960,
+                brief_frames: 473,
+                missing: [2, 1, 3],
+            })
+        );
     }
 
     #[test]

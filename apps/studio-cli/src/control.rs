@@ -381,7 +381,7 @@ struct FinishedAudio {
     intervals: IntervalLoss,
     inputs: [InputDiagnostics; 2],
     interruptions: studio_core::audio::InterruptionStats,
-    longest_wait: Option<(std::ops::Range<u64>, u64)>,
+    longest_wait: Option<studio_core::audio::RecoveredWait>,
 }
 
 impl Shared {
@@ -1493,7 +1493,7 @@ impl Control {
                 intervals,
                 inputs: snapshot,
                 interruptions: gaps.interruptions(),
-                longest_wait: gaps.longest_confirmed_wait(),
+                longest_wait: gaps.longest_confirmed_wait_detail(),
             });
         }
     }

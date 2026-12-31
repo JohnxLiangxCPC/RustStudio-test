@@ -6,7 +6,7 @@ use super::{FRAMES, MixBlock};
 use studio_media::Stereo;
 
 mod interruptions;
-pub use interruptions::InterruptionStats;
+pub use interruptions::{InterruptionStats, RecoveredWait};
 mod recovery;
 pub use recovery::SharedRecovery;
 mod presence;
@@ -320,6 +320,11 @@ impl SharedGaps {
                     self.longest_incomplete = self.incomplete.clone();
                 }
             }
+            // The first miss can close an earlier wait. All misses in
+            // this word then belong together (64 frames < 10 ms).
+            if a | b != 0 {
+                self.interruptions.missing_word(*a, b);
+            }
             for run in missing_runs(base, a & b) {
                 let start = run.start;
                 let new_gap = self.current.is_empty() || self.current.end != start;
@@ -383,9 +388,16 @@ impl SharedGaps {
     /// the first frame of the confirming 10 ms window. Returns None after
     /// a discontinuous read or before any interruption has recovered.
     pub fn longest_confirmed_wait(&self) -> Option<(std::ops::Range<u64>, u64)> {
+        let wait = self.longest_confirmed_wait_detail()?;
+        Some((wait.span, wait.brief_frames))
+    }
+
+    /// As for longest_confirmed_wait, with separate counts by input.
+    pub fn longest_confirmed_wait_detail(&self) -> Option<RecoveredWait> {
         let origin = self.mix_origin?;
-        let (range, brief) = self.interruptions.longest.as_ref()?;
-        Some((range.start - origin..range.end - origin, *brief))
+        let mut wait = self.interruptions.longest.clone()?;
+        wait.span = wait.span.start - origin..wait.span.end - origin;
+        Some(wait)
     }
 
     /// Length of the trailing run with at least one input missing.

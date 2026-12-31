@@ -120,6 +120,11 @@ impl Capture {
                 expected.longest_loss,
                 expected.longest - expected.longest_loss
             ));
+            let wait = &self.missing[expected.longest_start..][..expected.longest];
+            let [system, mic, both] = [1, 2, 3].map(|mask| wait.iter().filter(|&&v| v == mask).count());
+            line.push_str(&format!(
+                "\nRecovered wait loss at 48 kHz: {system} system only, {mic} microphone only, {both} both missing"
+            ));
         }
         assert_eq!(observed, Some(line));
     }

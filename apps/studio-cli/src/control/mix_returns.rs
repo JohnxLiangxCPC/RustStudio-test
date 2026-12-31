@@ -26,19 +26,22 @@ impl Control {
             .mixed_frames
             .load(std::sync::atomic::Ordering::Relaxed);
         let mut report = describe(stats, lost, mixed)?;
-        if let Some((span, brief)) = longest
-            && span.end.checked_add(FRAMES as u64)? <= mixed
+        if let Some(wait) = longest
+            && wait.span.end.checked_add(FRAMES as u64)? <= mixed
         {
-            write!(report, "\n{}", location(span, brief)).ok()?;
+            write!(report, "\n{}", location(wait)).ok()?;
         }
         Some(report)
     }
 }
 
-pub(crate) fn location(span: std::ops::Range<u64>, brief: u64) -> String {
+pub(crate) fn location(wait: studio_core::audio::RecoveredWait) -> String {
+    let span = wait.span;
+    let brief = wait.brief_frames;
+    let [system, mic, both] = wait.missing;
     let missing = span.end - span.start - brief;
     format!(
-        "Longest recovered wait in full mix at 48 kHz: start frame {}, stable from frame {}, {missing} missing, {brief} briefly complete",
+        "Longest recovered wait in full mix at 48 kHz: start frame {}, stable from frame {}, {missing} missing, {brief} briefly complete\nRecovered wait loss at 48 kHz: {system} system only, {mic} microphone only, {both} both missing",
         span.start, span.end
     )
 }

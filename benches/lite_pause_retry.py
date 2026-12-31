@@ -319,6 +319,17 @@ def review(row, text, first, saved, inspect):
                 if not missing or end-start != missing+brief or brief > 479*(missing-1):
                     raise ValueError("invalid recovered wait duration")
                 row[key]["recovered_wait"] = dict(start=start, end=end, missing=missing, brief=brief)
+            sources = [s for s in part.splitlines() if s.startswith("Lite Recovered wait loss")]
+            if sources:
+                match = re.fullmatch(
+                    r"Lite Recovered wait loss at 48 kHz: (\d+) system only, (\d+) microphone only, (\d+) both missing",
+                    sources[0])
+                if not match or len(sources) != 1 or not locations:
+                    raise ValueError("invalid recovered wait sources")
+                counts = dict(zip(("system", "microphone", "both"), map(int, match.groups()), strict=True))
+                if sum(counts.values()) != row[key]["recovered_wait"]["missing"]:
+                    raise ValueError("inconsistent recovered wait sources")
+                row[key]["wait_sources"] = counts
             if (timing := worker_timing(part)) is None:
                 raise ValueError("missing worker timing for one attempt")
             row[key]["worker_timing_ns"] = timing
