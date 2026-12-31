@@ -1,0 +1,112 @@
+"""Bound counter changes at paired EMPTY losses and nearby control intervals."""
+import argparse
+import json
+from pathlib import Path
+
+from full_hd_empty_returns import summarize
+from lite_paired_schedule import wait_pair
+
+
+WORKERS = ("server", "capture")
+METRICS = ("cpu_ns", "wait_ns", "slices")
+
+
+def bounds(sample, period):
+    """Missing inner or outer reads stay unknown, including on short controls."""
+    if sample is None:
+        return None
+    for edge in ("inner", "outer"):
+        row = sample[edge]
+        if row is None:
+            continue
+        for name in WORKERS:
+            if len(row[name]) != 3 or any(type(v) is not int or v < 0 for v in row[name]):
+                raise ValueError("invalid scheduling counters")
+    if sample["pair"] != wait_pair(sample, period):
+        raise ValueError("misclassified paired wait")
+    result = {}
+    for name in WORKERS:
+        result[name] = {}
+        for i, key in enumerate(METRICS):
+            lo, hi = [sample[k][name][i] if sample[k] is not None else None for k in ("inner", "outer")]
+            if lo is not None and hi is not None and hi < lo:
+                raise ValueError("inverted scheduling bounds")
+            result[name][key] = [lo, hi]
+    return result
+
+
+def compare(center, before, after):
+    """A strict difference must hold against both controls for every endpoint choice."""
+    result = {}
+    for name in WORKERS:
+        result[name] = {}
+        for key in METRICS:
+            verdict = "unknown"
+            if center and before and after:
+                (lo, hi), (a, b), (c, d) = [x[name][key] for x in (center, before, after)]
+                if None not in (lo, b, d) and lo > max(b, d):
+                    verdict = "higher"
+                elif None not in (hi, a, c) and hi < min(a, c):
+                    verdict = "lower"
+                elif None not in (lo, hi, a, b, c, d):
+                    verdict = "equal" if lo == hi == a == b == c == d else "unresolved"
+            result[name][key] = verdict
+    return result
+
+
+def analyze(take):
+    data = summarize(take)
+    windows = take.get("discontinuity", {}).get("unaligned", {}).get("repeat_details", [])
+    timings = take["paired_workers"].get("repeats", [])
+    if len(windows) != len(timings):
+        raise ValueError("missing repeated clock measurements")
+    for pair in data["pairs"]:
+        if pair["repeat"] is None:
+            continue
+        w, sample = next((w, s) for w, s in zip(windows, timings, strict=True)
+                         if w["exact"] == pair["indices"])
+        period = pair["frames"]//2
+        if (period <= 0 or w["span"] != 3*period or w["span_ns"] <= 0
+                or any(step["duration"] != period for step in w["steps"])):
+            raise ValueError("wrong EMPTY period")
+        whole = pair["whole"] = bounds(sample["whole"], period)
+        first = pair["initial"] = bounds(sample["initial"], period)
+        if first and whole:
+            for worker in WORKERS:
+                for key in METRICS:
+                    early, _ = first[worker][key]
+                    _, total = whole[worker][key]
+                    if early is not None and total is not None and early > total:
+                        raise ValueError("initial step exceeds full window")
+        if ("adjacent" in w) != ("adjacent" in sample):
+            raise ValueError("missing adjacent control metadata")
+        for kind in ("separated", "adjacent"):
+            if kind == "adjacent" and kind not in w:
+                continue
+            values = sample if kind == "separated" else sample[kind]
+            sides = {}
+            for side in ("before", "after"):
+                if kind == "adjacent":
+                    meta = w[kind][side]
+                    if meta is not None:
+                        start = w["offset_ns"]
+                        actual = meta["offset_ns"]
+                        expected = start-meta["span_ns"] if side == "before" else start+w["span_ns"]
+                        if meta["periods"] != 3 or meta["span_ns"] <= 0 or actual != expected:
+                            raise ValueError("nonadjacent control")
+                    elif values[side] is not None:
+                        raise ValueError("unverified adjacent interval")
+                sides[side] = bounds(values[side], period)
+            pair[kind] = dict(**sides, change=compare(whole, **sides))
+    return data
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path)
+    args = parser.parse_args()
+    try:
+        report = json.loads(args.report.read_bytes())
+        print(json.dumps([analyze(take) for take in report["takes"]], indent=2))
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        parser.error(str(error))
