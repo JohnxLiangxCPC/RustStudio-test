@@ -22,7 +22,44 @@ def rejected_take():
                 paired_workers=dict(repeats=[dict(whole=sample)]), packets=packets, capture=dict(missing=384))
 
 
+def with_timers():
+    t = rejected_take()
+    absent = dict(offset_ns=2666766, copies=0, previous_copies=1, log_minus_target_ns=-2500000,
+                  next_log_minus_target_ns=3666667)
+    repeat = dict(offset_ns=5333433, copies=2, previous_copies=0, log_minus_target_ns=1000000,
+                  next_log_minus_target_ns=1001000)
+    t["driver_deadlines"] = dict(clocks=7, requests=7, profiler_only=0, timer_only=1, duplicate_rows=1,
+                                 repeat_groups=1, repeats=[repeat], absent=[absent], overdue=1)
+    return t
+
+
 class RepeatReport(TestCase):
+    def test_independent_deadlines_do_not_validate_the_profiler_clock(self):
+        t = with_timers()
+        t["audio_server_pause"] = dict(offset_ns=2666766, observed_ns=2666667)
+        r = audit(t)
+        self.assertFalse(r["continuous_clock"])
+        w, = r["timer_windows"]
+        self.assertEqual(w["copies"], [0, 2])
+        self.assertEqual((w["in_pause"], w["overdue"], w["waits"]), (1, 1, "long_short"))
+        self.assertEqual(w["xruns"], dict(system=0, microphone=2))
+        self.assertEqual(w["exact"], dict(system=0, microphone=None))
+
+    def test_reject_partial_or_displaced_timer_evidence(self):
+        for field, value in (("requests", 8), ("repeats", []), ("absent", []), ("overdue", 0),
+                             ("duplicate_rows", 2), ("profiler_only", 1)):
+            t = with_timers()
+            t["driver_deadlines"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                audit(t)
+        for field, value in (("offset_ns", 5333434), ("copies", 3), ("previous_copies", 1),
+                             ("next_log_minus_target_ns", 999999), ("log_minus_target_ns", 1000001)):
+            t = with_timers()
+            t["driver_deadlines"]["repeats"][0][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                audit(t)
+
+
     def test_partial_and_exact_windows_share_a_single_count(self):
         row, = rejected([dict(stage="complete"), rejected_take()])
         self.assertEqual(row["take"], 2)

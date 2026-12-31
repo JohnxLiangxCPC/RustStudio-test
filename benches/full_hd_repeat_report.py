@@ -32,6 +32,74 @@ def overlap(take, window, name):
     return "exact"
 
 
+def timer_windows(trace, data, sampled, pause):
+    """Match driver requests by exact offset, keeping all failed clock edges."""
+    clocks = count(trace["clocks"])
+    repeated = count(trace["duplicate_rows"])
+    missing = count(trace["timer_only"])
+    if (count(trace["profiler_only"]) or clocks != data["observations"] or repeated != data["repeated_edges"]
+            or count(trace["requests"]) != clocks-repeated+missing
+            or len(trace["repeats"]) != count(trace["repeat_groups"]) or len(trace["absent"]) != missing):
+        raise ValueError("incomplete driver timer coverage")
+    evidence = {}
+    for rows, absent in ((trace["absent"], True), (trace["repeats"], False)):
+        prev = -1
+        for row in rows:
+            stamp = count(row["offset_ns"])
+            copies = count(row["copies"])
+            if (stamp <= prev or stamp in evidence or copies == 1 or (copies == 0) != absent
+                    or type(row["log_minus_target_ns"]) is not int):
+                raise ValueError("inconsistent driver timer detail")
+            evidence[stamp] = row
+            prev = stamp
+    if sum(max(0, r["copies"]-1) for r in evidence.values()) != repeated:
+        raise ValueError("unaccounted repeated driver times")
+    result = []
+    for w, timing in zip(data["repeat_details"], sampled, strict=True):
+        start = t = w["offset_ns"]
+        end = start+w["span_ns"]
+        counts = Counter()
+        for step in w["steps"]:
+            t += step["elapsed_ns"]
+            if step["duration"] != 128 or step["clock"] % 128:
+                raise ValueError("expected short-period repeat evidence")
+            if t < end:
+                counts[t] += 1
+        stamps = sorted(x for x in evidence if start < x < end)
+        # Both endpoints are unique profiler times. Every interior target
+        # must be either missing from the profiler or repeated there.
+        if ({x: evidence[x]["copies"] for x in stamps if evidence[x]["copies"]} != counts
+                or any(x in evidence for x in (start, end))
+                or any(not 2666665 <= b-a <= 2666668 for a, b in zip([start]+stamps, stamps+[end]))):
+            raise ValueError("timer requests do not bracket the repeated clocks")
+        previous = 1
+        late = []
+        for i, x in enumerate(stamps):
+            item = evidence[x]
+            if count(item["previous_copies"]) != previous:
+                raise ValueError("inconsistent previous clock count")
+            previous = item["copies"]
+            lag = item["log_minus_target_ns"]
+            next_lag = item["next_log_minus_target_ns"]
+            if type(next_lag) is not int or next_lag < lag or (i+1 < len(stamps) and
+                    next_lag+x != evidence[stamps[i+1]]["log_minus_target_ns"]+stamps[i+1]):
+                raise ValueError("inconsistent adjacent log times")
+            if lag >= 0:
+                late.append(x)
+        whole = timing["whole"]
+        result.append(dict(offset_ns=start, span_ns=end-start,
+                           copies=[evidence[x]["copies"] for x in stamps],
+                           overdue=len(late), latest_log_minus_target_ns=max(evidence[x]["log_minus_target_ns"]
+                                                                            for x in stamps),
+                           in_pause=sum(pause["offset_ns"] <= x < pause["offset_ns"]+pause["observed_ns"]
+                                        for x in stamps) if pause else 0,
+                           waits=whole["pair"] if whole else "unknown_unknown",
+                           xruns=w["xruns"], exact=w["exact"]))
+    if sum(r["overdue"] for r in result) > count(trace["overdue"]):
+        raise ValueError("inconsistent total overdue deadlines")
+    return result
+
+
 def audit(take):
     if take["stage"] != "profile" or "cycles" in take or take["discontinuity"]["clock_step_ns"] != 0:
         raise ValueError("expected a rejected repeated-clock recording")
@@ -80,7 +148,11 @@ def audit(take):
     if (set(local) != {"flat", "two_rises", "other", "unknown"}
             or sum(map(count, local.values())) != count(take["capture"]["missing"])):
         raise ValueError("inconsistent mix coverage")
-    return dict(continuous_clock=False, repeated_edges=repeats, windows=len(windows),
+    extra = {}
+    if "driver_deadlines" in take:
+        extra["timer_windows"] = timer_windows(take["driver_deadlines"], data, take["paired_workers"]["repeats"],
+                                               take.get("audio_server_pause"))
+    return dict(**extra, continuous_clock=False, repeated_edges=repeats, windows=len(windows),
                 inside=dict(inside), outside=data["outside_xruns"], mix_frames=local,
                 groups=[dict(overlap=dict(zip(NAMES, match)), waits=pair, rise=dict(zip(NAMES, rises)), windows=n)
                         for (match, pair, rises), n in sorted(groups.items())])
