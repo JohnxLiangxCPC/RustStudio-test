@@ -1,7 +1,7 @@
-name: Bound sampler overhead and late charges with two resolutions
+name: Compare opening the locked graph before and after low latency playback under load
 on:
   push:
-    branches: [probe/linux-paired-resolution-20261231]
+    branches: [probe/linux-lock-player-order-20261231]
 permissions:
   contents: read
 env:
@@ -63,8 +63,10 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for delay in 1000 100 100 1000; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --negotiated-quantum --player-frames 128 --paired-delay-us "$delay" --decode-audio-gaps --aac-edits --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
+              for first in yes no no yes; do
+                option=""
+                if test "$first" = yes; then option="--player-first"; fi
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --negotiated-quantum --temporary-player 128 --recorder-lock $option --decode-audio-gaps --aac-edits --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -87,7 +89,7 @@ jobs:
                       continue
                   index += 1
                   row = json.loads(line)
-                  report = {k:row[k] for k in ("paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
+                  report = {k:row[k] for k in ("paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","initial","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
                   if index != int(sys.argv[2]):
                       continue
                   if row.get("stage") == "complete":
@@ -117,7 +119,7 @@ jobs:
                       continue
                   index += 1
                   row = json.loads(line)
-                  report = {k:row[k] for k in ("paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
+                  report = {k:row[k] for k in ("paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","initial","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
                   if index != int(sys.argv[2]):
                       continue
                   if row.get("stage") == "complete":
@@ -147,7 +149,7 @@ jobs:
                       continue
                   index += 1
                   row = json.loads(line)
-                  report = {k:row[k] for k in ("paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
+                  report = {k:row[k] for k in ("paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","initial","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
                   if index != int(sys.argv[2]):
                       continue
                   if row.get("stage") == "complete":
@@ -177,7 +179,7 @@ jobs:
                       continue
                   index += 1
                   row = json.loads(line)
-                  report = {k:row[k] for k in ("paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
+                  report = {k:row[k] for k in ("paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","initial","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
                   if index != int(sys.argv[2]):
                       continue
                   if row.get("stage") == "complete":
