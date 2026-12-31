@@ -1,7 +1,7 @@
-name: Compare the unpaused empty callback with both adjacent driver windows
+name: Bound the intervening empty callback from both sides of the returning poll
 on:
   push:
-    branches: [probe/control-schedule-pair-20261231]
+    branches: [probe/empty-callback-waits-20261231]
 permissions:
   contents: read
   checks: read
@@ -66,6 +66,13 @@ jobs:
               assert [q["marked"] for q in (before,after)]==["neither","both"]
               assert all(q["frames"]==q["buffered_holes"]==128 for q in (before,after))
               assert all(q["max_difference"]==0 for q in (before,after))
+              from full_hd_schedule import empty_callback_bounds, ROUNDING_NS
+              repeat=t["discontinuity"]["unaligned"]["repeat_details"][0]
+              for n,j in p["indices"].items():
+                  cb=empty_callback_bounds(t["packets"][n]["gaps"][j]["dispatch"])
+                  assert cb==[-2521725,-2503398]
+                  rel=repeat["span_ns"]-repeat["steps"][0]["elapsed_ns"]
+                  print("::notice::bounds "+str((n,cb,[cb[0]+rel-ROUNDING_NS,cb[1]+rel+ROUNDING_NS])))
               print("::notice::samples "+str([q["independent"]["rms"] for q in (before,after)]))
           except Exception:
               for line in traceback.format_exc().splitlines()[-7:]:

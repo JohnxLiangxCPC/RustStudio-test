@@ -32,6 +32,42 @@ class PairedRecording(unittest.TestCase):
         attach(self.report, self.timeline, self.points, self.text)
         return self.report["paired_workers"]
 
+    def test_empty_callback_includes_peer_order_and_loop_slack(self):
+        from full_hd_schedule import empty_callback_bounds
+
+        cb = dict(count=1, routes=["empty_sized"], wall_ns=5413457, before_first_ns=5402531)
+        parts = dict(intervening=5413457, between_polls=7351, before=2354, wait=2554090, after=5468)
+        dispatch = dict(intervening=1, earlier=dict(callback=cb), callback_cycle_ns=[58464, 58514],
+                        poll_ns=parts)
+        self.assertEqual(empty_callback_bounds(dispatch), [-2521725, -2503398])
+        for update in (dict(intervening=2), dict(callback_cycle_ns=None), dict(poll_ns={}),
+                       dict(earlier=dict(callback=dict(cb, routes=["peer_empty"])))):
+            self.assertIsNone(empty_callback_bounds(dict(dispatch, **update)))
+        for update in (dict(intervening=4), dict(between_polls=-1), dict(after=False)):
+            with self.assertRaisesRegex(ValueError, "EMPTY iteration"):
+                empty_callback_bounds(dict(dispatch, poll_ns=dict(parts, **update)))
+
+    def test_charge_before_or_after_the_empty_callback_is_bounded_independently(self):
+        dispatch = dict(intervening=1, callback_cycle_ns=[990, 1000],
+                        earlier=dict(callback=dict(count=1, routes=["empty_sized"],
+                                                   wall_ns=4*MS, before_first_ns=4*MS-100)),
+                        poll_ns=dict(intervening=4*MS, between_polls=50, before=0, wait=3_500_000,
+                                     after=0, first_to_input=7, input_to_dequeue=3))
+        self.tracks["system"]["gaps"][0]["dispatch"] = dispatch
+        row, = self.inspect()["packets"]["system"]
+        cb = row["empty_callback"]
+        self.assertEqual(cb["offset_ns"], [-3499160, -3499000])
+        self.assertEqual(cb["before"]["server"], [4*MS, 4*MS])
+        self.assertEqual(cb["after"]["server"], [0, 0])
+        self.assertEqual(cb["after"]["capture"], [MS//2, MS//2])
+        self.assertEqual(cb["before"]["capture"], [0, 0])
+        # An uncertain callback straddles the first observed nonzero
+        # charge. Both sides must retain both possibilities.
+        dispatch["earlier"]["callback"]["before_first_ns"] = 2*MS
+        cb = self.inspect()["packets"]["system"][0]["empty_callback"]
+        self.assertEqual(cb["before"]["server"], [0, 4*MS])
+        self.assertEqual(cb["after"]["server"], [0, 4*MS])
+
     def test_charges_inside_repeat_and_before_first_duplicate(self):
         data = self.inspect()
         w, = data["repeats"]

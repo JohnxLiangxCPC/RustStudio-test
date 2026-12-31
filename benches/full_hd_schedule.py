@@ -15,6 +15,31 @@ def interval(timeline, lower, upper, start, end, period, error=0):
     return dict(pair=wait_pair(bounds, period), **bounds)
 
 
+def empty_callback_bounds(dispatch):
+    """Locate the sole EMPTY-bearing iteration relative to the returning driver tick."""
+    cb = (dispatch.get("earlier") or {}).get("callback") or {}
+    if (dispatch.get("intervening") != 1 or cb.get("count") != 1
+            or cb.get("routes") != ["empty_sized"]):
+        return None
+    clock, parts = dispatch.get("callback_cycle_ns"), dispatch.get("poll_ns") or {}
+    wall, prefix = cb.get("wall_ns"), cb.get("before_first_ns")
+    final = [parts.get(k) for k in ("before", "wait", "after")]
+    slack = parts.get("between_polls")
+    if clock is None or None in (wall, prefix, slack, *final):
+        return None
+    low, high = clock
+    if (any(type(x) is not int or x < 0 for x in (wall, prefix, slack, *final))
+            or type(low) is not int or type(high) is not int or low > high
+            or wall != parts.get("intervening") or prefix > wall):
+        raise ValueError("inconsistent EMPTY iteration")
+    # The first callback can be the peer. A local EMPTY callback can be
+    # anywhere from there to the end of the same iteration. The loop's
+    # non-poll time may lie on either side of that iteration.
+    end = high-sum(final)
+    first = low-sum(final)-slack-(wall-prefix)
+    return [first, end]
+
+
 def packet_window(timeline, lower, upper, reference, packet, gap):
     """Use the CLI's rounded reference exactly once, even if the driver repeated a stamp."""
     period = gap["prior_frames"]
@@ -45,6 +70,10 @@ def packet_window(timeline, lower, upper, reference, packet, gap):
         return dict(pair=wait_pair(bounds, period), **limits)
 
     out["dequeue"] = compare(prior, [a, b])
+    empty = empty_callback_bounds(dispatch)
+    if empty is not None:
+        out["empty_callback"] = dict(offset_ns=empty, before=compare(prior, empty),
+                                     after=compare(empty, [a, b]))
     start, finish = packet["samples_ns"]
     actual = out["read"] = compare(start, finish)
     if actual and worker:
