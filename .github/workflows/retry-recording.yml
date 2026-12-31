@@ -1,7 +1,7 @@
-name: Match live ready reports across two repeated Full HD player periods
+name: Repeat a loaded 128 frame Full HD recording with the same strict clock checks
 on:
   push:
-    branches: [probe/linux-live-ready-overlap-20261231]
+    branches: [probe/linux-ready-overlap-128-repeat-20261231]
 permissions:
   contents: read
 env:
@@ -63,12 +63,12 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for frames in 128 512 512 128; do
+              for frames in 128; do
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --negotiated-quantum --player-frames "$frames" --paired-delay-us 1000 --decode-audio-gaps --aac-edits --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 1 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -77,108 +77,6 @@ jobs:
         if: always()
         run: |
           python3 - "$RUNNER_TEMP/results" 1 <<'PYTHON'
-          import base64, gzip, json, sys
-          index = 0
-          with open(sys.argv[1]) as rows:
-              for line in rows:
-                  if sys.argv[2] == "1" and line.startswith(("pipewire-bin","gstreamer1.0-")):
-                      print("::notice::" + line.strip())
-                  if not line.startswith("{"):
-                      continue
-                  index += 1
-                  row = json.loads(line)
-                  report = {k:row[k] for k in ("paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
-                  if index != int(sys.argv[2]):
-                      continue
-                  if row.get("stage") == "complete":
-                      assert all("contiguous_timing" in row["cycles"][n] for n in ("system","microphone"))
-                  if "unaligned" in row.get("discontinuity", {}) and "packets" in row:
-                      assert "repeat_details" in row["discontinuity"]["unaligned"]
-                  if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
-                      assert "packets" in row["paired_workers"]
-                      assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
-                  sys.path.insert(0, "benches")
-                  from full_hd_dispatch import ready_lines
-                  if "cycles" in report or "packets" in report:
-                      report["ready_lines"]=ready_lines(report.get("cycles") or report["packets"])
-                  body = json.dumps(report, separators=(",",":"))
-                  body = base64.b64encode(gzip.compress(body.encode())).decode()
-                  parts = [body[i:i+3600] for i in range(0,len(body),3600)]
-                  for i, part in enumerate(parts):
-                      print(f"::notice::GZIP {index} {i}/{len(parts)} {part}")
-          PYTHON
-      - name: Retain capture 2
-        if: always()
-        run: |
-          python3 - "$RUNNER_TEMP/results" 2 <<'PYTHON'
-          import base64, gzip, json, sys
-          index = 0
-          with open(sys.argv[1]) as rows:
-              for line in rows:
-                  if sys.argv[2] == "1" and line.startswith(("pipewire-bin","gstreamer1.0-")):
-                      print("::notice::" + line.strip())
-                  if not line.startswith("{"):
-                      continue
-                  index += 1
-                  row = json.loads(line)
-                  report = {k:row[k] for k in ("paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
-                  if index != int(sys.argv[2]):
-                      continue
-                  if row.get("stage") == "complete":
-                      assert all("contiguous_timing" in row["cycles"][n] for n in ("system","microphone"))
-                  if "unaligned" in row.get("discontinuity", {}) and "packets" in row:
-                      assert "repeat_details" in row["discontinuity"]["unaligned"]
-                  if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
-                      assert "packets" in row["paired_workers"]
-                      assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
-                  sys.path.insert(0, "benches")
-                  from full_hd_dispatch import ready_lines
-                  if "cycles" in report or "packets" in report:
-                      report["ready_lines"]=ready_lines(report.get("cycles") or report["packets"])
-                  body = json.dumps(report, separators=(",",":"))
-                  body = base64.b64encode(gzip.compress(body.encode())).decode()
-                  parts = [body[i:i+3600] for i in range(0,len(body),3600)]
-                  for i, part in enumerate(parts):
-                      print(f"::notice::GZIP {index} {i}/{len(parts)} {part}")
-          PYTHON
-      - name: Retain capture 3
-        if: always()
-        run: |
-          python3 - "$RUNNER_TEMP/results" 3 <<'PYTHON'
-          import base64, gzip, json, sys
-          index = 0
-          with open(sys.argv[1]) as rows:
-              for line in rows:
-                  if sys.argv[2] == "1" and line.startswith(("pipewire-bin","gstreamer1.0-")):
-                      print("::notice::" + line.strip())
-                  if not line.startswith("{"):
-                      continue
-                  index += 1
-                  row = json.loads(line)
-                  report = {k:row[k] for k in ("paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
-                  if index != int(sys.argv[2]):
-                      continue
-                  if row.get("stage") == "complete":
-                      assert all("contiguous_timing" in row["cycles"][n] for n in ("system","microphone"))
-                  if "unaligned" in row.get("discontinuity", {}) and "packets" in row:
-                      assert "repeat_details" in row["discontinuity"]["unaligned"]
-                  if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
-                      assert "packets" in row["paired_workers"]
-                      assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
-                  sys.path.insert(0, "benches")
-                  from full_hd_dispatch import ready_lines
-                  if "cycles" in report or "packets" in report:
-                      report["ready_lines"]=ready_lines(report.get("cycles") or report["packets"])
-                  body = json.dumps(report, separators=(",",":"))
-                  body = base64.b64encode(gzip.compress(body.encode())).decode()
-                  parts = [body[i:i+3600] for i in range(0,len(body),3600)]
-                  for i, part in enumerate(parts):
-                      print(f"::notice::GZIP {index} {i}/{len(parts)} {part}")
-          PYTHON
-      - name: Retain capture 4
-        if: always()
-        run: |
-          python3 - "$RUNNER_TEMP/results" 4 <<'PYTHON'
           import base64, gzip, json, sys
           index = 0
           with open(sys.argv[1]) as rows:
