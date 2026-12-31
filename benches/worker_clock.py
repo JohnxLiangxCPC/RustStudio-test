@@ -4,6 +4,7 @@ import re
 FIELDS = ("elapsed_ns", "runtime_ns", "runnable_wait_ns", "timeslices")
 PREFIX = "PipeWire probe worker"
 INTERRUPTED = "Interrupted " + PREFIX
+WAIT_PREFIXES = ("Interrupted system waits", "Interrupted microphone waits")
 
 
 def checked(values):
@@ -28,7 +29,10 @@ def _read(lines, *, interrupted=False):
 
 
 def attach(report, text, *, host=False, replay=False):
-    values = _read(text.splitlines())
+    lines = text.splitlines()
+    if any(line.startswith(WAIT_PREFIXES) for line in lines):
+        raise ValueError("unexpected interrupted waits in a complete probe")
+    values = _read(lines)
     if values is not None:
         if host or replay:
             raise ValueError("unexpected PipeWire worker line")
@@ -46,8 +50,7 @@ def take_interrupted(lines):
 def take_waits(lines):
     """Read both raw-pair summaries immediately before the optional worker footer."""
     names = ("system", "microphone")
-    prefixes = tuple(f"Interrupted {name} waits" for name in names)
-    indexes = [i for i, line in enumerate(lines) if line.startswith(prefixes)]
+    indexes = [i for i, line in enumerate(lines) if line.startswith(WAIT_PREFIXES)]
     if not indexes:
         return None
     if indexes != [len(lines)-2, len(lines)-1]:
@@ -57,7 +60,7 @@ def take_waits(lines):
     pattern = (rf": {number} raw packets, {number} timestamp gaps, contiguous {group}, "
                rf"gap {group}, other {group}")
     waits = {}
-    for name, prefix, line in zip(names, prefixes, lines[-2:], strict=True):
+    for name, prefix, line in zip(names, WAIT_PREFIXES, lines[-2:], strict=True):
         if not (match := re.fullmatch(prefix + pattern, line)):
             raise ValueError("invalid interrupted waits")
         packets, gaps, *counts = map(int, match.groups())

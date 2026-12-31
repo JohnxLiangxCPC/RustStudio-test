@@ -257,6 +257,11 @@ def stopped(report):
         if ending is None or not shared or not isinstance(waits, dict) or set(waits) != set(INPUTS):
             raise ValueError("invalid interrupted waits")
         result["runnable_waits"] = {name: runnable_summary(waits[name]) for name in INPUTS}
+        if "inputs" in report:
+            for name in INPUTS:
+                accepted = integer(report["inputs"][name], "accepted_packets", 1)
+                if accepted > result["runnable_waits"][name]["packets"]:
+                    raise ValueError("more accepted packets than interrupted raw packets")
     return result
 
 

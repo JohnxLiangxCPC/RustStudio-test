@@ -43,6 +43,27 @@ class InterruptedTraceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "worker"):
                 interrupted_pulses(bad, 6)
 
+    def test_interrupted_packet_waits_match_input_and_worker_coverage(self):
+        line = ("Interrupted PipeWire probe worker: elapsed 182000000 ns, CPU 1500000 ns, "
+                "runnable wait 0 ns, timeslices 49\n")
+        waits = "".join(f"Interrupted {name} waits: 3 raw packets, 1 timestamp gaps, "
+                        "contiguous 0/0/1, gap 1/0/0, other 0/0/0\n"
+                        for name in ("system", "microphone"))
+        result = interrupted_pulses(self.reads + waits + line, 6)
+        self.assertEqual(result.pop("interrupted_worker")["timeslices"], 49)
+        self.assertEqual(result, interrupted_pulses(self.reads + waits, 6))
+        summary = result.pop("interrupted_waits")
+        self.assertEqual(summary["system"]["runnable_waits"]["contiguous"]["unavailable"], 1)
+        self.assertEqual(summary["microphone"]["timestamp_gaps"], 1)
+        self.assertEqual(result, interrupted_pulses(self.reads, 6))
+        too_few = waits.replace("3 raw", "2 raw").replace("0/0/1", "0/0/0")
+        with self.assertRaisesRegex(ValueError, "accepted packets"):
+            interrupted_pulses(self.reads + too_few, 6)
+        with self.assertRaisesRegex(ValueError, "worker"):
+            interrupted_pulses(self.reads + line + waits, 6)
+        with self.assertRaisesRegex(ValueError, "waits"):
+            interrupted_pulses(self.prefix + waits, 6)
+
     def test_terminal_shared_peak_never_claims_a_return(self):
         mix = self.mixer("480 stereo frames from 960", "200 stereo frames from 1240", 210, "unconfirmed")
         text = self.reads.replace("Interrupted pulse reads:", mix + "Interrupted pulse reads:")

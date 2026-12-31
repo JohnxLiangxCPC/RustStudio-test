@@ -197,7 +197,7 @@ class RecoveryReview(unittest.TestCase):
             review(dict(fixture(), interrupted_worker=data["interrupted_worker"]), "unknown")
 
     def test_interrupted_pair_waits_never_include_the_unfinished_pair(self):
-        from worker_clock import take_waits
+        from worker_clock import attach, take_waits
 
         rows = [f"Interrupted {name} waits: 6 raw packets, 2 timestamp gaps, "
                 "contiguous 1/0/1, gap 0/1/1, other 1/0/0" for name in ("system", "microphone")]
@@ -215,6 +215,11 @@ class RecoveryReview(unittest.TestCase):
                     [rows[0].replace("6 raw", "5 raw"), rows[1]]):
             with self.assertRaisesRegex(ValueError, "waits"):
                 take_waits(bad)
+        with self.assertRaisesRegex(ValueError, "waits"):
+            attach({}, "\n".join(rows))
+        excess = dict(raw, inputs={name: dict(accepted_packets=7) for name in ("system", "microphone")})
+        with self.assertRaisesRegex(ValueError, "accepted packets"):
+            review(fixture(), "synthetic", hotplug=(excess, fixture(6)))
         del raw["interrupted_waits"]["system"]
         with self.assertRaisesRegex(ValueError, "waits"):
             review(fixture(), "synthetic", hotplug=(raw, fixture(6)))
