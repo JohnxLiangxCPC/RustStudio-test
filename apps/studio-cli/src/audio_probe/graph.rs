@@ -135,6 +135,7 @@ impl std::fmt::Display for LatePacket {
     }
 }
 
+#[derive(Clone, Copy)]
 struct RecoveryRead {
     first: u64,
     due: Instant,
@@ -157,6 +158,7 @@ struct Interval {
     late: Option<[LatePacket; 2]>,
     following_late: Option<LatePacket>,
     late_prefix: Option<studio_core::audio::LatePrefix>,
+    prefix_read: Option<RecoveryRead>,
     // Zero-based delivery index immediately after the gap.
     packet: u64,
     driver: Option<u64>,
@@ -514,6 +516,7 @@ pub(super) struct Stats {
     steady_wait: steady_wait::Trace,
     size_trace: sizes::Trace,
     prior_late: Option<(u64, LatePacket)>,
+    last_fetch: Option<RecoveryRead>,
     rejections: rejections::Trace,
     first_delivery: Option<Instant>,
     first_packet_frames: u64,
@@ -808,6 +811,9 @@ impl Stats {
             && gap.packet == sequence
         {
             gap.late_prefix = Some(prefix);
+            gap.prefix_read = self.last_fetch.filter(|fetch| {
+                fetch.first.checked_add(studio_core::audio::FRAMES as u64) == Some(prefix.cursor)
+            });
         }
     }
 
@@ -867,6 +873,7 @@ impl Stats {
     pub(super) fn enable_trace(&mut self) {
         self.tone_tail = None;
         self.prior_late = None;
+        self.last_fetch = None;
         self.trace = Some(Vec::with_capacity(MAX_GAPS));
         self.ready_pairs = Some(Box::default());
         #[cfg(feature = "linux-wait-trace")]
@@ -896,6 +903,9 @@ impl Stats {
         let Some(trace) = &mut self.trace else {
             return;
         };
+        // The gap is not yet in the trace when its return packet misses
+        // this fetch. Keep the same pre-read timestamp for that case.
+        self.last_fetch = Some(RecoveryRead { first, due, read });
         for gap in trace {
             let position = gap.first_missing + gap.missing;
             if gap.recovery.is_none()
@@ -1171,6 +1181,7 @@ impl Stats {
                 late: None,
                 following_late: None,
                 late_prefix: None,
+                prefix_read: None,
                 packet: self.packets - 1,
                 driver,
                 native: [prior.native, current.native],
@@ -1539,6 +1550,20 @@ impl Stats {
                         split.cursor - split.first,
                         split.end - split.cursor,
                     )?;
+                    if let Some(fetch) = interval.prefix_read {
+                        let dispatch = interval.dispatch[1];
+                        let dequeue = dispatch - interval.next.producer - interval.next.hold;
+                        let delivered = dispatch + interval.next.consumer;
+                        writeln!(
+                            out,
+                            "{name} prefix timing: {index} block {} due {}, dequeue {}, dispatch {}, delivery {} ns from read start",
+                            relative(fetch.first),
+                            relative_ns(fetch.due, fetch.read),
+                            relative_ns(dequeue, fetch.read),
+                            relative_ns(dispatch, fetch.read),
+                            relative_ns(delivered, fetch.read),
+                        )?;
+                    }
                 }
                 write!(out, "{name} gap following: {index} ")?;
                 if let Some(packet) = interval.following_late {
@@ -2958,6 +2983,49 @@ mod tests {
             let line = format!("Mix anchor microphone: {expected} frames from first gap cycle");
             assert!(String::from_utf8(out).unwrap().lines().any(|s| s == line));
         }
+    }
+
+    #[test]
+    fn late_prefix_timing_keeps_the_read_before_the_gap_was_known() {
+        use studio_core::audio::LatePrefix;
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        let ns = Duration::from_nanos;
+        let read = Instant::now();
+        stats.observe(time(0, 0), 0, 128);
+        stats.recovery_read(480, read - ns(12), read);
+        stats.observe(time(950, 950), 950, 128);
+        let gap = &mut stats.trace.as_mut().unwrap()[0];
+        gap.dispatch[1] = read + ns(3);
+        gap.next.hold = ns(5);
+        gap.next.producer = ns(2);
+        gap.next.consumer = ns(9);
+        stats.observe_prefix(
+            1,
+            LatePrefix {
+                first: 950,
+                cursor: 960,
+                end: 1078,
+            },
+        );
+        stats.recovery_read(960, read + ns(100), read + ns(101));
+        let mut out = Vec::new();
+        stats.write_report(&mut out, "system", 1, 480).unwrap();
+        let report = String::from_utf8(out).unwrap();
+        assert!(report.contains(
+            "system prefix timing: 0 block 0 due -12, dequeue -4, dispatch 3, delivery 12 ns from read start\n"
+        ));
+        assert!(report.contains("system gap mix: 0 unobserved\n"));
+        stats.observe(time(1420, 1420), 1420, 128);
+        stats.observe_prefix(
+            2,
+            LatePrefix {
+                first: 1420,
+                cursor: 1920,
+                end: 2048,
+            },
+        );
+        assert!(stats.trace.as_ref().unwrap()[1].prefix_read.is_none());
     }
 
     #[test]
