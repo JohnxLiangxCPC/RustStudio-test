@@ -2,7 +2,7 @@
 from copy import deepcopy
 import unittest
 
-from full_hd_empty_schedule import analyze, bounds, compare
+from full_hd_empty_schedule import analyze, bounds, compare, read_boundaries
 from test_full_hd_empty_returns import fixture
 
 
@@ -27,6 +27,33 @@ def trial():
 
 
 class RepeatSchedule(unittest.TestCase):
+    def test_charge_before_first_read_excludes_the_shared_window(self):
+        packet = dict(samples_ns=[[-4_566_242, -4_556_955], [84_479, 90_961]],
+                      read=dict(capture=[373_644, 3_769_972]))
+        whole = dict(capture=dict(wait_ns=[3_746_719, 3_769_972]))
+        def result():
+            return read_boundaries(packet, 8_000_000, 396_897, whole)
+
+        self.assertEqual(result()["before_first_read_min_ns"], 3_349_822)
+        self.assertEqual(result()["after_driver_min_ns"], 0)
+        packet["through_driver_max_ns"] = 380_000
+        self.assertEqual(result()["after_driver_min_ns"], 16_897)
+        self.assertEqual(result()["before_first_read_min_ns"], 3_366_719)
+        packet["read"]["capture"][0] = 400_000
+        with self.assertRaisesRegex(ValueError, "read bounds"):
+            result()
+
+    def test_partial_or_uncertain_read_order_stays_unknown(self):
+        whole = dict(capture=dict(wait_ns=[0, 100]))
+        packet = dict(samples_ns=[[-80_000, -50_000], [50_000, 80_000]],
+                      read=dict(capture=[0, 2_000]))
+        self.assertEqual(read_boundaries(packet, 100_000, 180, whole)["after_driver_min_ns"], 80)
+        self.assertIsNone(read_boundaries(packet, 90_000, 180, whole))
+        self.assertIsNone(read_boundaries(packet, 100_000, None, whole))
+        for a, b in ((-10_418, 50_000), (-50_000, 10_418)):
+            packet["samples_ns"] = [[-80_000, a], [b, 80_000]]
+            self.assertIsNone(read_boundaries(packet, 100_000, 180, whole))
+
     def test_separate_adjacent_and_shifted_comparisons(self):
         result = analyze(trial())
         self.assertFalse(result["continuous_clock"])

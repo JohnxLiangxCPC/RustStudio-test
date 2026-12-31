@@ -1,7 +1,7 @@
-name: Reconcile scheduling and independent xrun counters across eight loaded recordings
+name: Reconcile worker read boundaries and repeated driver clocks across 25 takes
 on:
   push:
-    branches: [probe/check-one-packet-counters-20261231]
+    branches: [probe/bracket-worker-read-boundaries-20261231]
 permissions:
   contents: read
   checks: read
@@ -27,19 +27,19 @@ jobs:
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-      - name: Compare loaded captures with the same sampler settings
+      - name: Analyze staggered worker and driver readings
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
-          for job in 163999741108 164000538902; do
+          for job in 163987118200 163939912046 163990570471 163993907069 163994634979 163999741108 164000538902; do
             gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/parts"
             python3 - "$RUNNER_TEMP/parts" "$job" > "$RUNNER_TEMP/takes" <<'PY'
           import base64, gzip, json, sys
           with open(sys.argv[1]) as f:
               notes = [x["message"] for x in json.load(f)]
           rows = []
-          for index in range(1, 5):
+          for index in range(1, 2 if sys.argv[2]=="163990570471" else 5):
               parts = [s.split(" ", 3)[2:] for s in notes if s.startswith(f"GZIP {index} ")]
               parts.sort(key=lambda p: int(p[0].split("/")[0]))
               assert parts and [k for k, _ in parts] == [f"{j}/{len(parts)}" for j in range(len(parts))]
@@ -50,12 +50,17 @@ jobs:
             python3 -B - "$job" "$RUNNER_TEMP/takes" <<'PY'
           import json, sys
           sys.path.insert(0, "benches")
-          from full_hd_one_packet_report import summarize
           from full_hd_empty_schedule import analyze
           with open(sys.argv[2]) as f:
               rows = json.load(f)["takes"]
           try:
-              result = [dict(single=summarize(row), double=analyze(row)) for row in rows]
+              result = []
+              for row in rows:
+                  rec = analyze(row)
+                  for p in rec["pairs"]:
+                      for key in ("separated", "adjacent", "initial"):
+                          p.pop(key,None)
+                  result.append(rec)
           except Exception as exc:
               print("::error::",sys.argv[1],type(exc).__name__,str(exc)[:140])
               raise
@@ -68,7 +73,7 @@ jobs:
           import json,sys,gzip,base64,hashlib
           from pathlib import Path
           files=sorted(Path(sys.argv[1]).glob("[0-9]"*12))
-          assert len(files)==2
+          assert len(files)==7
           raw=(json.dumps({p.name:json.loads(p.read_bytes()) for p in files},indent=2)+"\n").encode()
           print("::notice::LINKED",len(raw),hashlib.sha256(raw).hexdigest())
           encoded=base64.b64encode(gzip.compress(raw)).decode()

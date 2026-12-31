@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from full_hd_empty_returns import summarize
+from full_hd_schedule import ROUNDING_NS
 from lite_paired_schedule import wait_pair
 
 
@@ -54,6 +55,39 @@ def compare(center, before, after):
     return result
 
 
+def read_boundaries(packet, span_ns, measured, whole):
+    """Bound schedstat charges outside the shared part of two staggered windows."""
+    if measured is None or not whole or not packet or not packet.get("read"):
+        return None
+    if type(measured) is not int or measured < 0:
+        raise ValueError("invalid worker wait")
+    (a, b), (c, d) = packet["samples_ns"]
+    if not a <= b < c <= d:
+        raise ValueError("unordered worker samples")
+    # Times are relative to the rounded returning tick. Require, in order,
+    # the driver start, first worker read, driver end and second worker read.
+    if a-ROUNDING_NS <= -span_ns:
+        return None
+    if b+ROUNDING_NS >= 0 or c-ROUNDING_NS <= 0:
+        return None
+    inner, outer = packet["read"]["capture"]
+    if (inner is not None and measured < inner) or (outer is not None and measured > outer):
+        raise ValueError("recorder outside read bounds")
+    lo, hi = whole["capture"]["wait_ns"]
+    if lo is None or hi is None:
+        return None
+    # Driver delta = prefix + overlap. Recorder delta = overlap + suffix.
+    # Both use monotonic counters. The existing upper bound through the
+    # latest possible returning tick may further constrain the overlap.
+    overlap_max = min(measured, hi, packet.get("through_driver_max_ns", measured))
+    if overlap_max < 0 or hi < lo or lo < 0:
+        raise ValueError("invalid wait range")
+    return dict(first_read_ns=[a-ROUNDING_NS, b+ROUNDING_NS],
+                last_read_ns=[c-ROUNDING_NS, d+ROUNDING_NS],
+                before_first_read_min_ns=max(0, lo-overlap_max),
+                after_driver_min_ns=measured-overlap_max)
+
+
 def analyze(take):
     data = summarize(take)
     windows = take.get("discontinuity", {}).get("unaligned", {}).get("repeat_details", [])
@@ -71,6 +105,11 @@ def analyze(take):
             raise ValueError("wrong EMPTY period")
         whole = pair["whole"] = bounds(sample["whole"], period)
         first = pair["initial"] = bounds(sample["initial"], period)
+        if "packets" in take["paired_workers"]:
+            reads = take["paired_workers"]["packets"]
+            pair["boundaries"] = {
+                name: read_boundaries(reads[name][i], w["span_ns"], pair["waits"][name]["runnable_ns"], whole)
+                for name, i in pair["indices"].items()}
         if first and whole:
             for worker in WORKERS:
                 for key in METRICS:
