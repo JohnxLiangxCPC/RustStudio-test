@@ -94,8 +94,8 @@ class ServiceReport(unittest.TestCase):
         rows = [(j*1000, j*1000+50, (0, 100000*(j//3), j), (0, 7*j, j)) for j in range(14)]
         times = Timeline(rows)
         for t in range(2100, 10001, 37):
-            trace = dict(repeats=[], absent=[dict(offset_ns=t, copies=0, log_minus_target_ns=1000-t,
-                                                  next_log_minus_target_ns=11000-t)])
+            entry = dict(offset_ns=t, copies=0, log_minus_target_ns=1000-t, next_log_minus_target_ns=11000-t)
+            trace = dict(repeats=[], absent=[entry], timer_only=1, repeat_groups=0)
             data = dict(timer_charges=observe(trace, times, 0, 13000))
             entry = details(trace, data)[t]
             left = max(i for i, x in enumerate(rows) if x[1] <= t)
