@@ -280,6 +280,53 @@ def return_audio(window, sizes, separate, continuous):
     return result
 
 
+def replay_return_audio(folder, segments, lengths, reference, cut_delta):
+    """Restart at the first unique AAC packet, without moving the reported return."""
+    from aac_adts import packet_offsets
+    from pipewire_retry_recording import decode_packets
+    from segment_tools import joined_aac
+
+    counts = [s["audio_packets"] for s in segments]
+    with joined_aac(folder, segments, edited=True) as stream:
+        offsets = list(packet_offsets(stream, sum(counts)))
+        offsets.append(stream.tell())
+
+        def decode(start, end):
+            return decode_packets(stream, offsets, start, end)
+
+        return compare_return_history(counts, lengths, reference, cut_delta, decode)
+
+
+def compare_return_history(counts, lengths, reference, cut_delta, decode):
+    """Keep edited presentation offsets and unique packet ownership separate."""
+    from pipewire_retry_recording import replay_cuts
+    from recording_content import tone_level, tone_window
+
+    if (len(lengths) != 2 or len(counts) != 2 or min(counts) < 3 or min(lengths) <= 0
+            or not 0 <= counts[0]*1024-lengths[0] < 1024):
+        raise ValueError("invalid return packet cut")
+    first = lengths[0]+cut_delta
+    restart = counts[0]*1024
+    frames = sum(lengths)-LEAD_IN
+    if first < LEAD_IN or first+SHORT > sum(lengths) or decode(0, sum(counts)) != reference:
+        raise ValueError("changed AAC reference or invalid return")
+    overlap = max(0, min(first+SHORT, restart+1024)-max(first, restart))
+    result = dict(packet_delta=first-restart, overlap=overlap, trials=[])
+    for history in (0, 1, 3):
+        pcm, (cut,) = replay_cuts(counts, frames, history, reference, decode)
+        if history == 3 and max(cut["first_peak"], cut["rest_peak"] or 0) > .001:
+            raise ValueError("three prior packets did not restore the presented samples")
+        trial = dict(history=history, first_peak=cut["first_peak"])
+        for side, name in enumerate(("left", "right")):
+            samples = slice(2*first+side, 2*(first+SHORT), 2)
+            errors = [abs(a-b) for a, b in zip(reference[samples], pcm[samples], strict=True)]
+            part = tone_window(pcm, first-LEAD_IN, side)
+            trial[name] = dict(peak=max(errors), changed=sum(d > .001 for d in errors),
+                               levels=[tone_level(part, hz) for hz in (660, ORIGINAL_MIC)])
+        result["trials"].append(trial)
+    return result
+
+
 def review(row, text, first, saved, inspect):
     scenario, source, retry = CASES[row["lite_pause_retry"]]
     access = scenario == "lite-retry-source-hidden"
@@ -324,6 +371,9 @@ def review(row, text, first, saved, inspect):
                     text_part = first_report if failed else retry_report
                     window = saved_return(text_part, [dict(frames=n) for n in counts])
                     result["return_audio"] = return_audio(window, counts, separate, continuous)
+                    if row.get("replay_return"):
+                        result["return_history"] = replay_return_audio(
+                            path, segments, counts, continuous, result["return_audio"]["cut_delta"])
                 if row.get("players"):
                     result["players"] = players(path, segments, counts, continuous, marker)
                 separate = edited_window_pcm(separate, continuous, length)
@@ -422,9 +472,13 @@ def review(row, text, first, saved, inspect):
 
 def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None,
         system_hz=660, retry_delay_ms=300, first_delay_ms=200, input_marker=False, aac_edits=False,
-        players=False, two_files=False, cut_delay_ms=None):
+        players=False, two_files=False, cut_delay_ms=None, replay_return=False):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
+    if replay_return:
+        if cut_delay_ms is None:
+            raise ValueError("return replay requires a timed interruption")
+        row["replay_return"] = True
     if cut_delay_ms is not None:
         if (case not in ("mic", "system") or not two_files or not aac_edits
                 or type(cut_delay_ms) is not int or not 550 <= cut_delay_ms <= 720
@@ -490,6 +544,7 @@ if __name__ == "__main__":
     parser.add_argument("--system-hz", type=int, choices=(660, 2640), default=660)
     parser.add_argument("--input-marker", action="store_true")
     parser.add_argument("--two-files", action="store_true", help="retain two edited MP4s before retry")
+    parser.add_argument("--replay-return", action="store_true", help="compare 0, 1 and 3 preceding AAC packets")
     parser.add_argument("--cut-delay-ms", type=int, help="time a relink near the first edit on both attempts")
     parser.add_argument("--players", action="store_true", help="compare edited audio in mpv and GStreamer")
     parser.add_argument("--aac-edits", action="store_true", help="check edited MP4s and both Lite reports")
@@ -501,4 +556,4 @@ if __name__ == "__main__":
                          system_hz=args.system_hz, retry_delay_ms=args.retry_delay_ms,
                          first_delay_ms=args.first_delay_ms, input_marker=args.input_marker,
                          aac_edits=args.aac_edits, players=args.players, two_files=args.two_files,
-                         cut_delay_ms=args.cut_delay_ms)))
+                         cut_delay_ms=args.cut_delay_ms, replay_return=args.replay_return)))

@@ -37,6 +37,38 @@ class LitePauseRetry(unittest.TestCase):
             with self.assertRaises(ValueError):
                 return_audio(bad, sizes, separate, joined)
 
+    def test_return_replay_never_shifts_to_the_nearest_packet(self):
+        from lite_pause_retry import compare_return_history, run
+        counts = [47, 47]
+        ref = [.1, -.1] * (94*1024)
+        calls = []
+
+        def decode(start, end):
+            calls.append((start, end))
+            pcm = ref[start*2048:end*2048]
+            if start == 47:
+                pcm[:2048:2] = [0.]*1024
+            return pcm
+
+        def check(delta, decoder=decode):
+            return compare_return_history(counts, [48000, 48000], ref, delta, decoder)
+
+        result = check(0)
+        self.assertEqual(calls, [(0, 94), (47, 94), (46, 94), (44, 94)])
+        self.assertEqual((result["packet_delta"], result["overlap"]), (-128, 352))
+        cold, one, three = result["trials"]
+        self.assertEqual(cold["left"]["changed"], 352)
+        self.assertEqual(cold["right"]["changed"], 0)
+        self.assertEqual(one["left"]["peak"], three["left"]["peak"])
+        for delta, n in ((-352, 0), (-351, 1), (128, 480), (1151, 1), (1152, 0)):
+            self.assertEqual(check(delta)["overlap"], n)
+        with self.assertRaisesRegex(ValueError, "reference"):
+            check(0, lambda a, b: [])
+        with self.assertRaisesRegex(ValueError, "three prior"):
+            check(0, lambda a, b: [0.] * (2048*(b-a)) if a == 44 else decode(a, b))
+        with self.assertRaisesRegex(ValueError, "timed interruption"):
+            run(None, None, "system", replay_return=True)
+
     def test_cut_delay_requires_both_edited_takes(self):
         from lite_pause_retry import run
         for amount in (549, 721, 650.5):
