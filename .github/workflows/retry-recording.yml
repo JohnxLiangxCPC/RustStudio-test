@@ -1,179 +1,40 @@
-name: Verify Lite normal Cargo graphs and CycloneDX documents
+name: Capture the Linux Lite release link footprint
 on:
   push:
-    branches: [probe/lite-cargo-sbom-check-20261231]
+    branches: [probe/lite-linux-link-profile-20261231]
 permissions:
   contents: read
 jobs:
   lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 9
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check tree and evidence cases
+      - name: Prepare recording headers
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Build the recording GUI with an LLD map
         run: |
           set -eo pipefail
-          python3 -B -m unittest discover -s packaging -p test_cargo_sbom.py 2>&1 | tee "$RUNNER_TEMP/tests" || { tail -12 "$RUNNER_TEMP/tests" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Prepare lockfile archives and independent schema checker
-        run: |
-          set -eo pipefail
-          cargo fetch --locked > "$RUNNER_TEMP/log" 2>&1 || { tail -8 "$RUNNER_TEMP/log" | sed 's/^/::error::/'; exit 1; }
-          python3 -m venv "$RUNNER_TEMP/checker"
-          "$RUNNER_TEMP/checker/bin/pip" install 'cyclonedx-python-lib[validation]==9.1.0' > "$RUNNER_TEMP/log" 2>&1 || { tail -8 "$RUNNER_TEMP/log" | sed 's/^/::error::/'; exit 1; }
-      - name: Compare regenerated license evidence with the expected digest
-        run: |
-          set -eo pipefail
-          cd packaging
-          export PYTHONDONTWRITEBYTECODE=1
-          out="$RUNNER_TEMP"
-          trap 'tail -10 "$out/log" | sed "s/^/::error::/"' ERR
-          python3 cargo_notices.py > "$out/evidence" 2> "$out/log"
-          sha256sum "$out/evidence" | sed 's/^/::notice::/'
-          echo "792cdbeabe9f3bc384dc1db0418252c1af4a6454fb33856b2b4b0a3d95e56bea  $out/evidence" | sha256sum -c
-      - name: Check Debian graph and schema twice
-        working-directory: packaging
-        run: |
-          set -eo pipefail
-          export PYTHONDONTWRITEBYTECODE=1
-          out="$RUNNER_TEMP"
-          trap 'tail -10 "$out/log" | sed "s/^/::error::/"' ERR
-          profile=Debian
-            python3 cargo_sbom.py "$profile" --evidence "$out/evidence" > "$out/$profile" 2> "$out/log"
-            python3 cargo_sbom.py "$profile" --evidence "$out/evidence" --check "$out/$profile" 2> "$out/log"
-            "$out/checker/bin/python" - "$profile" "$out/$profile" 2> "$out/log" <<'PY'
-          import base64, gzip, hashlib, json, sys
-          from pathlib import Path
-          from cyclonedx.schema import SchemaVersion
-          from cyclonedx.validation.json import JsonStrictValidator
-          name = sys.argv[1]
-          raw = Path(sys.argv[2]).read_bytes()
-          err = JsonStrictValidator(SchemaVersion.V1_6).validate_str(raw.decode())
-          if err:
-              print("::error::"+str(err)[:380])
-              sys.exit(1)
-          data = json.loads(raw)
-          components = data["components"]
-          root = data["metadata"]["component"]["bom-ref"]
-          mapping = {r["ref"]: set(r["dependsOn"]) for r in data["dependencies"]}
-          known = {root} | {c["bom-ref"] for c in components}
-          assert len(known) == len(components)+1 == len(mapping)
-          assert known == mapping.keys()
-          todo, seen = [root], set()
-          while todo:
-              key = todo.pop()
-              if key not in seen:
-                  seen.add(key)
-                  todo.extend(mapping[key])
-          assert known == seen
-          externals = [c for c in components if "purl" in c]
-          assert len(externals)=={"Debian":178,"Windows":127,"macOS":138}[name]
-          assert b"/home/" not in raw
-          print("::notice::BOM",name,len(externals),len(known),sum(map(len,mapping.values())),len(raw),hashlib.sha256(raw).hexdigest())
-          data = base64.b64encode(gzip.compress(raw)).decode()
-          parts = [data[i:i+3700] for i in range(0,len(data),3700)]
-          for i,b in enumerate(parts,1):
-              print(f"::notice::CYCLONE {name} {i}/{len(parts)} {b}")
-          PY
-          cp "$out/$profile" "$out/bad"
-          echo extra >> "$out/bad"
-          if python3 cargo_sbom.py "$profile" --evidence "$out/evidence" --check "$out/bad" 2> "$out/log"; then exit 1; fi
-          grep -F "saved Cargo SBOM differs" "$out/log"
-      - name: Check Windows graph and schema twice
-        working-directory: packaging
-        run: |
-          set -eo pipefail
-          export PYTHONDONTWRITEBYTECODE=1
-          out="$RUNNER_TEMP"
-          trap 'tail -10 "$out/log" | sed "s/^/::error::/"' ERR
-          profile=Windows
-            python3 cargo_sbom.py "$profile" --evidence "$out/evidence" > "$out/$profile" 2> "$out/log"
-            python3 cargo_sbom.py "$profile" --evidence "$out/evidence" --check "$out/$profile" 2> "$out/log"
-            "$out/checker/bin/python" - "$profile" "$out/$profile" 2> "$out/log" <<'PY'
-          import base64, gzip, hashlib, json, sys
-          from pathlib import Path
-          from cyclonedx.schema import SchemaVersion
-          from cyclonedx.validation.json import JsonStrictValidator
-          name = sys.argv[1]
-          raw = Path(sys.argv[2]).read_bytes()
-          err = JsonStrictValidator(SchemaVersion.V1_6).validate_str(raw.decode())
-          if err:
-              print("::error::"+str(err)[:380])
-              sys.exit(1)
-          data = json.loads(raw)
-          components = data["components"]
-          root = data["metadata"]["component"]["bom-ref"]
-          mapping = {r["ref"]: set(r["dependsOn"]) for r in data["dependencies"]}
-          known = {root} | {c["bom-ref"] for c in components}
-          assert len(known) == len(components)+1 == len(mapping)
-          assert known == mapping.keys()
-          todo, seen = [root], set()
-          while todo:
-              key = todo.pop()
-              if key not in seen:
-                  seen.add(key)
-                  todo.extend(mapping[key])
-          assert known == seen
-          externals = [c for c in components if "purl" in c]
-          assert len(externals)=={"Debian":178,"Windows":127,"macOS":138}[name]
-          assert b"/home/" not in raw
-          print("::notice::BOM",name,len(externals),len(known),sum(map(len,mapping.values())),len(raw),hashlib.sha256(raw).hexdigest())
-          data = base64.b64encode(gzip.compress(raw)).decode()
-          parts = [data[i:i+3700] for i in range(0,len(data),3700)]
-          for i,b in enumerate(parts,1):
-              print(f"::notice::CYCLONE {name} {i}/{len(parts)} {b}")
-          PY
-          cp "$out/$profile" "$out/bad"
-          echo extra >> "$out/bad"
-          if python3 cargo_sbom.py "$profile" --evidence "$out/evidence" --check "$out/bad" 2> "$out/log"; then exit 1; fi
-          grep -F "saved Cargo SBOM differs" "$out/log"
-      - name: Check macOS graph and schema twice
-        working-directory: packaging
-        run: |
-          set -eo pipefail
-          export PYTHONDONTWRITEBYTECODE=1
-          out="$RUNNER_TEMP"
-          trap 'tail -10 "$out/log" | sed "s/^/::error::/"' ERR
-          profile=macOS
-            python3 cargo_sbom.py "$profile" --evidence "$out/evidence" > "$out/$profile" 2> "$out/log"
-            python3 cargo_sbom.py "$profile" --evidence "$out/evidence" --check "$out/$profile" 2> "$out/log"
-            "$out/checker/bin/python" - "$profile" "$out/$profile" 2> "$out/log" <<'PY'
-          import base64, gzip, hashlib, json, sys
-          from pathlib import Path
-          from cyclonedx.schema import SchemaVersion
-          from cyclonedx.validation.json import JsonStrictValidator
-          name = sys.argv[1]
-          raw = Path(sys.argv[2]).read_bytes()
-          err = JsonStrictValidator(SchemaVersion.V1_6).validate_str(raw.decode())
-          if err:
-              print("::error::"+str(err)[:380])
-              sys.exit(1)
-          data = json.loads(raw)
-          components = data["components"]
-          root = data["metadata"]["component"]["bom-ref"]
-          mapping = {r["ref"]: set(r["dependsOn"]) for r in data["dependencies"]}
-          known = {root} | {c["bom-ref"] for c in components}
-          assert len(known) == len(components)+1 == len(mapping)
-          assert known == mapping.keys()
-          todo, seen = [root], set()
-          while todo:
-              key = todo.pop()
-              if key not in seen:
-                  seen.add(key)
-                  todo.extend(mapping[key])
-          assert known == seen
-          externals = [c for c in components if "purl" in c]
-          assert len(externals)=={"Debian":178,"Windows":127,"macOS":138}[name]
-          assert b"/home/" not in raw
-          print("::notice::BOM",name,len(externals),len(known),sum(map(len,mapping.values())),len(raw),hashlib.sha256(raw).hexdigest())
-          data = base64.b64encode(gzip.compress(raw)).decode()
-          parts = [data[i:i+3700] for i in range(0,len(data),3700)]
-          for i,b in enumerate(parts,1):
-              print(f"::notice::CYCLONE {name} {i}/{len(parts)} {b}")
-          PY
-          cp "$out/$profile" "$out/bad"
-          echo extra >> "$out/bad"
-          if python3 cargo_sbom.py "$profile" --evidence "$out/evidence" --check "$out/bad" 2> "$out/log"; then exit 1; fi
-          grep -F "saved Cargo SBOM differs" "$out/log"
+          mkdir -p "$RUNNER_TEMP/inputs"
+          dir="$RUNNER_TEMP/inputs"
+          cargo rustc --locked --release -p desktop --bin desktop --features linux-recording --message-format=json-render-diagnostics -- -C "link-arg=-Wl,-Map=$dir/lite.map" > "$dir/artifacts.jsonl" 2> "$RUNNER_TEMP/build" || { tail -12 "$RUNNER_TEMP/build" | sed 's/^/::error::/'; exit 1; }
+          rustc --version | sed 's/^/::notice::/'
+          readelf -WS target/release/desktop > "$dir/sections.txt"
+          grep -E ' \.text | \.rodata ' "$dir/sections.txt" | sed 's/^/::notice::/'
+          head -1 "$dir/lite.map" | sed 's/^/::notice::/'
+          grep -Em1 '\.rlib.*:\(\.text' "$dir/lite.map" | cut -c1-240 | sed 's/^/::notice::/'
+          grep -Em1 'desktop-.*:\(\.text' "$dir/lite.map" | cut -c1-240 | sed 's/^/::notice::/'
+          stat -c '::notice::bytes %s' target/release/desktop
+          sha256sum target/release/desktop | sed 's/^/::notice::/'
+          sha256sum "$dir"/{artifacts.jsonl,lite.map,sections.txt} > "$RUNNER_TEMP/files"
+          sed 's/^/::notice::/' "$RUNNER_TEMP/files"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: link-measurements
+          path: ${{ runner.temp }}/inputs
+          retention-days: 1
+          if-no-files-found: error
