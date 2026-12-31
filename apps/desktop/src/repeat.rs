@@ -132,6 +132,9 @@ pub(super) fn check(
             let count = report.lines().filter(|line| *line == message).count();
             assert_eq!(count, usize::from(app.recorder.hold_period));
             println!("Lite period request {count}");
+            let early = report.matches("before starting the next preview").count();
+            let ordinary = report.matches("Compare input gaps with other low-latency playback paused.").count();
+            println!("Lite playback advice {ordinary} {early}");
         }
         let mut rates = report.lines().filter(|s| s.starts_with("Saved buffer gaps  ·"));
         println!("Lite rates {}", rates.next().expect("saved buffer rates"));

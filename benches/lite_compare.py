@@ -243,6 +243,12 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             if any(second_graph[k][1] == graph[k][1] for k in NODES):
                 raise ValueError("first capture node survived reselection")
             row["owners"].append(verify_locks(json.loads(dump()), True))
+            if row.get("pause_held"):
+                if first_partial(folder, wait) == first:
+                    raise ValueError("second take reused the first folder")
+                time.sleep(.28)
+                task = capture_task(json.loads(dump()), second_graph)
+                row["second_pause"] = pause_recorder(task, proc, portal, cli, 95)
         if proc.wait(timeout=15):
             raise ValueError("repeat failed")
         if row.get("hold_second"):
@@ -262,12 +268,26 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             raise ValueError("saved period requests disagree with the two selections")
     row["takes"] = check(text, [first, second], inspect, expected_cpus=cpus,
                          second_request=row.get("second_request", 960), pin_first=row.get("pin_first", False))
+    if row.get("hold_second"):
+        advice = re.findall(r"^Lite playback advice (\d+) (\d+)$", text, re.M)
+        if len(advice) != 2:
+            raise ValueError("missing playback advice counters")
+        for index, take in enumerate(row["takes"]):
+            # This fixture leaves both links up and only pauses the recorder.
+            request = row["second_request"] if index else 960
+            expected = sum(loss > 0 and int(size.split("–")[-1]) < request
+                           for loss, size in zip(take["holes"][:2], take["packets"], strict=True))
+            take["advice"] = list(map(int, advice[index]))
+            if take["advice"] != ([0, expected] if index else [expected, 0]):
+                raise ValueError("playback advice disagrees with the saved period request")
+        if row.get("pause_held") and not row["takes"][1]["advice"][1]:
+            raise ValueError("did not exercise steady period advice")
     if "middle_period" in row:
         verify_return(text, row["lite_compare"], row["middle_period"], row["takes"])
 
 
 def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None,
-        hold_second=False):
+        hold_second=False, pause_held=False):
     from pipewire_retry_recording import trial
 
     if period not in (128, 512):
@@ -279,6 +299,10 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
         if period != 512 or repeat_period is not None or middle_period is not None or pin_first:
             raise ValueError("period lock requires normal negotiation throughout both recordings")
         row["hold_second"] = True
+    if pause_held:
+        if not hold_second:
+            raise ValueError("second pause requires a period hold")
+        row["pause_held"] = True
     if middle_period is not None:
         if middle_period not in (128, 512) or second_request != 960 or repeat_period is not None:
             raise ValueError("expected a temporary period within a fixed-request comparison")

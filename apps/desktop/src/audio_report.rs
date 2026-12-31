@@ -217,7 +217,14 @@ impl Desktop {
                             ui.label(text);
                         }
                         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-                        playback_guidance(ui, take.missing, inputs, take.take_latency, take.published_input_holes);
+                        playback_guidance(
+                            ui,
+                            take.missing,
+                            inputs,
+                            take.take_latency,
+                            take.published_input_holes,
+                            take.saved_period_request,
+                        );
                     }
                 });
             if let Some(gap) = &take.saved_incomplete_gap
@@ -327,7 +334,7 @@ impl Desktop {
             if let Some(inputs) = &take.saved_inputs {
                 append_input(&mut report, name, take.missing[i], &inputs[i]);
                 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-                append_playback_hint(&mut report, name, &inputs[i], take.take_latency, take.published_input_holes.map(|pair| pair[i]));
+                append_playback_hint(&mut report, name, &inputs[i], take.take_latency, take.published_input_holes.map(|pair| pair[i]), take.saved_period_request);
             }
             let Some(window) = &take.saved_dropouts[i] else {
                 continue;
@@ -754,7 +761,7 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
         append_before_gap(&mut report, name, input.before_gap_zeros, position);
         append_timing(&mut report, name, input);
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-        append_playback_hint(&mut report, name, input, control.audio_latency(), published.map(|pair| pair[i]));
+        append_playback_hint(&mut report, name, input, control.audio_latency(), published.map(|pair| pair[i]), control.linux_quantum_lock());
     }
     append_activity(&mut report, &inputs);
     let length = u64::from(control.frames()) * u64::from(control.mode().ticks_per_frame());
@@ -882,12 +889,16 @@ fn short_packets(
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+const STEADY_PLAYBACK_HINT: &str = "Pause other low-latency playback before starting the next preview. Compare packet sizes and input gaps.";
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
 fn playback_guidance(
     ui: &mut Ui,
     missing: [u64; 2],
     inputs: &[studio_recorder::InputDiagnostics; 2],
     request: studio_platform::linux::audio::AudioLatency,
     published_holes: Option<[u64; 2]>,
+    steady_requested: bool,
 ) {
     let mut compare = false;
     for (i, (name, _)) in PAUSE_ROUTES.into_iter().enumerate() {
@@ -924,9 +935,11 @@ fn playback_guidance(
         }
     }
     if compare {
-        ui.label(
-            "Try another recording with other low-latency playback paused. Compare the input gaps.",
-        );
+        ui.label(if steady_requested {
+            STEADY_PLAYBACK_HINT
+        } else {
+            "Try another recording with other low-latency playback paused. Compare the input gaps."
+        });
     }
 }
 
@@ -939,6 +952,7 @@ fn append_playback_hint(
     input: &studio_recorder::InputDiagnostics,
     request: studio_platform::linux::audio::AudioLatency,
     published_holes: Option<u64>,
+    steady_requested: bool,
 ) {
     let Some(timing) = input.timing else { return };
     let gaps = input.gaps;
@@ -963,7 +977,12 @@ fn append_playback_hint(
         if published_holes == Some(0) {
             report.push_str(" All buffer gaps for this input were outside saved video.");
         } else if packets.compare_playback {
-            report.push_str(" Compare input gaps with other low-latency playback paused.");
+            if steady_requested {
+                report.push(' ');
+                report.push_str(STEADY_PLAYBACK_HINT);
+            } else {
+                report.push_str(" Compare input gaps with other low-latency playback paused.");
+            }
         }
     }
 }
@@ -1295,11 +1314,19 @@ mod tests {
         assert_eq!(text.matches("Short PipeWire packets").count(), 1);
         assert!(text.contains("Microphone  ·  Longest 1024 frames, requested 2048."));
         assert!(text.contains("low-latency playback paused"));
+        app.recorder.hold_period = true;
+        assert_eq!(app.audio_report(), text);
+        app.recorder.saved_period_request = true;
+        app.recorder.hold_period = false;
+        let held = app.audio_report();
+        assert_eq!(held.matches("before starting the next preview").count(), 1);
+        assert!(!held.contains("low-latency playback paused"));
         app.recorder.published_input_holes = Some([0, 0]);
         let excluded = app.audio_report();
         assert!(excluded.contains("Microphone  ·  Longest 1024 frames, requested 2048."));
         assert!(excluded.contains("All buffer gaps for this input were outside saved video."));
-        assert!(!excluded.contains("low-latency playback paused"));
+        assert!(!excluded.contains("low-latency playback"));
+        app.recorder.saved_period_request = false;
         app.recorder.published_input_holes = Some([0, 1]);
         assert_eq!(app.audio_report(), text);
         app.recorder.select("", true, 1, 1, [100; 2]);
@@ -1332,7 +1359,7 @@ mod tests {
                 ..Default::default()
             });
             let mut text = String::new();
-            append_playback_hint(&mut text, name, &input, request, None);
+            append_playback_hint(&mut text, name, &input, request, None, false);
             text
         };
         let all = render("Microphone", 960, 2, Frames1024);
@@ -1358,7 +1385,7 @@ mod tests {
             ..Default::default()
         });
         let mut text = String::new();
-        append_playback_hint(&mut text, "Microphone", &waiting, Frames960, None);
+        append_playback_hint(&mut text, "Microphone", &waiting, Frames960, None, false);
         assert!(text.contains("Check the microphone connection and routing."));
         assert!(!text.contains("Short PipeWire packets"));
         for paused in [0, 3] {
@@ -1397,7 +1424,7 @@ mod tests {
                 ..Default::default()
             });
             let mut out = String::new();
-            append_playback_hint(&mut out, "System audio", &input, Frames960, None);
+            append_playback_hint(&mut out, "System audio", &input, Frames960, None, false);
             assert_eq!(
                 out.contains("Short PipeWire packets  ·  System audio"),
                 show
@@ -1710,6 +1737,11 @@ mod tests {
         assert!(!both.contains("Buffer gaps within saved video total"));
         assert_eq!(both.matches("low-latency playback").count(), 1);
         assert!(both.contains("Check the playback routing."));
+        assert!(!both.contains("before starting the next preview"));
+        app.recorder.saved_period_request = true;
+        let held = hints(&mut app, 1.11);
+        assert_eq!(held.matches("before starting the next preview").count(), 1);
+        assert!(!held.contains("low-latency playback paused"));
         app.recorder.published_input_holes = Some([0, 1]);
         let one = hints(&mut app, 1.12);
         assert!(one.contains("Check the playback routing."));
