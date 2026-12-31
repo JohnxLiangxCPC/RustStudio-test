@@ -1028,7 +1028,59 @@ fn stop_report(elapsed: std::time::Duration) -> String {
     format!("Stop to final MP4: {}.{:03} ms", us / 1000, us % 1000)
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+fn capture_worker_report(
+    timing: Option<studio_platform::linux::audio::DispatchTiming>,
+    interrupted: bool,
+) -> Option<String> {
+    // These two snapshots span the audio thread, not the saved video.
+    // A zero wait counter can also mean kernel accounting is disabled.
+    let t = timing?;
+    let prefix = if interrupted { "Interrupted " } else { "" };
+    let note = if t.runnable_wait_ns == 0 {
+        " (kernel wait accounting may be off)"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{prefix}PipeWire capture worker lifetime: elapsed {} ns, CPU {} ns, runnable wait {} ns, timeslices {}{note}",
+        t.elapsed.as_nanos(),
+        t.runtime_ns,
+        t.runnable_wait_ns,
+        t.timeslices,
+    ))
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+fn capture_worker_report_keeps_attempt_scope_and_unknown_wait() {
+    use studio_platform::linux::audio::DispatchTiming;
+
+    assert_eq!(capture_worker_report(None, false), None);
+    assert_eq!(capture_worker_report(None, true), None);
+    let mut t = DispatchTiming {
+        elapsed: std::time::Duration::from_secs(2),
+        runtime_ns: 5_000_001,
+        runnable_wait_ns: 0,
+        timeslices: 800,
+    };
+    let saved = capture_worker_report(Some(t), false).unwrap();
+    assert_eq!(
+        saved,
+        "PipeWire capture worker lifetime: elapsed 2000000000 ns, CPU 5000001 ns, runnable wait 0 ns, timeslices 800 (kernel wait accounting may be off)"
+    );
+    t.runnable_wait_ns = 500_000;
+    assert_eq!(
+        capture_worker_report(Some(t), true).unwrap(),
+        "Interrupted PipeWire capture worker lifetime: elapsed 2000000000 ns, CPU 5000001 ns, runnable wait 500000 ns, timeslices 800"
+    );
+}
+
 fn report_saved_stop(control: &Control) {
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    if let Some(line) = capture_worker_report(control.audio_worker_timing(), false) {
+        println!("{line}");
+    }
     if let Some(elapsed) = control.stop_to_finalization() {
         println!("{}", stop_report(elapsed));
     }
@@ -1055,6 +1107,10 @@ fn stop_report_preserves_the_five_second_limit() {
 // Inspect each attempt before recovery replaces its control. Keep the
 // typed I/O error intact for source-specific advice and retry decisions.
 fn report_interruption(control: &Control) {
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    if let Some(line) = capture_worker_report(control.audio_worker_timing(), true) {
+        eprintln!("{line}");
+    }
     #[cfg(all(
         target_os = "linux",
         feature = "linux-codecs",
