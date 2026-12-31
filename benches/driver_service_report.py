@@ -1,0 +1,144 @@
+"""Reconcile private service timing without repairing a repeated driver clock."""
+import argparse
+import json
+from pathlib import Path
+
+from full_hd_empty_schedule import WORKERS, bounds
+from full_hd_repeat_report import audit, count, overlap
+
+
+def values(sample, name):
+    return sample[name]["wait_ns"] if sample else [None, None]
+
+
+def difference(total, prefix):
+    """The intervals share a start. Subtract outer from inner and vice versa."""
+    lo, hi = total
+    a, b = prefix
+    # Both inner samples use the same first read, as do the outer samples.
+    if any(x is not None and y is not None and x < y for x, y in ((lo, a), (hi, b), (hi, a))):
+        raise ValueError("prefix exceeds whole scheduling interval")
+    return [None if None in (lo, b) else max(0, lo-b), None if None in (hi, a) else hi-a]
+
+
+def phases(window, sample):
+    period = window["steps"][0]["duration"]
+    whole = bounds(sample["whole"], period)
+    initial = bounds(sample.get("initial"), period)
+    result = {}
+    for name in WORKERS:
+        full = values(whole, name)
+        start = values(initial, name)
+        result[name] = dict(whole=full, initial=start, remaining=difference(full, start))
+    return result
+
+
+def read_interval(row, start, end):
+    if row is None:
+        return None
+    if start >= end:
+        raise ValueError("invalid timer interval")
+    for name in WORKERS:
+        lo, hi = row[name]
+        if lo is not None:
+            count(lo)
+        if hi is not None and count(hi) < (lo or 0):
+            raise ValueError("inverted timer wait")
+    peak = row.get("peak")
+    lo = row["server"][0]
+    if (any((a is None) != (b is None) for a, b in zip(row["server"], row["capture"], strict=True))
+            or (lo is None) != ("intervals" not in row)):
+        raise ValueError("incomplete paired interval")
+    if lo is not None and not count(row["intervals"]):
+        raise ValueError("missing timer samples")
+    if (peak is not None) != bool(lo):
+        raise ValueError("missing or unexpected service peak")
+    if peak:
+        a, b = peak["earliest_ns"], peak["latest_ns"]
+        if (type(a) is not int or type(b) is not int or not start <= a <= b <= end
+                or not 0 < count(peak["wait_ns"]) <= lo <= row["intervals"]*peak["wait_ns"]):
+            raise ValueError("inconsistent service peak")
+    return row
+
+
+def details(trace, paired):
+    """Reject incomplete rows instead of treating an older report as measured zero."""
+    if "timer_charges" not in paired:
+        return None
+    expected = sorted(trace["absent"] + trace["repeats"], key=lambda x: x["offset_ns"])
+    if len(expected) != trace["timer_only"]+trace["repeat_groups"]:
+        raise ValueError("truncated timer detail")
+    output = {}
+    for timer, data in zip(expected, paired["timer_charges"], strict=True):
+        offset = count(timer["offset_ns"])
+        if (offset in output or count(data["offset_ns"]) != offset
+                or count(data["copies"]) != timer["copies"]):
+            raise ValueError("misplaced timer observation")
+        output[offset] = data
+        fields = {"offset_ns", "copies"}
+        if "next_log_minus_target_ns" in timer:
+            a, b = timer["log_minus_target_ns"]+999, timer["next_log_minus_target_ns"]
+            fields.add("logs")
+            logs = read_interval(data["logs"], a, b)
+            splits = []
+            if a < 0 < b:
+                splits.append(("before_target", "after_target", 0))
+            entries = [e for e in trace.get("timeline", ()) if e["offset_ns"] == offset]
+            if len(entries) == 1 and "ready_ns" in entries[0]:
+                ready = entries[0]["ready_ns"]
+                if a < ready < b:
+                    if type(data.get("ready_ns")) is not int or data["ready_ns"] != ready:
+                        raise ValueError("changed driver entry time")
+                    fields.add("ready_ns")
+                    splits.append(("to_ready", "from_ready", ready))
+            for left, right, split in splits:
+                fields.update((left, right))
+                head = read_interval(data[left], a, split)
+                tail = read_interval(data[right], split, b)
+                if logs and head and tail:
+                    for name in WORKERS:
+                        lows = (head[name][0], tail[name][0])
+                        highs = (head[name][1], tail[name][1])
+                        lo, hi = logs[name]
+                        if (lo is not None and sum(v or 0 for v in lows) > lo
+                                or hi is not None and None not in highs and sum(highs) < hi):
+                            raise ValueError("timer split disagrees with enclosing observations")
+        if set(data) != fields:
+            raise ValueError("unexpected timer evidence")
+    return output
+
+
+def analyze(take):
+    trace = take["driver_deadlines"]
+    paired = take["paired_workers"]
+    detail = details(trace, paired)
+    if take["stage"] == "complete" and "discontinuity" not in take:
+        if any(count(trace[k]) for k in ("duplicate_rows", "repeat_groups", "timer_only", "profiler_only")):
+            raise ValueError("conflicting continuous profile")
+        return dict(continuous_clock=True, windows=[], observed=detail is not None)
+    proof = audit(take)
+    data = take["discontinuity"]["unaligned"]
+    rows = []
+    used = set()
+    for w, sample, checked in zip(data["repeat_details"], paired["repeats"], proof["timer_windows"], strict=True):
+        start = w["offset_ns"]
+        row = dict(offset_ns=start, span_ns=w["span_ns"], copies=checked["copies"],
+                   initial_ns=w["steps"][0]["elapsed_ns"], waits=phases(w, sample), xruns=w["xruns"],
+                   overlap={n: overlap(take, w, n) for n in ("system", "microphone")})
+        if detail is not None:
+            row["requests"] = [v for k, v in detail.items() if start < k < start+w["span_ns"]]
+            used.update(x["offset_ns"] for x in row["requests"])
+        rows.append(row)
+    if detail is not None and set(detail) != used:
+        raise ValueError("timer outside repeated windows")
+    return dict(continuous_clock=False, windows=rows, observed=detail is not None)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path)
+    args = parser.parse_args()
+    try:
+        print(json.dumps([analyze(t) for t in json.loads(args.report.read_bytes())["takes"]], indent=2))
+    except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
+        parser.error(str(exc))
