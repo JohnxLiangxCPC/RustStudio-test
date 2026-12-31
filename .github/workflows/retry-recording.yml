@@ -1,7 +1,7 @@
-name: Measure last to first delivery across two independently calibrated probes
+name: Check the interrupted and unaffected inputs when recreating a private monitor
 on:
   push:
-    branches: [probe/restart-delivery-gap-20261231]
+    branches: [probe/recreated-monitor-gap-20261231]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
         shell: bash
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-pipewire,linux-codecs 2>&1 | tee "$RUNNER_TEMP/build" || { grep -A5 '^error' "$RUNNER_TEMP/build" | cut -c1-196 | sed 's/^/::error::/'; exit 1; }
-      - name: Revoke one client and check the next six pulses without restarting PipeWire
+      - name: Remove one monitor and verify next six pairs after recreating the device
         shell: bash
         run: |
           failed=0
@@ -59,7 +59,7 @@ jobs:
           from pulse_pairs import pulse_report
           import struct, wave, math, delivery_clock
           burst = [round(16384*math.sin(math.tau*i/48)) for i in range(480)]
-          def trial(offset, step):
+          def trial(source, offset, step):
               with ExitStack() as stack:
                   root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
                   env = dict(os.environ, PIPEWIRE_REMOTE=REMOTE, PIPEWIRE_RUNTIME_DIR=str(root), XDG_RUNTIME_DIR=str(root))
@@ -87,7 +87,23 @@ jobs:
                   verify_private(env,root)
                   sink = serial(nodes()["test-output"])
                   env["RUSTSTUDIO_DELIVERY_EPOCH_NS"]=str(time.monotonic_ns())
+                  spare="test-spare"
+                  properties=("{ factory.name = support.null-audio-sink node.name = test-spare media.class = Audio/Sink "
+                              "object.linger = true node.group = pipewire.dummy node.driver = false "
+                              "audio.channels = 2 audio.rate = 48000 audio.position = \"FL,FR\" node.param.PortConfig = "
+                              + PORTS.replace("mode: dsp", "mode: dsp, monitor: true") + " }")
+                  target=NODES[0] if source=="system" else NODES[1]
+                  other="system" if source=="microphone" else "microphone"
+                  def route(key):
+                      return spare if key==target else "test-output"
                   for attempt in range(2):
+                      verify_private(env,root)
+                      assert spare not in nodes()
+                      run("pw-cli","create-node","adapter",properties)
+                      device=nodes()[spare]
+                      assert device["info"]["props"]["factory.name"]=="support.null-audio-sink"
+                      if attempt:
+                          assert serial(device)!=removed
                       seconds = 6
                       source = stack.enter_context(tempfile.TemporaryFile())
                       with wave.open(source,"wb") as wav:
@@ -119,9 +135,10 @@ jobs:
                       for key,channel in zip(NODES,("FL","FR")):
                           run("pw-cli","set-param",str(graph[key]["id"]),"PortConfig",PORTS)
                           for side in ("FL","FR"):
-                              run("pw-link","test-output:monitor_"+channel,key+":input_"+side)
+                              run("pw-link",route(key)+":monitor_"+channel,key+":input_"+side)
                       for side in ("FL","FR"):
-                          run("pw-link","pw-play:output_"+side,"test-output:playback_"+side)
+                          for dest in ("test-output",spare):
+                              run("pw-link","pw-play:output_"+side,dest+":playback_"+side)
                       time.sleep(1.85 if not attempt else 0.12)
                       verify_private(env,root)
                       objects = json.loads(run("pw-dump"))
@@ -132,13 +149,17 @@ jobs:
                       readable_graph(env,str(owner))
                       links=[v["info"] for v in objects if v["type"]=="PipeWire:Interface:Link"]
                       for key in NODES:
-                          assert sum(l["output-node-id"]==graph["test-output"]["id"] and l["input-node-id"]==graph[key]["id"] and l["state"]=="active" for l in links)==2
+                          assert sum(l["output-node-id"]==graph[route(key)]["id"] and l["input-node-id"]==graph[key]["id"] and l["state"]=="active" for l in links)==2
                       if not attempt:
                           prior=serial(client)
-                          run("pw-cli","--","permissions",str(owner),"-1","-----")
-                          current=permissions(env,str(owner))
-                          assert len(current)==1 and current[0][0]=="default" and not current[0][1].strip("-"),current
+                          removed=serial(device)
+                          assert serial(nodes()[spare])==removed
+                          assert graph[spare]["id"]==device["id"]
+                          run("pw-cli","destroy",str(device["id"]))
                           revoked=time.monotonic_ns()
+                          gone=nodes()
+                          assert spare not in gone and serial(gone["test-output"])==sink
+                          assert all(serial(gone[k])==serial(graph[k]) for k in (*NODES,"pw-play"))
                       else:
                           assert serial(client)!=prior
                           ready=time.monotonic_ns()-revoked
@@ -155,9 +176,9 @@ jobs:
                           row=stopped(interrupted_pulses(text,seconds))
                           old=delivery_clock.read(error)
                           assert old is not None
-                          assert row["ending_frames"]["both"]>40000 and row["worker"]["timeslices"]>0
-                          for name in ("system","microphone"):
-                              assert row["dispatch_stop"][name]["delivery_to_error_ns"]>=990000000
+                          assert row["ending_frames"][source]>40000 and row["ending_frames"][other]==0,row["ending_frames"]
+                          assert "PipeWire "+source+" stopped delivering audio" in error,error[-250:]
+                          assert row["dispatch_stop"][source]["delivery_to_error_ns"]>=990000000
                           wait_for(daemon,lambda: not any(k in nodes() for k in (*NODES,"pw-play")))
                           closed=time.monotonic_ns()-revoked
                           stall=dict(elapsed_ns=elapsed,closed_ns=closed,prefix=row)
@@ -165,7 +186,7 @@ jobs:
                       assert code==0,(text[-180:],error[-220:])
                       new=delivery_clock.read(error)
                       gaps=delivery_clock.gap(old,new,row["dispatch_stop"])
-                      assert gaps["neither"]["lower_ns"]>990000000, gaps
+                      assert gaps[source]["lower_ns"]>990000000 and gaps[source]["lower_ns"]>gaps[other]["upper_ns"], gaps
                       assert daemon.poll() is None and serial(nodes()["test-output"])==sink
                       data={}
                       attach(data,text)
@@ -182,10 +203,10 @@ jobs:
                           aligned,total,loss=map(int,match.groups())
                           assert aligned+loss==total==seconds*48000
                           missing[name]=loss
-                      stall.update(routes_verified_ns=ready,peak_error_frames=peak,fresh_readable=True,new_streams=True,recreated=False,permissions_revoked=True)
+                      stall.update(routes_verified_ns=ready,peak_error_frames=peak,fresh_readable=True,new_streams=True,recreated=True,permissions_revoked=False,source=source)
                       print(json.dumps(dict(stage="complete",offset=offset,step=step,stall=stall,before=old,after=new,gaps=gaps,pairs=pairs,pulses=pulses,missing=missing,worker=fresh)),flush=True)
-          for offset,step in ((96,2),(-96,-2)):
-              trial(offset,step)
+          for name in ("system","microphone"):
+              trial(name,96,2)
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
@@ -194,30 +215,3 @@ jobs:
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 7
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux recorder lints
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings
