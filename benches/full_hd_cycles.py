@@ -3,24 +3,21 @@ from empty_mix import coverage
 from full_hd_dispatch import attach, delivery_order
 from pipewire_cycles import ticks
 from probe_pressure import counter_timeline, pressure_edges, xrun_intervals
-from recording_xruns import NODES, adjacent_delta, follower_report, gap_history, mixer_report, profiles
+from recording_xruns import NODES, follower_report, gap_history, mixer_report, profiles, return_cycles
 
 TRACKS = ("system", "microphone")
 
 
-def return_window(cycles, node, spans, gap_index, lower, upper):
-    """Read two distinct counter transitions without borrowing another gap's rise."""
-    def transition(i, expected):
-        delta = adjacent_delta(cycles, node, i)
-        owners = [k for k, span in enumerate(spans) if span and span[0] < i <= span[1]]
-        if owners != expected or delta is None:
+def return_window(cycles, observation, lower, upper):
+    """Keep the worker coverage only for uniquely owned transitions."""
+    def transition(i, delta):
+        if delta is None:
             return None
-        old, new = cycles[i-1], cycles[i]
-        return dict(delta=delta,
-                    in_worker=lower <= old["stamp"] and new["stamp"] <= upper)
+        return dict(delta=delta, in_worker=lower <= cycles[i-1]["stamp"] and cycles[i]["stamp"] <= upper)
 
-    right = spans[gap_index][1]
-    return dict(returning=transition(right, [gap_index]), following=transition(right+1, []))
+    right = observation["cycle"]
+    return dict(returning=transition(right, observation["returning"]),
+                following=transition(right+1, observation["following"]))
 
 
 def return_pattern(part, tracks):
@@ -193,11 +190,13 @@ def summarize(text, records, worker, lower, upper, expected_frames, driver, *, p
                 event.update(gaps=change["gaps"], signal=sample["signal_state"],
                              wake_ns=sample["wake_ns"], state=sample["state"], finished=sample["finished"])
             rises.append(event)
-        for k, (gap, span) in enumerate(zip(gaps, timeline["spans"], strict=True)):
+        # A gap without a matched endpoint can still own a transition.
+        observations = return_cycles(cycles, node, pairs, timeline["spans"])
+        for gap, span, observation in zip(gaps, timeline["spans"], observations, strict=True):
             if span:
                 gap["before"], gap["returning"] = (base+i for i in span)
                 if gap["aligned"]:
-                    gap["return_window"] = return_window(cycles, node, timeline["spans"], k, lower, upper)
+                    gap["return_window"] = return_window(cycles, observation, lower, upper)
         tracks[name] = dict(gaps=gaps, xruns=total, worker_xruns=bounds["worker"]["xruns"],
                             xrun_intervals=bounds, rises=rises, flat_wake=stats["flat"], losses=[])
         if signals is not None and signals[name] is not None:

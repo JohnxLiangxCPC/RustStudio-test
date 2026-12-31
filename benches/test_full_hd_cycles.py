@@ -305,7 +305,9 @@ Shared read state: 2 starts 230 for 36 mix frames, system hole, microphone under
         rows = [dict(stamp=i*10**7, duration=480, inputs={"mic": i}) for i in range(4)]
 
         def read(spans):
-            return return_window(rows, "mic", spans, 0, 0, 10**8)
+            from recording_xruns import return_cycles
+            pairs = [(a*480, b*480) for a, b in spans]
+            return return_window(rows, return_cycles(rows, "mic", pairs, spans)[0], 0, 10**8)
 
         self.assertIsNone(read([[0, 3]])["following"])
         self.assertIsNone(read([[0, 2], [2, 3]])["following"])
@@ -313,6 +315,21 @@ Shared read state: 2 starts 230 for 36 mix frames, system hole, microphone under
         rows[1]["inputs"].clear()
         rows[3]["stamp"] += 10**7
         self.assertEqual(read([[0, 2]]), dict(returning=None, following=None))
+
+    def test_unmatched_gap_still_blocks_a_following_xrun(self):
+        # The next packet was received at cycle 4. Its gap ends outside
+        # the profile, so cycle 5 cannot be used as a gap-free control.
+        text = LOG.replace("1 intervals", "2 intervals")
+        extra = [line.replace(" 0 ", " 1 ", 1) if line.split(": ")[1].startswith("0 ") else line
+                 for line in LOG.splitlines()[2:10]]
+        second = "\n".join(extra).replace("starts 100", "starts 1540").replace(
+            "48480 to 49920", "49920 to 51360").replace("packet 3", "packet 4")
+        text = text.replace("\nsystem: ", "\n"+second+"\nsystem: ")
+        mic = observe(text, timed=True)
+        a, b = mic["gaps"]
+        self.assertEqual(b["window"], "unmatched")
+        self.assertEqual(a["return_window"], dict(returning=dict(delta=0, in_worker=True), following=None))
+        self.assertEqual(mic["xruns"], 2)
 
     def test_shared_two_rises_count_mixer_frames_once(self):
         from full_hd_cycles import packet_only, return_pattern
