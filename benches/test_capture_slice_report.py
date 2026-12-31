@@ -146,6 +146,23 @@ class SliceSummary(TestCase):
             self.assertEqual(result["single_"+group], 128)
             self.assertEqual(result["single_wait_one"], 0)
 
+    def test_packet_slice_separates_partial_and_double_gaps(self):
+        from test_full_hd_empty_returns import recorder_pair
+        rows = self.packet_rows()
+        row = rows[1]
+        row.update(packets=recorder_pair()["packets"])
+        row["double_clocks"]["matched"] = 256
+        for track in row["packets"].values():
+            track["losses"] = [dict(start=40, frames=256, gap=0), dict(start=600, frames=64)]
+        row["capture"].update(both=320, system=320, microphone=320, missing=320)
+        native = compare(rows, packet_clocks=True)["native"]
+        self.assertEqual(native["double_matched"], 256)
+        self.assertEqual(native["other_shared"], 64)
+        self.assertEqual(native["single_matched"], 0)
+        row["packets"]["system"]["losses"][1]["start"] += 1
+        with self.assertRaisesRegex(ValueError, "shared mixer"):
+            compare(rows, packet_clocks=True)
+
     def test_packet_slice_rejects_stale_mixer_and_scheduler_evidence(self):
         rows = self.packet_rows()
         row = rows[0]

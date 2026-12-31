@@ -77,6 +77,13 @@ def packet_schedule(take):
         return spans
 
     a, b = map(windows, inputs)
+    def overlap(name, start, size):
+        return sum(max(0, min(start+size, r["start"]+r["frames"])-max(start, r["start"]))
+                   for r in tracks[name]["losses"])
+
+    shared = sum(overlap("microphone", r["start"], r["frames"]) for r in tracks["system"]["losses"])
+    if shared != capture["both"]:
+        raise ValueError("shared mixer coverage disagrees")
     ranges = [(e["start"], e["frames"]) for e in pairs["events"]]
     for start in a.keys() & b.keys():
         ranges.append((start, 128))
@@ -93,13 +100,10 @@ def packet_schedule(take):
         raise ValueError("inconsistent single packet clocks")
     end = 0
     for start, size in sorted(ranges):
-        if start < end or any(sum(max(0, min(start+size, r["start"]+r["frames"])-max(start, r["start"]))
-                                  for r in tracks[name]["losses"]) != size for name in inputs):
+        if start < end or any(overlap(name, start, size) != size for name in inputs):
             raise ValueError("shared packet outside unique mix coverage")
         end = start+size
-    remaining = capture["both"] - sum(double.values()) - sum(single.values())
-    if remaining < 0:
-        raise ValueError("shared intervals exceed available coverage")
+    remaining = shared - sum(double.values()) - sum(single.values())
     peers = recorder_peer_returns(take)
     for name in inputs:
         total = sum(e["frames"] for e in peers if e["input"] == name)
