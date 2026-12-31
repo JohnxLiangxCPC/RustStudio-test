@@ -1,7 +1,7 @@
-name: Audit control and held captures against corrected audio delivery positions
+name: Compare the unpaused empty callback with both adjacent driver windows
 on:
   push:
-    branches: [probe/control-and-return-replay-20261231]
+    branches: [probe/control-schedule-replay-20261231]
 permissions:
   contents: read
   checks: read
@@ -48,67 +48,23 @@ jobs:
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
           sys.path.insert(0,"benches")
-          from audio_hold_report import loss_regions
-          from full_hd_empty_returns import summarize
+          from full_hd_empty_schedule import analyze
           import traceback
           try:
-              for i,t in enumerate(rows):
-                  r=loss_regions(t)
-                  old=summarize(t)
-                  tr=t["cycles" if r["continuous_clock"] else "packets"]
-                  assert t["player_frames"]==128
-                  assert r["child"]==("server" if i else None)
-                  assert t["stage"] in ("profile","complete")
-                  assert t["capture"]["frames"]==1800
-                  assert [f["video_packets"] for f in t["files"]]==[300]*6+[1]
-                  assert len(t["aac_cuts"]["cuts"])==6 and t["aac_cuts"]["edited"]
-                  print("::notice::loss count "+str((i,t["stage"],len(t["aac_losses"]),sum(w["missing"]["restart_frames"] for w in t["aac_losses"]),max([w["missing"]["max_difference"] for w in t["aac_losses"]]+[0]))))
-                  if not i:
-                      assert sum(w["frames"] for w in tr["buffered_holes"])==2176 and not tr["other_reads"]
-                      assert t["capture"]["both"]==2176 and t["capture"]["missing"]==2176
-                      assert [q["packet"] for q in t["rejections"]["microphone"]["rows"]]==[9771,17940]
-                      assert all(q["mix_overlap"]==0 and q["cycle_step"]==q["start_step"]==0 for q in t["rejections"]["microphone"]["rows"])
-                  for n in ("system","microphone"):
-                      gaps=tr[n]["gaps"]
-                      bounds=t["discontinuity"]["unaligned"]["gap_bounds"][n]
-                      for j,(g,v) in enumerate(zip(gaps,bounds,strict=True)):
-                          if v and not v["maximum"]:
-                              print("::notice::flat "+str((i,n,j,g["start"],g["frames"],g["wait_ns"],g["empty"],g["dispatch"].get("earlier")))[:520])
-                  print("::notice::evidence "+str((i,old["pending_returns"]))[:920])
-                  for n in ("system","microphone"):
-                      for k,g in enumerate(tr[n]["gaps"]):
-                          for key in ("late_whole","late_prefix"):
-                              if key not in g: continue
-                              z=g[key]
-                              a,c,b=z["start"],z["end"],z["cursor"]
-                              assert (c<=b)==(key=="late_whole")
-                              assert z["corrected_minus_raw"]==a-g["start"]-g["frames"]
-                              assert b%480==0 and 0<b-a<=9600
-                              lost=sum(max(0,min(b,c,w["start"]+w["frames"])-max(a,w["start"])) for w in t["aac_losses"] if n in w["inputs"])
-                              assert lost==z["late_in_mix"]==max(0,min(2880000,b,c)-a)
-                              h=z.get("timing")
-                              if h:
-                                  assert h["block"]+480==b and h["block"]<c
-                                  assert h["due_ns"]<=0<=h["delivery_ns"] and h["dequeue_ns"]<=h["dispatch_ns"]<=h["delivery_ns"]
-                              print("::notice::corrected "+str((i,n,k,key,z))[:900])
-                  print("::notice::shared "+str((i,r["shared_flat"]))[:750])
-                  flat=sum(q["frames"] for q in r["shared_flat"].values())
-                  assert flat<=t["capture"]["both"]
-                  for q in r["shared_flat"].values(): assert sum(q["empty"].values())==q["frames"]
-                  assert old["continuous_clock"]==r["continuous_clock"]
-                  for name in ("system","microphone"):
-                      combined={}
-                      groups=r["frames"][name]
-                      print("::notice::regions "+str((i,name,groups))[:920])
-                      for region,categories in groups.items():
-                          for kind,stats in categories.items():
-                              dst=combined.setdefault(kind,dict.fromkeys(("below","reached","unknown"),0))
-                              for wait,n in stats.items():
-                                  dst[wait]+=n
-                      assert sum(sum(w.values()) for w in combined.values())==t["capture"][name]
-                      assert flat<=combined.get("flat",{}).get("below",0)
-                      if old["counter_coverage"] is not None:
-                          assert combined==old["counter_coverage"][name]
+              t=rows[0]
+              assert "audio_server_pause" not in t
+              p,=analyze(t)["pairs"]
+              assert p["start"]==74415 and p["frames"]==256 and p["indices"]==dict(system=0,microphone=0)
+              assert p["repeat"]["xruns"]==dict(system=0,microphone=0)
+              assert p["repeat"]["span_ns"]==8000000
+              assert p["waits"]["microphone"]==p["waits"]["system"]
+              for k in ("waits","repeat","initial","whole","adjacent","separated","boundaries"):
+                  print("::notice::"+k+" "+str(p.get(k))[:920])
+              before,after=t["aac_losses"][0]["empty_windows"]
+              assert [q["marked"] for q in (before,after)]==["neither","both"]
+              assert all(q["frames"]==q["buffered_holes"]==128 for q in (before,after))
+              assert all(q["max_difference"]==0 for q in (before,after))
+              print("::notice::samples "+str([q["independent"]["rms"] for q in (before,after)]))
           except Exception:
               for line in traceback.format_exc().splitlines()[-7:]:
                   print("::error::"+line[:220])
