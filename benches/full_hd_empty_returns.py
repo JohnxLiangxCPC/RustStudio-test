@@ -280,8 +280,16 @@ def pending_returns(take, tracks, reads):
                 confirmed = (split["start"], split["cursor"], split["end"]) == (start, cursor, end)
                 if confirmed and (split["available"] != end-cursor or split["late_in_mix"] != pending):
                     raise ValueError("late prefix conflicts with decoded positions")
-            result.append(dict(input=name, gap=i, start=start, pending=pending, available=end-cursor,
-                               confirmed=confirmed, timing=split.get("timing") if confirmed else None))
+            row = dict(input=name, gap=i, start=start, pending=pending, available=end-cursor,
+                       confirmed=confirmed, timing=split.get("timing") if confirmed else None)
+            if edge := left.get("adjacent_return"):
+                if not edge["accepted"]:
+                    raise ValueError("rejected return on input without rejections")
+                # The corrected packet can have a different origin and width.
+                # Even equal counts do not establish identical positions.
+                row["delivery"] = dict(packet=edge["packet"], late_bins=edge["late_bins"],
+                                       late_minus_pending=sum(edge["late_bins"])-pending)
+            result.append(row)
     return result
 
 

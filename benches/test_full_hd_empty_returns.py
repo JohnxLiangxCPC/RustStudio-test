@@ -62,6 +62,14 @@ class EmptyPair(unittest.TestCase):
         take["aac_losses"][0]["frames"] = 512
         self.assertEqual(get(), [dict(input="microphone", gap=0, start=470, pending=512,
                                       available=0, confirmed=None, timing=None)])
+        edge = left["adjacent_return"] = dict(packet=4, accepted=True, late_bins=[32, 480, 0])
+        self.assertEqual(get()[0]["delivery"], dict(packet=4, late_bins=[32, 480, 0], late_minus_pending=0))
+        self.assertIsNone(get()[0]["confirmed"])
+        edge["late_bins"][1] -= 1
+        self.assertEqual(get()[0]["delivery"]["late_minus_pending"], -1)
+        edge["accepted"] = False
+        with self.assertRaisesRegex(ValueError, "without rejections"):
+            get()
 
     def test_packet_counters_separate_unavailable_from_unresolved_rises(self):
         take = fixture()

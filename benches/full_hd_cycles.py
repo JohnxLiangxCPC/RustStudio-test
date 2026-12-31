@@ -411,6 +411,33 @@ def other_reads(text, mix, total, holes):
     return spans
 
 
+def adjacent_returns(text, name, track):
+    """Compare a single push recorded on both sides of successive jumps."""
+    import re
+    from pipewire_retry_recording import gap_decisions
+
+    if len(track["gaps"]) < 2 or f"{name} gap late:" not in text:
+        return
+    ids = {}
+    for k, n in re.findall(rf"^{name} gap native: (\d+) packet (\d+) driver ", text, re.M):
+        i = int(k)
+        if i in ids:
+            raise ValueError("duplicate gap packet identity")
+        ids[i] = int(n)
+    for i, left in enumerate(track["gaps"][:-1]):
+        packet = ids.get(i)
+        if packet is None or ids.get(i+1) != packet+1:
+            continue
+        before = gap_decisions(text, name, i, packet)
+        after = gap_decisions(text, name, i+1, packet+1, prior_bins=True)
+        if not before or not after:
+            continue
+        if before[1:] != (after[0], after[2]):
+            raise ValueError("adjacent gaps disagree on the same packet")
+        left["adjacent_return"] = dict(packet=packet, accepted=before[1] == "accepted",
+                                       late_bins=before[2])
+
+
 def late_prefixes(text, name, track, total):
     """Confirm new late positions and count available suffix positions separately."""
     import re
@@ -511,6 +538,7 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
                 data["losses"].extend(split_loss(part, name, data["gaps"], spans, cycles, node, base))
         if sum(r["frames"] for r in data["losses"]) != mix[name+"_only"] + mix["shared"]:
             raise ValueError("incomplete mixer attribution")
+        adjacent_returns(text, name, data)
         late_prefixes(text, name, data, total)
         prefix_timing(text, name, data)
         data["empty_mix"] = empty_coverage(data["gaps"], data["losses"])

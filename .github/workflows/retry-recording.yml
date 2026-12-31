@@ -1,7 +1,7 @@
-name: Compare raw packet boundaries with accepted late returns
+name: Check repeated delivery identities and original playback evidence
 on:
   push:
-    branches: [probe/verify-split-delivery-coverage-20261231]
+    branches: [probe/compare-adjacent-return-bins-20261231]
 permissions:
   contents: read
   checks: read

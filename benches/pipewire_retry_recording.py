@@ -255,7 +255,7 @@ def check_recording_waits(text, shared, exclusive, edges):
     return sum("capture wait overlap" in line for line in lines)
 
 
-def gap_decisions(text, source, index, packet):
+def gap_decisions(text, source, index, packet, *, prior_bins=False):
     """Older traces report both clock decisions only on the gap pair."""
     pairs = re.findall(rf"^{source} gap late: {index} (.*)$", text, re.M)
     if pairs:
@@ -266,11 +266,13 @@ def gap_decisions(text, source, index, packet):
                                  r"dispatch interval -?\d+ ns", pair)
             if not match:
                 raise ValueError("unexpected first packet in late trace")
+            buckets = {}
             for group in (1, 5):
                 bins = [int(match[group+i]) for i in range(1, 4)]
                 if match[group] == "rejected" and any(bins):
                     raise ValueError("late frames attributed to a rejected packet")
-            return match[1], match[5], bins
+                buckets[group] = bins
+            return match[1], match[5], buckets[1 if prior_bins else 5]
     return None
 
 

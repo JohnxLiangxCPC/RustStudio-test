@@ -41,6 +41,29 @@ def observe(log=LOG, *, absent=False, count=1, timed=False, rises=(3, 5), both=F
 
 
 class CycleLoss(unittest.TestCase):
+    def test_adjacent_gap_pair_requires_the_same_decision_and_late_bins(self):
+        from full_hd_cycles import adjacent_returns
+
+        report = ("system gap native: 0 packet 5 driver 128\n"
+                  "system gap native: 1 packet 6 driver 128\n"
+                  "system gap late: 0 packet 5 prior rejected [0, 0, 0], next accepted [30, 98, 0], dispatch interval 4 ns\n"
+                  "system gap late: 1 packet 6 prior accepted [30, 98, 0], next accepted [8, 0, 0], dispatch interval 5 ns")
+        def parse(text):
+            track = dict(gaps=[{}, {}])
+            adjacent_returns(text, "system", track)
+            return track["gaps"][0].get("adjacent_return")
+        self.assertEqual(parse(report), dict(packet=5, accepted=True, late_bins=[30, 98, 0]))
+        self.assertIsNone(parse(report.replace("packet 6", "packet 7")))
+        self.assertIsNone(parse(report.rsplit("prior", 1)[0]+"unavailable"))
+        self.assertIsNone(parse(report.replace("system gap native: 0", "other gap native: 0")))
+        rejected = report.replace("accepted [30, 98, 0]", "rejected [0, 0, 0]")
+        self.assertFalse(parse(rejected)["accepted"])
+        for bad in (report.replace("30, 98", "31, 97", 1),
+                    rejected.replace("prior rejected [0, 0, 0], next accepted", "prior accepted [0, 0, 0], next accepted"),
+                    report+"\n"+report.splitlines()[0]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(bad)
+
     def test_return_prefix_matches_packet_identity_late_buckets_and_mixer_losses(self):
         from full_hd_cycles import late_prefixes
 
