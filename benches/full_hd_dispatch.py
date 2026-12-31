@@ -146,7 +146,12 @@ def attach(text, tracks, clocks, intervals, shared):
             gap["dispatch"] = timing(row)
         attach_ready(text, name, gaps)
         aligned = {i for i, gap in enumerate(gaps) if gap.get("aligned")}
-        if not aligned:
+        trace = " contiguous timing:" in text or " contiguous waits:" in text
+        if not aligned and not trace:
+            continue
+        if not clocks:
+            from steady_wait import compare_waits
+            tracks[name]["contiguous_timing"] = compare_waits(text, name, [], [], [])
             continue
         cycles = clocks[node]
         base = shared.index(cycles[0]["stamp"])
@@ -155,6 +160,9 @@ def attach(text, tracks, clocks, intervals, shared):
         for i, cycle in enumerate(cycles):
             sample, group, latest = observe_wake(cycle, cycles[i-1] if i else None, node, latest)
             samples.append((sample, group))
+        if trace:
+            from steady_wait import compare_waits
+            tracks[name]["contiguous_timing"] = compare_waits(text, name, cycles, samples, intervals[name])
         for pair in adjacent(cycles, samples, intervals[name], aligned):
             index, end = pair["gap"], pair["returned"]
             gap = gaps[index]
@@ -199,6 +207,9 @@ def verify_recorder(text, tracks):
     verify_short_waits(text, tracks)
     for name in ("system", "microphone"):
         tracks[name]["ready_pairs"] = ready_pairs(text, name, tracks[name]["gaps"])
+        if "contiguous_timing" in tracks[name]:
+            from steady_wait import check_totals
+            check_totals(tracks[name]["contiguous_timing"], tracks[name]["ready_pairs"]["contiguous"])
         tracks[name]["gap_widths"] = gap_widths(text, name, tracks[name]["gaps"])
         tracks[name]["raw_gap_waits"] = raw_gap_waits(text, name, tracks[name]["gaps"])
 

@@ -6,6 +6,8 @@ mod recording_wait;
 mod rejections;
 pub(super) use recording_wait::recording_waits;
 mod sizes;
+#[cfg(feature = "linux-wait-trace")]
+mod steady_wait;
 mod tail;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -496,6 +498,8 @@ pub(super) struct Stats {
     trace: Option<Vec<Interval>>,
     tone_tail: Option<tail::Tail>,
     ready_pairs: Option<Box<ready_pairs::Summary>>,
+    #[cfg(feature = "linux-wait-trace")]
+    steady_wait: steady_wait::Trace,
     size_trace: sizes::Trace,
     prior_late: Option<(u64, LatePacket)>,
     rejections: rejections::Trace,
@@ -842,6 +846,10 @@ impl Stats {
         self.prior_late = None;
         self.trace = Some(Vec::with_capacity(MAX_GAPS));
         self.ready_pairs = Some(Box::default());
+        #[cfg(feature = "linux-wait-trace")]
+        {
+            self.steady_wait = steady_wait::Trace::enabled();
+        }
         self.raw_wait = raw_wait::Summary::default();
         self.rejections = rejections::Trace::enabled();
         self.size_trace = sizes::Trace::enabled();
@@ -1065,6 +1073,10 @@ impl Stats {
         if let Some(summary) = &mut self.ready_pairs {
             let offset = i128::from(first) - i128::from(start) - i128::from(length);
             summary.observe(offset, length, poll.as_ref(), wait_ns);
+            #[cfg(feature = "linux-wait-trace")]
+            if offset == 0 {
+                self.steady_wait.observe(&prior, &current, driver, wait_ns);
+            }
         }
         let timestamp = first.saturating_sub(start);
         if timestamp.saturating_sub(length) <= TIMESTAMP_TOLERANCE {
@@ -1347,6 +1359,8 @@ impl Stats {
             }
             if let Some(summary) = &self.ready_pairs {
                 summary.write(out, name)?;
+                #[cfg(feature = "linux-wait-trace")]
+                self.steady_wait.write(out, name)?;
             }
             self.size_trace.write(out, name, origin)?;
             self.write_deliveries(out, name, origin)?;
