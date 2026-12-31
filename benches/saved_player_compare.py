@@ -19,7 +19,8 @@ SIDES = ("left", "right")
 def weak_sets(decoded, frames):
     """Rebuild exact positions instead of subtracting aggregate weak counts."""
     count = frames // SHORT
-    if natural(decoded["windows"]) != count or decoded["segments"] != 2:
+    expected = (frames + LEAD_IN + 47999) // 48000
+    if natural(decoded["windows"]) != count or natural(decoded["segments"]) != expected:
         raise ValueError("unexpected decoded coverage")
     path = decoded["tone_path"]
     if set(path) != set(MODES) or set(decoded["weak"]) != set(MODES):
@@ -45,22 +46,25 @@ def weak_sets(decoded, frames):
     return result
 
 
-def measure(take, period, locked):
+def measure(take, period, locked, *, extended=False):
     if (take["steady_requested"] is not locked or not natural(take["encoder_progress"])
             or take["packets"] != [str(period)] * 2):
         raise ValueError("unexpected recording condition")
     decoded = take["decoded"]
     frames = natural(decoded["pictures"]) * 1600
-    if not 48000 < frames + LEAD_IN <= 96000:
-        raise ValueError("expected exactly one 30 fps cut")
+    cuts = 4 if extended else 1
+    if not cuts * 48000 < frames + LEAD_IN <= (cuts+1) * 48000:
+        raise ValueError("unexpected number of 30 fps cuts")
+    if extended and frames < 123 * 1600:
+        raise ValueError("short extended recording")
     system, mic, shared = map(natural, take["holes"])
     either = system + mic - shared
     if shared > min(system, mic) or either > frames:
         raise ValueError("invalid overlap")
     weak = weak_sets(decoded, frames)
-    # The recorder closes at the one-second video boundary. The first
-    # AAC packet starting on or after it belongs to the second file.
-    restart = ((48000 + 1023) // 1024) * 1024 - LEAD_IN
+    # Round the cumulative video endpoint once at each cut. AAC remainders
+    # carry across files even when the decoder restarts.
+    restarts = [((i * 48000 + 1023) // 1024) * 1024 - LEAD_IN for i in range(1, cuts+1)]
     result = Counter(frames=frames, system=system, microphone=mic, shared=shared, either=either,
                      windows=frames//SHORT, with_loss=int(either > 0), takes=1)
     for route in ROUTES:
@@ -72,8 +76,11 @@ def measure(take, period, locked):
             joined, separate = [weak[mode][route, side] for mode in MODES]
             for label, indices in (("independent_only", separate-joined), ("continuous_only", joined-separate)):
                 result[label] += len(indices)
-                result[label+"_near_cut"] += sum(i*SHORT < restart+1024 and (i+1)*SHORT > restart
-                                                 for i in indices)
+                for cut, restart in enumerate(restarts, 1):
+                    overlap = sum(i*SHORT < restart+1024 and (i+1)*SHORT > restart for i in indices)
+                    result[label+"_near_cut"] += overlap
+                    if extended:
+                        result[f"{label}_cut{cut}"] += overlap
     sample = take["sample"]
     if not natural(sample["cycles"]) or natural(sample["repeated"]) >= sample["cycles"]:
         raise ValueError("invalid clock counters")
