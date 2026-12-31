@@ -41,6 +41,24 @@ class CompareSaved(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "slice comparison"):
                 slice_report(wrong)
 
+    def test_slice_change_is_independent_of_saved_length_and_preview(self):
+        from lite_compare import slice_report
+        header = ("Lite slice request 0\nLite slice request 1\n"
+                  "Lite comparison Audio CPU time slice  ·  Previous inherited  ·  Latest 500 µs\n"
+                  "Lite saved scheduling 9000000000 0 0\n"
+                  "Lite recording scheduling 1000000000 10000000 2000000\n"
+                  "Lite recording scheduling 2000000000 20000001 1000000\n")
+        delta = "Lite comparison After preview  ·  Audio thread CPU up <0.01 ms/s  ·  Runnable wait down 1.50 ms/s\n"
+        self.assertNotIn("After preview", slice_report(header+delta))
+        for line in ("", delta*2, delta.replace("down", "up"), delta.replace("1.50", "1.00")):
+            with self.assertRaisesRegex(ValueError, "scheduling change"):
+                slice_report(header+line)
+        missing = header.replace("2000000000 20000001 1000000", "unavailable")
+        self.assertNotIn("After preview", slice_report(missing))
+        with self.assertRaisesRegex(ValueError, "scheduling change"):
+            slice_report(missing+delta)
+        slice_report(header.replace("20000001 1000000", "20000001 0")+delta.replace("down 1.50 ms/s", "unavailable"))
+
     def test_period_comparison_requires_both_selections_in_order(self):
         tag = "Lite comparison Keep audio period steady  ·  Previous off  ·  Latest on\n"
         anchor = "Lite comparison System audio packets were longer"

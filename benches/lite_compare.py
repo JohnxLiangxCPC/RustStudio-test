@@ -222,11 +222,33 @@ def verify_return(text, initial, middle, takes):
 
 
 def slice_report(text):
-    """Validate both saved reports and remove just the verified comparison line."""
+    """Reconstruct the post-preview rate change from the two raw counter ranges."""
     label = "Lite comparison Audio CPU time slice  ·  Previous inherited  ·  Latest 500 µs"
     if (re.findall(r"^Lite slice request (.*)$", text, re.M) != ["0", "1"]
             or re.findall(r"^Lite comparison Audio CPU time slice.*$", text, re.M) != [label]):
         raise ValueError("incorrect audio slice comparison")
+    readings = [worker_rates(raw) for raw in re.findall(r"^Lite recording scheduling (.*)$", text, re.M)]
+    if readings and len(readings) != 2:
+        raise ValueError("incomplete slice scheduling counters")
+    expected = []
+    if readings and all(readings) and all(t["elapsed_ns"] < 1 << 64 for t in readings):
+        def change(key):
+            if key == "wait_ns" and not all(t[key] for t in readings):
+                return "unavailable"
+            old, new = (Fraction(t[key]*1000, t["elapsed_ns"]) for t in readings)
+            if old == new:
+                return "unchanged"
+            direction = "up" if new > old else "down"
+            amount = abs(new-old)
+            shown = "<0.01" if amount < Fraction(1, 100) else f"{float(amount):.2f}"
+            return f"{direction} {shown} ms/s"
+
+        expected.append(f"Lite comparison After preview  ·  Audio thread CPU {change('runtime_ns')}"
+                        f"  ·  Runnable wait {change('wait_ns')}")
+    if re.findall(r"^Lite comparison After preview.*$", text, re.M) != expected:
+        raise ValueError("wrong slice scheduling change")
+    if expected:
+        text = text.replace(expected[0]+"\n", "")
     return text.replace(label+"\n", "")
 
 

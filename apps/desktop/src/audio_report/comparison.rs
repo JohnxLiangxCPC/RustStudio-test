@@ -247,21 +247,65 @@ impl Comparison {
 }
 
 fn rate_change(previous: Saved, current: Saved, before: u64, after: u64) -> String {
+    change(
+        previous.frames,
+        current.frames,
+        before,
+        after,
+        60_000,
+        "ms/min",
+    )
+}
+
+fn change(old_len: u64, new_len: u64, before: u64, after: u64, scale: u32, unit: &str) -> String {
     // Compare fractions before display rounding. Each product fits in u128.
-    let a = u128::from(before) * u128::from(current.frames);
-    let b = u128::from(after) * u128::from(previous.frames);
+    let a = u128::from(before) * u128::from(new_len);
+    let b = u128::from(after) * u128::from(old_len);
     if a == b {
         String::from("unchanged")
     } else {
         let direction = if b > a { "up" } else { "down" };
-        let denominator = u128::from(previous.frames) * u128::from(current.frames);
-        let ms = a.abs_diff(b) as f64 * 60_000.0 / denominator as f64;
-        if ms < 0.01 {
-            format!("{direction} <0.01 ms/min")
+        let denominator = u128::from(old_len) * u128::from(new_len);
+        let delta = a.abs_diff(b);
+        if delta < denominator.div_ceil(u128::from(scale) * 100) {
+            format!("{direction} <0.01 {unit}")
         } else {
-            format!("{direction} {ms:.2} ms/min")
+            let ms = delta as f64 * f64::from(scale) / denominator as f64;
+            format!("{direction} {ms:.2} {unit}")
         }
     }
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn worker_change(previous: Saved, current: Saved) -> Option<String> {
+    if previous.short_audio_slice == current.short_audio_slice {
+        return None;
+    }
+    // Never substitute lifetime counters when either post-preview sample is missing.
+    let a = previous.recording_timing?;
+    let b = current.recording_timing?;
+    let old = u64::try_from(a.elapsed.as_nanos()).ok()?;
+    let new = u64::try_from(b.elapsed.as_nanos()).ok()?;
+    if old == 0 || new == 0 {
+        return None;
+    }
+    let cpu = change(old, new, a.runtime_ns, b.runtime_ns, 1000, "ms/s");
+    let wait = if a.runnable_wait_ns == 0 || b.runnable_wait_ns == 0 {
+        // A zero may mean the kernel did not account for runnable wait.
+        String::from("unavailable")
+    } else {
+        change(
+            old,
+            new,
+            a.runnable_wait_ns,
+            b.runnable_wait_ns,
+            1000,
+            "ms/s",
+        )
+    };
+    Some(format!(
+        "After preview  ·  Audio thread CPU {cpu}  ·  Runnable wait {wait}"
+    ))
 }
 
 fn combined_change(previous: Saved, current: Saved) -> Option<String> {
@@ -295,6 +339,9 @@ fn report(previous: Saved, current: Saved) -> String {
             slice(current.short_audio_slice),
         )
         .unwrap();
+        if let Some(delta) = worker_change(previous, current) {
+            write!(text, "\n{delta}").unwrap();
+        }
     }
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     if previous.steady_requested || current.steady_requested {
@@ -563,6 +610,53 @@ mod tests {
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     #[test]
+    fn short_audio_slice_changes_use_only_post_preview_measurements() {
+        use std::time::Duration;
+        use studio_platform::linux::audio::DispatchTiming;
+
+        let t = DispatchTiming {
+            elapsed: Duration::from_secs(1),
+            runtime_ns: 10_000_000,
+            runnable_wait_ns: 2_000_000,
+            timeslices: 12,
+        };
+        let mut a = take(48000, [0, 0], 0);
+        a.worker_timing = Some(t);
+        let mut b = Saved {
+            short_audio_slice: true,
+            recording_timing: Some(DispatchTiming {
+                elapsed: Duration::from_secs(2),
+                runtime_ns: 20_000_001,
+                runnable_wait_ns: 1_000_000,
+                ..t
+            }),
+            ..a
+        };
+        assert!(worker_change(a, b).is_none());
+        a.recording_timing = Some(t);
+        assert!(worker_change(b, b).is_none());
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        app.recorder.gap_comparison.push(Some(a));
+        app.recorder.gap_comparison.push(Some(b));
+        let line =
+            "After preview  ·  Audio thread CPU up <0.01 ms/s  ·  Runnable wait down 1.50 ms/s";
+        let copied = copy_comparison(&mut app, egui::vec2(480.0, 900.0));
+        assert_eq!(copied.matches(line).count(), 1);
+        assert!(report(b, a).contains("CPU down <0.01 ms/s  ·  Runnable wait up 1.50 ms/s"));
+        b.recording_timing = Some(DispatchTiming {
+            runnable_wait_ns: 0,
+            ..t
+        });
+        assert!(report(a, b).contains("CPU unchanged  ·  Runnable wait unavailable"));
+        b.recording_timing.as_mut().unwrap().elapsed = Duration::ZERO;
+        assert!(worker_change(a, b).is_none());
+        b.recording_timing.as_mut().unwrap().elapsed = Duration::MAX;
+        assert!(worker_change(a, b).is_none());
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
     fn short_audio_slice_comparison_keeps_each_saved_request() {
         let mut app = crate::Desktop::new(false);
         super::super::tests::finish_take(&mut app.recorder, 1);
@@ -600,7 +694,12 @@ mod tests {
         app.recorder.hold_period = false;
         let copied = copy_comparison(&mut app, egui::vec2(480.0, 900.0));
         assert_eq!(copied, report(normal, held));
-        assert_eq!(copied.matches("Keep audio period steady  ·  Previous off  ·  Latest on").count(), 1);
+        assert_eq!(
+            copied
+                .matches("Keep audio period steady  ·  Previous off  ·  Latest on")
+                .count(),
+            1
+        );
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
