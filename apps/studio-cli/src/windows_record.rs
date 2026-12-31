@@ -429,7 +429,7 @@ pub fn capture(
                 devices.reset_timeline();
                 launched = Instant::now();
             }
-            if let Some(first) = devices.poll()? {
+            if let Some(first) = devices.poll_recording()? {
                 audio_start.get_or_insert(first);
             }
             let wait = Duration::from_millis(3);
@@ -439,7 +439,7 @@ pub fn capture(
                 };
                 let stamp = u64::try_from(i128::from(info.ticks) * 48_000 / 10_000_000)
                     .map_err(|_| io::Error::other("invalid WGC timestamp"))?;
-                // Discard queued images from before both audio inputs were ready.
+                // Discard images queued before the initial audio timestamp.
                 if stamp < first && epoch.is_none() {
                     return Ok(());
                 }
@@ -458,7 +458,13 @@ pub fn capture(
             })?;
             let Some((_, clock, audio)) = &mut epoch else {
                 if launched.elapsed() > Duration::from_secs(5) {
-                    return Err(devices.startup_error("five", "no synchronized WGC and WASAPI input within five seconds. Check the selected window and timestamps"));
+                    if audio_start.is_some() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "No synchronized video frame within five seconds. Check the selected window and retry.",
+                        ));
+                    }
+                    return Err(devices.startup_error("five", "no synchronized WASAPI input"));
                 }
                 continue;
             };
@@ -478,7 +484,7 @@ pub fn capture(
                     late - MAX_LATENESS,
                 )));
             }
-            devices.poll()?;
+            devices.poll_recording()?;
             let (stamp, receipt, video) = pictures.take(u64::from(next))?;
             let mut samples = audio.read(|first| devices.sum_for_playout(first))?;
             let video = match control.overlay() {
@@ -505,7 +511,11 @@ pub fn capture(
                         WindowsItem::Frame(input),
                         limit,
                         Instant::now,
-                        || queue.vacancies.wait(limit, |_| devices.poll().map(drop)),
+                        || {
+                            queue
+                                .vacancies
+                                .wait(limit, |_| devices.poll_recording().map(drop))
+                        },
                     )?;
                     control.accept_audio(next, clipping);
                     usage.observe(stamp);
@@ -514,8 +524,8 @@ pub fn capture(
             )?;
             next += 1;
         }
-        if !waiting && next > 0 && !devices.received_both() {
-            return Err(io::Error::other("missing system or microphone samples"));
+        if !waiting && next > 0 && !devices.received_microphone() {
+            return Err(io::Error::other("missing microphone samples"));
         }
         shared = devices.shared_losses().longest_breakdown();
         totals = devices.shared_losses().totals();

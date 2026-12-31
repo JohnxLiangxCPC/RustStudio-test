@@ -874,6 +874,26 @@ impl ClockProgress {
         let [Some(_), Some(mic)] = starts else {
             return Ok(());
         };
+        self.check_live_microphone(mic, now)
+    }
+
+    // Unlike a dual-input measurement, a WGC preview can start with an
+    // idle playback endpoint. All three devices use the same QPC epoch.
+    #[cfg(any(windows, test))]
+    fn recording_origin(
+        &mut self,
+        [system, microphone]: [Option<u64>; 2],
+        now: std::time::Instant,
+    ) -> std::io::Result<Option<u64>> {
+        let Some(mic) = microphone else {
+            return Ok(None);
+        };
+        self.check_live_microphone(mic, now)?;
+        Ok(Some(system.map_or(mic, |start| start.max(mic))))
+    }
+
+    #[cfg(any(windows, test))]
+    fn check_live_microphone(&mut self, mic: u64, now: std::time::Instant) -> std::io::Result<()> {
         self.observe(mic, now);
         if self.stalled(now) {
             return Err(std::io::Error::new(
@@ -950,6 +970,69 @@ fn pipewire_silent_progress_extends_only_the_active_endpoint_deadline() {
     progress[0].observe(0, at(3000));
     progress[0].observe(480, at(3900));
     check_pipewire_progress(&progress, at(4800)).unwrap();
+}
+
+#[test]
+fn windows_idle_playback_does_not_block_a_live_microphone() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let mut clock = ClockProgress::default();
+    assert_eq!(clock.recording_origin([None, None], now).unwrap(), None);
+    assert_eq!(clock.recording_origin([Some(1), None], now).unwrap(), None);
+    for i in 0..=600 {
+        let at = now + Duration::from_millis(i * 10);
+        let mic = Some(12345 + i * 480);
+        assert_eq!(clock.recording_origin([None, mic], at).unwrap(), mic);
+    }
+    let at = now + Duration::from_secs(6);
+    assert_eq!(
+        clock
+            .recording_origin([Some(310_000), Some(300_345)], at)
+            .unwrap(),
+        Some(310_000)
+    );
+    let mut next = ClockProgress::default();
+    assert_eq!(
+        next.recording_origin([Some(20), Some(30)], at).unwrap(),
+        Some(30)
+    );
+}
+
+#[test]
+fn windows_idle_playback_still_detects_a_stuck_microphone() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let mut clock = ClockProgress::default();
+    clock.recording_origin([None, Some(10)], now).unwrap();
+    let error = clock
+        .recording_origin([None, Some(10)], now + Duration::from_secs(1))
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(
+        studio_platform::DeliveryStall::from_error(&error),
+        Some(studio_platform::DeliveryStall::Microphone)
+    );
+}
+
+#[test]
+fn windows_idle_playback_joins_the_mix_when_packets_arrive() {
+    use studio_core::audio::ClockedInput;
+    let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+    let mut levels = Levels::default();
+    levels.control.set_volume([100, 100]);
+    let first = 96_000;
+    for n in 0..=600 {
+        let start = first + n * 480;
+        inputs[1].push(start, &[[0.125; 2]; 480], false).unwrap();
+        if n == 600 {
+            inputs[0].push(start, &[[0.25; 2]; 480], false).unwrap();
+        }
+        let mix = levels.sum(&mut inputs, start).unwrap();
+        let value = if n == 600 { 0.375 } else { 0.125 };
+        assert!(mix.iter().all(|frame| *frame == [value; 2]));
+    }
+    assert_eq!(levels.received, [480, 601 * 480]);
+    assert_eq!(levels.control.missing_audio_frames(), [600 * 480, 0]);
 }
 
 #[test]
@@ -1524,7 +1607,7 @@ impl Inputs {
     }
 
     #[cfg(windows)]
-    pub fn poll(&mut self) -> std::io::Result<Option<u64>> {
+    fn drain_windows(&mut self) -> std::io::Result<()> {
         for (i, device) in self.devices.iter_mut().enumerate() {
             for _ in 0..32 {
                 let Some(packet) = device.poll()? else { break };
@@ -1536,6 +1619,19 @@ impl Inputs {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn poll_recording(&mut self) -> std::io::Result<Option<u64>> {
+        self.drain_windows()?;
+        self.mic_progress
+            .recording_origin(self.packet_starts(), std::time::Instant::now())
+    }
+
+    #[cfg(windows)]
+    pub fn poll(&mut self) -> std::io::Result<Option<u64>> {
+        self.drain_windows()?;
         self.mic_progress
             .check_microphone(self.packet_starts(), std::time::Instant::now())?;
         Ok(self.latest())
@@ -1576,8 +1672,8 @@ impl Inputs {
     }
 
     #[cfg(windows)]
-    pub fn received_both(&self) -> bool {
-        !self.levels.received.contains(&0)
+    pub fn received_microphone(&self) -> bool {
+        self.levels.received[1] != 0
     }
 }
 
