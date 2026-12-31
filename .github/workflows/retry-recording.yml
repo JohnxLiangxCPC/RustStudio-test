@@ -1,7 +1,7 @@
 name: Reconcile balanced encoder load, dual xruns and capture wait excess
 on:
   push:
-    branches: [probe/slice-wait-coverage-20261231]
+    branches: [probe/full-orders-waits-20261231]
 permissions:
   contents: read
   checks: read
@@ -43,7 +43,7 @@ jobs:
           folder=Path(sys.argv[1])
           notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
           rows=[]
-          for i in range(1,3):
+          for i in range(1,5):
               parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
@@ -84,7 +84,7 @@ jobs:
           folder=Path(sys.argv[1])
           notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
           rows=[]
-          for i in range(1,3):
+          for i in range(1,5):
               parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
@@ -125,7 +125,7 @@ jobs:
           folder=Path(sys.argv[1])
           notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
           rows=[]
-          for i in range(1,3):
+          for i in range(1,5):
               parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
@@ -166,7 +166,7 @@ jobs:
           folder=Path(sys.argv[1])
           notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
           rows=[]
-          for i in range(1,3):
+          for i in range(1,5):
               parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
@@ -207,7 +207,7 @@ jobs:
           folder=Path(sys.argv[1])
           notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
           rows=[]
-          for i in range(1,3):
+          for i in range(1,5):
               parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
@@ -248,7 +248,7 @@ jobs:
           folder=Path(sys.argv[1])
           notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
           rows=[]
-          for i in range(1,3):
+          for i in range(1,5):
               parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
