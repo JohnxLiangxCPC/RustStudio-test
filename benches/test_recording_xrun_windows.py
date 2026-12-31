@@ -535,6 +535,28 @@ class WindowReports(unittest.TestCase):
         self.assertEqual(shared, summary[1]["groups"][0])
         self.assertEqual(summary[1]["groups"][1]["system"], dict(match="unmatched", xrun=None, wait=None))
 
+    def test_return_groups_split_shared_loss_once_across_mixer_boundary(self):
+        for i in (1, 6):
+            self.rows[-1:-1] = [dict(self.rows[i], nsec=1_030_000_000), self.rows[i+1],
+                                dict(self.rows[i+3], xrun_count=76 if i == 1 else 78)]
+        with patch.object(windows, "WINDOW", 455):
+            summary = windows.report(self.text, self.rows)["mix_windows"]
+        self.assertEqual([sum(g["frames"] for g in row["return_groups"]) for row in summary], [11, 9, 0])
+        shared = [g for row in summary for g in row["return_groups"] if g["system"] and g["microphone"]]
+        self.assertEqual(sum(g["frames"] for g in shared), 6)
+        self.assertEqual(shared[0]["system"], dict(match="unique", xrun="flat", wait="zero",
+                                                   returning="flat", following="rise"))
+        self.assertEqual(shared[0]["microphone"], dict(match="unique", xrun="rise", wait="unknown",
+                                                       returning="rise", following="rise"))
+        self.assertEqual(shared[-1]["system"], dict(match="unmatched", xrun=None, wait=None))
+
+    def test_grouping_preserves_unknown_and_omitted_edges(self):
+        row = windows.report(self.bounded_log(), self.rows)["mix_windows"][0]
+        shared = row["return_groups"][1]
+        self.assertEqual(shared["system"], dict(match="incomplete", xrun=None, wait=None))
+        self.assertEqual(shared["microphone"]["returning"], "rise")
+        self.assertEqual(shared["microphone"]["following"], "unknown")
+
     def test_period_boundary_and_unknown_timing(self):
         timings = """
 system gap buffer: 0 prior 480 frames held 1 ns, next dequeue 20000000 ns after return
@@ -543,6 +565,7 @@ system gap handoff: 0 prior producer 1 ns consumer 2 ns, next held 2 ns producer
             text = self.text.replace("wait 0 ns", f"wait {ns} ns") + suffix
             row = windows.report(text, self.rows)["mix_windows"][0]
             self.assertEqual(row["groups"][0]["system"]["wait"], expected)
+            self.assertEqual(row["return_groups"][0]["system"]["wait"], expected)
         with self.assertRaises(ValueError):
             windows.report(self.text+timings.split("system gap handoff")[0], self.rows)
 

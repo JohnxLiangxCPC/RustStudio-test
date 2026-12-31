@@ -1,7 +1,7 @@
-name: Check bounded return observations across five-minute windows
+name: Compare mixer ranges with wait and return counter patterns
 on:
   push:
-    branches: [probe/long-recording-return-counters-20261231]
+    branches: [probe/mixed-wait-return-patterns-20261231]
 permissions:
   contents: read
 env:

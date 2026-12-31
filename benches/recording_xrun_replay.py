@@ -40,8 +40,10 @@ def verify(result):
         expected = 256 if i < 2 else 0
         groups = [dict(frames=expected, system=dict(match="unique", xrun="rise", wait="zero"),
                        microphone=dict(match="unique", xrun="rise", wait="unknown"))] if expected else []
+        edges = [dict(frames=g["frames"], **{name: dict(g[name], returning="flat", following="flat")
+                                             for name in ("system", "microphone")}) for g in groups]
         if row != dict(start=i*14400000, end=(i+1)*14400000, shared=expected,
-                       system_only=0, microphone_only=0, groups=groups):
+                       system_only=0, microphone_only=0, groups=groups, return_groups=edges):
             raise ValueError("wrong mix-relative loss position")
     pulse = result["mix_loss"]["pulse_loss"]
     if (pulse["seconds"] != 3600 or not all(pulse["positions_checked"].values())

@@ -734,7 +734,12 @@ def gap_evidence(text, name, track):
             delay = "positive"
         else:
             delay = "long" if wait*48000 >= frames*1_000_000_000 else "short"
-        evidence.append(("unique", change, delay))
+        pair = track["return_cycles"][len(evidence)] if track["return_cycles"] is not None else None
+        changes = []
+        for edge_name in ("returning", "following"):
+            increment = pair[edge_name] if pair else None
+            changes.append("unknown" if increment is None else "rise" if increment else "flat")
+        evidence.append(("unique", change, delay, *changes))
     return evidence
 
 
@@ -759,7 +764,12 @@ def mix_windows(text, result, total):
         return evidence[name][gaps[0]]
 
     def fields(key):
-        return None if key is None else dict(match=key[0], xrun=key[1], wait=key[2])
+        if key is None:
+            return None
+        data = dict(match=key[0], xrun=key[1], wait=key[2])
+        if len(key) == 5:
+            data.update(returning=key[3], following=key[4])
+        return data
 
     counts = [Counter() for _ in range(0, total, WINDOW)]
     for part in mix["ranges"]:
@@ -775,7 +785,14 @@ def mix_windows(text, result, total):
     for i, groups in enumerate(counts):
         row = dict(start=i*WINDOW, end=min((i+1)*WINDOW, total), groups=[],
                    system_only=0, microphone_only=0, shared=0)
+        # Preserve the original aggregates even when different return patterns
+        # share the same gap-wide counter change and wait category.
+        row["return_groups"] = []
+        combined = Counter()
         for (left, right), frames in groups.items():
+            combined[left and left[:3], right and right[:3]] += frames
+            row["return_groups"].append(dict(frames=frames, system=fields(left), microphone=fields(right)))
+        for (left, right), frames in combined.items():
             kind = "shared" if left and right else "system_only" if left else "microphone_only"
             row[kind] += frames
             row["groups"].append(dict(frames=frames, system=fields(left), microphone=fields(right)))
