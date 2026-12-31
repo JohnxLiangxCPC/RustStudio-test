@@ -156,7 +156,11 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
                 continue
             old_min, old_max = map(int, packets[i])
             new_min, new_max = map(int, packets[i+2])
-            if old_max < new_min or new_max < old_min:
+            if (hold_second and outputs[1]["holes"][i]
+                    and old_min == old_max == new_min == new_max < second_request):
+                notes.append(f"{name} packets stayed at {new_min} frames after enabling Keep audio period steady "
+                             f"({second_request} requested).")
+            elif old_max < new_min or new_max < old_min:
                 direction = "longer" if old_max < new_min else "shorter"
                 notes.append(f"{name} packets were {direction} in the latest take with the same 960-frame request. "
                              "Check which playback apps were active.")

@@ -302,6 +302,21 @@ fn report(previous: Saved, current: Saved) -> String {
         };
         // Overlapping ranges cannot establish a direction for every packet.
         if previous.request == current.request {
+            if !previous.steady_requested
+                && current.steady_requested
+                && current.holes[i] > 0
+                && (a, b) == (lo, hi)
+                && lo == hi
+                && lo < u64::from(current.request)
+            {
+                write!(
+                    text,
+                    "\n{name} packets stayed at {lo} frames after enabling Keep audio period steady ({} requested).",
+                    current.request
+                )
+                .unwrap();
+                continue;
+            }
             let direction = if hi < a {
                 "shorter"
             } else if lo > b {
@@ -563,6 +578,39 @@ mod tests {
         let copied = copy_comparison(&mut app, egui::vec2(480.0, 900.0));
         assert_eq!(copied, report(normal, held));
         assert_eq!(copied.matches("Keep audio period steady  ·  Previous off  ·  Latest on").count(), 1);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn unchanged_short_packets_after_enabling_steady_are_specific_to_latest_gaps() {
+        let mut first = take(48_000, [128, 0], 0);
+        first.packets = [Some((128, 128)), Some((256, 256))];
+        let held = Saved {
+            steady_requested: true,
+            packets: first.packets,
+            ..take(96_000, [0, 256], 0)
+        };
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        app.recorder.gap_comparison.push(Some(first));
+        app.recorder.gap_comparison.push(Some(held));
+        let text = copy_comparison(&mut app, egui::vec2(640.0, 900.0));
+        assert_eq!(text, report(first, held));
+        assert_eq!(text.matches("packets stayed at").count(), 1);
+        assert!(text.contains("Microphone packets stayed at 256 frames"));
+        assert!(text.contains("Keep audio period steady (960 requested)."));
+        for pair in [(held, first), (first, first), (held, held)] {
+            assert!(!report(pair.0, pair.1).contains("packets stayed at"));
+        }
+        let mut changed = held;
+        changed.request = 1024;
+        assert!(!report(first, changed).contains("packets stayed at"));
+        for range in [None, Some((128, 256)), Some((960, 960)), Some((1024, 1024))] {
+            let mut next = held;
+            first.packets[1] = range;
+            next.packets[1] = range;
+            assert!(!report(first, next).contains("packets stayed at"));
+        }
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

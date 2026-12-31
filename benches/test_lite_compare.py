@@ -44,6 +44,22 @@ class CompareSaved(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(sample, ["a", "b"], self.inspect)
 
+    def test_steady_reports_unchanged_short_packets_for_the_latest_gap(self):
+        text = REPORT.replace("Lite saved holes 0 0 0", "Lite saved holes 0 96 0")
+        text = text.replace("150.00 → 0.00 ms/min  ·  down 150.00", "150.00 → 60.00 ms/min  ·  down 90.00")
+        text = text.replace("Mic down 120.00", "Mic down 60.00")
+        text = text.replace("packets 256 512", "packets 512 512").replace("Mic 256–512", "Mic 512")
+        text = text.replace("Microphone  ·  0 frames  ·  0.00", "Microphone  ·  96 frames  ·  60.00")
+        tag = "Lite comparison Keep audio period steady  ·  Previous off  ·  Latest on\n"
+        line = "Lite comparison Microphone packets stayed at 512 frames after enabling Keep audio period steady (960 requested).\n"
+        text = text.replace("Lite comparison System audio packets", tag+"Lite comparison System audio packets")
+        text = text.replace("Lite comparison Shared", line+"Lite comparison Shared")
+        result = check(text, ["a", "b"], self.inspect, hold_second=True)
+        self.assertEqual(len(result[1]["shift_notes"]), 2)
+        for bad in ("", line.replace("Microphone", "System audio"), line.replace("512", "128")):
+            with self.assertRaises(ValueError):
+                check(text.replace(line, bad), ["a", "b"], self.inspect, hold_second=True)
+
     def test_packet_return_uses_both_totals_and_clears_on_repeat(self):
         from lite_compare import verify_return
         takes = [dict(packets=["128–512"]*2), dict(packets=["512"]*2)]
