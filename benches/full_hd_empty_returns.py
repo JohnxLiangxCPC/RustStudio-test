@@ -288,10 +288,11 @@ def pending_returns(take, tracks, reads):
                 continue
             # Raw geometry and acceptance do not prove the corrected packet
             # reached the mixer late. Only a matching push observation can.
-            split = left.get("late_prefix")
+            split = left.get("late_prefix") or left.get("late_whole")
             confirmed = None
-            if split is not None and cursor < end:
-                confirmed = (split["start"], split["cursor"], split["end"]) == (start, cursor, end)
+            if split is not None:
+                boundary = min(split["cursor"], split["end"])
+                confirmed = (split["start"], boundary, split["end"]) == (start, cursor, end)
                 if confirmed and (split["available"] != end-cursor or split["late_in_mix"] != pending):
                     raise ValueError("late prefix conflicts with decoded positions")
             row = dict(input=name, gap=i, start=start, pending=pending, available=end-cursor,
@@ -301,6 +302,9 @@ def pending_returns(take, tracks, reads):
                     raise ValueError("rejected return on input without rejections")
                 # The corrected packet can have a different origin and width.
                 # Even equal counts do not establish identical positions.
+                if split and (split["packet"] != edge["packet"] or
+                              sum(edge["late_bins"]) != boundary-split["start"]):
+                    raise ValueError("late delivery disagrees with adjacent gaps")
                 row["delivery"] = dict(packet=edge["packet"], late_bins=edge["late_bins"],
                                        late_minus_pending=sum(edge["late_bins"])-pending)
             result.append(row)

@@ -443,24 +443,30 @@ def late_prefixes(text, name, track, total):
     import re
     from pipewire_retry_recording import gap_decisions
 
-    header = f"{name} gap late prefix:"
+    headers = {f"{name} gap late {kind}:": kind for kind in ("prefix", "whole")}
     last = -1
     for line in text.splitlines():
-        if not line.startswith(header):
+        header = line.partition(":")[0]+":"
+        if header not in headers:
             continue
+        kind = headers[header]
         match = re.fullmatch(
             rf"{header} (\d{{1,2}}) packet (\d{{1,20}}) corrected (-?\d{{1,20}}) to (-?\d{{1,20}}), "
             r"mix cursor (\d{1,20}), late (\d{1,5}), ahead (\d{1,5}) frames", line)
         if not match:
             raise ValueError("invalid late packet prefix")
         i, packet, start, end, cursor, late, ahead = map(int, match.groups())
-        if (not last < i < len(track["gaps"]) or not 0 <= start < cursor < end < 2**64
-                or cursor % 480 or cursor-start != late or end-cursor != ahead or late > 9600):
+        seen = min(end, cursor)
+        if (not last < i < len(track["gaps"]) or not 0 <= start < seen
+                or max(cursor, end) >= 2**64 or cursor % 480 or cursor-start > 9600
+                or (kind == "whole") != (end <= cursor) or seen-start != late or end-seen != ahead):
             raise ValueError("inconsistent late packet boundaries")
         last = i
         ids = re.findall(rf"^{name} gap native: {i} packet (\d+) driver ", text, re.M)
         decisions = gap_decisions(text, name, i, packet)
-        bins = [min(480, late), min(1920, max(0, late-480)), max(0, late-2400)]
+        # A wholly late packet may end well before the most recent read.
+        bins = [max(0, min(seen, cursor-lo)-max(start, cursor-hi))
+                for lo, hi in ((0, 480), (480, 2400), (2400, 9600))]
         if ids != [str(packet)] or not decisions or decisions[1:] != ("accepted", bins):
             raise ValueError("late prefix disagrees with packet clocks")
 
@@ -469,26 +475,28 @@ def late_prefixes(text, name, track, total):
 
         # A closing partial block may already have been read beyond the
         # recorded interval. Only inspect positions in the requested mix.
-        measured = max(0, min(total, cursor)-start)
-        if missing(start, min(total, cursor)) != measured:
+        measured = max(0, min(total, seen)-start)
+        if missing(start, min(total, seen)) != measured:
             raise ValueError("late prefix outside mixer losses")
         tail = max(0, min(total, end)-cursor)
         gap = track["gaps"][i]
-        gap["late_prefix"] = dict(packet=packet, start=start, cursor=cursor, end=end,
-                                  corrected_minus_raw=start-gap["start"]-gap["frames"],
-                                  late_in_mix=measured, ahead_in_mix=tail,
-                                  available=tail-missing(cursor, min(total, end)))
+        gap[f"late_{kind}"] = dict(packet=packet, start=start, cursor=cursor, end=end,
+                                   corrected_minus_raw=start-gap["start"]-gap["frames"],
+                                   late_in_mix=measured, ahead_in_mix=tail,
+                                   available=tail-missing(cursor, min(total, end)))
 
 
 def prefix_timing(text, name, track):
     """The observed fetch is the last block consumed before the return."""
     import re
 
-    header = f"{name} prefix timing:"
+    headers = {f"{name} {kind} timing:": kind for kind in ("prefix", "whole")}
     previous = -1
     for line in text.splitlines():
-        if not line.startswith(header):
+        header = line.partition(":")[0]+":"
+        if header not in headers:
             continue
+        kind = headers[header]
         row = re.fullmatch(
             rf"{header} (\d{{1,2}}) block (\d{{1,20}}) due (-?\d{{1,30}}), dequeue (-?\d{{1,30}}), "
             r"dispatch (-?\d{1,30}), delivery (\d{1,30}) ns from read start", line)
@@ -498,8 +506,9 @@ def prefix_timing(text, name, track):
         if not previous < i < len(track["gaps"]):
             raise ValueError("invalid prefix timing index")
         previous = i
-        split = track["gaps"][i].get("late_prefix")
-        if not split or block + 480 != split["cursor"] or due > 0:
+        split = track["gaps"][i].get(f"late_{kind}")
+        if (not split or block + 480 != split["cursor"] or due > 0
+                or kind == "whole" and block >= split["end"]):
             raise ValueError("wrong prefix read")
         handoff = re.findall(rf"^{name} gap handoff: {i} prior producer \d+ ns consumer \d+ ns, "
                              r"next held (\d+) ns producer (\d+) ns consumer (\d+) ns$", text, re.M)

@@ -89,6 +89,48 @@ class CycleLoss(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside mixer losses"):
             late_prefixes(report, "microphone", track, 960)
 
+    def test_whole_late_packet_is_clipped_at_its_end_and_keeps_the_real_cursor(self):
+        from full_hd_cycles import late_prefixes, prefix_timing
+
+        report = ("system gap native: 0 packet 9394 driver 128, available 1 to 1\n"
+                  "system gap late: 0 packet 9394 prior accepted [0, 0, 0], next accepted [128, 0, 0], dispatch interval 90 ns\n"
+                  "system gap late whole: 0 packet 9394 corrected 1201751 to 1201879, mix cursor 1201920, late 128, ahead 0 frames\n"
+                  "system whole timing: 0 block 1201440 due -12, dequeue -4, dispatch 3, delivery 12 ns from read start\n"
+                  "system gap handoff: 0 prior producer 1 ns consumer 2 ns, next held 5 ns producer 2 ns consumer 9 ns")
+        def parse(text):
+            track = dict(gaps=[dict(start=1199703, frames=2048)], losses=[dict(start=1201751, frames=128)])
+            late_prefixes(text, "system", track, 2880000)
+            prefix_timing(text, "system", track)
+            return track["gaps"][0]["late_whole"]
+        whole = parse(report)
+        self.assertEqual(whole["late_in_mix"], 128)
+        self.assertEqual(whole["corrected_minus_raw"], 0)
+        self.assertEqual(whole["available"], 0)
+        self.assertEqual(whole["timing"]["delivery_ns"], 12)
+        for bad in (report.replace("late whole:", "late prefix:"), report.replace("whole timing", "prefix timing"),
+                    report.replace("late 128", "late 129"), report.replace("ahead 0", "ahead 1"),
+                    report.replace("128, 0, 0", "127, 1, 0"), report.replace("1201879", "1201880")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(bad)
+        older = report.replace("1201920", "1202400").replace("1201440", "1201920").replace(
+            "128, 0, 0", "0, 128, 0")
+        with self.assertRaisesRegex(ValueError, "wrong prefix read"):
+            parse(older)
+        self.assertNotIn("timing", parse(older.split("system whole timing")[0]))
+
+    def test_whole_late_bins_span_two_distance_ranges(self):
+        from full_hd_cycles import late_prefixes
+
+        log = ("system gap native: 0 packet 4 driver 128, available 1 to 1\n"
+               "system gap late: 0 packet 4 prior accepted [0, 0, 0], next accepted [32, 96, 0], dispatch interval 90 ns\n"
+               "system gap late whole: 0 packet 4 corrected 384 to 512, mix cursor 960, late 128, ahead 0 frames")
+        track = dict(gaps=[dict(start=130, frames=256)], losses=[dict(start=384, frames=128)])
+        late_prefixes(log, "system", track, 960)
+        self.assertEqual(track["gaps"][0]["late_whole"]["corrected_minus_raw"], -2)
+        for bad in (log.replace("32, 96", "96, 32"), log.replace("cursor 960", "cursor 10080")):
+            with self.assertRaises(ValueError):
+                late_prefixes(bad, "system", track, 960)
+
     def test_prefix_read_matches_handoff_even_when_dequeue_precedes_the_read(self):
         from full_hd_cycles import prefix_timing
 

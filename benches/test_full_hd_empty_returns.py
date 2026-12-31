@@ -71,6 +71,31 @@ class EmptyPair(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "without rejections"):
             get()
 
+    def test_whole_pending_confirmation_compares_the_end_not_the_later_cursor(self):
+        from full_hd_empty_returns import pending_returns
+
+        sizes = dict(min_frames=128, max_frames=128, size_changes=0, raw=1280000, packets=10000, rejected_frames=0)
+        take = dict(input_sizes=dict.fromkeys(("system", "microphone"), sizes), capture=dict(frames=1800),
+                    aac_losses=[dict(start=1201751, frames=128, inputs=dict(system=[], microphone=[2]))])
+        edge = dict(packet=9394, accepted=True, late_bins=[128, 0, 0])
+        left = dict(start=1199703, frames=2048, adjacent_return=edge)
+        right = dict(start=1201879, frames=1408, prior_frames=128)
+        tracks = dict(system=dict(gaps=[left, right]), microphone=dict(gaps=[]))
+        reads = [dict(start=1201751, frames=128, system=dict(state="underrun", packet_gap=None))]
+        def get():
+            return pending_returns(take, tracks, reads)[0]
+        self.assertIsNone(get()["confirmed"])
+        whole = left["late_whole"] = dict(packet=9394, start=1201751, end=1201879, cursor=1201920,
+                                         late_in_mix=128, available=0, timing=dict(delivery_ns=12))
+        self.assertTrue(get()["confirmed"])
+        self.assertEqual(get()["timing"], dict(delivery_ns=12))
+        whole.update(start=1201752, end=1201880)
+        self.assertFalse(get()["confirmed"])
+        self.assertIsNone(get()["timing"])
+        edge["packet"] += 1
+        with self.assertRaisesRegex(ValueError, "adjacent gaps"):
+            get()
+
     def test_return_context_separates_poll_timeouts_from_runnable_wait_on_each_side(self):
         from full_hd_empty_returns import return_context
 
