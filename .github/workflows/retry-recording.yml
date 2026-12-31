@@ -1,7 +1,7 @@
-name: Pair inherited CPU affinity and pinned controls with dual PipeWire clocks
+name: Check native Linux MP4 deadlines under unpinned external video load
 on:
   push:
-    branches: [probe/dual-inherited-priority-20261231]
+    branches: [probe/native-external-load-20261231]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_dual_driver_load test_probe_continuity test_probe_schedule test_probe_drivers 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_native_external_load test_native_priority 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -32,13 +32,18 @@ jobs:
         shell: bash
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-pipewire,linux-codecs 2>&1 | tee "$RUNNER_TEMP/build" || { grep -A5 '^error' "$RUNNER_TEMP/build" | cut -c1-196 | sed 's/^/::error::/'; exit 1; }
-      - name: Compare inherited and pinned encoding at both priorities
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Check private capture and every MP4
         shell: bash
         run: |
           failed=0
           docker run --rm \
             -v "$PWD/target/release/studio-cli:/probe:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
             -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
             debian:trixie-slim sh -ec '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
@@ -46,45 +51,32 @@ jobs:
               failed=0
               cd /project/benches
               python3 -B - <<PYTEST
-          import json, traceback
           from pathlib import Path
-          from dual_driver_load import affinity_cases
-          from probe_relink import trial
-          failures=0
-          for case in affinity_cases():
+          import json
+          import traceback
+          from native_external_load import plans, run
+          errors=0
+          for plan in plans():
               try:
-                  trial(Path("/probe"),case)
-                  assert case["stage"]=="complete" and case["priority"]["frames"] > 0
-                  data={k:case.get(k) for k in ("stage","group","inherited","slot","shared_cpu","separate","packets","cut","load","change_frames","mix","windows","interruptions","priority")}
-                  if data["interruptions"] and data["interruptions"]["confirmed"]:
-                      assert data["interruptions"]["verified_ranges"] and data["interruptions"]["wait_sources"]
-                      assert data["interruptions"]["return_zeros"]
-                  print(json.dumps(data),flush=True)
+                  result=run(Path("/probe"),Path("/portal"),plan)
+                  print(json.dumps(result,separators=(",",":"), allow_nan=False), flush=True)
               except Exception as error:
-                  failures+=1
-                  print(json.dumps(dict(stage=case.get("stage"),cut=case["cut"],slot=case["slot"],shared=case["shared_cpu"],
-                      error=type(error).__name__,where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]],
-                      detail=str(error)[:180] if isinstance(error,(ValueError,TypeError,KeyError,RuntimeError)) else "")),flush=True)
-          raise SystemExit(int(failures>0))
+                  errors+=1
+                  print(json.dumps(dict(plan,stage="failed",error=type(error).__name__,
+                      where=[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]],
+                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,RuntimeError,TypeError)) else "")),flush=True)
+          raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" > "$RUNNER_TEMP/summary" || true
           sed -n '1,8s/^/::notice::/p' "$RUNNER_TEMP/summary"
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 32 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 12 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
 
-      - name: Review reverse placement and continuous controls
+      - name: Review the last recording cases
         if: always()
         run: |
-          if test -f "$RUNNER_TEMP/summary"; then sed -n '9,16s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi
-      - name: Check groups 17 to 24
-        if: always()
-        run: |
-          if test -f "$RUNNER_TEMP/summary"; then sed -n '17,24s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi
-      - name: Check groups 25 to 32
-        if: always()
-        run: |
-          if test -f "$RUNNER_TEMP/summary"; then sed -n '25,32s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi
+          if test -f "$RUNNER_TEMP/summary"; then sed -n '9,12s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi

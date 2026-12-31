@@ -1481,7 +1481,9 @@ def restore_links(routes, row, connect):
 
 def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=False, hold_ms=120,
           cut="microphone", observer=None, lite_delays=None, native_priority=None, stop_pattern=None,
-          stop_audio=None, stop_edits=False, stop_players=False, stop_load=None):
+          stop_audio=None, stop_edits=False, stop_players=False, stop_load=None, external=None):
+    if external is not None and (native_priority != (0, 256) or "reference_ms" in row or "driver_mode" in row):
+        raise ValueError("external load requires normal priority and a continuous 256-frame recording")
     if lite_delays is not None:
         row["lite_delays"] = lite_delays
     if native_priority is not None:
@@ -2259,6 +2261,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 task = capture_task(objects, graph)
                 if "worker_nice" in row:
                     capture_priority(task, row["worker_nice"], apply=True)
+                if external is not None:
+                    external.checkpoint(task, audio_server)
                 if pressure:
                     pressure_placement(task, load, apply=True)
                 if observer:
@@ -2322,6 +2326,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     raise ValueError("changed capture worker")
                 if "worker_nice" in row:
                     capture_priority(task, row["worker_nice"])
+                if external is not None:
+                    external.checkpoint(task, audio_server)
                 if pressure:
                     pressure_placement(task, load)
             if relink:
@@ -2349,6 +2355,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 raise RuntimeError("recorder failed")
             if pressure or native_priority is not None:
                 driver_end = time.monotonic_ns()
+            if external is not None:
+                row["load"] = external.finish()
             if pressure and encoder:
                 if encoder.poll() is not None:
                     raise ValueError("external encoder stopped during recording")
