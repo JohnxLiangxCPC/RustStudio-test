@@ -20,6 +20,49 @@ def fixture():
 
 
 class EmptyPair(unittest.TestCase):
+    def test_packet_geometry_is_not_a_measured_late_arrival(self):
+        from full_hd_empty_returns import pending_returns
+
+        sizes = dict(min_frames=128, max_frames=128, size_changes=0, raw=1280, packets=10, rejected_frames=0)
+        take = dict(input_sizes=dict.fromkeys(("system", "microphone"), sizes), capture=dict(frames=1),
+                    aac_losses=[dict(start=214, frames=266, inputs=dict(system=[0], microphone=[])),
+                                dict(start=480, frames=118, inputs=dict(system=[0]))])
+        left = dict(start=214, frames=256)
+        right = dict(start=598, frames=1408, prior_frames=128)
+        tracks = dict(system=dict(gaps=[]), microphone=dict(gaps=[left, right]))
+        reads = [dict(start=470, frames=10, microphone=dict(state="underrun", packet_gap=None))]
+        def get():
+            return pending_returns(take, tracks, reads)
+        self.assertIsNone(get()[0]["confirmed"])
+        split = left["late_prefix"] = dict(start=470, cursor=480, end=598, late_in_mix=10, available=118)
+        self.assertTrue(get()[0]["confirmed"])
+        split["available"] -= 1
+        with self.assertRaisesRegex(ValueError, "decoded positions"):
+            get()
+        split["start"] -= 1
+        self.assertFalse(get()[0]["confirmed"])
+        for key in ("size_changes", "rejected_frames", "max_frames"):
+            sizes[key] += 1
+            self.assertEqual(get(), [])
+            sizes[key] -= 1
+        take["aac_losses"][1]["inputs"]["microphone"] = []
+        self.assertEqual(get(), [])
+        self.assertIsNone(pending_returns(take, tracks, None))
+
+        # The final cursor can be the second block edge inside a long packet.
+        sizes.update(min_frames=512, max_frames=512, raw=5120)
+        right.update(start=982, prior_frames=512)
+        left.pop("late_prefix")
+        reads[0]["frames"] = 490
+        take["aac_losses"] = [dict(start=470, frames=490, inputs=dict(system=[0], microphone=[]))]
+        self.assertEqual(get()[0]["available"], 22)
+        reads[0]["start"] += 1
+        self.assertEqual(get(), [])
+        reads[0].update(start=470, frames=512)
+        take["aac_losses"][0]["frames"] = 512
+        self.assertEqual(get(), [dict(input="microphone", gap=0, start=470, pending=512,
+                                      available=0, confirmed=None, timing=None)])
+
     def test_packet_counters_separate_unavailable_from_unresolved_rises(self):
         take = fixture()
         take["capture"] = dict.fromkeys(("system", "microphone"), 256)

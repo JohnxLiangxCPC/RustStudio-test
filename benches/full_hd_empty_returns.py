@@ -237,6 +237,54 @@ def counter_coverage(take, tracks):
     return result
 
 
+def pending_returns(take, tracks, reads):
+    """Check a waiting prefix or whole packet between successive raw gaps."""
+    if reads is None or "input_sizes" not in take:
+        return None
+
+    def overlap(r, a, b):
+        return max(0, min(b, r["start"]+r["frames"])-max(a, r["start"]))
+
+    result = []
+    for name in INPUTS:
+        sizes = take["input_sizes"][name]
+        width = sizes["min_frames"]
+        if (not width or width != sizes["max_frames"] or sizes["size_changes"]
+                or sizes["rejected_frames"] or sizes["raw"] != width*sizes["packets"]):
+            continue
+        gaps = tracks[name]["gaps"]
+        for i, (left, right) in enumerate(zip(gaps, gaps[1:])):
+            start = left["start"]+left["frames"]
+            end = right["start"]
+            if (end-start != width or right["prior_frames"] != width or start < 0
+                    or end > take["capture"]["frames"]*(48000//30)):
+                continue
+            # Require a full packet-shaped interval with no other raw gap.
+            if any(g["start"] < end and g["start"]+g["frames"] > start for g in gaps):
+                continue
+            # A single delivery may span more than one 480-frame read.
+            waiting = [r for r in reads if r[name]["state"] == "underrun" and r[name]["packet_gap"] is None]
+            pending = sum(overlap(r, start, end) for r in waiting)
+            cursor = start+pending
+            # An entirely missing packet need not end on a block boundary.
+            if (not start < cursor <= end or (cursor < end and cursor % 480)
+                    or sum(overlap(r, start, cursor) for r in waiting) != pending):
+                continue
+            if any(overlap(r, cursor, end) for r in take["aac_losses"] if name in r["inputs"]):
+                continue
+            # Raw geometry and acceptance do not prove the corrected packet
+            # reached the mixer late. Only a matching push observation can.
+            split = left.get("late_prefix")
+            confirmed = None
+            if split is not None and cursor < end:
+                confirmed = (split["start"], split["cursor"], split["end"]) == (start, cursor, end)
+                if confirmed and (split["available"] != end-cursor or split["late_in_mix"] != pending):
+                    raise ValueError("late prefix conflicts with decoded positions")
+            result.append(dict(input=name, gap=i, start=start, pending=pending, available=end-cursor,
+                               confirmed=confirmed, timing=split.get("timing") if confirmed else None))
+    return result
+
+
 def summarize(take):
     """Pair only identical mix ranges and retain rejected clocks as rejected."""
     strict = take["stage"] == "complete"
@@ -276,10 +324,11 @@ def summarize(take):
                 raise ValueError("inconsistent local repeat bounds")
             row["repeat"] = dict(offset_ns=w["offset_ns"], span_ns=w["span_ns"], xruns=w["xruns"])
         pairs.append(row)
+    reads = read_coverage(tracks, take["aac_losses"])
     return dict(continuous_clock=strict, candidates={k: len(v) for k, v in selected.items()}, pairs=pairs,
                 buffered_by_empty=buffered_coverage(tracks, take["aac_losses"]),
                 counter_coverage=counter_coverage(take, tracks),
-                reads_outside_holes=read_coverage(tracks, take["aac_losses"]))
+                reads_outside_holes=reads, pending_returns=pending_returns(take, tracks, reads))
 
 
 if __name__ == "__main__":
