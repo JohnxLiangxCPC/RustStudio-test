@@ -626,12 +626,14 @@ impl Control {
         let segments = progress.completed_segments();
         let frames = progress.published_video_ticks();
         let span = progress.published_audio_span(0..frames)?;
-        if span.last.get() != segments || span.frames != frames {
+        let edit = progress.last_audio_edit(segments)?;
+        if span.last.get() != segments || span.frames != frames || edit.end - edit.start != span.end
+        {
             return None;
         }
         Some(format!(
-            "Linux AAC edits: {frames} stereo frames at 48000 Hz including lead-in. Last file {segments:05}.mp4 presents {} frames. Use a player that supports MP4 edit lists.",
-            span.end
+            "Linux AAC edits: {frames} stereo frames at 48000 Hz including lead-in. Last file {segments:05}.mp4 presents {} frames. For a full AAC decode without edits, keep frames {}..{} (zero-based, end excluded). Use a player that supports MP4 edit lists.",
+            span.end, edit.start, edit.end
         ))
     }
 
@@ -1790,6 +1792,14 @@ fn stopping_an_edited_retry_waits_for_the_last_publication() {
             let report = retry.linux_aac_edit_report().unwrap();
             assert!(report.starts_with(&format!("Linux AAC edits: {total} stereo frames ")));
             assert!(report.contains(&format!("Last file {count:05}.mp4 presents {tail} frames.")));
+            let start = if count == 2 {
+                3072 - ((cut * step).next_multiple_of(1024) - cut * step)
+            } else {
+                0
+            };
+            let end = start + tail;
+            let window = format!("keep frames {start}..{end} (zero-based, end excluded)");
+            assert!(report.contains(&window));
         }
     }
 }
@@ -1840,7 +1850,7 @@ fn edited_retry_reports_only_its_own_presented_audio() {
         assert_eq!(
             retry.linux_aac_edit_report().as_deref(),
             Some(
-                "Linux AAC edits: 49600 stereo frames at 48000 Hz including lead-in. Last file 00002.mp4 presents 1600 frames. Use a player that supports MP4 edit lists."
+                "Linux AAC edits: 49600 stereo frames at 48000 Hz including lead-in. Last file 00002.mp4 presents 1600 frames. For a full AAC decode without edits, keep frames 2944..4544 (zero-based, end excluded). Use a player that supports MP4 edit lists."
             )
         );
     }

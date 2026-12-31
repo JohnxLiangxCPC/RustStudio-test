@@ -105,6 +105,12 @@ fn verify_media_file(path: &Path, expected: &Handle) -> io::Result<()> {
     Ok(())
 }
 
+struct Mp4Publication<'a> {
+    progress: &'a RecordingProgress,
+    tracks: [u64; 2],
+    leading: Option<u32>,
+}
+
 // Retain the directory handle through the last publication. Comparing only
 // file names would allow a moved folder to split one take across two roots.
 struct RecordingDirectory {
@@ -136,9 +142,9 @@ impl RecordingDirectory {
         file: fs::File,
         partial: &Path,
         destination: &Path,
-        mp4: Option<(&RecordingProgress, [u64; 2])>,
+        mp4: Option<Mp4Publication<'_>>,
     ) -> io::Result<()> {
-        let progress = mp4.map(|(progress, _)| progress);
+        let progress = mp4.as_ref().map(|file| file.progress);
         let phase = |stage| {
             if let Some(progress) = progress {
                 progress.phase(stage);
@@ -152,8 +158,8 @@ impl RecordingDirectory {
         fs::hard_link(partial, destination)?;
         phase(Phase::Confirming);
         verify_media_file(destination, &original)?;
-        if let Some((progress, tracks)) = mp4 {
-            progress.published(tracks);
+        if let Some(file) = mp4 {
+            file.progress.published(file.tracks, file.leading);
         }
         self.verify(progress)?;
         verify_media_file(partial, &original)?;
@@ -256,10 +262,11 @@ impl Segment {
             file,
             &self.partial,
             &self.destination,
-            Some((
+            Some(Mp4Publication {
                 progress,
-                [video, if priming.is_some() { video } else { audio }],
-            )),
+                tracks: [video, if priming.is_some() { video } else { audio }],
+                leading: priming,
+            }),
         )?;
         progress.finalized(syncing - start, publishing - syncing, publishing.elapsed());
         Ok(())

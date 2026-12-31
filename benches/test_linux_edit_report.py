@@ -59,6 +59,23 @@ class EditReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(text+tail, complete)
 
+    def test_exact_decode_window_belongs_to_last_published_file(self):
+        from segment_tools import verify_edit_line
+        for lengths, start in [([48_000], 0), ([48_000, 1600], 2944),
+                               ([14_401_600, 14_400_000], 2112),
+                               ([14_401_600, 14_400_000, 576_000], 2624),
+                               ([96_000, 48_384, 800], 3072)]:
+            total = sum(lengths)
+            old = line(total, len(lengths), lengths[-1])
+            window = f"{start}..{start+lengths[-1]}"
+            text = old.replace("Use a player", f"For a full AAC decode without edits, keep frames {window} "
+                               "(zero-based, end excluded). Use a player")
+            self.assertEqual(verify_edit_line(text, lengths), total)
+            for bad in (f"0{window}", f"{start+1}..{start+1+lengths[-1]}",
+                        f"{start}..{start+lengths[-1]-1}"):
+                with self.assertRaises(ValueError):
+                    verify_edit_line(text.replace(window, bad), lengths)
+
     def test_edited_or_legacy_report(self):
         for fps in (30, 60):
             for verify, log, media, summary, last in self.reports(fps):

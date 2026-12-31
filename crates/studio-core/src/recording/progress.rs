@@ -71,6 +71,7 @@ const MAX_AUDIO_SEGMENTS: usize = 32_768;
 struct Publication {
     phase: Phase,
     audio_ends: Vec<u64>,
+    last_audio_edit: Option<Range<u64>>,
 }
 
 struct Shared {
@@ -162,6 +163,17 @@ impl RecordingProgress {
         publication.audio_ends.last().copied()
     }
 
+    /// Half-open 48 kHz stereo frame range in the last confirmed MP4 after
+    /// decoding its full AAC track with edit lists disabled. Only available
+    /// for an edited recording and the exact publication count requested.
+    pub fn last_audio_edit(&self, segments: u32) -> Option<Range<u64>> {
+        let publication = self.publication();
+        if self.completed_segments() != segments {
+            return None;
+        }
+        publication.last_audio_edit.clone()
+    }
+
     /// Locate a half-open range on the concatenated, presented audio tracks.
     /// AAC packets can cross a video cut. Exclude audio beyond the last
     /// confirmed video frame, and never extrapolate past the index limit.
@@ -219,10 +231,16 @@ impl RecordingProgress {
         self.publication().phase = phase;
     }
 
-    pub(super) fn published(&self, [video_ticks, audio_ticks]: [u64; 2]) {
+    pub(super) fn published(&self, [video_ticks, audio_ticks]: [u64; 2], leading: Option<u32>) {
         // Keep the error snapshot consistent across the publication boundary.
         let mut publication = self.publication();
         publication.phase = Phase::Cleanup;
+        // The writer validated this exact window before linking the file.
+        // A failed later publication must not replace it.
+        publication.last_audio_edit = leading.map(|frames| {
+            let start = u64::from(frames);
+            start..start + audio_ticks
+        });
         let ends = &mut publication.audio_ends;
         if ends.len() < MAX_AUDIO_SEGMENTS {
             ends.push(ends.last().copied().unwrap_or(0) + audio_ticks);
@@ -471,7 +489,7 @@ mod tests {
         assert!(StorageShortfall::from_error(&progress.failure(fail())).is_some());
         progress.phase(Phase::Writing);
         assert!(StorageShortfall::from_error(&progress.failure(fail())).is_none());
-        progress.published([48_000; 2]);
+        progress.published([48_000; 2], None);
         progress.phase(Phase::Idle);
         assert!(StorageShortfall::from_error(&progress.failure(fail())).is_none());
     }
@@ -482,7 +500,7 @@ mod tests {
         assert_eq!(progress.slowest_finalization(), None);
         let ms = Duration::from_millis;
         for (trailer, sync, publication) in [(9, 1, 1), (2, 8, 3), (1, 1, 10), (3, 1, 9)] {
-            progress.published([48_000; 2]);
+            progress.published([48_000; 2], None);
             progress.finalized(ms(trailer), ms(sync), ms(publication));
         }
         let peak = progress.slowest_finalization().unwrap();
@@ -498,7 +516,7 @@ mod tests {
     #[test]
     fn simultaneous_errors_keep_one_original_publication_snapshot() {
         let progress = RecordingProgress::new(Path::new("demo"));
-        progress.published([48_000; 2]);
+        progress.published([48_000; 2], None);
         for phase in [Phase::Directory, Phase::Syncing] {
             progress.phase(phase);
             let worker =
@@ -540,7 +558,7 @@ mod tests {
             assert_eq!(reader.completed_segments(), 0);
             assert_eq!(reader.published_video_duration(), Duration::ZERO);
         }
-        progress.published([48_000; 2]);
+        progress.published([48_000; 2], None);
         let (send, receive) = std::sync::mpsc::channel();
         let guard = progress.publication();
         let worker = std::thread::spawn(move || {
@@ -556,11 +574,27 @@ mod tests {
     }
 
     #[test]
+    fn only_the_last_confirmed_file_has_an_edit_window() {
+        let progress = RecordingProgress::new(Path::new("demo"));
+        assert_eq!(progress.last_audio_edit(0), None);
+        progress.published([14_401_600; 2], Some(0));
+        assert_eq!(progress.last_audio_edit(1), Some(0..14_401_600));
+        progress.published([14_400_000; 2], Some(2112));
+        progress.phase(Phase::Publishing);
+        assert_eq!(progress.last_audio_edit(1), None);
+        assert_eq!(progress.last_audio_edit(2), Some(2112..14_402_112));
+        assert_eq!(progress.last_audio_edit(3), None);
+        let plain = RecordingProgress::new(Path::new("plain"));
+        plain.published([48_000, 48_128], None);
+        assert_eq!(plain.last_audio_edit(1), None);
+    }
+
+    #[test]
     fn audio_spans_follow_packet_ownership_and_never_point_to_a_partial_file() {
         let progress = RecordingProgress::new(Path::new("demo"));
         assert_eq!(progress.published_audio_ticks(), None);
         assert_eq!(progress.published_audio_span(0..1), None);
-        progress.published([48_000, 47 * 1024]);
+        progress.published([48_000, 47 * 1024], None);
         progress.phase(Phase::Writing);
         assert_eq!(progress.published_audio_ticks(), Some(48_128));
         assert_eq!(progress.published_audio_span(48_000..48_128), None);
@@ -569,7 +603,7 @@ mod tests {
             (partial.start, partial.end, partial.frames),
             (47_999, 48_000, 1)
         );
-        progress.published([49_600, 49 * 1024]);
+        progress.published([49_600, 49 * 1024], None);
         assert_eq!(progress.published_audio_ticks(), Some(96 * 1024));
         let gap = progress.published_audio_span(48_127..48_129).unwrap();
         assert_eq!((gap.first.get(), gap.last.get()), (1, 2));
@@ -585,7 +619,7 @@ mod tests {
     fn bounded_index_never_truncates_a_span_into_a_false_match() {
         let progress = RecordingProgress::new(Path::new("demo"));
         for _ in 0..=MAX_AUDIO_SEGMENTS {
-            progress.published([48_000; 2]);
+            progress.published([48_000; 2], None);
         }
         let end = MAX_AUDIO_SEGMENTS as u64 * 48_000;
         assert_eq!(
@@ -602,14 +636,14 @@ mod tests {
     #[test]
     fn duration_rounds_only_after_adding_the_confirmed_video_tracks() {
         let progress = RecordingProgress::new(Path::new("demo"));
-        progress.published([48_800; 2]);
+        progress.published([48_800; 2], None);
         assert_eq!(
             progress.published_video_duration(),
             Duration::from_nanos(1_016_666_666)
         );
-        progress.published([47_200; 2]);
+        progress.published([47_200; 2], None);
         assert_eq!(progress.published_video_duration(), Duration::from_secs(2));
-        progress.published([48_000 * 60 * 60 * 1000; 2]);
+        progress.published([48_000 * 60 * 60 * 1000; 2], None);
         assert_eq!(
             progress.published_video_duration(),
             Duration::from_secs(3_600_002)
@@ -619,7 +653,7 @@ mod tests {
     #[test]
     fn cleanup_failure_does_not_undo_publication_or_claim_another_segment() {
         let progress = RecordingProgress::new(Path::new("demo"));
-        progress.published([48_000; 2]);
+        progress.published([48_000; 2], None);
         let error = progress.failure(io::ErrorKind::PermissionDenied.into());
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         let text = error.to_string();
@@ -641,7 +675,7 @@ mod tests {
             (NotConnected, "Reconnect the recording drive"),
         ] {
             let progress = RecordingProgress::new(Path::new("recordings"));
-            progress.published([48_000; 2]);
+            progress.published([48_000; 2], None);
             progress.phase(Phase::Syncing);
             let error = progress.storage_failure(io::Error::new(kind, "original cause"));
             assert_eq!(error.kind(), kind);
@@ -682,8 +716,8 @@ mod tests {
     #[test]
     fn formatting_a_sink_failure_twice_preserves_the_original_snapshot() {
         let progress = RecordingProgress::new(Path::new("demo"));
-        progress.published([48_000; 2]);
-        progress.published([48_000; 2]);
+        progress.published([48_000; 2], None);
+        progress.published([48_000; 2], None);
         progress.phase(Phase::Writing);
         let error = progress.failure(io::ErrorKind::StorageFull.into());
         progress.phase(Phase::Idle);

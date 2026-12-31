@@ -246,10 +246,18 @@ def verify_edit_line(text, lengths):
         raise ValueError("missing or duplicate AAC edit report")
     row = re.fullmatch(r"Linux AAC edits: (\d+) stereo frames at 48000 Hz including lead-in\. "
                        r"Last file (\d+)\.mp4 presents (\d+) frames\. "
+                       r"(?:For a full AAC decode without edits, keep frames (\d+)\.\.(\d+) "
+                       r"\(zero-based, end excluded\)\. )?"
                        r"Use a player that supports MP4 edit lists\.", lines[0])
     total = sum(lengths)
-    if not row or row.groups() != (str(total), f"{len(lengths):05d}", str(lengths[-1])):
+    if not row or row.groups()[:3] != (str(total), f"{len(lengths):05d}", str(lengths[-1])):
         raise ValueError("AAC edit report disagrees with presented files")
+    if row[4] is not None:
+        # Older reports lack this window. Derive the physical prefix from
+        # the cumulative cut, including the packet straddling the boundary.
+        start = 3072 - (-(total-lengths[-1]) % 1024) if len(lengths) > 1 else 0
+        if row.groups()[3:] != (str(start), str(start+lengths[-1])):
+            raise ValueError("wrong physical AAC window")
     return total
 
 
