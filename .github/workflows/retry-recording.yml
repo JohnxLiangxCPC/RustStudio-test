@@ -1,7 +1,7 @@
 name: Reconcile decoded EMPTY windows with independent scheduling and read observations
 on:
   push:
-    branches: [probe/check-decoded-hole-positions-20261231]
+    branches: [probe/verify-hole-replay-20261231]
 permissions:
   contents: read
   checks: read
@@ -76,7 +76,13 @@ jobs:
                   assert t["capture"]["frames"]==1800
                   assert [f["video_packets"] for f in t["files"]]==[300]*6+[1]
                   assert t["aac_cuts"]["edited"] and len(t["aac_cuts"]["cuts"])==6
-                  proof=compare(t)
+                  if i==0:
+                      from audio_hold_report import overlap
+                      assert t["stage"]=="profile" and t["discontinuity"]["clock_step_ns"]==0
+                      assert "unaligned" not in t["discontinuity"] and "repeats" not in t["paired_workers"]
+                      proof=dict(packet_brackets=overlap(t["audio_server_pause"],t["packets"]))
+                  else:
+                      proof=compare(t)
                   print("::notice::status "+str((i,t["stage"],proof.get("packet_brackets"),len(t["aac_losses"]),t["capture"]["both"])))
                   analysis=analyze(t)
                   tracks=t.get("packets") or t["cycles"]
@@ -89,8 +95,12 @@ jobs:
                       wait=pair.get("whole") or {}
                       result.append((pair["start"],a["restart_frames"]+b["restart_frames"],max(a["max_difference"],b["max_difference"]),a.get("buffered_holes"),b.get("buffered_holes"),repeat and list(repeat["xruns"].values()),[wait.get(w,{}).get("wait_ns") for w in ("server","capture")]))
                   print("::notice::cases "+str(result))
-                  print("::notice::targets "+str(target_rows(t,analysis)))
-                  print("::notice::timing "+str([(w["location"],w["offset_ns"],w["xruns"]) for w in proof.get("repeat_windows",[])]))
+                  if i==0:
+                      assert all(p["repeat"] is None for p in pairs)
+                      print("::notice::independent ranges "+str([(r["start"],r["frames"],r["buffered_holes"]) for r in t["aac_losses"] if r["frames"]>256 or r["buffered_holes"]!=r["frames"]]))
+                  else:
+                      print("::notice::targets "+str(target_rows(t,analysis)))
+                  print("::notice::largest "+str(sorted([(r["frames"],r["start"],r["buffered_holes"]) for r in t["aac_losses"]],reverse=True)[:4]))
           except Exception:
               for line in traceback.format_exc().splitlines()[-6:]:
                   print("::error::"+line[:180])
