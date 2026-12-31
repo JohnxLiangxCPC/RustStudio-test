@@ -1,7 +1,7 @@
 name: Check nominal and measured driver periods on shared losses
 on:
   push:
-    branches: [probe/reverse-native-verified-20261231]
+    branches: [probe/verified-order-coverage-20261231]
 permissions:
   contents: read
   checks: read
@@ -47,23 +47,11 @@ jobs:
               parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          for position,row in enumerate(rows,1):
-              expected="native" if position in (1,4) else "inherited"
-              assert row["capture_slice"]["mode"]==expected
-              assert row["capture"]["frames"]==1800 and [s["video_packets"] for s in row["files"]]==[300]*6+[1]
-              assert row["aac_cuts"]["edited"] and [s["file"] for s in row["aac_cuts"]["cuts"]]==list(range(2,8))
-              assert row["driver_deadlines"]["profiler_only"]==0
-              assert row["driver_deadlines"]["requests"]-row["driver_deadlines"]["timer_only"]==row["driver_deadlines"]["clocks"]-row["driver_deadlines"]["duplicate_rows"]
-              if "discontinuity" in row:
-                  sched=row["discontinuity"]["schedule"]
-                  assert 56000000000 <= sched["inner_ns"] <= sched["outer_ns"] <=58000000000
-                  wait=sched["wait_ns"]/1e6
-                  xruns=list(row["discontinuity"]["unaligned"]["xruns"].values())
-              else:
-                  wait=row["worker"]["wait_us"]/1e3
-                  xruns=row["worker"]["xruns"]
-              c=row["capture"]
-              print("::notice::media "+str((position,row["capture_slice"]["active_ns"],row["priority"]["frames"],c["drops"],c["repeats"],c["late_slots"],c["encoder"]["over_budget"],c["encoder"]["slowest_ms"],c["system"],c["microphone"],c["both"],wait,xruns,row["driver_deadlines"]["duplicate_rows"],row["driver_deadlines"]["recovery"]["flagged"])))
+          sys.path.insert(0,"benches")
+          from full_hd_repeat_report import audit
+          checked=audit(rows[0])
+          print("::notice::repeated "+str((checked["inside"],checked["outside"],checked["mix_frames"])))
+          print("::notice::windows "+str(checked["groups"]))
           (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
           PY
           code=0
@@ -79,11 +67,10 @@ jobs:
           print("::notice::order 164083428991 "+str(data["rejected"]))
           for r in data["takes"]:
               from collections import Counter
-              print("::notice::paired "+str((r["take"],r["cells"])))
               rows=r.get("intervals",[])
               groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
               assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
-              print("::notice::164083428991 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
+              print("::notice::164083428991 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups),r["cells"])))
               if any(x["nominal"]!="both_long" for x in rows):
                   vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"],x["capture_reaches_spacing"],x["signals_inside"],x["exit_to_dequeue_ns"]] for x in rows if x["nominal"]!="both_long"]
                   print("::notice::bounds 164083428991 "+str((r["take"],vals)))
