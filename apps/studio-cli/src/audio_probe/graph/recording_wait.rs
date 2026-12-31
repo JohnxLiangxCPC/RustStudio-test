@@ -607,6 +607,69 @@ fn write_empty(out: &mut impl Write, name: &str, counts: &[Counts; 2]) -> io::Re
     Ok(())
 }
 
+// Count raw timestamp gaps once, even when the mixer splits a gap across runs.
+// Wait counters cover adjacent dequeue intervals and do not identify an xrun.
+#[derive(Default)]
+struct AdjacentWaits {
+    prior_only: usize,
+    return_only: usize,
+    both: usize,
+    neither: usize,
+}
+
+impl AdjacentWaits {
+    fn observe(&mut self, frames: u64, prior: Option<u64>, returning: Option<u64>) {
+        let (Some(before), Some(after)) = (prior, returning) else {
+            return;
+        };
+        if frames == 0 {
+            return;
+        }
+        let long = |ns: u64| {
+            u128::from(ns) * u128::from(studio_media::SAMPLE_RATE)
+                >= u128::from(frames) * 1_000_000_000
+        };
+        match (long(before), long(after)) {
+            (true, false) => self.prior_only += 1,
+            (false, true) => self.return_only += 1,
+            (true, true) => self.both += 1,
+            (false, false) => self.neither += 1,
+        }
+    }
+
+    fn write(&self, out: &mut impl Write, name: &str, total: usize) -> io::Result<()> {
+        let measured = self.prior_only + self.return_only + self.both + self.neither;
+        if measured > 0 {
+            writeln!(
+                out,
+                "{name} paired capture waits at {measured} of {total} raw timestamp gaps. Runnable wait reached one packet period before the gap only at {}, on return only at {}, in both intervals at {}, in neither at {}.",
+                self.prior_only, self.return_only, self.both, self.neither
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn write_adjacent(out: &mut impl Write, name: &str, trace: &[super::Interval]) -> io::Result<()> {
+    let mut waits = AdjacentWaits::default();
+    for gap in trace {
+        let frames = gap.prior_frames;
+        if let Some(edge) = &gap.predecessor
+            && edge.offset == 0
+            && edge.frames == frames
+            && edge.cycle_step == i128::from(frames)
+            && edge.driver == Some(frames)
+        {
+            waits.observe(
+                frames,
+                edge.wait_ns,
+                gap.scheduler.map(|s| s.runnable_wait_ns),
+            );
+        }
+    }
+    waits.write(out, name, trace.len())
+}
+
 pub(in crate::audio_probe) fn recording_waits(
     out: &mut impl Write,
     report: &AudioReport,
@@ -636,6 +699,9 @@ pub(in crate::audio_probe) fn recording_waits(
             continue;
         };
         packets[i] = std::mem::take(&mut counts[1].packets);
+        if let Some(trace) = &source.dispatch.graph.trace {
+            write_adjacent(out, name, trace)?;
+        }
         write_empty(out, name, &counts)?;
         write_repeated(out, name, &counts)?;
         for (kind, c) in ["single-input", "shared"].into_iter().zip(counts) {
@@ -1278,6 +1344,30 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("pauses marked gaps covering 4 of 10 single-input missing frames"));
         assert!(text.contains("pauses marked gaps covering 3 of 4 shared missing frames"));
+    }
+
+    #[test]
+    fn compares_waits_on_both_sides_of_raw_gaps_without_rounding_up() {
+        let mut waits = AdjacentWaits::default();
+        let mut out = Vec::new();
+        let long = Some(2_666_667);
+        let short = Some(2_666_666);
+        waits.observe(128, None, long);
+        waits.observe(128, long, None);
+        waits.observe(0, short, short);
+        waits.write(&mut out, "Microphone", 3).unwrap();
+        assert!(out.is_empty());
+        waits.observe(128, long, short);
+        waits.observe(128, long, Some(0));
+        waits.observe(128, Some(0), long);
+        waits.observe(128, long, long);
+        waits.observe(128, short, short);
+        waits.observe(u64::MAX, Some(u64::MAX), Some(0));
+        waits.write(&mut out, "Microphone", 9).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Microphone paired capture waits at 6 of 9 raw timestamp gaps. Runnable wait reached one packet period before the gap only at 2, on return only at 1, in both intervals at 1, in neither at 2.\n"
+        );
     }
 
     #[test]

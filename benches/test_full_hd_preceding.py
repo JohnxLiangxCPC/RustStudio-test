@@ -25,11 +25,24 @@ class Preceding(unittest.TestCase):
             "system gap handoff: 0 prior producer 10 ns consumer 8 ns, next held 10 ns producer 20 ns consumer 30 ns\n"
             "system gap dispatch: 0 unavailable\n"
             "microphone gap trace: 0 intervals, 0 omitted\n")
-        self.tracks = dict(system=dict(gaps=[dict(prior_frames=480, frames=480, driver_step=960)]),
-                           microphone=dict(gaps=[]))
+        self.tracks = dict(system=dict(gaps=[dict(prior_frames=480, frames=480, driver_step=960,
+                                                   dispatch=dict(waited_period=True))], losses=[]),
+                           microphone=dict(gaps=[], losses=[]))
 
     def edge(self):
         return preceding_packets(self.records, 0, 80*10**6, self.text, self.tracks)["system"][0]
+
+    def test_wait_comparison_uses_only_equal_contiguous_preceding_packets(self):
+        self.tracks["system"]["losses"] = [dict(frames=480)]
+        with self.assertRaisesRegex(ValueError, "paired capture waits"):
+            self.edge()
+        self.text += ("System audio paired capture waits at 1 of 1 raw timestamp gaps. "
+                      "Runnable wait reached one packet period before the gap only at 0, "
+                      "on return only at 1, in both intervals at 0, in neither at 0.\n")
+        self.edge()
+        self.text = self.text.replace("driver 480", "driver unknown")
+        with self.assertRaisesRegex(ValueError, "paired capture waits"):
+            self.edge()
 
     def test_prior_packet_uses_its_actual_driver_tick(self):
         edge = self.edge()

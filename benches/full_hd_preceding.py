@@ -45,6 +45,22 @@ def notification(rows, samples, index, period):
     return candidates[0] if len(candidates) == 1 else None
 
 
+def paired_wait_line(label, edges, track):
+    counts = Counter()
+    for gap, edge in zip(track["gaps"], edges, strict=True):
+        period = gap["prior_frames"]
+        after = gap["dispatch"]["waited_period"]
+        if (not period or not edge or edge["offset"] or edge["wait_ns"] is None or after is None
+                or not edge["frames"] == edge["cycle"] == edge["driver"] == period):
+            continue
+        counts[edge["wait_ns"]*48000 >= period*10**9, after] += 1
+    if counts and any(loss["frames"] for loss in track["losses"]):
+        return (f"{label} paired capture waits at {sum(counts.values())} of {len(edges)} raw timestamp gaps. "
+                f"Runnable wait reached one packet period before the gap only at {counts[True, False]}, "
+                f"on return only at {counts[False, True]}, in both intervals at {counts[True, True]}, "
+                f"in neither at {counts[False, False]}.")
+
+
 def preceding_packets(records, lower, upper, text, tracks):
     """All timestamps are offsets. Never assign a wake from an interior duplicate clock."""
     rows = [r for clock, r in profile_cycles(records) if lower <= r["stamp"] <= upper]
@@ -57,6 +73,11 @@ def preceding_packets(records, lower, upper, text, tracks):
         pairs, _ = gap_history(text, name)
         edges = list(preceding_edges(text, name, len(gaps)))
         result[name] = edges
+        label = "System audio" if name == "system" else "Microphone"
+        line = paired_wait_line(label, edges, tracks[name])
+        actual = [s for s in text.splitlines() if s.startswith(f"{label} paired capture waits ")]
+        if actual != ([line] if line else []):
+            raise ValueError("paired capture waits disagree with raw gaps")
         if not gaps:
             continue
         samples = []
