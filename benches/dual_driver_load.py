@@ -13,14 +13,19 @@ from worker_trace_pair import NODES, sample
 UPSTREAM = (("tone-player", "test-output"), ("tone-mic",))
 
 
-def cases():
+def cases(*, controls=False):
     # Keep the capture and server threads on opposite logical CPUs. Swap
     # the external encoder, reversing the order on the other CPU assignment.
     for slot in (0, 1):
         group = [(source, shared) for source in INPUTS for shared in (False, True)]
         for source, shared in (reversed(group) if slot else group):
-            yield dict(seconds=7, fixed=True, trace_fixed=True, separate=source, quantum=256,
-                       slot=slot, shared_cpu=shared, cut=source, stall="dual-load")
+            options = dict(seconds=7, fixed=True, trace_fixed=True, separate=source, quantum=256,
+                           slot=slot, shared_cpu=shared, stall="dual-load")
+            if controls and not slot:
+                yield dict(options, cut=None)
+            yield dict(options, cut=source)
+            if controls and slot:
+                yield dict(options, cut=None)
 
 
 def observe(cli, daemon, load, row, toggle):
@@ -44,11 +49,13 @@ def observe(cli, daemon, load, row, toggle):
 
         collect(start + 3_300_000_000)
         begin = time.monotonic_ns()
-        toggle(True)
+        if row["cut"] is not None:
+            toggle(True)
         detached = time.monotonic_ns()
         collect(detached + 180_000_000)
         restoring = time.monotonic_ns()
-        toggle(False)
+        if row["cut"] is not None:
+            toggle(False)
         end = time.monotonic_ns()
         collect(start + 6_500_000_000)
     load.end(cli, task)
@@ -89,11 +96,11 @@ def counters(cycles, names):
 def match(output, epoch, row, observations, records, graph):
     start, series = mix_rows(output, epoch, row)
     samples, edges = observations
-    if len(series) != 7 or row["separate"] != row["cut"] or row["cut"] not in INPUTS:
+    if len(series) != 7 or row["separate"] not in INPUTS or row["cut"] not in (None, row["separate"]):
         raise ValueError("invalid dual driver setup")
-    row["change_frames"] = phases(start, edges)
+    row["change_frames"] = phases(start, edges) if row["cut"] else None
     row["mix"] = [s[:3] for s in series]
-    if not series[3][INPUTS.index(row["cut"])]:
+    if row["cut"] and not series[3][INPUTS.index(row["cut"])]:
         raise ValueError("missing controlled interruption")
     schedules = [scheduling(values, start, len(series)) for values in samples]
     row["windows"] = []
@@ -114,15 +121,18 @@ def match(output, epoch, row, observations, records, graph):
         row["windows"].append(window)
 
 
-def collect(binary):
+def collect(binary, *, controls=False):
     from probe_relink import trial
-    for case in cases():
+    for case in cases(controls=controls):
         trial(binary, case)
-        yield {k: case[k] for k in ("slot", "shared_cpu", "cut", "load", "change_frames", "mix", "windows")}
+        yield {k: case.get(k) for k in ("slot", "shared_cpu", "separate", "cut", "load", "change_frames",
+                                        "mix", "windows", "interruptions")}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
-    for result in collect(parser.parse_args().cli.resolve()):
+    parser.add_argument("--controls", action="store_true", help="pair each cut with a continuously linked probe")
+    args = parser.parse_args()
+    for result in collect(args.cli.resolve(), controls=args.controls):
         print(json.dumps(result), flush=True)

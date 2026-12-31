@@ -83,6 +83,36 @@ class InterruptionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 interruptions(bad, 1000, 2)
 
+    def test_verify_longest_recovered_wait_across_sources_and_ties(self):
+        prefix = (report(2, 2) + "\n" + counters(2, 0, 2, 1) +
+                  "\nMix brief returns in confirmed waits: 0 frames")
+        where = ("\nLongest recovered wait in full mix at 48 kHz: start frame 40, "
+                 "stable from frame 41, 1 missing, 0 briefly complete")
+        ranges = "".join(f"\n{k} mix losses: unavailable\n{k} mix ranges: 2 spans"
+                         f"\n{k} mix range: 40 for 1 frames\n{k} mix range: 780 for 1 frames"
+                         for k in ("system", "microphone"))
+        values = summarize(prefix+where+ranges, 5)["interruptions"]
+        self.assertTrue(values["verified_ranges"])
+        self.assertEqual(values["longest_wait"]["start"], 40)
+        self.assertFalse(summarize(prefix+where, 5)["interruptions"]["verified_ranges"])
+        with self.assertRaisesRegex(ValueError, "source intervals"):
+            summarize(prefix+where.replace("40,", "780,").replace("41,", "781,")+ranges, 5)
+        for bad in (where+where, where[:-2], where.replace("41,", "42,"),
+                    where.replace("40,", "239520,").replace("41,", "239521,")):
+            with self.assertRaisesRegex(ValueError, "wait location"):
+                summarize(prefix+bad, 5)
+        with self.assertRaises(ValueError):
+            summarize(report(0, 0)+where, 5)
+
+    def test_short_complete_run_belongs_to_the_peak(self):
+        text = (counters(1, 0, 481, 481)+"\nMix brief returns in confirmed waits: 479 frames"
+                "\nLongest recovered wait in full mix at 48 kHz: start frame 3, "
+                "stable from frame 484, 2 missing, 479 briefly complete")
+        result = interruptions(text, 964, 2, [(3, 4), (483, 484)])
+        self.assertEqual(result["longest_wait"], dict(start=3, end=484, missing=2, brief=479))
+        with self.assertRaises(ValueError):
+            interruptions(text.replace("2 missing, 479", "3 missing, 478"), 964, 2)
+
     def test_reject_impossible_and_ambiguous_reports(self):
         good = counters(1, 0, 2, 2)
         for text in [good + "\n" + good, good[:-1], counters(0, 2, 0, 0),

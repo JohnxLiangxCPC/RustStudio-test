@@ -6,7 +6,8 @@ def interruptions(output, frames, either, spans=None):
     """Read a continuous probe. Only the last episode can remain unconfirmed."""
     rows = [line for line in output.splitlines() if line.startswith("Mix interruptions")]
     short = [line for line in output.splitlines() if line.startswith("Mix brief returns")]
-    if not rows and not short:  # Clean run or a report saved before these counters existed.
+    locations = [line for line in output.splitlines() if line.startswith("Longest recovered wait")]
+    if not rows and not short and not locations:  # Clean run or a report saved before these counters existed.
         return None
     if len(rows) != 1:
         raise ValueError("expected one interruption summary")
@@ -35,9 +36,24 @@ def interruptions(output, frames, either, spans=None):
                 or brief > 479 * (settled - closed) or either + brief + 480 * closed > frames):
             raise ValueError("inconsistent brief return count")
         result["brief_frames"] = brief
+    if locations:
+        pattern = (r"Longest recovered wait in full mix at 48 kHz: start frame (\d+), stable from frame (\d+), "
+                   r"(\d+) missing, (\d+) briefly complete")
+        match = re.fullmatch(pattern, locations[0]) if len(locations) == 1 else None
+        if not match or not closed or not short:
+            raise ValueError("invalid recovered wait location")
+        first, stable, loss, quick = map(int, match.groups())
+        other_loss = total - brief - loss
+        if (stable + 480 > frames or stable-first != longest or loss+quick != longest
+                or not loss or quick > min(brief, 479*(loss-1))
+                or other_loss < closed-1 or brief-quick > 479*(other_loss-(closed-1))
+                or (closed == 1 and (other_loss or brief != quick))):
+            raise ValueError("inconsistent recovered wait location")
+        result["longest_wait"] = dict(start=first, end=stable, missing=loss, brief=quick)
     if spans is not None:
         # Independently group the ordered union of per-input losses.
         waits = []
+        peak = None
         observed = missing = 0
         start = None
         for i, (a, b) in enumerate(spans):
@@ -46,6 +62,8 @@ def interruptions(output, frames, either, spans=None):
                 start = a
             end = spans[i + 1][0] if i + 1 < len(spans) else frames
             if end - b >= 480:
+                if peak is None or b-start > peak["end"]-peak["start"]:
+                    peak = dict(start=start, end=b, missing=missing, brief=b-start-missing)
                 waits.append(b - start)
                 observed += b - start - missing
                 missing = 0
@@ -53,9 +71,30 @@ def interruptions(output, frames, either, spans=None):
         if (closed, pending, total, longest) != (len(waits), int(start is not None),
                                                 sum(waits), max(waits, default=0)):
             raise ValueError("mix interruptions disagree with source intervals")
+        if locations and peak != result["longest_wait"]:
+            raise ValueError("recovered wait location differs from source intervals")
         if short and observed != brief:
             raise ValueError("brief returns disagree with source intervals")
     return result
+
+
+def loss_union(output, data):
+    """Use corrected frame ranges only, including ranges without packet classification."""
+    from audio_gaps import mix_losses
+
+    tracks = {k: dict(missing=data[k]["missing"], missing_runs=data[k]["runs"],
+                      longest_gap=data[k]["longest"]) for k in ("system", "microphone")}
+    traces = mix_losses(output, tracks, data["shared"], data["expected"], allow_unclassified=True)
+    if traces is None or not all(track["complete"] for track in traces.values()):
+        return None
+    merged = []
+    for start, end in sorted((s["start"], s["start"] + s["frames"])
+                             for track in traces.values() for s in track["spans"]):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = merged[-1][0], max(end, merged[-1][1])
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def summarize(output, seconds):
@@ -100,7 +139,11 @@ def summarize(output, seconds):
         either += missing
     if either > expected:
         raise ValueError("inconsistent intersection")
-    if returns := interruptions(output, expected, either):
+    checked = "Longest recovered wait" in output
+    spans = loss_union(output, data) if checked else None
+    if returns := interruptions(output, expected, either, spans):
+        if "longest_wait" in returns:
+            returns["verified_ranges"] = spans is not None
         data["interruptions"] = returns
     data.update(either=either, continuous=either == 0)
     return data
