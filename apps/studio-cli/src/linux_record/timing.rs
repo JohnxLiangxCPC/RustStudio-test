@@ -214,6 +214,13 @@ impl Timing {
         Duration::from_millis(WINDOW as u64 * 1000 / u64::from(self.mode.fps()))
     }
 
+    /// Only the worker can read this slot, immediately after a successful frame.
+    #[cfg(feature = "linux-pipewire")]
+    pub(super) fn latest_stages(&self, frame: u32) -> [Duration; 3] {
+        debug_assert_eq!(self.frames, frame + 1);
+        self.windows.recent[frame as usize % WINDOW]
+    }
+
     pub fn peak_window(&self) -> Option<Duration> {
         (self.frames >= WINDOW as u32).then(|| self.windows.peak.iter().sum())
     }

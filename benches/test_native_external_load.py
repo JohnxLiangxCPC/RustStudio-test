@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from native_external_load import Competition, plans, restart_report
 from pipewire_retry_recording import trial
+from rotation_timing import cut_frame
 
 
 def recording():
@@ -14,6 +15,47 @@ def recording():
                 for i, start, frames in ((2, 46528, 48128), (3, 94656, 1344))]
         history[n] = dict(cuts=cuts, weak_positions=[])
     return dict(segments=3, windows=200, weak_positions=[], history=history)
+
+
+class RotationFrame(unittest.TestCase):
+    trace = ("MP4 rotation peak: segment 1 on frame 30 from 100 to 194000100 ns, "
+             "trailer 100000 ns, sync 189000000 ns, publication 100000 ns\n"
+             "MP4 cut frame 30: queue 20000 ns, video 3400000 ns, audio 300000 ns, "
+             "output 189300000 ns, next queue 159000000 ns")
+
+    def setUp(self):
+        self.worker = dict(frames=60, slowest_index=30, slowest_ms=193, video_ms=3.4,
+                           audio_ms=.3, mux_ms=189.3, max_queue_ms=159,
+                           residence=dict(index=30, queue_ms=.02, work_ms=193, peak_ms=193.02,
+                                          stages_ms=dict(video=3.4, audio=.3, output=189.3)),
+                           finalization=dict(segment=1, trailer_ms=.1, sync_ms=189,
+                                             publication_ms=.1, total_ms=189.2))
+
+    def test_retains_same_frame_and_separate_successor(self):
+        result = cut_frame(self.trace, self.worker)
+        self.assertEqual(result["other_output_ns"], 100000)
+        self.assertEqual(result["residence_ns"], 193020000)
+        self.assertEqual(result["next_queue_ns"], 159000000)
+        self.assertNotIn("start", result)
+
+    def test_distinct_peaks_and_last_frame(self):
+        self.worker.update(slowest_index=2, slowest_ms=195, mux_ms=.2,
+                           finalization=dict(segment=3, total_ms=200))
+        self.worker["residence"] = dict(index=31, peak_ms=210, queue_ms=159)
+        self.assertEqual(cut_frame(self.trace, self.worker)["frame"], 30)
+        self.worker["frames"] = 31
+        self.worker["residence"]["index"] = 2
+        report = cut_frame(self.trace.replace("159000000 ns", "unavailable"), self.worker)
+        self.assertIsNone(report["next_queue_ns"])
+
+    def test_reject_unmatched_stages_or_queue(self):
+        for old, new in (("frame 30:", "frame 31:"), ("189300000", "189199999"),
+                         ("159000000 ns", "unavailable"), ("159000000", "159000501"),
+                         ("3400000", "3399499"), ("queue 20000", "queue 19000")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                cut_frame(self.trace.replace(old, new), self.worker)
+        with self.assertRaises(ValueError):
+            cut_frame(self.trace + "\n" + self.trace, self.worker)
 
 
 class RestartEvidence(unittest.TestCase):

@@ -366,11 +366,12 @@ pub fn capture(
                 // spending any more time in the codecs or output sink.
                 let _ = notify.try_send(());
                 let start = trace.as_ref().map(|_| trace::now());
+                let queued = sent.elapsed();
                 let slow = encoder.frame(
                     interval.picture.layout(),
                     Picture(interval.picture),
                     &interval.samples[..],
-                    sent.elapsed(),
+                    queued,
                 )?;
                 if let (Some(trace), Some(publication), Some(start)) =
                     (&mut trace, &publication, start)
@@ -380,7 +381,7 @@ pub fn capture(
                     if let Some(work) = slow {
                         trace.record(frame, start, end, work, encoder.codecs.video_time());
                     }
-                    trace.check_rotation(publication, frame, start, end);
+                    trace.check_rotation(publication, frame, start, end, queued, &encoder.timing);
                 }
                 if let Some(peak) = encoder.timing.peak_window() {
                     progress.publish_peak(peak);

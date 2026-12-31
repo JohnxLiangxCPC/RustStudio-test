@@ -25,6 +25,9 @@ struct Rotation {
     before: u64,
     after: u64,
     timing: SegmentTiming,
+    queued: Duration,
+    stages: [Duration; 3],
+    next_queue: Option<Duration>,
 }
 
 pub(super) struct SlowFrames {
@@ -52,28 +55,38 @@ impl SlowFrames {
         frame: u32,
         before: u64,
         after: u64,
+        queued: Duration,
+        encoder: &super::Timing,
     ) {
+        if let Some(peak) = &mut self.rotation
+            && frame == peak.frame + 1
+        {
+            peak.next_queue = Some(queued);
+        }
         let completed = progress.completed_segments();
         if completed > self.completed {
             self.completed = completed;
             if let Some(peak) = progress.slowest_finalization() {
-                self.rotation(frame, before, after, peak);
+                self.rotation(Rotation {
+                    frame,
+                    before,
+                    after,
+                    timing: peak,
+                    queued,
+                    stages: encoder.latest_stages(frame),
+                    next_queue: None,
+                });
             }
         }
     }
 
-    fn rotation(&mut self, frame: u32, before: u64, after: u64, timing: SegmentTiming) {
+    fn rotation(&mut self, row: Rotation) {
         if self
             .rotation
             .as_ref()
-            .is_none_or(|peak| timing.total() > peak.timing.total())
+            .is_none_or(|peak| row.timing.total() > peak.timing.total())
         {
-            self.rotation = Some(Rotation {
-                frame,
-                before,
-                after,
-                timing,
-            });
+            self.rotation = Some(row);
         }
     }
 
@@ -152,6 +165,17 @@ impl fmt::Display for SlowFrames {
                 timing.sync.as_nanos(),
                 timing.publication.as_nanos()
             )?;
+            let [video, audio, output] = row.stages.map(|d| d.as_nanos());
+            write!(
+                f,
+                "\nMP4 cut frame {}: queue {} ns, video {video} ns, audio {audio} ns, output {output} ns, next queue ",
+                row.frame,
+                row.queued.as_nanos()
+            )?;
+            match row.next_queue {
+                Some(wait) => write!(f, "{} ns", wait.as_nanos())?,
+                None => f.write_str("unavailable")?,
+            }
         }
         Ok(())
     }
@@ -162,22 +186,47 @@ fn rotation_keeps_the_first_peak_even_without_a_slow_frame() {
     let mut trace = SlowFrames::new();
     for (segment, sync) in [(1, 500), (2, 700), (3, 700)] {
         let before = u64::from(segment) * 1_000_000_000;
-        trace.rotation(
-            segment * 30,
+        trace.rotation(Rotation {
+            frame: segment * 30,
             before,
-            before + 2000,
-            SegmentTiming {
+            after: before + 2000,
+            queued: Duration::from_nanos(u64::from(segment)),
+            stages: [300, 400, 1100].map(Duration::from_nanos),
+            next_queue: None,
+            timing: SegmentTiming {
                 segment,
                 trailer: Duration::from_nanos(100),
                 sync: Duration::from_nanos(sync),
                 publication: Duration::from_nanos(200),
             },
-        );
+        });
     }
     assert_eq!(
         trace.to_string(),
-        "Encoder slow trace: 0 intervals, 0 omitted\nMP4 rotation peak: segment 2 on frame 60 from 2000000000 to 2000002000 ns, trailer 100 ns, sync 700 ns, publication 200 ns"
+        "Encoder slow trace: 0 intervals, 0 omitted\nMP4 rotation peak: segment 2 on frame 60 from 2000000000 to 2000002000 ns, trailer 100 ns, sync 700 ns, publication 200 ns\nMP4 cut frame 60: queue 2 ns, video 300 ns, audio 400 ns, output 1100 ns, next queue unavailable"
     );
+}
+
+#[test]
+fn rotation_stages_follow_the_current_frame_after_window_wrap() {
+    use super::timing::{Stages, Timing};
+    use studio_media::codec::RecordingMode;
+    let mut timing = Timing::new(None, RecordingMode::ALL[0]);
+    for frame in 0..61 {
+        let index = u64::from(frame);
+        let parts = [index + 1, index + 2, index + 3].map(Duration::from_micros);
+        let [video, audio, output] = parts;
+        timing.observe(
+            Duration::from_millis(8),
+            Stages {
+                video,
+                audio,
+                output,
+                ..Default::default()
+            },
+        );
+        assert_eq!(timing.latest_stages(frame), parts);
+    }
 }
 
 #[test]

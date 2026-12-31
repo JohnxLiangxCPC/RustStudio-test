@@ -116,7 +116,8 @@ def run(cli, portal, plan):
         "stage", "verified_pictures", "repeats", "over", "peak_ms", "slowest", "over_budget",
         "residence", "p95_ms", "system", "microphone", "both", "any_missing", "xruns",
         "weak", "capture_wait_ns", "measured_ns", "encoder_wait_ns")}
-    return dict(plan, **metrics, load=row["load"], pictures=row["standalone"]["pictures"],
+    return dict(plan, **metrics, load=row["load"], rotation=row["rotation"],
+                finalization=verified["finalization"], pictures=row["standalone"]["pictures"],
                 segments=row["standalone"]["segments"], aac=restart_report(row["standalone"]))
 
 

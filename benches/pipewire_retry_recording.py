@@ -2373,6 +2373,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if native_priority is not None:
                     from native_priority import verify_recording
                     row["native"] = verify_recording(text, row, level, fps, seconds)
+                    if external is not None:
+                        from rotation_timing import cut_frame
+                        row["rotation"] = cut_frame(text, row["native"]["timing"])
             else:
                 if snapshot(folder) != preserved or hashlib.sha256(first.read_bytes()).digest() != saved:
                     raise ValueError("published segment changed")
