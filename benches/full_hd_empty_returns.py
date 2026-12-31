@@ -4,6 +4,8 @@ import json
 import math
 from pathlib import Path
 
+from empty_mix import shared_parts
+
 
 INPUTS = ("system", "microphone")
 
@@ -77,6 +79,48 @@ def decoded_halves(loss):
     return dict(unmarked=a, marked=b)
 
 
+def buffered_coverage(tracks, losses):
+    """Account for every simultaneous buffered hole once, even without local xrun evidence."""
+    holes = tracks.get("buffered_holes")
+    if holes is None:
+        return None
+    previous = -1
+    for span in holes:
+        start, size = span["start"], span["frames"]
+        if type(start) is not int or type(size) is not int or start <= previous or size <= 0:
+            raise ValueError("invalid buffered hole positions")
+        previous = start+size
+
+    counts = dict(both=0, system_only=0, microphone_only=0, neither=0, unknown=0)
+    buffered = counts.copy()
+    previous = 0
+    for loss in losses:
+        start, size = loss["start"], loss["frames"]
+        if type(start) is not int or type(size) is not int or start < previous or size <= 0:
+            raise ValueError("invalid decoded loss positions")
+        previous = start+size
+        if not all(n in loss["inputs"] for n in INPUTS):
+            continue
+        parts = list(shared_parts(tracks, start, previous, loss["inputs"]))
+        windows = loss.get("empty_windows", [])
+        if len(parts) > 1 or windows:
+            if [(w["marked"], w["start"], w["start"]+w["frames"]) for w in windows] != parts:
+                raise ValueError("decoded EMPTY boundaries disagree with packet trace")
+        total = 0
+        for i, (label, a, b) in enumerate(parts):
+            overlap = sum(max(0, min(b, h["start"]+h["frames"])-max(a, h["start"])) for h in holes)
+            if windows and windows[i]["buffered_holes"] != overlap:
+                raise ValueError("incorrect buffered holes in decoded part")
+            counts[label] += b-a
+            buffered[label] += overlap
+            total += overlap
+        if total != loss["buffered_holes"]:
+            raise ValueError("incorrect buffered holes in decoded loss")
+    if counts != tracks["shared_empty"] or sum(buffered.values()) != sum(h["frames"] for h in holes):
+        raise ValueError("incomplete paired hole coverage")
+    return buffered
+
+
 def summarize(take):
     """Pair only identical mix ranges and retain rejected clocks as rejected."""
     strict = take["stage"] == "complete"
@@ -116,7 +160,8 @@ def summarize(take):
                 raise ValueError("inconsistent local repeat bounds")
             row["repeat"] = dict(offset_ns=w["offset_ns"], span_ns=w["span_ns"], xruns=w["xruns"])
         pairs.append(row)
-    return dict(continuous_clock=strict, candidates={k: len(v) for k, v in selected.items()}, pairs=pairs)
+    return dict(continuous_clock=strict, candidates={k: len(v) for k, v in selected.items()}, pairs=pairs,
+                buffered_by_empty=buffered_coverage(tracks, take["aac_losses"]))
 
 
 if __name__ == "__main__":

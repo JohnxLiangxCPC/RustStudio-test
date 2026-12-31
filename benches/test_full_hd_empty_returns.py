@@ -20,6 +20,36 @@ def fixture():
 
 
 class EmptyPair(unittest.TestCase):
+    def test_replay_holes_against_positions_even_when_the_half_totals_balance(self):
+        from full_hd_empty_returns import buffered_coverage
+
+        take = fixture()
+        tracks = take["packets"]
+        losses = take["aac_losses"]
+        loss, = losses
+        self.assertIsNone(buffered_coverage(tracks, losses))
+        tracks["buffered_holes"] = [dict(start=96, frames=200)]
+        tracks["shared_empty"] = dict(both=128, system_only=0, microphone_only=0, neither=128, unknown=0)
+        loss.update(buffered_holes=200, empty_windows=[
+            dict(marked="neither", start=40, frames=128, buffered_holes=72),
+            dict(marked="both", start=168, frames=128, buffered_holes=128)])
+        self.assertEqual(buffered_coverage(tracks, losses), dict(tracks["shared_empty"], neither=72))
+        tracks["buffered_holes"][0]["start"] -= 1
+        with self.assertRaisesRegex(ValueError, "decoded part"):
+            buffered_coverage(tracks, losses)
+        tracks["buffered_holes"][0]["start"] += 1
+        tracks["buffered_holes"].append(dict(start=300, frames=1))
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            buffered_coverage(tracks, losses)
+        tracks["buffered_holes"].pop()
+        loss["empty_windows"][1]["marked"] = "unknown"
+        with self.assertRaisesRegex(ValueError, "boundaries"):
+            buffered_coverage(tracks, losses)
+        loss.pop("empty_windows")
+        tracks["system"]["gaps"][0]["empty"] = "untraced"
+        tracks["shared_empty"].update(neither=0, both=0, unknown=256)
+        self.assertEqual(buffered_coverage(tracks, losses)["unknown"], 200)
+
     def test_keep_unknown_levels_and_validate_each_decoded_speaker(self):
         take = fixture()
         self.assertIsNone(summarize(take)["pairs"][0]["decoded"])

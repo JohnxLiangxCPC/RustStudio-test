@@ -1,7 +1,7 @@
 name: Reconcile decoded EMPTY windows with independent scheduling and read observations
 on:
   push:
-    branches: [probe/decoded-hold-controls-20261231]
+    branches: [probe/check-decoded-hole-positions-20261231]
 permissions:
   contents: read
   checks: read
@@ -26,6 +26,76 @@ jobs:
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Read synthetic measurements 164114772259
+        id: source164114772259
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164114772259" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'c1dd0a257f598daa5aa2560ed68b93c3043f3591 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164114772259/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164114772259
+        if: always() && steps.source164114772259.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,3):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          from full_hd_repeat_report import audit
+          def target_rows(t, summary):
+              if summary["continuous_clock"]:
+                  return []
+              tracks=t["packets"]
+              proof=audit(t)
+              by_offset={w["offset_ns"]:w for w in proof["timer_windows"]}
+              result=[]
+              for p in summary["pairs"]:
+                  if not p["repeat"]:
+                      continue
+                  window=by_offset[p["repeat"]["offset_ns"]]
+                  assert p["indices"]==window["exact"] and len(window["copies"])==2
+                  shifts=[]
+                  for n,j in p["indices"].items():
+                      gap=tracks[n]["gaps"][j]
+                      assert gap["prior_frames"]==128 and gap["driver_step"]==384
+                      shifts.extend([gap["driver_minus_raw_start"],gap["driver_minus_raw_end"]])
+                  result.append((p["start"],shifts,window["copies"],window["overdue"],window["in_pause"]))
+              return result
+          from audio_hold_report import compare
+          from full_hd_empty_schedule import analyze
+          import traceback
+          try:
+              for i,t in enumerate(rows):
+                  assert t["capture"]["frames"]==1800
+                  assert [f["video_packets"] for f in t["files"]]==[300]*6+[1]
+                  assert t["aac_cuts"]["edited"] and len(t["aac_cuts"]["cuts"])==6
+                  proof=compare(t)
+                  print("::notice::status "+str((i,t["stage"],proof.get("packet_brackets"),len(t["aac_losses"]),t["capture"]["both"])))
+                  analysis=analyze(t)
+                  tracks=t.get("packets") or t["cycles"]
+                  print("::notice::read coverage "+str((i,tracks["shared_empty"],analysis["buffered_by_empty"],t["capture"]["missing"],t.get("discontinuity",{}).get("unaligned",{}).get("repeated_edges"))))
+                  pairs=analysis["pairs"]
+                  result=[]
+                  for pair in pairs:
+                      a,b=pair["decoded"].values()
+                      repeat=pair["repeat"]
+                      wait=pair.get("whole") or {}
+                      result.append((pair["start"],a["restart_frames"]+b["restart_frames"],max(a["max_difference"],b["max_difference"]),a.get("buffered_holes"),b.get("buffered_holes"),repeat and list(repeat["xruns"].values()),[wait.get(w,{}).get("wait_ns") for w in ("server","capture")]))
+                  print("::notice::cases "+str(result))
+                  print("::notice::targets "+str(target_rows(t,analysis)))
+                  print("::notice::timing "+str([(w["location"],w["offset_ns"],w["xruns"]) for w in proof.get("repeat_windows",[])]))
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-6:]:
+                  print("::error::"+line[:180])
+              raise
+          PY
       - name: Read synthetic measurements 164111916145
         id: source164111916145
         if: always()
@@ -48,30 +118,35 @@ jobs:
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
           sys.path.insert(0,"benches")
-          from audio_hold_report import compare
-          from full_hd_empty_schedule import analyze
-          import traceback
-          try:
-              for i,t in enumerate(rows):
-                  assert t["capture"]["frames"]==1800
-                  assert [f["video_packets"] for f in t["files"]]==[300]*6+[1]
-                  assert t["aac_cuts"]["edited"] and len(t["aac_cuts"]["cuts"])==6
-                  proof=compare(t)
-                  print("::notice::status "+str((i,t["stage"],proof.get("packet_brackets"),len(t["aac_losses"]),t["capture"]["both"])))
-                  pairs=analyze(t)["pairs"]
-                  result=[]
-                  for pair in pairs:
-                      a,b=pair["decoded"].values()
-                      repeat=pair["repeat"]
-                      wait=pair.get("whole") or {}
-                      result.append((pair["start"],a["restart_frames"]+b["restart_frames"],max(a["max_difference"],b["max_difference"]),a.get("buffered_holes"),b.get("buffered_holes"),repeat and list(repeat["xruns"].values()),[wait.get(w,{}).get("wait_ns") for w in ("server","capture")]))
-                  print("::notice::cases "+str(result))
-                  for name in ("unmarked","marked"):
-                      rms=[v for p in pairs for v in p["decoded"][name]["continuous"]["rms"]]
-                      print("::notice::levels "+str((i,name,len(rms),min(rms,default=None),max(rms,default=None))))
-                  print("::notice::timing "+str([(w["location"],w["offset_ns"],w["xruns"]) for w in proof.get("repeat_windows",[])]))
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-6:]:
-                  print("::error::"+line[:180])
-              raise
+          from full_hd_repeat_report import audit
+          def target_rows(t, summary):
+              if summary["continuous_clock"]:
+                  return []
+              tracks=t["packets"]
+              proof=audit(t)
+              by_offset={w["offset_ns"]:w for w in proof["timer_windows"]}
+              result=[]
+              for p in summary["pairs"]:
+                  if not p["repeat"]:
+                      continue
+                  window=by_offset[p["repeat"]["offset_ns"]]
+                  assert p["indices"]==window["exact"] and len(window["copies"])==2
+                  shifts=[]
+                  for n,j in p["indices"].items():
+                      gap=tracks[n]["gaps"][j]
+                      assert gap["prior_frames"]==128 and gap["driver_step"]==384
+                      shifts.extend([gap["driver_minus_raw_start"],gap["driver_minus_raw_end"]])
+                  result.append((p["start"],shifts,window["copies"],window["overdue"],window["in_pause"]))
+              return result
+          from full_hd_empty_returns import summarize
+          totals=[]
+          for take in rows:
+              summary=summarize(take)
+              assert summary["buffered_by_empty"] is None and not summary["continuous_clock"]
+              for p in summary["pairs"]:
+                  assert all(w.get("buffered_holes") is None for w in p["decoded"].values())
+              print("::notice::prior targets "+str(target_rows(take,summary)))
+              totals.append(len(summary["pairs"]))
+          print("::notice::legacy provisional holes remain unknown "+str(totals))
+          assert totals==[3,7]
           PY
