@@ -1,4 +1,5 @@
 """Align Full HD recording losses with bounded packet and profiler evidence."""
+from empty_mix import coverage
 from full_hd_dispatch import attach, delivery_order
 from pipewire_cycles import ticks
 from probe_pressure import counter_timeline, pressure_edges, xrun_intervals
@@ -350,6 +351,7 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
         if origin is not None:
             pairs, _ = gap_history(text, name)
             data["clock_overlap"] = clock_overlap(pairs, data["gaps"], data["losses"], origin)
+    tracks["shared_empty"] = coverage(tracks, mix)
     tracks["clock_partition"] = clock_partition(mix, tracks)
     attach(text, tracks, clocks, intervals, shared)
     if clocks:

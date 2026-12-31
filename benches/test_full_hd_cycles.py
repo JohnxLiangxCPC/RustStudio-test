@@ -41,6 +41,43 @@ def observe(log=LOG, *, absent=False, count=1, timed=False, rises=(3, 5), both=F
 
 
 class CycleLoss(unittest.TestCase):
+    def test_joint_empty_coverage_clips_both_routes_and_checks_output(self):
+        from empty_mix import coverage, verify_shared
+
+        def track(offset):
+            return dict(gaps=[dict(start=10, frames=256, empty="positioned",
+                                   empty_span=dict(offset=offset, frames=128))])
+
+        item = dict(start=10, frames=256, system=dict(gaps=[0]), microphone=dict(gaps=[0]))
+        mix = dict(shared=256, ranges=[item, dict(start=266, frames=5, system=dict(gaps=[]))])
+        tracks = dict(system=track(128), microphone=track(128))
+        measured = coverage(tracks, mix)
+        self.assertEqual(measured, dict(both=128, system_only=0, microphone_only=0, neither=128, unknown=0))
+        line = ("PipeWire EMPTY coverage of 256 shared missing mix frames. Both inputs 128, "
+                "system only 0, microphone only 0, neither 128, unknown 0.")
+        verify_shared(line, measured)
+        for bad in ("", line+"\n"+line, line.replace("neither 128", "neither 0")):
+            with self.assertRaisesRegex(ValueError, "shared EMPTY report"):
+                verify_shared(bad, measured)
+        tracks["microphone"] = track(64)
+        self.assertEqual(coverage(tracks, mix), dict(both=64, system_only=64, microphone_only=64,
+                                                    neither=64, unknown=0))
+        tracks["microphone"] = track(-64)
+        self.assertEqual(coverage(tracks, mix)["microphone_only"], 64)
+        for owners in ([], [0, 1], None):
+            item["system"]["gaps"] = owners
+            self.assertEqual(coverage(tracks, mix)["unknown"], 256)
+        item["system"]["gaps"] = [0]
+        tracks["system"]["gaps"][0]["empty"] = "disjoint"
+        self.assertEqual(coverage(tracks, mix)["unknown"], 256)
+        tracks["system"]["gaps"][0]["empty"] = "none"
+        self.assertEqual(coverage(tracks, mix)["neither"], 192)
+        with self.assertRaisesRegex(ValueError, "incomplete shared"):
+            coverage(tracks, dict(mix, shared=255))
+        item["start"] = 9
+        with self.assertRaisesRegex(ValueError, "outside raw"):
+            coverage(tracks, mix)
+
     def test_clock_partition_splits_shared_loss_at_both_edges(self):
         from full_hd_cycles import clock_partition
         def track(left, right):
@@ -366,6 +403,8 @@ class CycleLoss(unittest.TestCase):
         trace = LOG.replace("2000/2000 aligned frames, missing 0", "1960/2000 aligned frames, missing 40")
         trace = trace.replace("Both inputs missing: 0", "Both inputs missing: 40").replace(
             "system mix losses: 0 spans", "system mix losses: 1 spans\nsystem mix loss: 500 for 40 frames, unseen")
+        from full_hd_cycles import packet_only
+        self.assertEqual(packet_only(trace, 2000)["shared_empty"]["unknown"], 40)
         gap, = observe(trace)["gaps"]
         self.assertNotIn("shared", gap)
         self.assertEqual(gap["shared_frames"], 40)

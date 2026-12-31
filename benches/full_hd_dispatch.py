@@ -1,6 +1,7 @@
 """Packet timing for the Full HD capture graph, independent of the video encoder."""
 import re
 
+from empty_mix import verify_shared
 from full_hd_pairs import gap_widths, raw_gap_waits, ready_pairs
 from native_dispatch import collect
 from native_polls import partition
@@ -263,6 +264,7 @@ def verify_recorder(text, tracks):
         raise ValueError("trailing EMPTY report disagrees with mixed frames")
     if [s for s in text.splitlines() if s.startswith("Both inputs lost one full packet ")] != shared_packet_lines(tracks):
         raise ValueError("shared packet waits disagree with mixed frames")
+    verify_shared(text, tracks["shared_empty"])
     verify_long_waits(text, tracks)
     verify_short_waits(text, tracks)
     if [s for s in text.splitlines() if " had one earlier ready poll " in s] != ready_lines(tracks):
