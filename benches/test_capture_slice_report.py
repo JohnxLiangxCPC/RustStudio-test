@@ -53,6 +53,48 @@ class SliceSummary(TestCase):
             self.assertEqual(data["short"]["cpu_ms_per_second"], 10)
             self.assertEqual(data["short"]["missing"], 0)
 
+    def ordinary_rows(self):
+        for row in self.rows:
+            for key in ("worker", "paired_workers", "cycles", "aac_cuts", "one_packet", "aac_losses"):
+                del row[key]
+            row.update(profiler=False, gap_trace=False,
+                       capture_schedule=dict(inner_ns=57_000_000_000, outer_ns=57_000_000_010,
+                                             cpu_ns=570_000_000, wait_ns=0, slices=300))
+        return self.rows
+
+    def test_counter_bounds_round_outwards_without_claiming_xrun_coverage(self):
+        rows = self.ordinary_rows()
+        rows[0]["capture_schedule"]["wait_ns"] = 114_000_001
+        rows[0]["capture"].update(system=256, microphone=384, both=128, missing=512)
+        result = compare(rows, ordinary=True)
+        self.assertEqual(result["inherited"]["missing"], 512)
+        self.assertEqual(result["inherited"]["shared"], 128)
+        self.assertEqual(result["inherited"]["system_only"], 128)
+        self.assertEqual(result["inherited"]["mic_only"], 256)
+        self.assertEqual(result["inherited"]["wait_ms_per_second"], [0.999, 1.001])
+        self.assertEqual(result["short"]["wait_ms_per_second"], [0, 0])
+        self.assertEqual(result["short"]["cpu_ms_per_second"], [9.999, 10])
+        for row in (result["inherited"], result["short"]):
+            self.assertTrue({"system_xruns", "mic_xruns", "paired", "sampler_cpu_ns"}.isdisjoint(row))
+
+    def test_no_mixing_profile_modes_or_missing_proof(self):
+        rows = self.ordinary_rows()
+        with self.assertRaisesRegex(ValueError, "profiled"):
+            compare(rows)
+        for change in (dict(profiler=None), dict(profiler=0), dict(gap_trace=True),
+                       dict(one_packet=[]), dict(worker={}), dict(paired_workers={}), dict(cycles={})):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "ordinary recording"):
+                compare([rows[0] | change, *rows[1:]], ordinary=True)
+
+    def test_counter_read_consistency_and_nonnegative_cost(self):
+        rows = self.ordinary_rows()
+        original = rows[0]["capture_schedule"]
+        for change in (dict(outer_ns=56_999_999_999), dict(inner_ns=0), dict(cpu_ns=60_000_000_000),
+                       dict(slices=0), dict(wait_ns=-1)):
+            rows[0]["capture_schedule"] = original | change
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                compare(rows, ordinary=True)
+
     def test_unbalanced_orders_and_changed_conditions_fail(self):
         with self.assertRaises(ValueError):
             compare(self.rows[:3])
