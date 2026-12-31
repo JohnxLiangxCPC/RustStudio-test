@@ -131,7 +131,7 @@ def deadline_profile(records, graph, start, output, blocked, points, *, extra=()
             raise ValueError("missing or misplaced interruption evidence")
         origin = mix_origin(output)
         cut["interruption"] = profile_cut(cut_pairs, ticks, origin, loss["longest"], first)
-        cut["delivery"] = cut_delivery(output, cut_pairs, points, ticks, origin, loss)
+        cut["delivery"] = cut_delivery(output, cut_pairs, points, ticks, origin, loss, records)
     return dict(startup=startup, observed_ns=end-capture, cycles=len(ticks), missed_cycles=sum(periods)-len(periods),
                 retry_cycles=sum(last <= t["stamp"] <= end for t in ticks),
                 uncertain_cycles=sum(first <= t["stamp"] < last for t in ticks),

@@ -93,7 +93,33 @@ class CutRoute:
         return dict(matched, prior_cycle=before-self.origin, return_cycle=after-self.origin)
 
 
-def cut_delivery(output, pairs, points, cycles, origin, loss):
+def native_edges(text, source, trace, cycles, records, origin):
+    """Only aligned driver and packet clocks can locate a declared EMPTY interval."""
+    import re
+    from lite_pause_edges import boundary
+    from pipewire_retry_recording import follower_edges, gap_coverage, native_span
+
+    native = re.findall(rf"^{source} gap native: (\d+) packet (\d+) driver (unknown|\d+),", text, re.M)
+    lengths = re.findall(rf"^{source} gap buffer: (\d+) prior (\d+) frames ", text, re.M)
+    previous = 0
+    for i, (item, row, size) in enumerate(zip(trace["gaps"], native, lengths, strict=True)):
+        index, packet, step = row
+        if int(index) != i or int(size[0]) != i or int(packet) <= previous or not int(size[1]):
+            raise ValueError("inconsistent cut packet order")
+        previous = int(packet)
+        prior = int(size[1])
+        route = item["route"]
+        before, after = (origin+route[k] for k in ("prior_cycle", "return_cycle"))
+        driver = None if step == "unknown" else int(step)
+        raw = dict(driver=driver, prior=prior, frames=item["frames"], timestamp=prior+item["frames"])
+        info = native_span(text, i, raw, source)
+        edge = boundary(cycles, before, after, prior, item["frames"], driver, source)
+        item.update(native=info, driver_step=driver, prior_frames=prior, visible_periods=edge["visible"],
+                    followers=follower_edges(records, cycles, before, after, source),
+                    coverage=gap_coverage(cycles, before, after, raw, source, info["empty"]))
+
+
+def cut_delivery(output, pairs, points, cycles, origin, loss, records):
     """Use the raw delivery, common schedstat windows and longest verified mixer loss."""
     from lite_gap_callbacks import gap_callbacks
 
@@ -105,6 +131,7 @@ def cut_delivery(output, pairs, points, cycles, origin, loss):
     samples = [points[0], *((a[0], b[1]) for a, b in pairs), points[-1]]
     names = ("before", "disconnect", "hold", "restore", "after")
     trace = gap_callbacks(output, samples, source, [span], route=CutRoute(cycles, origin))
+    native_edges(output.split("Interrupted deliveries: ")[1], source, trace, cycles, records, origin)
     for entry in trace["gaps"]:
         for key in ("callback", "delivery"):
             if entry[key] is not None:

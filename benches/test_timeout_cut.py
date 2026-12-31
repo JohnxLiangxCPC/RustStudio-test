@@ -105,6 +105,7 @@ system gap trace: 1 intervals, 0 omitted
 system gap cycles: 47040 to 48000, missing 480 input frames
 system gap position: 0 starts 125 for 480 frames
 system gap buffer: 0 prior 480 frames held 8 ns, next dequeue 101 ns after return
+system gap native: 0 packet 7 driver 960, available 2 to 1, discontinuity false to true, reasons none to empty_sized+pause, empty 1 chunks 360 frames at 240
 system gap handoff: 0 prior producer 1 ns consumer 11 ns, next held 4 ns producer 6 ns consumer 7 ns
 system gap poll: 0 0 intervening, before final poll 20 ns, until dequeue 80 ns, first callback 50 ns, callback relative to cycle 70 to 71 ns, input after first 20 ns
 """
@@ -120,7 +121,13 @@ system gap poll: 0 0 intervening, before final poll 20 ns, until dequeue 80 ns, 
             return 10**9 + offset, 10**9 + offset + 1, ()
         pairs = [(point(offset), point(offset+2)) for offset in (-150, -50, 60, edge)]
         loss = dict(inputs=dict(system={}), longest=dict(start=100, frames=500))
-        item, = cut_delivery(self.report, pairs, [point(-500), point(500)], self.cycles, 47000, loss)["gaps"]
+        records = []
+        for cycle in self.cycles:
+            records.append(dict(type="clock", nsec=cycle["stamp"]))
+            for node, count in cycle["inputs"].items():
+                records.append(dict(type="follower", name=node, xrun_count=count, status="not-triggered"))
+        item, = cut_delivery(self.report, pairs, [point(-500), point(500)], self.cycles, 47000,
+                             loss, records)["gaps"]
         return item
 
     def test_capture_and_delivery_can_land_on_opposite_sides_of_restore(self):
@@ -130,6 +137,25 @@ system gap poll: 0 0 intervening, before final poll 20 ns, until dequeue 80 ns, 
         self.assertEqual((item["overlap"], item["return_minus_mix_end"]), (475, 5))
         self.assertEqual(item["route"]["return_cycle"], 1000)
         self.assertIsNone(self.trace(90)["callback"])
+
+    def test_visible_follower_is_separate_from_an_empty_buffer_declaration(self):
+        self.assertEqual(self.trace(100)["coverage"],
+                         dict(absent=240, absent_empty=240, visible=0, visible_empty=0))
+        self.cycles[1]["inputs"][NODES[0]] = 1
+        item = self.trace(100)
+        self.assertEqual(item["followers"][1], [480, "not_triggered", None])
+        self.assertEqual(item["coverage"], dict(absent=0, absent_empty=0, visible=240, visible_empty=240))
+        self.assertEqual(item["native"]["empty"]["overlap"], 240)
+        self.report = self.report.replace("driver 960", "driver unknown")
+        self.assertIsNone(self.trace(100)["coverage"])
+        self.assertIsNone(self.trace(100)["visible_periods"])
+
+    def test_inconsistent_native_index_and_packet_size_are_rejected(self):
+        original = self.report
+        for a, b in (("native: 0", "native: 1"), ("prior 480 frames", "prior 0 frames")):
+            self.report = original.replace(a, b)
+            with self.assertRaisesRegex(ValueError, "cut packet order"):
+                self.trace(100)
 
     def test_missing_counter_and_profiler_skip_are_different(self):
         self.cycles[0]["inputs"] = {}
