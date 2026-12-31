@@ -1591,8 +1591,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 out.setparams((2, 2, 48000, 0, "NONE", ""))
                 period = b"".join(struct.pack("<h", round((31000 if row.get("loud_mix") else 4096)*math.sin(math.tau*hz*n/48000)))*2
                                   for n in range(2400))
-                out.writeframes(period * (20*45))
+                out.writeframes(period * (20 * (100 if long_pair else 45)))
 
+        long_pair = "save_player" in row and row.get("full_hd_pair") is True
         write_tone(tone, row.get("system_hz", 660))
         mic_port = "tone-mic:capture"
         player = start(["pw-play", "--target", "0", tone], audio)
@@ -1736,16 +1737,21 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             from preview_pressure import EncoderLoad, period_settings
             from saved_player import exercise
 
-            if (fps != 30 or not profile or set(row) - {"stage", "save_player", "load_case", "hold_first"}
-                    or type(row.get("hold_first", False)) is not bool):
+            fields = {"stage", "save_player", "load_case", "hold_first", "full_hd_pair"}
+            if (fps != 30 or not profile or set(row) - fields
+                    or type(row.get("hold_first", False)) is not bool
+                    or ("full_hd_pair" in row and (not long_pair or "hold_first" not in row))):
                 raise ValueError("unexpected continuous player options")
             config = period_settings(row["load_case"], False, row["save_player"])
-            extra = join(start, run, nodes, link, audio, root, row["save_player"])
+            extra = join(start, run, nodes, link, audio, root, row["save_player"], long_pair=long_pair)
             time.sleep(.55)
             load = EncoderLoad(audio_server, config, row, stack, root)
             folder.mkdir()
             row["stage"] = "save-player"
             audio.update(RUSTSTUDIO_PRIVATE_COMPARE="1", RUSTSTUDIO_PRIVATE_REPEAT_LOCK="1")
+            audio.pop("RUSTSTUDIO_PRIVATE_FULL_HD_PAIR", None)
+            if long_pair:
+                audio["RUSTSTUDIO_PRIVATE_FULL_HD_PAIR"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_PERIOD_ORDER", None)
             if "hold_first" in row:
                 audio["RUSTSTUDIO_PRIVATE_PERIOD_ORDER"] = "on-first" if row["hold_first"] else "off-first"

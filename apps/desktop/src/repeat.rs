@@ -90,7 +90,13 @@ fn edit_folder(ctx: &egui::Context, app: &mut Desktop, original: &str) {
     println!("Lite confirmed the edited folder before repeat.");
 }
 
-pub(super) const PAIR_FRAMES: u32 = 123;
+pub(super) fn full_hd_pair() -> bool {
+    std::env::var_os("RUSTSTUDIO_PRIVATE_FULL_HD_PAIR").as_deref() == Some("1".as_ref())
+}
+
+pub(super) fn pair_frames() -> u32 {
+    if full_hd_pair() { 903 } else { 123 }
+}
 
 pub(super) fn period_pair() -> Option<bool> {
     match std::env::var("RUSTSTUDIO_PRIVATE_PERIOD_ORDER").as_deref() {
@@ -201,14 +207,14 @@ pub(super) fn check(
     assert!(app.recording_action().is_none());
     let control = app.recorder.control().unwrap().clone();
     assert_eq!(control.audio_latency(), app.recorder.audio_latency);
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut saw_preview = false;
-    let mut stopped = false;
     let target = if period_pair().is_some() {
-        PAIR_FRAMES
+        pair_frames()
     } else {
         33
     };
+    let deadline = Instant::now() + Duration::from_secs(if full_hd_pair() { 45 } else { 8 });
+    let mut saw_preview = false;
+    let mut stopped = false;
     while app.recorder.control().is_some() {
         assert!(Instant::now() < deadline, "repeat stalled");
         // No F9 or manual Record action until the second take needs stopping.

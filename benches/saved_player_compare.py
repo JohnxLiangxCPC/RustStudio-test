@@ -46,16 +46,16 @@ def weak_sets(decoded, frames):
     return result
 
 
-def measure(take, period, locked, *, extended=False):
+def measure(take, period, locked, *, extended=False, full_hd=False):
     if (take["steady_requested"] is not locked or not natural(take["encoder_progress"])
             or take["packets"] != [str(period)] * 2):
         raise ValueError("unexpected recording condition")
     decoded = take["decoded"]
     frames = natural(decoded["pictures"]) * 1600
-    cuts = 4 if extended else 1
+    cuts = 30 if full_hd else 4 if extended else 1
     if not cuts * 48000 < frames + LEAD_IN <= (cuts+1) * 48000:
         raise ValueError("unexpected number of 30 fps cuts")
-    if extended and frames < 123 * 1600:
+    if (full_hd or extended) and frames < (30 * cuts + 3) * 1600:
         raise ValueError("short extended recording")
     system, mic, shared = map(natural, take["holes"])
     either = system + mic - shared
@@ -79,7 +79,7 @@ def measure(take, period, locked, *, extended=False):
                 for cut, restart in enumerate(restarts, 1):
                     overlap = sum(i*SHORT < restart+1024 and (i+1)*SHORT > restart for i in indices)
                     result[label+"_near_cut"] += overlap
-                    if extended:
+                    if extended or full_hd:
                         result[f"{label}_cut{cut}"] += overlap
     sample = take["sample"]
     if not natural(sample["cycles"]) or natural(sample["repeated"]) >= sample["cycles"]:

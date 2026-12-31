@@ -37,7 +37,7 @@ def worker_rates(raw, scope="incl. preview"):
 
 
 def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin_first=False,
-          hold_second=False, hold_first=False, require_first_gap=True):
+          hold_second=False, hold_first=False, require_first_gap=True, mode="720p30"):
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
     packets = re.findall(r"^Lite saved packets (\d+) (\d+)$", text, re.M)
@@ -85,7 +85,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
         offset = 3 + (5 + bool(cpus) + bool(opened) + (timings[0] is not None)
                       + (recorded[0] is not None)) * index
         request = second_request if index else 960
-        if lines[offset] != f"{label}  ·  720p30  ·  {frames/48000:.3f} s  ·  {request} frames requested":
+        if lines[offset] != f"{label}  ·  {mode}  ·  {frames/48000:.3f} s  ·  {request} frames requested":
             raise ValueError("wrong saved duration, mode or latency request")
         holes = list(map(int, inputs[index]))
         if opened:
@@ -121,7 +121,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
         by_input.append([Fraction(n*60000, frames) for n in holes[:2]])
         if single:
             system, mic, shared = holes
-            expected = (f"Saved buffer gaps  ·  720p30  ·  {frames/48000:.3f} s  ·  ms/min"
+            expected = (f"Saved buffer gaps  ·  {mode}  ·  {frames/48000:.3f} s  ·  ms/min"
                         f"  ·  System {per_minute(system)}  ·  Mic {per_minute(mic)}  ·  Both {per_minute(shared)}"
                         f"  ·  Either input (overlap counted once) {per_minute(system+mic-shared)}")
             if single[index] != expected:

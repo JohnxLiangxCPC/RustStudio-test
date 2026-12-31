@@ -1698,10 +1698,13 @@ fn lite_session() {
     {
         desktop.browse_private(&ctx, expected);
     }
-    if matches!(
-        scenario.as_str(),
-        "lite-full-hd" | "lite-cadence-full-hd" | "lite-paced-full-hd"
-    ) {
+    let full_hd_pair = period_pair.is_some() && repeat::full_hd_pair();
+    if full_hd_pair
+        || matches!(
+            scenario.as_str(),
+            "lite-full-hd" | "lite-cadence-full-hd" | "lite-paced-full-hd"
+        )
+    {
         desktop.recorder.set_profile(RecordingProfile::FullHd30);
     }
     if matches!(scenario.as_str(), "lite-720p60" | "lite-1080p60") {
@@ -1861,7 +1864,9 @@ fn lite_session() {
             "lite-paced" | "lite-720p60" | "lite-paced-full-hd" | "lite-1080p60"
         )
         && env::var_os("RUSTSTUDIO_PRIVATE_STEADY").as_deref() == Some("1".as_ref());
-    let (timeout, max_seconds) = if steady {
+    let (timeout, max_seconds) = if full_hd_pair {
+        (45, 32)
+    } else if steady {
         (38, 27)
     } else if shorter_split {
         (40, 32)
@@ -1881,7 +1886,7 @@ fn lite_session() {
     let mut longest = Duration::ZERO;
     let fps = desktop.recorder.mode().fps();
     let target = if period_pair.is_some() {
-        repeat::PAIR_FRAMES
+        repeat::pair_frames()
     } else if steady {
         24 * fps
     } else if shorter_split {

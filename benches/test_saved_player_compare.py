@@ -49,6 +49,20 @@ class SavedComparison(unittest.TestCase):
         self.assertEqual(result["continuous_only"], 1)
         self.assertEqual(result["continuous_only_near_cut"], 0)
 
+    def test_thirty_cuts_use_the_cumulative_endpoint(self):
+        t = take(512, True)
+        d = t["decoded"]
+        d.update(segments=31, pictures=903, windows=3010)
+        # The first complete packet in file 31 starts at frame 1439168 of the mix.
+        d["tone_path"]["independent"]["system"]["left"] = [2997, 2998, 2999, 3000, 3001]
+        d["weak"]["independent"][0][0] = 5
+        result = measure(t, 512, True, full_hd=True)
+        self.assertEqual(result["independent_only_cut30"], 3)
+        self.assertEqual(result["independent_only_near_cut"], 3)
+        d["segments"] = 30
+        with self.assertRaises(ValueError):
+            measure(t, 512, True, full_hd=True)
+
     def test_reject_unmatched_cases(self):
         rows = fixture()
         for bad in (rows[:-1], rows[::-1], rows + rows[:1]):

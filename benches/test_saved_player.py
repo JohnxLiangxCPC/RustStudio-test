@@ -59,6 +59,15 @@ class SavedPlayer(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 self.evaluate(fixture().replace(old, new, 1))
 
+    def test_clean_full_hd_requires_matching_report(self):
+        def inspect(path, fps, count):
+            return dict(pictures=count)
+        text = fixture().replace("720p30", "1080p30")
+        pair = review(text, ["one", "two"], inspect, 256, 2, mode="1080p30")
+        self.assertTrue(all("1080p30" in t["rates"] for t in pair))
+        with self.assertRaises(ValueError):
+            review(text, ["one", "two"], inspect, 256, 2)
+
     def test_gap_does_not_count_as_clean(self):
         with self.assertRaises(ValueError):
             self.evaluate(fixture().replace("Lite clean pair", ""))

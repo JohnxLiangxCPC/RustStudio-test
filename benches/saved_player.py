@@ -17,7 +17,7 @@ from preview_watch import timeline
 from worker_trace_pair import NODES, REMOTE, sample, stop
 
 
-def observe(graph, task, period, audio, load, *, extended=False):
+def observe(graph, task, period, audio, load, *, seconds):
     """Sample the running graph. These timestamps do not locate decoded samples."""
     with tempfile.TemporaryFile() as raw, task.open("rb", buffering=0) as capture, \
             (load.server[0] / "schedstat").open("rb", buffering=0) as server:
@@ -27,7 +27,7 @@ def observe(graph, task, period, audio, load, *, extended=False):
             time.sleep(.12)
             load.checkpoint(task)
             before = [sample(f) for f in (capture, server)]
-            time.sleep(3.36 if extended else .36)
+            time.sleep(seconds)
             after = [sample(f) for f in (capture, server)]
             load.checkpoint(task)
             time.sleep(.10)
@@ -57,7 +57,7 @@ def observe(graph, task, period, audio, load, *, extended=False):
                 capture_wait_ns=waits[0], server_wait_ns=waits[1])
 
 
-def clean_pair(text, folders, inspect, period, cpus, hold_first):
+def clean_pair(text, folders, inspect, period, cpus, hold_first, mode):
     """A pair without saved holes has per-take rates but no comparison button."""
     def lines(prefix):
         return re.findall(r"^Lite " + prefix + r" (.*)$", text, re.M)
@@ -72,7 +72,7 @@ def clean_pair(text, folders, inspect, period, cpus, hold_first):
     for path, count, rate, saved, recording in zip(folders, counts, lines("rates"), lines("saved scheduling"),
                                                    lines("recording scheduling"), strict=True):
         decoded = inspect(path, 30, int(count))
-        expected = (f"Saved buffer gaps  ·  720p30  ·  {decoded['pictures']/30:.3f} s  ·  ms/min"
+        expected = (f"Saved buffer gaps  ·  {mode}  ·  {decoded['pictures']/30:.3f} s  ·  ms/min"
                     "  ·  System 0.00  ·  Mic 0.00  ·  Both 0.00  ·  Either input (overlap counted once) 0.00")
         if rate != expected:
             raise ValueError("clean rate disagrees with decoded duration")
@@ -82,15 +82,15 @@ def clean_pair(text, folders, inspect, period, cpus, hold_first):
     return result
 
 
-def review(text, folders, inspect, period, cpus, *, hold_first=False):
+def review(text, folders, inspect, period, cpus, *, hold_first=False, mode="720p30"):
     requests = ["1", "0"] if hold_first else ["0", "1"]
     if len(folders) != 2 or re.findall(r"^Lite period request (.*)$", text, re.M) != requests:
         raise ValueError("expected ordinary and locked saves")
     if "Lite clean pair" in text:
-        takes = clean_pair(text, folders, inspect, period, cpus, hold_first)
+        takes = clean_pair(text, folders, inspect, period, cpus, hold_first, mode)
     else:
         takes = check(text, folders, inspect, expected_cpus=cpus, hold_second=not hold_first,
-                      hold_first=hold_first, require_first_gap=False)
+                      hold_first=hold_first, require_first_gap=False, mode=mode)
         if not any(any(t["holes"]) for t in takes):
             raise ValueError("unexpected empty comparison")
     verify_return(text, period, period, takes)
@@ -108,6 +108,8 @@ def exercise(row, folder, proc, log, connect, wait, dump, audio, load, player, e
     previous = None
     try:
         extended = "hold_first" in row
+        full_hd = row.get("full_hd_pair", False)
+        seconds = 27.36 if full_hd else 3.36 if extended else .36
         hold_first = row.get("hold_first", False)
         for locked in (hold_first, not hold_first):
             graph = connect(previous[NODES[1]][1] if previous else None)
@@ -122,9 +124,9 @@ def exercise(row, folder, proc, log, connect, wait, dump, audio, load, player, e
             objects = dump()
             verify_player(objects, graph, period)
             owners.append(verify_locks(objects, locked))
-            samples.append(observe(graph, capture_task(objects, graph), period, audio, load, extended=extended))
-            segment = 4 if extended else 1
-            if not (take / f"{segment:05d}.partial.mp4").exists():
+            samples.append(observe(graph, capture_task(objects, graph), period, audio, load, seconds=seconds))
+            segments = range(28, 31) if full_hd else [4 if extended else 1]
+            if not any((take / f"{segment:05d}.partial.mp4").exists() for segment in segments):
                 raise ValueError("clock observation ended in the wrong segment")
         if proc.wait(timeout=12) or set(folder.iterdir()) != set(folders):
             raise ValueError("incomplete pair of saves")
@@ -141,16 +143,22 @@ def exercise(row, folder, proc, log, connect, wait, dump, audio, load, player, e
         raise
 
     def decode(path, fps, count):
-        return inspect(path, fps, count, expected_size=(1280, 720),
+        return inspect(path, fps, count, expected_size=(1920, 1080) if full_hd else (1280, 720),
                        on_audio=lambda audio, _: {m: audio[m] for m in ("independent", "continuous")})
 
     log.seek(0)
-    takes = review(log.read(), folders, decode, period, len(load.allowed), hold_first=hold_first)
+    takes = review(log.read(), folders, decode, period, len(load.allowed), hold_first=hold_first,
+                   mode="1080p30" if full_hd else "720p30")
     for take, point, progress in zip(takes, samples, frame_deltas(load.frames), strict=True):
-        if extended and (take["decoded"]["segments"] != 5 or take["decoded"]["pictures"] < 123
-                         or point["observed_ns"] < 3_300_000_000):
+        if extended and (take["decoded"]["segments"] != (31 if full_hd else 5)
+                         or take["decoded"]["pictures"] < (903 if full_hd else 123)
+                         or point["observed_ns"] < (27_300_000_000 if full_hd else 3_300_000_000)):
             raise ValueError("incomplete extended save")
         take.update(sample=point, encoder_progress=progress)
+    if full_hd:
+        from saved_player_compare import measure
+        for item, locked in zip(takes, (hold_first, not hold_first), strict=True):
+            item["metrics"] = measure(item, period, locked, full_hd=True)
     row.update(owners=owners, takes=takes)
 
 
@@ -164,7 +172,7 @@ def order_cases():
     return pairs
 
 
-def run(lite, portal, index, *, hold_first=None):
+def run(lite, portal, index, *, hold_first=None, full_hd=False):
     from pipewire_retry_recording import trial
 
     if type(index) is not int or not 1 <= index <= len(period_cases()):
@@ -174,6 +182,10 @@ def run(lite, portal, index, *, hold_first=None):
         if type(hold_first) is not bool or (index, hold_first) not in order_cases():
             raise ValueError("unexpected period order case")
         row["hold_first"] = hold_first
+    if full_hd:
+        if hold_first is None or period_cases()[index-1] != (512, 10):
+            raise ValueError("expected Full HD on a 512-frame graph with encoder nice 10")
+        row["full_hd_pair"] = True
     trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row, profile=True)
     return row
 
@@ -182,8 +194,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lite", type=Path)
     parser.add_argument("portal", type=Path)
-    parser.add_argument("--both-orders", action="store_true", help="compare four cuts in both toggle orders")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--both-orders", action="store_true", help="compare four cuts in both toggle orders")
+    group.add_argument("--full-hd", action="store_true", help="verify thirty cuts per 1080p30 take")
     args = parser.parse_args()
     cases = order_cases() if args.both_orders else [(i, None) for i in range(1, len(period_cases())+1)]
+    if args.full_hd:
+        cases = [(4, False), (4, True)]
     for index, first in cases:
-        print(json.dumps(run(args.lite, args.portal, index, hold_first=first)), flush=True)
+        result = run(args.lite, args.portal, index, hold_first=first, full_hd=args.full_hd)
+        print(json.dumps(result), flush=True)
