@@ -120,9 +120,29 @@ fn preview_periods(
         text.push_str("\nAn input with gaps had a shorter latest packet than requested. Packet sizes can change.");
         if steady {
             text.push_str(" Try pausing other low-latency playback before reopening preview.");
+        } else {
+            text.push_str(" Compare gaps with other low-latency playback paused.");
         }
     }
     text
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn preview_hover_periods(
+    lengths: [Option<u64>; 2],
+    missing: [u64; 2],
+    request: studio_platform::linux::audio::AudioLatency,
+    steady: bool,
+) -> String {
+    // Latest lengths may have changed since the gap. Avoid displaying
+    // a healthy peer's shorter packet beside the affected input's loss.
+    let affected = std::array::from_fn(|i| lengths[i].filter(|_| missing[i] > 0));
+    let periods = preview_periods(affected, missing, request, steady);
+    format!(
+        "Requested per input  ·  {} frames ({:.2} ms)\n{periods}",
+        request as u32,
+        f64::from(request as u32) / 48.0
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -159,6 +179,16 @@ impl Desktop {
                         ui.label(text);
                     }
                 }
+                #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+                ui.add(
+                    eframe::egui::Label::new(preview_hover_periods(
+                        signal.latest_input_packet_frames(),
+                        snapshot.missing,
+                        signal.audio_latency(),
+                        signal.linux_quantum_lock(),
+                    ))
+                    .wrap(),
+                );
                 ui.label("Copy pre-volume gaps without paths or device names. Muted and silent samples count as available.");
             })
             .clicked()
@@ -896,6 +926,30 @@ mod tests {
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     #[test]
+    fn preview_gap_hover_keeps_short_packets_on_the_affected_route() {
+        use studio_platform::linux::audio::AudioLatency::{Frames960, Frames1024};
+        let lengths = [Some(128), Some(960)];
+        let mic = preview_hover_periods(lengths, [0, 1], Frames960, true);
+        assert!(mic.contains("Requested per input  ·  960 frames (20.00 ms)"));
+        assert!(mic.contains("Microphone  ·  Latest packet duration 20.00 ms"));
+        assert!(!mic.contains("System audio"));
+        assert!(!mic.contains("playback"));
+        let both = preview_hover_periods(lengths, [1, 1], Frames1024, false);
+        assert!(both.contains("1024 frames (21.33 ms)"));
+        assert!(both.contains("System audio  ·  Latest packet duration 2.67 ms"));
+        assert!(both.contains("Microphone  ·  Latest packet duration 20.00 ms"));
+        assert_eq!(both.matches("playback paused").count(), 1);
+        assert!(!both.contains("reopening"));
+        let system = preview_hover_periods(lengths, [1, 0], Frames960, true);
+        assert!(system.contains("before reopening preview"));
+        assert!(!system.contains("Microphone"));
+        let unknown = preview_hover_periods([None, Some(0)], [1, 1], Frames960, true);
+        assert!(!unknown.contains("Latest packet"));
+        assert!(!unknown.contains("playback"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
     fn preview_period_request_survives_cancellation_and_failure() {
         let snapshot = studio_recorder::PreviewLoss {
             through: 480,
@@ -1124,6 +1178,18 @@ mod tests {
             .unwrap();
         draw(&app, 0.1, vec![egui::Event::PointerMoved(button)]);
         draw(&app, 1.0, vec![]);
+        let period_lines = |app: &Desktop, time| {
+            draw(app, time, vec![])
+                .into_iter()
+                .filter(|item| matches!(&item.shape, egui::Shape::Text(t)
+                    if t.galley.text().contains("Requested per input")
+                        && t.galley.text().contains("Keep audio period steady")))
+                .count()
+        };
+        assert_eq!(
+            period_lines(&app, 1.05),
+            usize::from(cfg!(all(target_os = "linux", feature = "linux-recording")))
+        );
         let visible = |app: &Desktop, time| {
             draw(app, time, vec![])
                 .into_iter()
@@ -1147,6 +1213,7 @@ mod tests {
         );
         app.recorder.control().unwrap().start();
         assert!(visible(&app, 2.0).is_empty());
+        assert_eq!(period_lines(&app, 2.1), 0);
         release.send(()).unwrap();
     }
 

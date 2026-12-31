@@ -1,7 +1,7 @@
-name: Verify Lite preview packet durations and saved period requests
+name: Check Lite preview gap advice in headless hover and copy tests
 on:
   push:
-    branches: [probe/linux-lite-preview-request-20261231]
+    branches: [probe/linux-preview-gap-hover-20261231]
 permissions:
   contents: read
 env:
