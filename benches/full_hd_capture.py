@@ -279,8 +279,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
     from cut_pressure import Load
     from native_priority import recorder_error
     if packet_clocks_only:
-        if no_gap_trace or capture_slice is not None:
-            raise ValueError("packet clocks need the recorder gap trace without a time slice experiment")
+        if no_gap_trace or capture_slice not in (None, "inherited", "native"):
+            raise ValueError("packet clocks require gap tracing and a stable slice from startup")
         no_profiler = True
     if (no_gap_trace or packet_clocks_only) and (
             trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
@@ -440,7 +440,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if no_gap_trace:
             scenario = "short-audio-slice" if capture_slice == "native" else "segments"
         elif capture_slice == "native":
-            scenario = "trace-short-audio-edits"
+            scenario = "trace-short-audio" if packet_clocks_only else "trace-short-audio-edits"
         elif recorder_lock:
             scenario = "trace-lock-edits"
         priority_args = []
@@ -912,7 +912,7 @@ if __name__ == "__main__":
     parser.add_argument("--extra-encoder-nice", type=int, choices=(0, 10, 19),
                         help="set and verify only the extra encoder's nice value")
     parser.add_argument("--packet-clocks-only", action="store_true",
-                        help="check shared packet times from recorder traces without pw-profiler")
+                        help="check shared packet times without pw-profiler, optionally with inherited or native slice")
     parser.add_argument("--no-profiler", action="store_true",
                         help="skip pw-profiler for ordinary negotiated recordings and read worker counters twice")
     parser.add_argument("--no-gap-trace", action="store_true",

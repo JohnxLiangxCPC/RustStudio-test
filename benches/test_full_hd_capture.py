@@ -99,6 +99,19 @@ class MinuteTests(unittest.TestCase):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 hd.trial(None, None, None, None, {}, packet_clocks_only=True, **options)
 
+    def test_packet_clock_slice_is_fixed_from_startup_with_normal_encoder(self):
+        settings = dict(packet_clocks_only=True, extra_encoder=True, encoder_nice=0, player_frames=128)
+        with self.assertRaisesRegex(ValueError, "stable slice"):
+            hd.trial(None, None, None, None, {}, capture_slice="short", **settings)
+        for mode in ("inherited", "native"):
+            with self.subTest(mode=mode), patch.object(hd, "ExitStack", side_effect=RuntimeError("start trial")):
+                with self.assertRaisesRegex(RuntimeError, "start trial"):
+                    hd.trial(None, None, None, None, {}, capture_slice=mode, **settings)
+                for bad in (dict(encoder_batch=True), dict(encoder_nice=10), dict(extra_encoder=False),
+                            dict(aac_edits=True), dict(server_pause_ms=1), dict(trace_cycles=True)):
+                    with self.assertRaises(ValueError):
+                        hd.trial(None, None, None, None, {}, capture_slice=mode, **(settings | bad))
+
     def test_unprofiled_rejects_missing_ordinary_mode_and_graph_claims(self):
         for quantum, options in ((None, {}), (128, dict(no_gap_trace=True)),
                                  (None, dict(no_gap_trace=True, trace_cycles=True)),
