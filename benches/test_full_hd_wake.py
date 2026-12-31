@@ -48,6 +48,30 @@ class WakeTiming(unittest.TestCase):
         d["signals"]["returning"] = None
         self.assertEqual(summarize(t)["events"][0]["system"]["delivery"], dict(state="no_signal"))
 
+    def test_group_return_wakes_without_borrowing_from_peer(self):
+        from full_hd_wake import delivery_summary
+        t = example()
+        d = t["cycles"]["system"]["gaps"][0]["dispatch"]
+        d["signals"]["returning"].update(observed=13, wake_ns=100)
+        result = delivery_summary(t)
+        self.assertTrue(result["continuous_clock"])
+        self.assertEqual(result["unmatched"], 0)
+        system, = result["system"]
+        self.assertFalse(system["waited_period"])
+        self.assertEqual(system["states"], {"ordered": 1})
+        self.assertEqual(system["min_awake_to_dequeue_ns"], 10)
+        self.assertEqual(system["max_awake_to_dequeue_ns"], 20)
+        self.assertEqual(system["max_exit_to_dequeue_ns"], 70)
+        mic, = result["microphone"]
+        self.assertEqual(mic["states"], {"no_wake": 1})
+        self.assertNotIn("max_awake_to_dequeue_ns", mic)
+        t["discontinuity"] = {}
+        with self.assertRaises(ValueError):
+            delivery_summary(t)
+        t.pop("cycles")
+        t["stage"] = "profile"
+        self.assertEqual(delivery_summary(t), dict(shared=128, unmatched=128, continuous_clock=False))
+
     def test_invalid_return_measurements(self):
         for change in (dict(wake_ns=-1), dict(wake_ns=True), dict(observed=14), dict(observed=False)):
             t = example()

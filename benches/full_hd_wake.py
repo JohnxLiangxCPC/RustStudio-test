@@ -193,8 +193,45 @@ def summarize(take):
     return result
 
 
+def delivery_summary(take):
+    """Group return observations by recorder wait without treating missing wakes as zeros."""
+    from collections import Counter
+
+    measured = summarize(take)
+    result = dict(shared=measured["shared"], unmatched=measured["unmatched"])
+    if "discontinuity" in take:
+        if take["stage"] != "profile" or "cycles" in take:
+            raise ValueError("inconsistent rejected capture")
+        return dict(continuous_clock=False, **result)
+    result["continuous_clock"] = True
+    for name in INPUTS:
+        groups = []
+        for long in (False, True):
+            rows = [e[name] for e in measured["events"] if e[name]["long"] is long]
+            if not rows:
+                continue
+            states = Counter(r["delivery"]["state"] for r in rows)
+            ordered = [r["delivery"] for r in rows if r["delivery"]["state"] == "ordered"]
+            group = dict(waited_period=long, events=len(rows), states=dict(states),
+                         both_driver_signals_inside=sum(r["both_inside"] is True for r in rows),
+                         unknown_driver_overlap=sum(r["both_inside"] is None for r in rows),
+                         max_exit_to_dequeue_ns=max(r["dequeue_minus_exit_ns"] for r in rows))
+            if ordered:
+                group["min_awake_to_dequeue_ns"] = min(r["dequeue_minus_awake_ns"][0] for r in ordered)
+                group["max_awake_to_dequeue_ns"] = max(r["dequeue_minus_awake_ns"][1] for r in ordered)
+            groups.append(group)
+        if sum(g["events"] for g in groups) != len(measured["events"]):
+            raise ValueError("unclassified scheduling observation")
+        result[name] = groups
+    return result
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
-    data = json.loads(parser.parse_args().report.read_text(encoding="utf-8"))
-    print(json.dumps([summarize(take) for take in data["takes"]], separators=(",", ":")))
+    parser.add_argument("--summary", action="store_true",
+                        help="group each input by wait length and keep unmatched observations separate")
+    args = parser.parse_args()
+    data = json.loads(args.report.read_text(encoding="utf-8"))
+    analyze = delivery_summary if args.summary else summarize
+    print(json.dumps([analyze(take) for take in data["takes"]], separators=(",", ":")))
