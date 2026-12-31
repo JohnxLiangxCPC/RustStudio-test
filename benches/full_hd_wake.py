@@ -168,6 +168,16 @@ def timing(gap, packet):
                 or earlier["exit_minus_signal_ns"] != offsets(exit_time, signal)):
             raise ValueError("prior input signal disagrees")
         row["input_residual_ns"] = offsets(exit_time, signal+wait)
+        # Use only independently validated adjacent notifications. This
+        # interval is specific to one input, even for a shared missing packet.
+        pair = (dispatch.get("spacing") or {}).get("gap")
+        if pair is not None:
+            returned = order.get("return_input_ns")
+            if (any(type(t) is not int for t in (signal, returned, pair["driver_ns"], pair["input_ns"]))
+                    or pair["driver_ns"] != span or not 0 < pair["input_ns"] == returned-signal):
+                raise ValueError("inconsistent adjacent input signals")
+            row["input_spacing_ns"] = returned-signal
+            row["inputs_inside"] = both_inside(exit_time, dispatch["poll_ns"]["wait"], signal, returned)
     return row
 
 
@@ -209,6 +219,8 @@ def summarize(take, *, include_reads=False):
                 for name in INPUTS:
                     event[name].pop("both_inside", None)
                     event[name].pop("input_residual_ns", None)
+                    event[name].pop("input_spacing_ns", None)
+                    event[name].pop("inputs_inside", None)
             result["events"].append(event)
             result["unmatched"] -= width
     return result
@@ -297,6 +309,8 @@ def worker_waits(take):
                              xrun_delta=xrun, after_driver_min_ns=sample["after_driver_min_ns"],
                              both_driver_signals_inside=sample.get("both_inside"),
                              input_residual_ns=sample.get("input_residual_ns"),
+                             input_spacing_ns=sample.get("input_spacing_ns"),
+                             both_input_signals_inside=sample.get("inputs_inside"),
                              exit_to_dequeue_ns=sample["dequeue_minus_exit_ns"])
         # A shared worker can service both routes in a single poll. Never
         # add waits or count the same mix frames twice.

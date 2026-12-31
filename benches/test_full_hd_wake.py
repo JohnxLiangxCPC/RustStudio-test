@@ -57,6 +57,33 @@ class PairedReads(unittest.TestCase):
         self.packet["read"] = None
         self.assertEqual(self.check(self.take)["unmatched"], 128)
 
+    def test_notification_spacing_is_input_specific_and_checked(self):
+        from capture_slice_waits import driver_comparison
+
+        for name, size in (("system", 1215), ("microphone", 1220)):
+            d = self.take["cycles"][name]["gaps"][0]["dispatch"]
+            d["spacing"] = dict(gap=dict(driver_ns=1250, input_ns=size))
+            d["order"]["prior_input_ns"] = 60-size
+            d["signals"]["preceding"]["exit_minus_signal_ns"] = [40+size, 50+size]
+
+        def inputs():
+            return driver_comparison(self.check(self.take)["events"][0])["inputs"]
+
+        self.assertEqual(inputs()["system"], dict(spacing_ns=1215, capture_minus_spacing_ns=2665485,
+                                                  inside=True, difference="reaches"))
+        self.assertEqual(inputs()["microphone"]["spacing_ns"], 1220)
+        self.packet["read"]["server"] = [0, None]
+        self.packet["read"]["pair"] = "unknown_unknown"
+        self.assertEqual(inputs()["microphone"]["difference"], "unknown")
+        self.packet["read"]["server"] = [2666000, None]
+        self.assertEqual(inputs()["microphone"]["difference"], "below")
+        d["spacing"]["gap"]["input_ns"] -= 1
+        with self.assertRaises(ValueError):
+            inputs()
+        d["spacing"]["gap"] = None
+        self.assertIsNone(inputs()["microphone"])
+        self.assertEqual(inputs()["system"]["spacing_ns"], 1215)
+
     def test_missing_bound_is_not_a_measured_zero(self):
         self.packet["read"].update(pair="unknown_unknown", server=[0, None])
         r = self.check(self.take)

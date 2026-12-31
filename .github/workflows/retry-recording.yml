@@ -1,7 +1,7 @@
 name: Check driver spacing and return order during matched CPU trials
 on:
   push:
-    branches: [probe/recheck-shared-return-timing-20261231]
+    branches: [probe/input-notification-spacing-20261231]
 permissions:
   contents: read
   checks: read
@@ -63,7 +63,7 @@ jobs:
                   print("::notice::"+str((c["take"],[[p["worker"],p["worker_returning"],p["worker_following"],p["worker_unpaired"],p["worker_other"]] for p in pairs])))
                   assert sum(g["frames"] for g in gaps)+c["unmatched_shared"]==c["media"]["shared"]
                   for g in gaps:
-                      print("::notice::gap "+str((c["take"],g)))
+                      print("::notice::gap "+str((c["take"],g["start"],g["driver_spacing_ns"],g["inputs"])))
           except Exception:
               for line in traceback.format_exc().splitlines()[-6:]:
                   print("::error::"+line[:180])

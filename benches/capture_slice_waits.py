@@ -30,6 +30,24 @@ def classify(event):
     return wait, xrun
 
 
+def input_comparison(sample):
+    """Apply a distinct elapsed time to each follower's own counter bounds."""
+    span = sample.get("input_spacing_ns")
+    if span is None:
+        return None
+    if type(span) is not int or span <= 0:
+        raise ValueError("invalid input notification spacing")
+    lo, hi = sample["capture_minus_server_ns"]
+    if lo is not None and lo >= span:
+        result = "reaches"
+    elif hi is not None and hi < span:
+        result = "below"
+    else:
+        result = "unknown"
+    return dict(spacing_ns=span, capture_minus_spacing_ns=sample["capture_ns"]-span,
+                inside=sample["both_input_signals_inside"], difference=result)
+
+
 def driver_comparison(event):
     """Keep an independent threshold for actual spacing between two driver signals."""
     target = event["frames"]*NS
@@ -47,6 +65,7 @@ def driver_comparison(event):
                 capture_both_long=min(capture)*RATE >= target, capture_ns=capture,
                 difference_ns=[event[n]["capture_minus_server_ns"] for n in TRACKS],
                 driver_spacing_ns=spacing,
+                inputs={n: input_comparison(event[n]) for n in TRACKS},
                 actual="unavailable" if spacing is None else threshold(event, spacing*RATE))
 
 
