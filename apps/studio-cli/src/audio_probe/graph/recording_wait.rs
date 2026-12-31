@@ -193,13 +193,67 @@ impl PacketLosses {
     }
 }
 
+// Keep only the measured parts of disjoint mixer losses, in mix order.
+// A position absent from either inventory stays unknown for the pair.
+#[derive(Default, Debug, PartialEq)]
+struct EmptyRanges(Vec<(Range<u64>, bool)>);
+
+impl EmptyRanges {
+    fn add(&mut self, at: u64, end: u64, empty: EmptySpan) {
+        match empty {
+            EmptySpan::None => self.0.push((at..end, false)),
+            EmptySpan::Positioned { first, frames, .. } => {
+                let Some(stop) = first.checked_add(frames) else {
+                    return;
+                };
+                let left = first.clamp(at, end);
+                let right = stop.clamp(at, end);
+                if at < left {
+                    self.0.push((at..left, false));
+                }
+                if left < right {
+                    self.0.push((left..right, true));
+                }
+                if right < end {
+                    self.0.push((right..end, false));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn frames(&self, marked: bool) -> u64 {
+        self.0
+            .iter()
+            .filter(|(_, flag)| *flag == marked)
+            .map(|(span, _)| span.end - span.start)
+            .sum()
+    }
+
+    fn write_shared(&self, out: &mut impl Write, peer: &Self, total: u64) -> io::Result<()> {
+        let mut counts = [0u64; 4];
+        let (mut i, mut j) = (0, 0);
+        while let (Some((a, system)), Some((b, mic))) = (self.0.get(i), peer.0.get(j)) {
+            let frames = a.end.min(b.end).saturating_sub(a.start.max(b.start));
+            counts[usize::from(*system) + 2 * usize::from(*mic)] += frames;
+            i += usize::from(a.end <= b.end);
+            j += usize::from(b.end <= a.end);
+        }
+        let [neither, system, mic, both] = counts;
+        let unknown = total - counts.iter().sum::<u64>();
+        writeln!(
+            out,
+            "PipeWire EMPTY coverage of {total} shared missing mix frames. Both inputs {both}, system only {system}, microphone only {mic}, neither {neither}, unknown {unknown}."
+        )
+    }
+}
+
 #[derive(Default, Debug, PartialEq)]
 struct Counts {
     packets: PacketLosses,
     // Only unique raw gaps can establish the presence or absence of a
     // positioned EMPTY declaration for a missing mixer interval.
-    empty_known: u64,
-    empty_covered: u64,
+    empty: EmptyRanges,
     // Unique missing positions by (trace index, prior packet length).
     trailing_empty: BTreeMap<(usize, u64), u64>,
     // Marker on the returning packet, independent of scheduler measurements.
@@ -260,20 +314,7 @@ impl Counts {
         if jump.stream_paused {
             *self.paused.entry(index).or_default() += frames;
         }
-        match jump.empty {
-            EmptySpan::None => self.empty_known += frames,
-            EmptySpan::Positioned {
-                first,
-                frames: length,
-                ..
-            } => {
-                if let Some(end) = first.checked_add(length) {
-                    self.empty_known += frames;
-                    self.empty_covered += end.min(at + frames).saturating_sub(first.max(at));
-                }
-            }
-            _ => {}
-        }
+        self.empty.add(at, at + frames, jump.empty);
         if let Some((cpu, [lower, upper])) = jump.worker_cpu {
             self.measured_frames += frames;
             let minimum = lower.saturating_sub(cpu);
@@ -580,13 +621,12 @@ fn write_repeated(out: &mut impl Write, name: &str, counts: &[Counts; 2]) -> io:
 
 fn write_empty(out: &mut impl Write, name: &str, counts: &[Counts; 2]) -> io::Result<()> {
     let total = counts.iter().map(Counts::total).sum::<u64>();
-    let known = counts.iter().map(|c| c.empty_known).sum::<u64>();
-    let covered = counts.iter().map(|c| c.empty_covered).sum::<u64>();
+    let outside = counts.iter().map(|c| c.empty.frames(false)).sum::<u64>();
+    let covered = counts.iter().map(|c| c.empty.frames(true)).sum::<u64>();
     writeln!(
         out,
-        "{name} EMPTY declarations for {total} missing mix frames. Covered {covered}, outside {}, unknown {}.",
-        known - covered,
-        total - known
+        "{name} EMPTY declarations for {total} missing mix frames. Covered {covered}, outside {outside}, unknown {}.",
+        total - outside - covered
     )?;
     // A gap can cross the boundary between single-input and shared loss.
     // Require both halves to be absent and uniquely attributable in the mix.
@@ -676,6 +716,7 @@ pub(in crate::audio_probe) fn recording_waits(
 ) -> io::Result<()> {
     let both = report.levels.control.both_missing_frames();
     let mut packets = [PacketLosses::default(), PacketLosses::default()];
+    let mut shared_empty = [None, None];
     for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
         let Some(missing) = report.expected.checked_sub(report.levels.received[i]) else {
             continue;
@@ -703,6 +744,7 @@ pub(in crate::audio_probe) fn recording_waits(
             write_adjacent(out, name, trace)?;
         }
         write_empty(out, name, &counts)?;
+        shared_empty[i] = Some(std::mem::take(&mut counts[1].empty));
         write_repeated(out, name, &counts)?;
         for (kind, c) in ["single-input", "shared"].into_iter().zip(counts) {
             c.write(out, name, kind)?;
@@ -713,6 +755,11 @@ pub(in crate::audio_probe) fn recording_waits(
                 write_poll(out, name, kind, peak.index, poll)?;
             }
         }
+    }
+    if both > 0
+        && let [Some(system), Some(mic)] = shared_empty
+    {
+        system.write_shared(out, &mic, both)?;
     }
     packets[0].write_pairs(out, &packets[1])
 }
@@ -846,14 +893,59 @@ mod tests {
         jumps[3].empty = EmptySpan::Disjoint;
         let counts = classify(&[2..15], &[4..8], &jumps, 2..15, [9, 4]).unwrap();
         // Covered at 3, 4, 7, 8. Unknown at 5, 6, 12, 13, 14.
-        assert_eq!(counts[0].empty_covered, 2);
-        assert_eq!(counts[1].empty_covered, 2);
+        assert_eq!(counts[0].empty.frames(true), 2);
+        assert_eq!(counts[1].empty.frames(true), 2);
         let mut out = Vec::new();
         write_empty(&mut out, "Microphone", &counts).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "Microphone EMPTY declarations for 13 missing mix frames. Covered 4, outside 4, unknown 5.\n"
         );
+    }
+
+    #[test]
+    fn shared_empty_uses_joint_positions_even_without_scheduler_measurements() {
+        let report = |system: &[Jump], mic: &[Jump]| {
+            let shared = |jumps| {
+                let span = 10..266;
+                let [_, both] =
+                    classify(from_ref(&span), from_ref(&span), jumps, 10..266, [0, 256]).unwrap();
+                both.empty
+            };
+            let mut out = Vec::new();
+            shared(system)
+                .write_shared(&mut out, &shared(mic), 256)
+                .unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let marked = |first| Jump {
+            empty: EmptySpan::Positioned {
+                first,
+                frames: 128,
+                chunks: 1,
+            },
+            ..jump(10..266, None)
+        };
+        let both = [marked(138)];
+        assert_eq!(
+            report(&both, &both),
+            "PipeWire EMPTY coverage of 256 shared missing mix frames. Both inputs 128, system only 0, microphone only 0, neither 128, unknown 0.\n"
+        );
+        assert!(report(&both, &[marked(74)]).ends_with(
+            "Both inputs 64, system only 64, microphone only 64, neither 64, unknown 0.\n"
+        ));
+        let mic = [
+            Jump {
+                empty: EmptySpan::None,
+                ..jump(10..200, None)
+            },
+            jump(50..60, None),
+            jump(200..266, None),
+        ];
+        assert!(report(&both, &mic).ends_with(
+            "Both inputs 0, system only 62, microphone only 0, neither 118, unknown 76.\n"
+        ));
+        assert!(report(&both, &[]).ends_with("unknown 256.\n"));
     }
 
     #[test]
