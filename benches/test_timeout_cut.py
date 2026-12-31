@@ -125,6 +125,24 @@ class DecoderMismatch(unittest.TestCase):
         self.assertEqual(failure.exception.prefix["tone_failures"], ["independent"])
 
 
+    def test_nonisolated_take_still_fails_after_preserving_both_routes(self):
+        import io
+        from rotation_timing import UnexpectedQueueTimeout
+        from timeout_profile import attach_profile
+
+        loss = dict(inputs=dict(microphone={}, system={}, shared={}))
+        prefix = dict(timeout={}, mix=dict(loss=loss, isolation_failure=dict(
+            expected="microphone", observed=sorted(loss["inputs"]))))
+        profiler = Mock()
+        profiler.wait.return_value = 0
+        profile = dict(deliveries=dict(system={}, microphone={}))
+        with patch("timeout_profile.deadline_profile", return_value=profile), \
+                self.assertRaises(UnexpectedQueueTimeout) as caught:
+            attach_profile(prefix, profiler, io.StringIO("[]"), {}, 0, "", [], [])
+        self.assertEqual(caught.exception.prefix["profile"], profile)
+        self.assertNotIn("decode_history", caught.exception.prefix["mix"])
+
+
 class WakeAge(unittest.TestCase):
     def cycle(self, i, signal=None, delay=0, *, sequence=None):
         stamp = 1_000_000_000 + i * 10_000_000

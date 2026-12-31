@@ -393,6 +393,11 @@ def queue_timeout(output, folder, fps, *, controlled=True, cut=None, edited=Fals
         audio.update(independent=audio_end(separate, frames, trimmed=edited),
                      continuous=audio_end(continuous, frames))
         if cut:
+            if mix["loss"] and set(mix["loss"]["inputs"]) != {cut}:
+                # The union gap cannot identify which tone should be absent.
+                # Validate the files and profile both routes before rejecting.
+                mix["isolation_failure"] = dict(expected=cut, observed=sorted(mix["loss"]["inputs"]))
+                return
             for mode, pcm in (("independent", separate), ("continuous", continuous)):
                 try:
                     evidence = timeout_tones(pcm, frames, packets, mix["loss"], cut,

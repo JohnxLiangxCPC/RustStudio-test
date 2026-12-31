@@ -47,7 +47,7 @@ def attach_profile(prefix, profiler, raw, graph, start, output, points, extra, *
         else:
             prefix["profile_error"] = type(error).__name__
         raise UnexpectedQueueTimeout(prefix) from error
-    if prefix.get("tone_failures"):
+    if prefix.get("tone_failures") or prefix.get("mix", {}).get("isolation_failure"):
         raise UnexpectedQueueTimeout(prefix)
     return prefix
 
@@ -132,7 +132,16 @@ def deadline_profile(records, graph, start, output, blocked, points, *, extra=()
             raise ValueError("missing or misplaced interruption evidence")
         origin = mix_origin(output)
         cut["interruption"] = profile_cut(cut_pairs, ticks, origin, loss["longest"], first)
-        cut["delivery"] = cut_delivery(output, cut_pairs, points, ticks, origin, loss, records)
+        if len(loss["inputs"]) == 1:
+            cut["delivery"] = cut_delivery(output, cut_pairs, points, ticks, origin, loss, records)
+        else:
+            # "shared" is an intersection of the same two inputs, never a third node.
+            deliveries = {}
+            for name in ("system", "microphone"):
+                if name in loss["inputs"]:
+                    deliveries[name] = cut_delivery(output, cut_pairs, points, ticks, origin,
+                                                    loss, records, source=name)
+            cut["deliveries"] = deliveries
     return dict(startup=startup, observed_ns=end-capture, cycles=len(ticks), missed_cycles=sum(periods)-len(periods),
                 retry_cycles=sum(last <= t["stamp"] <= end for t in ticks),
                 uncertain_cycles=sum(first <= t["stamp"] < last for t in ticks),

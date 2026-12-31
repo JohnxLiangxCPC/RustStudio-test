@@ -119,11 +119,14 @@ def native_edges(text, source, trace, cycles, records, origin):
                     coverage=gap_coverage(cycles, before, after, raw, source, info["empty"]))
 
 
-def cut_delivery(output, pairs, points, cycles, origin, loss, records):
+def cut_delivery(output, pairs, points, cycles, origin, loss, records, *, source=None):
     """Use the raw delivery, common schedstat windows and longest verified mixer loss."""
     from lite_gap_callbacks import gap_callbacks
 
-    source, = loss["inputs"]
+    if source is None:
+        source, = loss["inputs"]
+    if source not in ("microphone", "system") or source not in loss["inputs"]:
+        raise ValueError("expected a measured input route")
     gap = loss["longest"]
     span = (gap["start"], gap["start"]+gap["frames"])
     # Collapse each pair into the full time spent reading both schedstat files.
