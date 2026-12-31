@@ -1,0 +1,69 @@
+import unittest
+from unittest.mock import Mock, patch
+
+from lite_paired_schedule import Timeline, observe
+from lite_steady import run
+
+
+def readings():
+    return [(i*10, i*10+2, (i, 3_000_000 if i >= 4 else 0, i),
+             (i*2, 3_000_000 if i >= 2 else 0, i)) for i in range(9)]
+
+
+class PairedSchedule(unittest.TestCase):
+    def test_brackets_exclude_crossing_reads_and_do_not_clip_charges(self):
+        result = Timeline(readings()).bounds(11, 14, 62, 63)
+        self.assertEqual(result["inner"], dict(span_ns=[38, 42], intervals=4,
+                                                server=[4, 3_000_000, 4], capture=[8, 0, 4]))
+        self.assertEqual(result["outer"]["capture"], [14, 3_000_000, 7])
+        self.assertEqual(result["outer"]["span_ns"], [68, 72])
+
+    def test_exact_boundaries_and_incomplete_coverage(self):
+        timeline = Timeline(readings())
+        self.assertEqual(timeline.bounds(12, 20, 32, 40)["inner"]["intervals"], 1)
+        self.assertIsNone(timeline.bounds(22, 25, 39, 41)["inner"])
+        self.assertIsNone(timeline.bounds(0, 4, 80, 81)["outer"])
+        self.assertEqual(timeline.summary((10, 31))["samples"], 9)
+        with self.assertRaises(ValueError):
+            timeline.bounds(20, 19, 30, 40)
+
+    def test_regression_in_either_thread_fails(self):
+        for k in (2, 3):
+            rows = readings()
+            last = list(rows[-1])
+            last[k] = (1, 0, 0)
+            rows[-1] = tuple(last)
+            with self.assertRaises(ValueError):
+                Timeline(rows)
+        with self.assertRaises(ValueError):
+            Timeline(readings()[:2]*2)
+
+    def test_control_overlap_repeated_bounds_and_compact_tail(self):
+        def edge(a, b):
+            return dict(frames=256, driver_clock=dict(relative_ns=[a, b], core_ns=[a+1, b-1]))
+        source = dict(rows=[{}, edge(-14, 29)], tone_tail=dict(rows=[edge(31, 33)]*6))
+        result = Timeline(readings()).gaps(source, (25, 34), 128)
+        self.assertEqual(result["counts"], {"overlap_long_unknown": 1, "after_short_short": 6})
+        self.assertEqual(result["examples"][0]["index"], 1)
+        self.assertEqual(result["omitted"], 1)
+
+    def test_restores_only_the_test_worker_after_failure(self):
+        from pathlib import Path
+        daemon = Mock(pid=99)
+        daemon.poll.return_value = None
+        def observe_until_stop(server, capture, stop, ready):
+            ready.set()
+            stop.wait(1)
+        with patch("daemon_schedule.worker", return_value=(Path("/proc/99/task/100"), 7)), \
+                patch("lite_paired_schedule.os.sched_getaffinity", return_value={1, 2}), \
+                patch("lite_paired_schedule.os.sched_setaffinity") as place, \
+                patch("lite_paired_schedule._observe", side_effect=observe_until_stop):
+            with self.assertRaisesRegex(RuntimeError, "trial"):
+                with observe(daemon, None, 2):
+                    raise RuntimeError("trial")
+            self.assertEqual([c.args for c in place.call_args_list], [(100, {2}), (100, {1, 2})])
+
+    def test_pairing_requires_a_controlled_trial(self):
+        for mode in ("inherited", "shared", "other"):
+            with self.assertRaises(ValueError):
+                run(None, None, 512, paired=mode)

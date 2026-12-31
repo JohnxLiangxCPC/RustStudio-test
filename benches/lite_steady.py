@@ -104,7 +104,12 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None, audio
                 window = observe_encoder(load, row)
             else:
                 until_saved.enter_context(observe_encoder(load, row))
-    with window:
+    monitor = nullcontext()
+    if pressure is not None and "paired" in row:
+        from lite_paired_schedule import observe
+        cpu = load[0][1] if row["paired"] == "shared" else None
+        monitor = observe(audio_server, task, cpu)
+    with window, monitor as readings:
         if pressure is not None:
             capture_priority(task, row["worker_nice"], apply=True)
             pin = "inherited_load" not in row
@@ -139,6 +144,8 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None, audio
                 row["encoder_frames"] = frames
         if phases:
             closing = checkpoint()
+    if readings is not None:
+        row["_timeline"] = readings["timeline"]
     if pressure is not None:
         # Use identical observation boundaries for pinned and inherited CPU masks.
         track_load = row.get("sustained")
@@ -460,8 +467,14 @@ def review_steady(row, take, text, records, graph, points):
         if bounds:
             from lite_steady_load import windows
             row["phase_ns"] = {key: b-a for key, (a, b) in windows(bounds).items()}
+        window = row.pop("_server_window", None)
         row["returns"] = track_returns(row["inputs"], text, clocks, records, load_bounds=bounds,
-                                       server_window=row.pop("_server_window", None))
+                                       server_window=window)
+        if (timeline := row.pop("_timeline", None)) is not None:
+            row["paired_schedule"] = timeline.summary(window)
+            for name, source in row["returns"].items():
+                period = row["second_period"] if name == row["second_driver"] else row["lite_steady"]
+                source["paired_gaps"] = timeline.gaps(source, window, period)
         verify_runnable_comparison(text, row["inputs"], row["returns"])
         if row.get("wide"):
             for name, node in zip(INPUTS, NODES, strict=True):
@@ -548,7 +561,7 @@ def pressure_case(attempt):
 def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False,
         separate_encoder=False, pause_encoder=None, phases=False, defer_exit=False,
         second_driver=None, second_period=None, encoder_nice=None, wide=False, inherited_load=None,
-        sustained=False, server_hold=None):
+        sustained=False, server_hold=None, paired=None):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
     if type(sustained) is not bool or sustained and (
@@ -557,6 +570,10 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
         raise ValueError("sustained load requires a wide dual-driver encoder comparison with tones")
     if sustained:
         row["sustained"] = True
+    if paired is not None:
+        if paired not in ("inherited", "shared") or server_hold is None:
+            raise ValueError("paired scheduling requires a server control")
+        row["paired"] = paired
     if server_hold is not None:
         if type(server_hold) is not bool or not sustained or inherited_load != "active":
             raise ValueError("server control requires sustained inherited load")

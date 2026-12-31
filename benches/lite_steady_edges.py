@@ -154,6 +154,7 @@ def _unpaired(row, reason, ticks, node, by_frame, before, after, server_window):
             low, high = server_window
             # Signed offsets on the scheduled clock, never absolute times.
             clock["relative_ns"] = [ticks[starts[0]]["stamp"]-low, ticks[ends[-1]]["stamp"]-high]
+            clock["core_ns"] = [ticks[starts[-1]]["stamp"]-low, ticks[ends[0]]["stamp"]-high]
         row["driver_clock"] = clock
     if reason == "ambiguous":
         from lite_driver_steps import candidate_bounds
