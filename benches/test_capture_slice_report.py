@@ -1,0 +1,77 @@
+"""Keep observation-window xrun counts separate from whole-recording losses."""
+from unittest import TestCase
+
+from capture_slice_report import compare
+from test_full_hd_one_packet_report import trial
+
+
+def take(short, outside=False):
+    t = trial()
+    mode = "short" if short else "inherited"
+    t.update(capture_slice=dict(mode=mode, baseline_ns=2100000, active_ns=500000 if short else 2100000),
+             worker=dict(xruns=[0, 0], cycles=21375, periods=[dict(frames=128, cycles=21375)],
+                         period_changes=0, span_us=57000000, cpu_us=570000, wait_us=0 if short else 57000),
+             paired_workers=dict(sampler=dict(cpu_ns=1000, delay_us=1000)),
+             priority=dict(encoder_policy="other", encoder_nice=0, capture_nice=0, frames=1710, cpu_ns=9000),
+             extra_encoder=True, extra_encoder_fps=30, external="allowed=4 encoded=1710 load_us=9",
+             first_input="system", quantum=None, player_request="128/48000",
+             requests={"ruststudio-system": "960/48000", "ruststudio-mic": "960/48000"},
+             input_sizes={k: dict(min_frames=128, max_frames=128, size_changes=0) for k in t["cycles"]},
+             aac_cuts=dict(edited=True, cuts=[dict(file=k) for k in range(2, 8)]),
+             files=[dict(video_packets=v) for v in [300]*6+[1]], cgroup=dict(quota_us=None))
+    n = 128 if outside else 0
+    t["capture"].update(frames=1800, system=n, microphone=n, both=n, missing=n,
+                        encoder=dict(over_budget=1), drops=0, late_slots=0, repeats=0)
+    for track in t["cycles"].values():
+        track["worker_xruns"] = 0
+        if outside:
+            gap = track["gaps"][0]
+            gap["returning"] = 4
+            for edge in gap["return_window"].values():
+                edge["in_worker"] = False
+        else:
+            track["gaps"].clear()
+    if outside:
+        t["one_packet"][0]["matched"] = False
+    else:
+        t.update(aac_losses=[], one_packet=[])
+    return t
+
+
+class SliceSummary(TestCase):
+    def setUp(self):
+        self.rows = [take(False, True), take(True), take(True), take(False)]
+
+    def test_orders_scope_wait_denominator_and_overlap(self):
+        for rows in (self.rows, self.rows[1:]+self.rows[:1]):
+            data = compare(rows)
+            self.assertEqual(data["inherited"]["missing"], 128)
+            self.assertEqual(data["inherited"]["return_outside"], 128)
+            self.assertEqual(data["inherited"]["system_xruns"], 0)
+            self.assertEqual(data["inherited"]["wait_ms_per_second"], 1)
+            self.assertEqual(data["short"]["wait_ms_per_second"], 0)
+            self.assertEqual(data["short"]["cpu_ms_per_second"], 10)
+            self.assertEqual(data["short"]["missing"], 0)
+
+    def test_unbalanced_orders_and_changed_conditions_fail(self):
+        with self.assertRaises(ValueError):
+            compare(self.rows[:3])
+        self.rows[1], self.rows[3] = self.rows[3], self.rows[1]
+        with self.assertRaises(ValueError):
+            compare(self.rows)
+
+    def test_reject_invalid_or_partial_evidence(self):
+        for key, field, value in (("capture_slice", "baseline_ns", 2000000),
+                                  ("capture_slice", "active_ns", 2100000), ("capture", "missing", 1),
+                                  ("priority", "encoder_nice", 1), ("worker", "period_changes", 1),
+                                  ("worker", "wait_us", -1), ("worker", "xruns", [0, 1]),
+                                  ("cgroup", "quota_us", 40), ("aac_cuts", "edited", False)):
+            self.rows[1] = take(True)
+            self.rows[1][key][field] = value
+            with self.subTest(key=key, field=field), self.assertRaises(ValueError):
+                compare(self.rows)
+        for change in (dict(stage="profile"), dict(packet_summary={}), dict(audio_server_pause={}),
+                       dict(player_request="256/48000"), dict(files=[])):
+            self.rows[1] = dict(take(True), **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                compare(self.rows)
