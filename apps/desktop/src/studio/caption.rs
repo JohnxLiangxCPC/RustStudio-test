@@ -312,7 +312,7 @@ mod tests {
                 |events,
                  caption: &mut Caption,
                  pending: &mut Option<crate::text_input::Preedit>| {
-                    let out = ctx.run_ui(
+                    let mut out = ctx.run_ui(
                         egui::RawInput {
                             events,
                             ..Default::default()
@@ -322,6 +322,7 @@ mod tests {
                             caption.controls(ui, updating, true, pending);
                         },
                     );
+                    out.textures_delta.clear();
                     assert!(
                         !out.viewport_output[&ViewportId::ROOT]
                             .commands
