@@ -62,9 +62,37 @@ class RecorderPeerWaits(unittest.TestCase):
             self.assertTrue(case["peer"]["missing_inside"])
             self.assertEqual(case["peer"]["return_inside"], case["ready_first"])
             self.assertNotEqual(case["ready"]["return_inside"], case["ready_first"])
-        self.data["earlier"]["other"]["ready"]["wait_ns"] += 1
+        ready = self.data["earlier"]["other"]["ready"]
+        for case in (a, b):
+            ready["before_callback"] = case["ready_first"]
+            self.assertEqual(self.parse(self.take)[0]["cases"], [case])
+        ready["before_callback"] = 0
+        with self.assertRaisesRegex(ValueError, "ready order"):
+            self.parse(self.take)
+        del ready["before_callback"]
+        ready["wait_ns"] += 1
         with self.assertRaisesRegex(ValueError, "ready poll"):
             self.parse(self.take)
+
+    def test_ready_order_needs_one_callback_and_one_ready(self):
+        from full_hd_dispatch import attach_ready
+        self.data.update(intervening=2)
+        other = dict(count=1, interrupted=0, wall_ns=90, cpu_ns=3)
+        self.data["earlier"]["other"] = other
+        totals = ("system gap ready: 0 1 polls without audio callback, max result 1, "
+                  "elapsed 90 ns, CPU 3 ns, wait 80 ns")
+        order = "system gap ready order: 0 before callback\n"
+        attach_ready(totals, "system", [self.gap])
+        self.assertNotIn("before_callback", other["ready"])
+        for word in ("before", "after"):
+            attach_ready(order.replace("before", word)+totals, "system", [self.gap])
+            self.assertIs(other["ready"]["before_callback"], word == "before")
+        for bad in (order+order, order.replace("before", "unknown"), order.replace("0", "1")):
+            with self.assertRaisesRegex(ValueError, "ready order"):
+                attach_ready(bad+totals, "system", [self.gap])
+        self.data["intervening"] = 3
+        with self.assertRaisesRegex(ValueError, "ready order"):
+            attach_ready(order+totals, "system", [self.gap])
 
     def test_only_unique_and_complete_coverage(self):
         for obj, key, bad in ((self.loss, "frames", 100), (self.gap, "driver_step", 255),

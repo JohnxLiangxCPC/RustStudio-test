@@ -375,7 +375,12 @@ def recorder_peer_polls(dispatch, frames):
         return dict(exit_ns=exit_ns, wait_ns=wait, missing_inside=inside(missing), return_inside=inside(0))
 
     cases = []
-    for ready_first in ([False, True] if other else [None]):
+    orders = [False, True] if other else [None]
+    if other and "before_callback" in ready:
+        if type(ready["before_callback"]) is not bool:
+            raise ValueError("invalid ready order")
+        orders = [ready["before_callback"]]
+    for ready_first in orders:
         following = 0 if ready_first else extra
         peer = peer_window(cb, total, parts["between_polls"], offsets(end, following))
         if peer is None:

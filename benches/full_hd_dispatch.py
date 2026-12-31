@@ -118,6 +118,25 @@ def attach_ready(text, name, gaps):
             raise ValueError("inconsistent ready poll timing")
         other["ready"] = dict(count=count, max_result=result, wall_ns=wall, cpu_ns=cpu, wait_ns=wait)
 
+    # Older traces carry totals only. Do not infer an order from the text
+    # position of the two independently emitted summaries.
+    prefix = f"{name} gap ready order:"
+    previous = -1
+    for line in text.splitlines():
+        if not line.startswith(prefix):
+            continue
+        match = re.fullmatch(prefix + r" ([0-9]{1,2}) (before|after) callback", line)
+        if not match or not previous < int(match[1]) < len(gaps):
+            raise ValueError("invalid ready order")
+        previous = int(match[1])
+        dispatch = gaps[previous]["dispatch"]
+        earlier = dispatch.get("earlier") or {}
+        ready = earlier.get("other", {}).get("ready", {})
+        if (dispatch.get("intervening") != 2 or earlier.get("callback", {}).get("count") != 1
+                or ready.get("count") != 1 or earlier["other"]["count"] != 1):
+            raise ValueError("inconsistent ready order")
+        ready["before_callback"] = match[2] == "before"
+
 
 def delivery_order(cycles, end, pair, dispatch):
     """Locate worker handoff relative to the next driver and input notifications."""
