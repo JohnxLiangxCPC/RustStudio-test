@@ -419,14 +419,15 @@ def review_steady(row, take, text, records, graph, points):
             raise ValueError("final audio affinity disagrees with the external worker observation")
         row["worker_cpus_at_stop"] = expected
     count, = re.findall(r"^Lite saved (\d+) frames$", text, re.M)
-    if not 720 <= int(count) < 810:
+    fps = row.get("steady_fps", 30)
+    if fps not in (30, 60) or not 24*fps <= int(count) < 27*fps:
         raise ValueError("unexpected steady duration")
     row["inputs"] = reports(text, traced=row["trace"])
     for name, entry in row["inputs"].items():
         entry["unmarked"] = unmarked_widths(text, name, entry)
         entry["retrieval"] = late_intervals(text, name, entry["packets"], entry["gaps"], "dequeue")
         entry["delivery"] = late_intervals(text, name, entry["packets"], entry["gaps"], "delivery")
-    row["shared"] = shared_buffer_gaps(text, row["inputs"], int(count)*1600)
+    row["shared"] = shared_buffer_gaps(text, row["inputs"], int(count)*(48000//fps))
     row["stage"] = "steady-driver"
     profile = dict(separate=row.get("second_driver", "shared"))
     cycles = verify(records, points[0][1], points[-1][0], graph, profile,
@@ -501,7 +502,9 @@ def review_steady(row, take, text, records, graph, points):
     row["stage"] = "steady-decode"
     if row.get("draft"):
         from lite_overlay import check, costs
-        row["overlay"] = check(take, text)
+        if fps == 60 and text.splitlines().count("Lite verified 720p60 preview, F9 and saved take.") != 1:
+            raise ValueError("missing 60 fps saved mode")
+        row["overlay"] = check(take, text, fps=fps)
         row["program_cost"] = costs(text, int(count))
     if row.get("loud_mix"):
         from recording_content import LEAD_IN, tone_level
@@ -548,7 +551,7 @@ def review_steady(row, take, text, records, graph, points):
             raise ValueError("expected a whole number of 10 ms windows for AAC replay")
         row["decoded"] = summarize(inspect(take, 30, int(count), shared=set()))
     else:
-        row["decoded"] = inspect(take, 30, int(count))
+        row["decoded"] = inspect(take, fps, int(count))
 
 
 def pressure_case(attempt):

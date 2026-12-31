@@ -1747,7 +1747,7 @@ fn lite_session() {
         None
     };
     let steady = parent.is_some()
-        && scenario == "lite-paced"
+        && matches!(scenario.as_str(), "lite-paced" | "lite-720p60")
         && env::var_os("RUSTSTUDIO_PRIVATE_STEADY").as_deref() == Some("1".as_ref());
     let (timeout, max_seconds) = if steady {
         (38, 27)
@@ -1763,8 +1763,8 @@ fn lite_session() {
     let slow_reader = scenario == "lite-slow-reader" && parent.is_some();
     let cadence =
         matches!(scenario.as_str(), "lite-cadence" | "lite-cadence-full-hd") && parent.is_some();
-    let paced =
-        matches!(scenario.as_str(), "lite-paced" | "lite-paced-full-hd") && parent.is_some();
+    let paced = steady
+        || (matches!(scenario.as_str(), "lite-paced" | "lite-paced-full-hd") && parent.is_some());
     let (mut passes, mut adjusted) = (0u32, 0u32);
     let mut longest = Duration::ZERO;
     let fps = desktop.recorder.mode().fps();

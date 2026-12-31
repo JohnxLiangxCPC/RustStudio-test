@@ -1,4 +1,4 @@
-"""Read two interior blocks of the Mint layer in decoded 720p30 MP4s."""
+"""Read two interior blocks of the Mint layer in decoded 720p MP4s."""
 import os
 import subprocess
 
@@ -33,7 +33,18 @@ def image_trial(lite, portal, period):
         return row
 
 
-def check(folder, text=""):
+def fade_trial(lite, portal, period, fps):
+    """Exercise the same live scene edits with either 720p output cadence."""
+    from pipewire_retry_recording import trial
+
+    if fps not in (30, 60) or period not in (128, 512):
+        raise ValueError("expected a private 720p draft profile")
+    row = dict(lite_steady=period, trace=True, restart=False, draft=True)
+    trial(lite, portal, fps, row, profile=True)
+    return row
+
+
+def check(folder, text="", *, fps=30):
     # Compare raw limited-range Y, U and V to avoid display conversion and
     # leave two seconds around each UI action for scheduling and rotation.
     r, g, b = 88, 217, 186
@@ -53,24 +64,24 @@ def check(folder, text=""):
                 "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-i", path, "-map", "0:v:0",
                 "-vf", f"crop=8:8:{x}:{y},format=yuv420p", "-fps_mode", "passthrough",
                 "-f", "rawvideo", "-"], timeout=20)
-            if len(raw) != 30*96:
-                raise ValueError("expected 30 decoded overlay blocks")
+            if len(raw) != fps*96:
+                raise ValueError("expected one second of decoded overlay blocks")
             hits = 0
             for start in range(0, len(raw), 96):
                 block = raw[start:start+96]
                 values = sum(block[:64])/64, sum(block[64:80])/16, sum(block[80:])/16
                 hits += all(abs(v-t) <= 8 for v, t in zip(values, expected, strict=True))
             counts.append(hits)
-        if counts != [30 if active else 0]*len(probes):
+        if counts != [fps if active else 0]*len(probes):
             raise ValueError(f"unexpected overlay in segment {number}: {counts}")
         observed[number] = counts
     if os.environ.get("RUSTSTUDIO_PRIVATE_CAPTION"):
-        observed["caption"] = caption_match(folder, text)
-    observed["fade"] = decoded_fade(folder)
+        observed["caption"] = caption_match(folder, text, fps=fps)
+    observed["fade"] = decoded_fade(folder, fps=fps)
     return observed
 
 
-def caption_match(folder, text):
+def caption_match(folder, text, *, fps=30):
     """Check the glyph shape rather than accepting any white rectangle."""
     import json
     import re
@@ -86,7 +97,7 @@ def caption_match(folder, text):
             "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-i", folder/f"{number:05d}.mp4",
             "-map", "0:v:0", "-vf", "crop=128:48:512:312,extractplanes=y",
             "-fps_mode", "passthrough", "-f", "rawvideo", "-"], timeout=20)
-        if len(raw) != 30*128*48:
+        if len(raw) != fps*128*48:
             raise ValueError("unexpected caption patch count")
         errors = []
         for start in range(0, len(raw), 128*48):
@@ -102,7 +113,7 @@ def caption_match(folder, text):
     return result
 
 
-def decoded_fade(folder):
+def decoded_fade(folder, *, fps=30):
     # At (128, 64) the opaque Coral placement replaces opaque Mint.
     values = []
     for part in (10, 11, 12):
@@ -110,28 +121,31 @@ def decoded_fade(folder):
             "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-i", folder/f"{part:05d}.mp4",
             "-map", "0:v:0", "-vf", "crop=8:8:128:64,format=yuv420p", "-fps_mode", "passthrough",
             "-f", "rawvideo", "-"], timeout=20)
-        if len(raw) != 30*96:
+        if len(raw) != fps*96:
             raise ValueError("expected a full second of transition samples")
         for start in range(0, len(raw), 96):
             block = raw[start:start+96]
             values.append(round(sum(block[80:])/16))
-    return verify_fade(values)
+    return verify_fade(values, fps=fps)
 
 
-def verify_fade(values):
-    """Check the full 30 fps V-plane trajectory, allowing an unknown UI dispatch offset."""
+def verify_fade(values, *, fps=30):
+    """Check a 300 ms V-plane trajectory, allowing an unknown UI dispatch offset."""
     def v(r, g, b):
         return 128+round(.4392*r-.3989*g-.0403*b)
     a, b = v(88, 217, 186), v(249, 121, 109)
-    if len(values) != 90:
+    if fps not in (30, 60) or len(values) != 3*fps:
         raise ValueError("incomplete transition")
+    steps, margin = fps*3//10, fps//6
+
     def error(start):
-        return max(abs(value-round(a+(b-a)*min(9, max(0, i-start))/9))
+        return max(abs(value-round(a+(b-a)*min(steps, max(0, i-start))/steps))
                    for i, value in enumerate(values))
-    deviation, start = min((error(k), k) for k in range(5, 76))
-    if deviation > 8:
+
+    deviation, start = min((error(k), k) for k in range(margin, len(values)-steps-margin))
+    if deviation > (8 if fps == 30 else 5):
         raise ValueError(f"unexpected transition curve at {start} with error {deviation}")
-    return dict(first=start, maximum_error=deviation, v=values[start:start+10])
+    return dict(first=start, maximum_error=deviation, v=values[start:start+steps+1])
 
 
 def costs(text, frames):

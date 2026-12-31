@@ -1696,8 +1696,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             from lite_steady import capture_failure, measure, review_steady
 
             period = row["lite_steady"]
-            if fps != 30 or not profile or period not in (128, 512):
-                raise ValueError("expected a steady 720p30 capture on the isolated audio server")
+            if not profile or period not in (128, 512) or fps not in (30, 60):
+                raise ValueError("expected a steady 720p capture on the isolated audio server")
+            if fps == 60 and (not row.get("draft") or any(row.get(k) for k in
+                    ("loud_mix", "tones", "restart", "second_driver", "attempt"))):
+                raise ValueError("60 fps steady capture requires the isolated draft trial")
+            row["steady_fps"] = fps
             if "second_period" not in row:
                 run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum",
                     str(period))
@@ -1724,7 +1728,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
             profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, raw)
             row["stage"] = "start-steady"
-            proc = launch(24, ["lite-paced", folder], log)
+            proc = launch(24, ["lite-720p60" if fps == 60 else "lite-paced", folder], log)
             try:
                 graph = connect()
                 row["stage"] = "sample-steady"

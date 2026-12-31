@@ -17,6 +17,23 @@ class ProgramCost(unittest.TestCase):
 
 
 class Transition(unittest.TestCase):
+    def test_sixty_fps_requires_eighteen_steps_even_across_a_segment_cut(self):
+        from lite_overlay import verify_fade
+        a = 128+round(.4392*88-.3989*217-.0403*186)
+        b = 128+round(.4392*249-.3989*121-.0403*109)
+
+        def samples(steps):
+            return [a]*57+[round(a+i*(b-a)/steps) for i in range(steps+1)]+[b]*(122-steps)
+
+        values = samples(18)
+        report = verify_fade(values, fps=60)
+        self.assertEqual((report["first"], report["maximum_error"], len(report["v"])), (57, 0, 19))
+        for wrong in (values[:-1], samples(9), samples(36), [a]*60+[b]*120, list(reversed(values))):
+            with self.assertRaises(ValueError):
+                verify_fade(wrong, fps=60)
+        with self.assertRaises(ValueError):
+            verify_fade([a]*72, fps=24)
+
     def test_nine_frame_blend_can_cross_file_boundary_but_a_cut_fails(self):
         from lite_overlay import verify_fade
         a = 128+round(.4392*88-.3989*217-.0403*186)
