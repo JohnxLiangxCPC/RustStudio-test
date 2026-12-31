@@ -174,6 +174,69 @@ def read_coverage(tracks, losses):
     return result
 
 
+def counter_coverage(take, tracks):
+    """Partition decoded losses by packet counter bounds and capture runnable wait."""
+    broken = take.get("discontinuity", {})
+    if "uninterrupted" in broken and "unaligned" in broken:
+        raise ValueError("conflicting packet counter sources")
+    data = broken.get("uninterrupted", broken.get("unaligned", {}))
+    if "gap_bounds" not in data:
+        return None
+    if "uninterrupted" in broken:
+        skips = data["skips"]
+        last = -1
+        if not 1 <= len(skips) <= 64:
+            raise ValueError("invalid skip count")
+        for skip in skips:
+            at, size, missing = (skip[k] for k in ("offset_ns", "span_ns", "missing"))
+            if (any(type(v) is not int for v in (at, size, missing))
+                    or at < max(last, 0) or size < 0 or missing <= 0):
+                raise ValueError("invalid skipped sequence")
+            last = at+size
+    previous = 0
+    for loss in take["aac_losses"]:
+        at, size = loss["start"], loss["frames"]
+        if (type(at) is not int or type(size) is not int or at < previous or size <= 0
+                or not loss["inputs"] or not set(loss["inputs"]).issubset(INPUTS)):
+            raise ValueError("invalid decoded counter interval")
+        previous = at+size
+    result = {}
+    for name in INPUTS:
+        gaps, bounds = tracks[name]["gaps"], data["gap_bounds"][name]
+        if len(bounds) != len(gaps):
+            raise ValueError("incomplete packet bounds")
+        rows = result[name] = {}
+        for loss in take["aac_losses"]:
+            owners = loss["inputs"].get(name)
+            if owners is None:
+                continue
+            xrun = wait = "unknown"
+            if len(owners) == 1:
+                i, = owners
+                if type(i) is not int or not 0 <= i < len(gaps):
+                    raise ValueError("invalid packet index")
+                gap, bound = gaps[i], bounds[i]
+                if not gap["start"] <= loss["start"] < loss["start"]+loss["frames"] <= gap["start"]+gap["frames"]:
+                    raise ValueError("decoded loss outside packet gap")
+                if bound is not None:
+                    lo, hi = bound["minimum"], bound["maximum"]
+                    a, b = bound["observations"]
+                    if (any(type(v) is not int for v in (lo, hi, a, b))
+                            or min(a, b) <= 0 or not 0 <= lo <= hi or a == b == 1 and lo != hi):
+                        raise ValueError("invalid xrun range")
+                    xrun = "rise" if lo else "uncertain" if hi else "flat"
+                ns, prior = gap["wait_ns"], gap["prior_frames"]
+                if ns is not None:
+                    if type(ns) is not int or ns < 0 or type(prior) is not int or prior <= 0:
+                        raise ValueError("invalid packet wait")
+                    wait = "reached" if ns*48000 >= prior*10**9 else "below"
+            group = rows.setdefault(xrun, dict(below=0, reached=0, unknown=0))
+            group[wait] += loss["frames"]
+        if sum(sum(group.values()) for group in rows.values()) != take["capture"][name]:
+            raise ValueError("incomplete decoded counter coverage")
+    return result
+
+
 def summarize(take):
     """Pair only identical mix ranges and retain rejected clocks as rejected."""
     strict = take["stage"] == "complete"
@@ -215,6 +278,7 @@ def summarize(take):
         pairs.append(row)
     return dict(continuous_clock=strict, candidates={k: len(v) for k, v in selected.items()}, pairs=pairs,
                 buffered_by_empty=buffered_coverage(tracks, take["aac_losses"]),
+                counter_coverage=counter_coverage(take, tracks),
                 reads_outside_holes=read_coverage(tracks, take["aac_losses"]))
 
 

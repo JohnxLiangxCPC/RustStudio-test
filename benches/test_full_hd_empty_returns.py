@@ -20,6 +20,38 @@ def fixture():
 
 
 class EmptyPair(unittest.TestCase):
+    def test_packet_counters_separate_unavailable_from_unresolved_rises(self):
+        take = fixture()
+        take["capture"] = dict.fromkeys(("system", "microphone"), 256)
+        take["packets"]["microphone"]["gaps"][0]["wait_ns"] = 2_666_667
+        bounds = dict(system=[dict(minimum=0, maximum=1, observations=[1, 2])], microphone=[None])
+        data = dict(gap_bounds=bounds, skips=[dict(offset_ns=123, span_ns=10, missing=1)])
+        take["discontinuity"] = dict(uninterrupted=data)
+
+        def check():
+            return summarize(take)["counter_coverage"]
+
+        self.assertEqual(check()["system"]["uncertain"]["below"], 256)
+        self.assertEqual(check()["microphone"]["unknown"]["reached"], 256)
+        bounds["system"][0]["maximum"] = 0
+        bounds["microphone"][0] = dict(minimum=1, maximum=2, observations=[2, 2])
+        self.assertEqual(check()["system"]["flat"]["below"], 256)
+        self.assertEqual(check()["microphone"]["rise"]["reached"], 256)
+        take["aac_losses"] *= 2
+        with self.assertRaisesRegex(ValueError, "counter interval"):
+            check()
+        take["aac_losses"].pop()
+        bounds["microphone"][0]["observations"] = [1, 1]
+        with self.assertRaisesRegex(ValueError, "xrun range"):
+            check()
+        take["discontinuity"]["unaligned"] = data
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            check()
+        del take["discontinuity"]["unaligned"]
+        data["skips"][0]["missing"] = 0
+        with self.assertRaisesRegex(ValueError, "skipped sequence"):
+            check()
+
     def test_read_waits_cross_markers_and_preserve_raw_packet_holes(self):
         take = fixture()
         tracks = take["packets"]
