@@ -404,16 +404,62 @@ def first_empty_poll(gap):
                 routes=routes[first:], local_ns=local, final_ns=final)
 
 
+def staggered_pcm_return(name, early, late, first, second, source, target, clock):
+    """The two traces cover [prior PCM, EMPTY] and [EMPTY, next PCM]."""
+    if (first["routes"] != ["peer_pcm", "empty_sized"]
+            or second["routes"] != ["empty_sized", "peer_pcm"]
+            or "last_route" not in first or "last_route" not in second):
+        return None
+    # The later trace includes the entire first PCM poll. Its prefix
+    # through the first callback is independently timed by the early route.
+    before = second["before_ns"] - source["before"]
+    prefix = second["before_first_ns"] - early["final_ns"]
+    prior_before = first["before_ns"] - before
+    prior_prefix = first["before_first_ns"] - prefix
+    prior_wait = first["waits_ns"][0]
+    after_exit = prefix - before - early["waits_ns"][0]
+    if min(before, prior_before, after_exit, prior_prefix-prior_before-prior_wait) < 0:
+        return None
+
+    # Only use the first local EMPTY as the shared poll's first callback
+    # when the two callback windows establish that ordering on their own.
+    if early["local_ns"][1] >= late["local_ns"][0]:
+        return None
+    lead = first["last_route"]["lead_ns"]
+    other = second["last_route"]["lead_ns"]
+    total = second["wall_ns"] - second["before_first_ns"]
+    # x is the EMPTY poll tail, y the first PCM poll tail. x+y=total.
+    # x cannot exceed either trace's total tails or the early local lead.
+    limit = min(first["wall_ns"]-first["before_first_ns"], total, lead)
+    if limit < max(0, lead-source["between_polls"]):
+        return None
+    # For PCM callback separation d, the two EMPTY entries are d-shift
+    # apart. Both must fit in x. The two intervening loop delays after
+    # EMPTY and PCM sum to lead+d-final-total, bounded by the later trace.
+    final = late["final_ns"]
+    shift = final + other - early["final_ns"] - lead
+    low = max(clock[0], final+total-limit, shift)
+    high = min(clock[1], final+total-lead+target["between_polls"], shift+limit)
+    if low > high:
+        return None
+    return dict(first=name, callback_delay_ns=[low, high], prior_peer_wait_ns=prior_wait,
+                empty_exit_ns=[t-after_exit for t in early["local_ns"]])
+
+
 def split_pcm_return(rows, name, early, late):
     """One route's final PCM poll must be exactly the peer's extra iteration."""
     other = "system" if name == "microphone" else "microphone"
     a, b = (rows[n]["dispatch"] for n in (name, other))
     first, second = (d["earlier"]["callback"] for d in (a, b))
     source, target = a["poll_ns"], b["poll_ns"]
-    if (first["count"] != 1 or second["count"] != 2
-            or source.get("first_to_input") != 0 or target.get("first_to_input") != 0
-            or late["waits_ns"] != [early["waits_ns"][0], source["wait"]]
-            or second["before_ns"] != first["before_ns"]+source["before"]
+    if (second["count"] != 2 or source.get("first_to_input") != 0 or target.get("first_to_input") != 0
+            or late["waits_ns"] != [early["waits_ns"][0], source["wait"]]):
+        return None
+    a0, a1 = a["callback_cycle_ns"]
+    b0, b1 = b["callback_cycle_ns"]
+    if first["count"] == 2:
+        return staggered_pcm_return(name, early, late, first, second, source, target, (b0-a1, b1-a0))
+    if (first["count"] != 1 or second["before_ns"] != first["before_ns"]+source["before"]
             or second["before_first_ns"] != first["before_first_ns"]+early["final_ns"]):
         return None
     # The early trace stops measuring at the first callback. The later
@@ -421,8 +467,6 @@ def split_pcm_return(rows, name, early, late):
     tail = second["after_ns"]-first["after_ns"]-source["after"]
     if tail < 0:
         return None
-    a0, a1 = a["callback_cycle_ns"]
-    b0, b1 = b["callback_cycle_ns"]
     lower = max(b0-a1, tail+late["final_ns"])
     upper = min(b1-a0, tail+late["final_ns"]+target["between_polls"])
     if lower > upper:
@@ -454,6 +498,9 @@ def paired_empty_poll(rows, size):
             return None
     lo = max(system["exit_ns"][0], mic["exit_ns"][0])
     hi = min(system["exit_ns"][1], mic["exit_ns"][1])
+    if split and "empty_exit_ns" in split:
+        left, right = split.pop("empty_exit_ns")
+        lo, hi = max(lo, left), min(hi, right)
     if lo > hi:
         return None
     wait = system["waits_ns"][0]
