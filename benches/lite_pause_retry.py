@@ -202,6 +202,52 @@ def interrupted_pictures(text, files):
     return frames
 
 
+def saved_return(text, edits):
+    """Match the first stable 10 ms to the presented AAC tracks of this attempt."""
+    bounds = [s for s in text.splitlines() if s.startswith("Lite return mix bounds")]
+    counts = [s for s in text.splitlines() if s.startswith("Lite Stable 10 ms")]
+    locations = [s for s in text.splitlines() if s.startswith("Lite Saved return")]
+    if not (bounds or counts or locations):
+        return None
+    if len(bounds) != 1:
+        raise ValueError("expected one saved return interval")
+    match = re.fullmatch(r"Lite return mix bounds (\d+) (\d+)", bounds[0])
+    starts = re.findall(r"^Lite Longest recovered wait .*?, stable from frame (\d+),", text, re.M)
+    if not match or len(starts) != 1:
+        raise ValueError("missing saved mix bounds or stable return")
+    left, right = map(int, match.groups())
+    first = int(starts[0])
+    lengths = [e["frames"] for e in edits]
+    if not lengths or min(lengths) <= 0 or right <= left or right-left+LEAD_IN != sum(lengths):
+        raise ValueError("return timeline differs from MP4 edits")
+    begin, end = max(first, left), min(first+480, right)
+    inside = max(0, end-begin)
+    expected = (f"Lite Stable 10 ms after longest recovered wait (stereo frames): "
+                f"{inside} in published MP4s, {480-inside} outside")
+    if counts != [expected]:
+        raise ValueError("wrong saved return overlap")
+    result = dict(inside=inside, preroll=left)
+    expected_files = []
+    if inside:
+        # Locate the last included sample, keeping an exclusive end at a cut in the earlier file.
+        def locate(position):
+            offset = position-left+LEAD_IN
+            for index, size in enumerate(lengths, 1):
+                if offset < size:
+                    return index, offset
+                offset -= size
+            raise ValueError("return outside MP4s")
+
+        a, start = locate(begin)
+        b, last = locate(end-1)
+        expected_files.append(f"Lite Saved return at 48 kHz: {a:05}.mp4 frame {start} to "
+                              f"{b:05}.mp4 frame {last+1} (end excluded)")
+        result.update(first_file=a, start=start, last_file=b, end=last+1)
+    if locations != expected_files:
+        raise ValueError("saved return differs from MP4 sample locations")
+    return result
+
+
 def review(row, text, first, saved, inspect):
     scenario, source, retry = CASES[row["lite_pause_retry"]]
     access = scenario == "lite-retry-source-hidden"
@@ -292,7 +338,10 @@ def review(row, text, first, saved, inspect):
                           system_hz=system_hz, edited=edited)
         if edited:
             from retry_edits import presentation
-            result["presentation"] = presentation(first_report if failed else retry_report, checked["edits"])
+            attempt = first_report if failed else retry_report
+            result["presentation"] = presentation(attempt, checked["edits"])
+            if window := saved_return(attempt, checked["edits"]):
+                result["saved_return"] = window
         if "mp4" not in result or (checked["segments"] != retained if failed else checked["segments"] < 2):
             raise ValueError("unexpected number of verified MP4s")
         result.update(files=checked["segments"], pictures=checked["pictures"], windows=checked["windows"])

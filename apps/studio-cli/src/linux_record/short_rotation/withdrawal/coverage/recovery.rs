@@ -126,7 +126,25 @@ impl Capture {
                 "\nRecovered wait loss at 48 kHz: {system} system only, {mic} microphone only, {both} both missing"
             ));
         }
-        assert_eq!(observed, Some(line));
+        let observed = observed.unwrap();
+        if expected.complete > 0
+            && let Some(saved) = control.published_mix_range()
+            && !saved.is_empty()
+        {
+            let first = (expected.longest_start + expected.longest) as u64;
+            let inside = (first..first + BLOCK as u64).filter(|p| saved.contains(p)).count();
+            line.push_str(&format!(
+                "\nStable 10 ms after longest recovered wait (stereo frames): {inside} in published MP4s, {} outside",
+                BLOCK - inside
+            ));
+            if inside > 0 {
+                let (summary, file) = observed.rsplit_once('\n').unwrap();
+                assert!(file.starts_with("Saved return at 48 kHz: "));
+                assert_eq!(summary, line);
+                return;
+            }
+        }
+        assert_eq!(observed, line);
     }
 
     pub(in super::super) fn recovery(

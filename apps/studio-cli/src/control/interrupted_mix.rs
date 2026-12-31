@@ -142,6 +142,27 @@ impl Control {
         })
     }
 
+    /// Locate only the confirming window after the longest recovered wait.
+    /// This is an interval of valid input, even when the PCM is silent.
+    pub(super) fn append_stable_return(&self, report: &mut String, first: u64, mixed: u64) {
+        let Some(end) = first.checked_add(studio_core::audio::FRAMES as u64) else {
+            return;
+        };
+        if end <= mixed
+            && let Some(saved) = self.published_mix_range()
+            && !saved.is_empty()
+            && saved.end <= mixed
+            && let Some(window) = self.gap_publication(first..end)
+        {
+            append_publication(
+                report,
+                "Stable 10 ms after longest recovered wait",
+                "Saved return at 48 kHz",
+                window,
+            );
+        }
+    }
+
     // The bounded file index can run out before the recording ends. Keep
     // the exact overlap even if the local positions cannot be recovered.
     fn gap_publication(&self, gap: Range<u64>) -> Option<InputGapPublication> {

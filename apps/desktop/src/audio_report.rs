@@ -553,6 +553,8 @@ pub(super) fn check_worker_timing(report: &str, signal: &studio_recorder::Contro
         for prefix in [
             "Longest recovered wait in full mix at 48 kHz:",
             "Recovered wait loss at 48 kHz:",
+            "Stable 10 ms after longest recovered wait",
+            "Saved return at 48 kHz:",
         ] {
             let lines: Vec<_> = report.lines().filter(|s| s.starts_with(prefix)).collect();
             let expected: Vec<_> = summary.lines().filter(|s| s.starts_with(prefix)).collect();
@@ -560,6 +562,10 @@ pub(super) fn check_worker_timing(report: &str, signal: &studio_recorder::Contro
             if let [line] = lines.as_slice() {
                 println!("Lite {line}");
             }
+        }
+        if summary.contains("Longest recovered wait in full mix") {
+            let saved = signal.published_mix_range().expect("confirmed recording");
+            println!("Lite return mix bounds {} {}", saved.start, saved.end);
         }
         let t = timing.expect("Linux worker scheduling counters");
         assert!(!t.elapsed.is_zero() && t.runtime_ns > 0 && t.timeslices > 0);

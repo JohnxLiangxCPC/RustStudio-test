@@ -29,7 +29,9 @@ impl Control {
         if let Some(wait) = longest
             && wait.span.end.checked_add(FRAMES as u64)? <= mixed
         {
+            let first = wait.span.end;
             write!(report, "\n{}", location(wait)).ok()?;
+            self.append_stable_return(&mut report, first, mixed);
         }
         Some(report)
     }

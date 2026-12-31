@@ -1948,6 +1948,16 @@ fn published_gap_follows_the_aac_cut_and_ignores_unsaved_samples() {
         }
         assert_eq!(control.completed_segments(), 1);
         assert_eq!(control.published_submission_frames(), Some(48000 - lead));
+        let stable = |start| {
+            let mut text = String::new();
+            control.append_stable_return(&mut text, start, 60_000);
+            text
+        };
+        let partial = stable(47999 - lead);
+        assert!(partial.contains("1 in published MP4s, 479 outside"));
+        assert!(partial.ends_with("00001.mp4 frame 47999 to 00001.mp4 frame 48000 (end excluded)"));
+        assert!(stable(48000 - lead).ends_with("0 in published MP4s, 480 outside"));
+        assert!(stable(59_521).is_empty());
         assert_eq!(gap(48000 - lead, 128), None);
         assert_eq!(gap(47999 - lead, 200).unwrap().frames, 1);
         assert_eq!(session.finish(mode.fps() + 3).unwrap(), 2);
@@ -1957,6 +1967,10 @@ fn published_gap_follows_the_aac_cut_and_ignores_unsaved_samples() {
             (1, 48127, 2, 1)
         );
         control.set_mix_preroll(120);
+        assert!(stable(0).contains("360 in published MP4s, 120 outside"));
+        let crossing = stable(120 + 48127 - lead);
+        assert!(crossing.contains("480 in published MP4s, 0 outside"));
+        assert!(crossing.ends_with("00001.mp4 frame 48127 to 00002.mp4 frame 479 (end excluded)"));
         assert_eq!(gap(0, 120), None);
         assert_eq!(
             control.published_submission_frames(),

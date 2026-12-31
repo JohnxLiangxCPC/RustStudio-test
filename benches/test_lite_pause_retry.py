@@ -11,6 +11,31 @@ class LitePauseRetry(unittest.TestCase):
             "system": {"left": [], "right": []},
         }
 
+    def test_saved_return_offsets_use_edits_preroll_and_exclusive_end(self):
+        from lite_pause_retry import saved_return
+
+        edits = [dict(frames=48000), dict(frames=48000)]
+
+        def check(stable, inside, files=""):
+            text = (f"Lite Longest recovered wait in full mix at 48 kHz: start frame 1, stable from frame {stable}, "
+                    f"{stable-1} missing, 0 briefly complete\nLite return mix bounds 120 94520\n"
+                    f"Lite Stable 10 ms after longest recovered wait (stereo frames): "
+                    f"{inside} in published MP4s, {480-inside} outside")
+            if files:
+                text += f"\nLite Saved return at 48 kHz: {files} (end excluded)"
+            return saved_return(text, edits)
+
+        self.assertIsNone(saved_return("", edits))
+        self.assertEqual(check(94520, 0)["inside"], 0)
+        self.assertEqual(check(60, 420, "00001.mp4 frame 1600 to 00001.mp4 frame 2020")["start"], 1600)
+        self.assertEqual(check(46040, 480, "00001.mp4 frame 47520 to 00001.mp4 frame 48000")["last_file"], 1)
+        self.assertEqual(check(46519, 480, "00001.mp4 frame 47999 to 00002.mp4 frame 479")["last_file"], 2)
+        self.assertEqual(check(94519, 1, "00002.mp4 frame 47999 to 00002.mp4 frame 48000")["inside"], 1)
+        with self.assertRaises(ValueError):
+            check(94519, 0)
+        with self.assertRaises(ValueError):
+            check(46040, 480, "00001.mp4 frame 47520 to 00002.mp4 frame 0")
+
     def test_after_preview_wait_does_not_use_saved_video_or_cap_charged_time(self):
         from lite_pause_report import worker_timing
 
