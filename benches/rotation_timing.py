@@ -372,6 +372,16 @@ def queue_timeout(output, folder, fps, *, controlled=True, cut=None, edited=Fals
         raise ValueError("missing decoded audio at timeout")
     if decoded["segments"] != segments or decoded["pictures"] != saved:
         raise ValueError("incomplete queue timeout prefix")
+    if cut:
+        last = mix["loss"]["longest"]["files"][-1]
+        overlap = 0 if edited or last["file"] == "00001.mp4" else max(0, min(last["frames"], 1024-last["start"]))
+        notices = [line for line in output.splitlines() if line.startswith("AAC at input gap")]
+        expected = (f'AAC at input gap  ·  The first packet of {last["file"]} overlaps {overlap} frames '
+                    'of the longest input gap. Opening this file alone may change sound levels. '
+                    'Compare with continuous playback.')
+        if notices != ([expected] if overlap else []):
+            raise ValueError("AAC gap notice disagrees with the presented audio")
+        mix["restart_overlap"] = overlap
     state = snapshot or {}
     failed = [mode for mode, track in audio.items() if "mismatches" in track.get("interruption", {})]
     return dict(timeout=blocked, tone_failures=failed, recovered=phases.get("recovered"), pending=state.get("pending"),

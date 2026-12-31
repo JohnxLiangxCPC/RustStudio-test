@@ -41,6 +41,21 @@ pub fn incomplete_frames([system, mic]: [u64; 2], both: u64) -> Option<u64> {
     system.checked_sub(both)?.checked_add(mic)
 }
 
+#[cfg(all(
+    target_os = "linux",
+    feature = "linux-codecs",
+    feature = "linux-pipewire"
+))]
+fn restart_overlap(span: PublishedAudioSpan) -> u64 {
+    // Only the part in a later file begins with a fresh decoder.
+    if span.last.get() == 1 {
+        return 0;
+    }
+    let start = if span.first == span.last { span.start } else { 0 };
+    let packet = studio_platform::linux_codecs::AAC_FRAMES as u64;
+    span.end.min(packet).saturating_sub(start)
+}
+
 impl Control {
     fn saved_counts(&self) -> Option<([u64; 2], u64)> {
         let (inputs, shared, _) = self.saved_counts_and_holes()?;
@@ -167,13 +182,8 @@ impl Control {
             ))]
             if !self.linux_aac_edits()
                 && let Some(span) = window.span
-                && span.last.get() > 1
             {
-                // Only the part in the new file starts with a fresh decoder.
-                // An edited track already includes AAC history.
-                let start = if span.first == span.last { span.start } else { 0 };
-                let packet = studio_platform::linux_codecs::AAC_FRAMES as u64;
-                let overlap = span.end.min(packet).saturating_sub(start);
+                let overlap = restart_overlap(span);
                 if overlap > 0 {
                     write!(
                         report,
@@ -318,6 +328,27 @@ impl Control {
                 write!(message, "{holes} measured, saved amount unknown").unwrap();
             }
         }
+        #[cfg(all(
+            target_os = "linux",
+            feature = "linux-codecs",
+            feature = "linux-pipewire"
+        ))]
+        if matches!(
+            self.encoder(),
+            Some(super::RecordingEncoder::OpenH264 { .. } | super::RecordingEncoder::LinuxHardware { .. })
+        ) && !self.linux_aac_edits()
+            && let Some(span) = self.published_input_gap()
+        {
+            let overlap = restart_overlap(span);
+            if overlap > 0 {
+                write!(
+                    message,
+                    "\nAAC at input gap  ·  The first packet of {:05}.mp4 overlaps {overlap} frames of the longest input gap. Opening this file alone may change sound levels. Compare with continuous playback.",
+                    span.last
+                )
+                .unwrap();
+            }
+        }
         Some(message)
     }
 }
@@ -448,6 +479,28 @@ mod tests {
                 ..Default::default()
             },
         );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    #[test]
+    fn aac_restart_uses_only_the_final_files_first_packet() {
+        use std::num::NonZeroU32;
+        let span = |first, start, last, end| PublishedAudioSpan {
+            first: NonZeroU32::new(first).unwrap(),
+            last: NonZeroU32::new(last).unwrap(),
+            start,
+            end,
+            frames: if first == last { end - start } else { 48128 - start + end },
+        };
+        assert_eq!(restart_overlap(span(1, 0, 1, 100)), 0);
+        assert_eq!(restart_overlap(span(1, 47999, 2, 500)), 500);
+        assert_eq!(restart_overlap(span(1, 47999, 2, 2000)), 1024);
+        assert_eq!(restart_overlap(span(2, 1023, 2, 1100)), 1);
+        assert_eq!(restart_overlap(span(2, 1024, 2, 1100)), 0);
     }
 
     #[test]
