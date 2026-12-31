@@ -18,7 +18,7 @@ fn decode(path: &Path, args: &[&str]) -> Vec<u8> {
     output.stdout
 }
 
-fn verify(path: &Path, index: usize, late: bool) {
+fn verify(path: &Path, index: usize, late: bool, cadence: bool) {
     let video = decode(
         path,
         &[
@@ -35,6 +35,20 @@ fn verify(path: &Path, index: usize, late: bool) {
         ],
     );
     assert_eq!(video.len(), 120);
+    if cadence {
+        // Five source changes per six output slots. Every sixth picture
+        // repeats its predecessor. Check actual luma after independent decode.
+        let mut white = true;
+        for (slot, &luma) in video.iter().enumerate() {
+            if slot > 0 && slot % 6 != 5 {
+                white = !white;
+            }
+            assert!(
+                if white { luma > 200 } else { luma < 40 },
+                "file={index} slot={slot} luma={luma}"
+            );
+        }
+    }
     let audio = decode(path, &["-map", "0:a:0", "-f", "f32le"]);
     let (pairs, rest) = audio.as_chunks::<8>();
     assert!(
@@ -77,44 +91,70 @@ fn verify(path: &Path, index: usize, late: bool) {
 #[ignore = "requires Windows Media Foundation and FFmpeg"]
 fn windows_idle_loopback_mp4() {
     for late in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("recording");
-        let profile = crate::RecordingProfile::Hd30;
-        let control = crate::Control::with_profile(profile);
-        control.set_volume([100, 100]);
-        let seconds = NonZeroU32::new(4).unwrap();
-        let count = crate::record_with_progress(&path, seconds, &control, |session| {
-            run(session, 240, None, |queue| {
-                let origin = 96_000;
-                let playback = if late { 625..725 } else { 0..0 };
-                let mut mix = crate::audio_probe::idle_loopback_source(&control, origin, playback);
-                let mut clock = crate::playout::Audio::new(origin);
-                for index in 0..240 {
-                    let (image, _) = crate::test_signal::windows_trial(index, false);
-                    let mut audio = clock.read(&mut mix)?;
-                    assert!(studio_core::audio::limit_interval(&mut audio[..]).is_none());
-                    queue.offline(Input {
-                        video: Arc::new(image),
-                        audio,
-                    })?;
-                    control.submitted(index + 1);
-                }
-                Ok(())
-            })
+        trial(late, false);
+    }
+}
+
+#[test]
+#[ignore = "requires Windows Media Foundation and FFmpeg"]
+fn windows_idle_cadence_mp4() {
+    trial(true, true);
+}
+
+fn trial(late: bool, cadence: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("recording");
+    let profile = crate::RecordingProfile::Hd30;
+    let control = crate::Control::with_profile(profile);
+    control.set_volume([100, 100]);
+    let seconds = NonZeroU32::new(4).unwrap();
+    let count = crate::record_with_progress(&path, seconds, &control, |session| {
+        run(session, 240, None, |queue| {
+            let origin = 96_000;
+            let playback = if late { 625..725 } else { 0..0 };
+            let mut mix = crate::audio_probe::idle_loopback_source(&control, origin, playback);
+            let mut clock = crate::playout::Audio::new(origin);
+            let mut usage = crate::control::PictureTracker::new(&control);
+            for index in 0..240 {
+                let source = if cadence { (index * 5 + 4) / 6 } else { index };
+                let marker = if cadence { source % 2 } else { source };
+                let (image, _) = crate::test_signal::windows_trial(marker, false);
+                let mut audio = clock.read(&mut mix)?;
+                assert!(studio_core::audio::limit_interval(&mut audio[..]).is_none());
+                queue.offline(Input {
+                    video: Arc::new(image),
+                    audio,
+                })?;
+                control.submitted(index + 1);
+                usage.observe(u64::from(source));
+            }
+            Ok(())
         })
-        .unwrap();
-        assert_eq!(count, 2);
-        assert_eq!(control.completed_segments(), 2);
-        assert_eq!(control.frames(), 240);
-        let missing = if late { 7 * 48_000 } else { 8 * 48_000 };
-        assert_eq!(control.missing_audio_frames(), [missing, 0]);
-        assert_eq!(control.system_audio_seen(), late);
-        assert!(!control.next_attempt().system_audio_seen());
-        control.reset_audio();
-        assert!(!control.system_audio_seen());
-        for index in 0..2 {
-            let file = path.join(format!("{:05}.mp4", index + 1));
-            verify(&file, index, late);
-        }
+    })
+    .unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(control.completed_segments(), 2);
+    assert_eq!(control.frames(), 240);
+    let usage = control.picture_use().unwrap();
+    assert_eq!(usage.submitted, 240);
+    if cadence {
+        assert_eq!(usage.repeated, 40);
+        assert_eq!(usage.longest_repeat(), Some(5..6));
+        let report = usage.cadence_report(control.mode()).unwrap();
+        assert!(report.contains("200 new selections in 240 submitted frames (25.00/s at 30 fps)"));
+        assert!(report.ends_with("Repeat runs 40, starts 6 frames apart"));
+        println!("{report}");
+    } else {
+        assert!(usage.cadence_report(control.mode()).is_none());
+    }
+    let missing = if late { 7 * 48_000 } else { 8 * 48_000 };
+    assert_eq!(control.missing_audio_frames(), [missing, 0]);
+    assert_eq!(control.system_audio_seen(), late);
+    assert!(!control.next_attempt().system_audio_seen());
+    control.reset_audio();
+    assert!(!control.system_audio_seen());
+    for index in 0..2 {
+        let file = path.join(format!("{:05}.mp4", index + 1));
+        verify(&file, index, late, cadence);
     }
 }

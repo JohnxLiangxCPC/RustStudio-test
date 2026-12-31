@@ -22,6 +22,7 @@ impl PictureUse {
             return None;
         }
         let fresh = self.submitted - self.repeated;
+        let unit = if fresh == 1 { "selection" } else { "selections" };
         let fps = mode.fps();
         let rate = f64::from(fresh) * f64::from(fps) / f64::from(self.submitted);
         let spacing = match self.spacing {
@@ -30,7 +31,7 @@ impl PictureUse {
             Some((lo, hi)) => format!(", starts {lo}–{hi} frames apart"),
         };
         Some(format!(
-            "Picture cadence  ·  {fresh} new selections in {} submitted frames ({rate:.2}/s at {fps} fps)  ·  Repeat runs {}{spacing}",
+            "Picture cadence  ·  {fresh} new {unit} in {} submitted frames ({rate:.2}/s at {fps} fps)  ·  Repeat runs {}{spacing}",
             self.submitted, self.runs
         ))
     }

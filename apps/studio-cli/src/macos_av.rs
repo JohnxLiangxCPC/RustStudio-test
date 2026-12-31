@@ -729,6 +729,14 @@ mod tests {
             control.picture_use().unwrap().to_string(),
             "Source pictures: 2 submitted, repeats 1, longest 1 from frame 1"
         );
+        assert_eq!(
+            control
+                .picture_use()
+                .unwrap()
+                .cadence_report(control.mode())
+                .unwrap(),
+            "Picture cadence  ·  1 new selection in 2 submitted frames (15.00/s at 30 fps)  ·  Repeat runs 1"
+        );
     }
 
     #[test]

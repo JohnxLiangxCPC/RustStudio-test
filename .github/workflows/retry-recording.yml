@@ -1,116 +1,54 @@
-name: Verify picture cadence in Linux recording reports after device recovery
+name: Verify picture cadence and idle playback on native recording builds
 on:
   push:
-    branches: [probe/linux-recovery-picture-cadence-20261231]
+    branches: [probe/windows-mac-picture-cadence-20261231]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  retry:
-    runs-on: ubuntu-24.04
+  windows:
+    runs-on: windows-2025
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      PYTHONUTF8: '1'
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify capture ownership and playback analysis
+      - name: Locate the FFmpeg decoder
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          ffmpeg -version | Select-Object -First 1 | ForEach-Object { Write-Host "::notice::$_" }
+      - name: Check timestamps and decode six Media Foundation segments
         shell: bash
         run: |
-          cd benches
-          python3 -B -m unittest test_pipewire_manual_recovery test_full_hd_gst test_pipewire_retry_recording test_worker_trace_pair 2>&1 | tee "$RUNNER_TEMP/checks" || {
-            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+          set -eo pipefail
+          rustup target add x86_64-pc-windows-gnu
+          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p studio-cli --lib -- control::pictures:: windows_idle_playback windows_only_times_out_a_previously_live_microphone_clock startup_diagnostics_identify_the_missing_input
+          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p studio-cli --lib -- windows_idle_loopback_mp4 windows_idle_cadence_mp4 --ignored --nocapture --test-threads=1 2>&1 | tee trial.log || {
+            tail -28 trial.log | cut -c1-225 | sed 's/^/::error::/'
             exit 1
           }
-          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-      - name: Install Linux development libraries
-        timeout-minutes: 7
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Build recorder
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
-      - name: Build test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check private capture and every MP4
-        shell: bash
-        run: |
-          failed=0
-          docker run --rm \
-            -v "$PWD/target/release/studio-cli:/cli:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-tools gstreamer1.0-libav
-              failed=0
-              dpkg-query -W pipewire-bin gstreamer1.0-libav gstreamer1.0-tools
-              python3 -B /project/benches/pipewire_manual_recovery.py /cli /portal --replace-mic --aac-edits || failed=1
-              python3 -B /project/benches/pipewire_manual_recovery.py /cli /portal --aac-edits || failed=1
-              exit "$failed"
-            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          python3 - "$RUNNER_TEMP/results" <<'PYTHON'
-          import base64, gzip, json, sys
-          index = 0
-          with open(sys.argv[1]) as rows:
-              for line in rows:
-                  if line.startswith(("pipewire-bin","gstreamer1.0-")):
-                      print("::notice::" + line.strip())
-                  if not line.startswith("{"):
-                      continue
-                  index += 1
-                  row = json.loads(line)
-                  report = {k:row[k] for k in ("manual_recovery","publication","cadence","video","refusal","aac_edits","stage","preserved","first","fresh","mix") if k in row}
-                  if "restart" in row:
-                      report["markers"]=row["restart"].get("markers")
-                  if row["stage"]=="complete":
-                      assert row["publication"]["from_launch_ns"][1] > 0
-                  body = json.dumps(report, separators=(",",":"))
-                  body = base64.b64encode(gzip.compress(body.encode())).decode()
-                  parts = [body[i:i+3600] for i in range(0,len(body),3600)]
-                  for i, part in enumerate(parts):
-                      print(f"::notice::GZIP {index} {i}/{len(parts)} {part}")
-          PYTHON
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
-          if test "$failed" -ne 0; then
-            tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
-            exit 1
-          fi
-
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+          grep 'Idle MP4 late=' trial.log | sed 's/^.*Idle MP4/::notice::Idle MP4/'
+          test "$(grep -c 'Idle MP4 late=' trial.log)" = 6
+          grep 'Picture cadence' trial.log | sed 's/^.*Picture cadence/::notice::Picture cadence/'
+  apple:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Identify locked workspace
+      - name: Check macOS admission and picture cadence after interruption
         run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Check source picture reports
-        run: |
-          python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-wait-trace,linux-codecs -- control::pictures::
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux desktop lints
-        run: python3 .github/cargo-check.py clippy --locked -p desktop --features linux-recording --no-deps -- -D warnings
-
-      - name: Check Linux recorder lints
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-wait-trace,linux-codecs -- -D warnings
+          python3 .github/cargo-check.py test --locked -p studio-cli --lib --features macos-capture,macos-codecs -- control::pictures:: rejected_repeated_picture_is_excluded_from_the_interruption_report
+          python3 .github/cargo-check.py check --locked -p desktop --features macos-recording
