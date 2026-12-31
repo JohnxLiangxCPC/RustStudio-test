@@ -49,7 +49,6 @@ class Load:
         self.quantum = quantum
         self.encoder_nice = encoder_nice
         self.encoder_batch = encoder_batch
-        launch = priority_prefix(encoder_nice, batch=encoder_batch)
         self.allowed = os.sched_getaffinity(0)
         cpus = sorted(self.allowed)
         if len(cpus) < 2:
@@ -61,7 +60,7 @@ class Load:
             self.capture = self.external = self.allowed
             self.placement = f"allowed={len(cpus)}"
             if not shared:
-                if encoder_nice is not None:
+                if encoder_nice is not None or encoder_batch:
                     raise ValueError("priority comparison requires an encoder")
                 self.encoder = None
                 return
@@ -71,6 +70,7 @@ class Load:
             self.capture, self.external = {capture}, {external}
             self.placement = f"cpus={capture}/{external}"
             prefix = ["taskset", "-c", str(external)]
+        launch = priority_prefix(encoder_nice, batch=encoder_batch)
         self.progress = stack.enter_context(tempfile.TemporaryFile())
         self.encoder = sp.Popen([
             *prefix, *launch, "ffmpeg", "-nostdin", "-loglevel", "error",

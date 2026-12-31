@@ -1,7 +1,7 @@
 name: Compare normal and batch scheduling only on the extra test encoder
 on:
   push:
-    branches: [probe/linux-batch-worker-20261231]
+    branches: [probe/linux-batch-validation-20261231]
 permissions:
   contents: read
 env:
