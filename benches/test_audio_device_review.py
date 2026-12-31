@@ -26,6 +26,34 @@ def fixture(seconds=3600):
 class WorkerClock(unittest.TestCase):
     line = "PipeWire probe worker: elapsed 4000000000 ns, CPU 80000000 ns, runnable wait 12000000 ns, timeslices 420"
 
+    def test_probe_slice_is_explicit_and_never_inferred_from_wait_charges(self):
+        from worker_clock import attach
+        from audio_probe_report import interrupted_pulses
+        from audio_device_review import stopped
+
+        label = "PipeWire audio worker CPU time slice: 500 us\n"
+        data = fixture()
+        attach(data, self.line)
+        self.assertNotIn("audio_worker_slice_us", review(data, "unknown")["baseline"])
+        attach(data, label+self.line)
+        self.assertEqual(review(data, "synthetic")["baseline"]["audio_worker_slice_us"], 500)
+        prefix = ("Interrupted pulse probe: 48480 of 288000 frames at 48000 Hz\n"
+                  "Interrupted pulse second 0: system missing 512, markers 1, microphone missing 0, markers 1\n"
+                  "Interrupted pulse second 1: system missing 480, markers 0, microphone missing 0, markers 0\n")
+        self.assertEqual(stopped(interrupted_pulses(label+prefix, 6))["audio_worker_slice_us"], 500)
+        self.assertNotIn("audio_worker_slice_us", stopped(interrupted_pulses(prefix, 6)))
+        for text in (label*2, "later\n"+label, label.replace("500", "100"), label.replace("us", "ms")):
+            with self.assertRaisesRegex(ValueError, "worker slice"):
+                attach({}, text)
+        for options in (dict(host=True), dict(replay=True)):
+            with self.assertRaisesRegex(ValueError, "worker slice"):
+                attach({}, label, **options)
+        for value in (500.0, True, 0, 2100):
+            with self.assertRaises(ValueError):
+                review(dict(data, audio_worker_slice_us=value), "unknown")
+        with self.assertRaisesRegex(ValueError, "worker slice"):
+            review(dict(data, report_type="offline_clock_replay"), "unknown")
+
     def test_one_shared_worker_with_its_own_duration(self):
         from worker_clock import attach
 

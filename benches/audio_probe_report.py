@@ -87,7 +87,7 @@ def device_row(text, name, mixed, *, recovery):
 import re
 from mix_buckets import WINDOW_SECONDS, check_intersection, loss_windows, per_second_rows
 from pulse_pairs import MAX_TRACE_SECONDS
-from worker_clock import take_interrupted, take_stop, take_waits
+from worker_clock import take_interrupted, take_slice, take_stop, take_waits
 from audio_gaps import shared_gap, incomplete_gap, shared_loss_totals
 
 
@@ -318,6 +318,7 @@ def check_interrupted_intervals(result):
 def interrupted_pulses(text, seconds):
     """Accept only a contiguous prefix. Never fill unmeasured seconds with zeros."""
     lines = text.splitlines()
+    scheduling = take_slice(lines)
     worker = take_interrupted(lines)
     dispatch_stop = take_stop(lines, worker)
     waits = take_waits(lines)
@@ -416,6 +417,7 @@ def interrupted_pulses(text, seconds):
             if source["accepted_packets"] > waits[name]["runnable_waits"]["packets"]:
                 raise ValueError("more accepted packets than interrupted raw packets")
         result["interrupted_waits"] = waits
+    result.update(scheduling)
     if worker is not None:
         if ending is None or shared is None:
             raise ValueError("interrupted worker needs a measured ending and shared loss")

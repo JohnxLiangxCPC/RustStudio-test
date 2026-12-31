@@ -29,8 +29,24 @@ def _read(lines, *, interrupted=False):
     return checked(dict(zip(FIELDS, map(int, match.groups()), strict=True)))
 
 
+def take_slice(lines):
+    """A successful PipeWire open reports the verified opt-in, even before a later interruption."""
+    prefix = "PipeWire audio worker CPU time slice"
+    found = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+    if not found:
+        return {}
+    if found != [0] or lines[0] != prefix + ": 500 us":
+        raise ValueError("invalid PipeWire worker slice")
+    lines.pop(0)
+    return {"audio_worker_slice_us": 500}
+
+
 def attach(report, text, *, host=False, replay=False):
     lines = text.splitlines()
+    scheduling = take_slice(lines)
+    if scheduling and (host or replay):
+        raise ValueError("unexpected PipeWire worker slice")
+    report.update(scheduling)
     if any(line.startswith(STOP) for line in lines):
         raise ValueError("unexpected dispatch stop in a complete probe")
     if any(line.startswith(WAIT_PREFIXES) for line in lines):

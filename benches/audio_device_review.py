@@ -165,6 +165,14 @@ def comparison(pulses, seconds, frames):
     return dict(verified, peak_change_frames=pulse_excursion(verified)["frames"])
 
 
+def worker_slice(report):
+    if "audio_worker_slice_us" not in report:
+        return {}
+    if report.get("report_type") is not None or integer(report, "audio_worker_slice_us") != 500:
+        raise ValueError("invalid PipeWire worker slice")
+    return {"audio_worker_slice_us": 500}
+
+
 def capture(report, *, baseline):
     if (report.get("interrupted", False) is not False or "interrupted_worker" in report
             or "interrupted_waits" in report or "dispatch_stop" in report):
@@ -206,6 +214,7 @@ def capture(report, *, baseline):
     result = dict(requested_seconds=seconds, mixed_frames=frames, any_missing=system+mic-both,
                   both_missing=both, only_missing=dict(system=system-both, microphone=mic-both),
                   tracks=tracks, pulses=pulses, limitations=needs)
+    result.update(worker_slice(report))
     if "worker" in report:
         if report.get("report_type") is not None:
             raise ValueError("unexpected worker counters in offline replay")
@@ -266,6 +275,7 @@ def stopped(report):
     if shared:
         result["only_missing"] = {k: n-both for k, n in missing.items()}
         result["any_missing"] = sum(missing.values()) - both
+    result.update(worker_slice(report))
     if "interrupted_worker" in report:
         if ending is None or not shared:
             raise ValueError("interrupted worker needs a measured ending and shared loss")
