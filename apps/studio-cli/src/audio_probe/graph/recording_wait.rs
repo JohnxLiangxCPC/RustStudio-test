@@ -81,12 +81,18 @@ fn single_ready_wait(poll: &NativePollTiming) -> Option<u32> {
     (u64::from(wait) <= work.ready_ns).then_some(wait)
 }
 
-// Cycle timestamps are rounded to 48 kHz frames. Only compare a full
-// one-packet skip when both the driver and monotonic clock agree on its span.
-// Equal-length windows can then be compared by their return timestamp alone.
-fn packet_return(before: u64, after: u64, driver: Option<u64>, frames: u64) -> Option<u64> {
-    let span = frames.checked_mul(2)?;
-    (span > 0 && after.checked_sub(before)? == span && driver? == span).then_some(after)
+// Both clocks must span the prior packet and the entire gap. Only compare
+// return timestamps for equal packet lengths and equal missing ranges.
+fn packet_return(
+    before: u64,
+    after: u64,
+    driver: Option<u64>,
+    prior: u64,
+    missing: u64,
+) -> Option<u64> {
+    let span = prior.checked_add(missing)?;
+    (prior > 0 && missing > 0 && after.checked_sub(before)? == span && driver? == span)
+        .then_some(after)
 }
 
 struct Jump {
@@ -101,6 +107,14 @@ struct Jump {
     prior: u64,
     timing: Option<DispatchTiming>,
     worker_cpu: Option<(Duration, [Duration; 2])>,
+}
+
+impl Jump {
+    fn trailing_empty(&self) -> bool {
+        matches!(self.empty, EmptySpan::Positioned { first, frames, .. }
+            if frames == self.prior && self.range.start.checked_add(frames) == Some(first)
+                && first.checked_add(frames) == Some(self.range.end))
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -156,19 +170,27 @@ struct PacketLoss {
 }
 
 #[derive(Debug, Default, PartialEq)]
-struct PacketLosses(BTreeMap<(u64, u64), PacketLoss>);
+struct PacketLosses(BTreeMap<(u64, u64, u64), PacketLoss>);
 
 impl PacketLosses {
     fn add(&mut self, jump: &Jump, frames: u64) {
-        if jump.prior == 0 || jump.range.start.checked_add(jump.prior) != Some(jump.range.end) {
+        let missing = jump.range.end.saturating_sub(jump.range.start);
+        if jump.prior == 0 {
             return;
         }
         let long = jump.timing.map(|timing| {
             u128::from(timing.runnable_wait_ns) * u128::from(studio_media::SAMPLE_RATE)
                 >= u128::from(jump.prior) * 1_000_000_000
         });
+        if missing != jump.prior
+            && !(long == Some(false)
+                && jump.trailing_empty()
+                && matches!(jump.empty, EmptySpan::Positioned { chunks: 1, .. }))
+        {
+            return;
+        }
         self.0
-            .entry((jump.range.start, jump.prior))
+            .entry((jump.range.start, jump.prior, missing))
             .or_insert(PacketLoss {
                 packet_return: jump.packet_return,
                 covered: 0,
@@ -180,12 +202,22 @@ impl PacketLosses {
     fn write_pairs(&self, out: &mut impl Write, peer: &Self) -> io::Result<()> {
         let mut totals = [0u64; 4];
         let mut clocks = [0u64; 3];
+        let mut double = [0u64; 3];
         for (&key, left) in &self.0 {
             let Some(right) = peer.0.get(&key) else {
                 continue;
             };
-            let frames = key.1;
+            let (_, prior, frames) = key;
             if left.covered != frames || right.covered != frames {
+                continue;
+            }
+            let clock = match (left.packet_return, right.packet_return) {
+                (Some(a), Some(b)) if a == b => 0,
+                (Some(_), Some(_)) => 1,
+                _ => 2,
+            };
+            if frames != prior {
+                double[clock] += frames;
                 continue;
             }
             let group = match (left.long, right.long) {
@@ -195,11 +227,6 @@ impl PacketLosses {
                 _ => 3,
             };
             totals[group] += frames;
-            let clock = match (left.packet_return, right.packet_return) {
-                (Some(a), Some(b)) if a == b => 0,
-                (Some(_), Some(_)) => 1,
-                _ => 2,
-            };
             clocks[clock] += frames;
         }
         let total: u64 = totals.iter().sum();
@@ -213,6 +240,14 @@ impl PacketLosses {
             writeln!(
                 out,
                 "Graph timestamps matched for {same} shared frames, differed for {different} and could not be verified for {unverified}."
+            )?;
+        }
+        let total: u64 = double.iter().sum();
+        if total > 0 {
+            let [same, different, unverified] = double;
+            writeln!(
+                out,
+                "Shared two-packet gaps with short runnable waits and EMPTY only on the second packet on both inputs covered {total} frames. Graph timestamps matched for {same}, differed for {different} and could not be verified for {unverified}."
             )?;
         }
         Ok(())
@@ -383,16 +418,8 @@ impl Counts {
                 }
             } else {
                 self.shorter += frames;
-                if let EmptySpan::Positioned {
-                    first,
-                    frames: length,
-                    ..
-                } = jump.empty
-                    && length == jump.prior
-                    && jump.range.start.checked_add(length) == Some(first)
-                    && first.checked_add(length) == Some(jump.range.end)
-                {
-                    *self.trailing_empty.entry((index, length)).or_default() += frames;
+                if jump.trailing_empty() {
+                    *self.trailing_empty.entry((index, jump.prior)).or_default() += frames;
                 }
                 if let Some(elapsed) = jump.intervening {
                     self.intervening_frames += frames;
@@ -651,7 +678,13 @@ fn input(
     let mut jumps = Vec::with_capacity(trace.len());
     for gap in trace {
         jumps.push(Jump {
-            packet_return: packet_return(gap.before, gap.after, gap.driver, gap.prior_frames),
+            packet_return: packet_return(
+                gap.before,
+                gap.after,
+                gap.driver,
+                gap.prior_frames,
+                gap.missing,
+            ),
             stream_paused: gap.native[1].reasons.stream_paused(),
             empty: gap.native[1].empty_span,
             range: gap.first_missing..gap.first_missing.checked_add(gap.missing)?,
@@ -962,13 +995,16 @@ mod tests {
 
     #[test]
     fn shared_packet_clock_requires_driver_and_monotonic_advance() {
-        assert_eq!(packet_return(512, 768, Some(256), 128), Some(768));
-        assert_eq!(packet_return(512, 767, Some(256), 128), None);
-        assert_eq!(packet_return(512, 768, Some(255), 128), None);
-        assert_eq!(packet_return(512, 768, None, 128), None);
-        assert_eq!(packet_return(768, 512, Some(256), 128), None);
-        assert_eq!(packet_return(0, 0, Some(0), 0), None);
-        assert_eq!(packet_return(0, u64::MAX, Some(u64::MAX), u64::MAX), None);
+        assert_eq!(packet_return(512, 768, Some(256), 128, 128), Some(768));
+        assert_eq!(packet_return(512, 767, Some(256), 128, 128), None);
+        assert_eq!(packet_return(512, 768, Some(255), 128, 128), None);
+        assert_eq!(packet_return(512, 768, None, 128, 128), None);
+        assert_eq!(packet_return(768, 512, Some(256), 128, 128), None);
+        assert_eq!(packet_return(0, 0, Some(0), 0, 0), None);
+        assert_eq!(
+            packet_return(0, u64::MAX, Some(u64::MAX), u64::MAX, u64::MAX),
+            None
+        );
     }
 
     #[test]
@@ -1038,6 +1074,62 @@ mod tests {
     fn trailing_empty_requires_the_entire_double_loss_and_a_short_wait() {
         let example = || Jump {
             prior: 128,
+    #[test]
+    fn shared_packet_double_gap_requires_complete_short_waits_and_one_trailing_chunk() {
+        let make = |start, end| Jump {
+            prior: 128,
+            packet_return: end,
+            empty: EmptySpan::Positioned {
+                first: start + 128,
+                frames: 128,
+                chunks: 1,
+            },
+            ..jump(start..start + 256, Some(2_666_666))
+        };
+        let report = |a: &Jump, b: &Jump, covered| {
+            let mut left = PacketLosses::default();
+            let mut right = PacketLosses::default();
+            left.add(a, 128);
+            left.add(a, 128);
+            right.add(b, covered);
+            let mut out = Vec::new();
+            left.write_pairs(&mut out, &right).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let clock = packet_return(512, 896, Some(384), 128, 256);
+        assert_eq!(clock, Some(896));
+        assert_eq!(packet_return(512, 896, Some(256), 128, 256), None);
+        let a = make(0, clock);
+        let line = report(&a, &a, 256);
+        assert_eq!(line.lines().count(), 1);
+        assert!(line.contains("covered 256 frames. Graph timestamps matched for 256,"));
+        assert!(report(&a, &make(0, Some(897)), 256).contains("differed for 256"));
+        assert!(report(&a, &make(0, None), 256).contains("could not be verified for 256"));
+        assert!(report(&a, &a, 255).is_empty());
+        assert!(report(&a, &make(1, clock), 256).is_empty());
+
+        let mut b = make(0, clock);
+        b.timing.as_mut().unwrap().runnable_wait_ns += 1;
+        assert!(report(&a, &b, 256).is_empty());
+        b.timing = None;
+        assert!(report(&a, &b, 256).is_empty());
+        b.timing = a.timing;
+        b.empty = EmptySpan::Positioned {
+            first: 128,
+            frames: 128,
+            chunks: 2,
+        };
+        assert!(report(&a, &b, 256).is_empty());
+        b.empty = EmptySpan::Positioned {
+            first: 0,
+            frames: 128,
+            chunks: 1,
+        };
+        assert!(report(&a, &b, 256).is_empty());
+        b.prior = 256;
+        assert!(report(&a, &b, 256).is_empty());
+    }
+
             empty: EmptySpan::Positioned {
                 first: 138,
                 frames: 128,
