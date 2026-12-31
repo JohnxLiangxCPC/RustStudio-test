@@ -812,7 +812,9 @@ impl Stats {
         {
             gap.late_prefix = Some(prefix);
             gap.prefix_read = self.last_fetch.filter(|fetch| {
-                fetch.first.checked_add(studio_core::audio::FRAMES as u64) == Some(prefix.cursor)
+                fetch.first < prefix.end
+                    && fetch.first.checked_add(studio_core::audio::FRAMES as u64)
+                        == Some(prefix.cursor)
             });
         }
     }
@@ -1540,15 +1542,20 @@ impl Stats {
                 }
                 if let Some(split) = interval.late_prefix {
                     let relative = |position| i128::from(position) - i128::from(origin);
+                    let kind = if split.end <= split.cursor {
+                        "whole"
+                    } else {
+                        "prefix"
+                    };
                     writeln!(
                         out,
-                        "{name} gap late prefix: {index} packet {} corrected {} to {}, mix cursor {}, late {}, ahead {} frames",
+                        "{name} gap late {kind}: {index} packet {} corrected {} to {}, mix cursor {}, late {}, ahead {} frames",
                         interval.packet,
                         relative(split.first),
                         relative(split.end),
                         relative(split.cursor),
-                        split.cursor - split.first,
-                        split.end - split.cursor,
+                        split.cursor.min(split.end) - split.first,
+                        split.end.saturating_sub(split.cursor),
                     )?;
                     if let Some(fetch) = interval.prefix_read {
                         let dispatch = interval.dispatch[1];
@@ -1556,7 +1563,7 @@ impl Stats {
                         let delivered = dispatch + interval.next.consumer;
                         writeln!(
                             out,
-                            "{name} prefix timing: {index} block {} due {}, dequeue {}, dispatch {}, delivery {} ns from read start",
+                            "{name} {kind} timing: {index} block {} due {}, dequeue {}, dispatch {}, delivery {} ns from read start",
                             relative(fetch.first),
                             relative_ns(fetch.due, fetch.read),
                             relative_ns(dequeue, fetch.read),
@@ -1916,6 +1923,41 @@ mod tests {
         );
         assert_eq!(report.matches("gap late prefix:").count(), 1);
         assert!(report.contains("microphone gap late prefix: 0 packet 1 corrected 470 to 598, mix cursor 480, late 10, ahead 118 frames\n"));
+    }
+
+    #[test]
+    fn late_prefix_whole_packet_keeps_its_end_and_only_times_overlapping_reads() {
+        let mut stats = super::super::EndpointStats::default();
+        let mut buffer = ClockedInput::default();
+        let origin = 1_200_000;
+        let now = Instant::now();
+        stats.dispatch.graph.enable_trace();
+        let mut pcm = [[0.0; 2]; 480];
+        for (i, offset) in [0, 960, 1751, 3287].into_iter().enumerate() {
+            let first = origin + offset;
+            stats.dispatch.graph.observe(time(first, first), first, 128);
+            stats.observe_at(&mut buffer, first, &[[0.5; 2]; 128], false, now, now);
+            if i == 0 {
+                for block in 0..4 {
+                    let pos = origin + block * 480;
+                    stats.dispatch.graph.recovery_read(pos, now, now);
+                    buffer.read(pos, &mut pcm);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        stats
+            .dispatch
+            .graph
+            .write_report(&mut out, "system", 1, origin)
+            .unwrap();
+        let report = String::from_utf8(out).unwrap();
+        assert_eq!(report.matches("gap late whole:").count(), 2);
+        assert!(!report.contains("gap late prefix:"));
+        assert!(report.contains("system gap late whole: 0 packet 1 corrected 960 to 1088, mix cursor 1920, late 128, ahead 0 frames\n"));
+        assert!(report.contains("system gap late whole: 1 packet 2 corrected 1751 to 1879, mix cursor 1920, late 128, ahead 0 frames\n"));
+        assert_eq!(report.matches("whole timing:").count(), 1);
+        assert!(report.contains("system whole timing: 1 block 1440 due 0,"));
     }
 
     #[test]

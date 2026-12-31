@@ -952,7 +952,7 @@ impl EndpointStats {
         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
         let reading = if late.is_some() {
             buffer
-                .push_with_late_prefix(first, samples, discontinuity)
+                .push_with_late_delivery(first, samples, discontinuity)
                 .map(|(reading, prefix)| {
                     if let Some(prefix) = prefix {
                         self.dispatch

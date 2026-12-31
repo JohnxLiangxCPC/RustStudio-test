@@ -18,9 +18,10 @@ pub struct ClockReading {
     pub reset: bool,
 }
 
-/// One accepted packet's corrected output straddled the mix cursor.
-/// Every position in first..cursor was a newly matched underrun.
-/// The remaining cursor..end positions are not proof of later playback.
+/// One accepted packet's corrected bounds and the mix cursor at delivery.
+/// Every position in first..min(cursor, end) newly matched an underrun.
+/// The late prefix can cover the entire packet. Any remaining positions
+/// are not proof of later playback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LatePrefix {
     pub first: u64,
@@ -280,6 +281,19 @@ impl ClockedInput {
         samples: &[Stereo],
         discontinuity: bool,
     ) -> Option<(ClockReading, Option<LatePrefix>)> {
+        let (reading, late) = self.push_with_late_delivery(first, samples, discontinuity)?;
+        Some((reading, late.filter(|p| p.cursor < p.end)))
+    }
+
+    /// Include packets ending at or behind the consumed cursor. Require
+    /// all corrected positions behind it to match newly observed misses,
+    /// even when the packet extends beyond the retained history.
+    pub fn push_with_late_delivery(
+        &mut self,
+        first: u64,
+        samples: &[Stereo],
+        discontinuity: bool,
+    ) -> Option<(ClockReading, Option<LatePrefix>)> {
         let prior = self.corrected_end();
         let before = self.late_frames().total();
         let reading = self.push(first, samples, discontinuity)?;
@@ -291,17 +305,17 @@ impl ClockedInput {
         } else {
             prior.unwrap_or(first)
         };
-        let split = self.corrected_end().and_then(|end| {
-            (start < cursor
-                && cursor < end
-                && self.late_frames().total() - before == cursor - start)
-                .then_some(LatePrefix {
+        let late = self.corrected_end().and_then(|end| {
+            let seen = cursor.min(end);
+            (start < seen && self.late_frames().total() - before == seen - start).then_some(
+                LatePrefix {
                     first: start,
                     cursor,
                     end,
-                })
+                },
+            )
         });
-        Some((reading, split))
+        Some((reading, late))
     }
 
     /// Map continuous normalized stereo packets onto the project grid. The
@@ -522,6 +536,71 @@ fn late_prefix_uses_interpolated_positions_and_excludes_unobserved_frames() {
         None
     );
     assert_eq!(partial.late_frames().total(), 480);
+}
+
+#[test]
+fn late_prefix_includes_whole_returns_only_with_complete_new_evidence() {
+    let cursor = 1_201_920;
+    let mut out = [[0.0; 2]; FRAMES];
+    for first in [1_201_751, cursor - 128, cursor - 512] {
+        let mut input = ClockedInput::default();
+        input.read(cursor - 960, &mut out);
+        input.read(cursor - 480, &mut out);
+        let (_, late) = input
+            .push_with_late_delivery(first, &[[0.5; 2]; 128], true)
+            .unwrap();
+        assert_eq!(
+            late,
+            Some(LatePrefix {
+                first,
+                cursor,
+                end: first + 128,
+            })
+        );
+        assert_eq!(input.late_frames().total(), 128);
+        assert_eq!(input.read(cursor, &mut out), 0);
+    }
+
+    // The first frame has already been matched. Counting it a second
+    // time would wrongly certify the whole overlapping packet.
+    let mut input = ClockedInput::default();
+    input.read(0, &mut out);
+    input.push(0, &[[0.5; 2]; 129], true).unwrap();
+    let (_, late) = input
+        .push_with_late_delivery(128, &[[0.5; 2]; 128], true)
+        .unwrap();
+    assert_eq!(late, None);
+    assert_eq!(input.late_frames().total(), 256);
+}
+
+#[test]
+fn late_prefix_whole_delivery_uses_interpolation_and_respects_history() {
+    let mut input = ClockedInput::default();
+    let mut out = [[0.0; 2]; FRAMES];
+    input.push(0, &[[0.0; 2]; 128], false).unwrap();
+    input.read(0, &mut out);
+    let (reading, late) = input
+        .push_with_late_delivery(130, &[[0.0; 2]; 128], false)
+        .unwrap();
+    assert!(!reading.reset);
+    assert_eq!(
+        late,
+        Some(LatePrefix {
+            first: 128,
+            cursor: 480,
+            end: 256,
+        })
+    );
+
+    let mut input = ClockedInput::default();
+    for i in 0..21 {
+        input.read(i * FRAMES as u64, &mut out);
+    }
+    let (_, late) = input
+        .push_with_late_delivery(479, &[[0.5; 2]; 128], true)
+        .unwrap();
+    assert_eq!(late, None);
+    assert_eq!(input.late_frames().total(), 127);
 }
 
 #[test]
