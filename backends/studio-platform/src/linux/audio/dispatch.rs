@@ -117,9 +117,11 @@ impl DispatchTiming {
     }
 }
 
-fn worker_sample() -> Option<(Instant, [u64; 3])> {
-    // Open and close on this thread at each boundary. An untraced worker
-    // keeps no procfs handle and does no sampling inside the poll loop.
+type WorkerSample = (Instant, [u64; 3]);
+
+fn worker_sample() -> Option<WorkerSample> {
+    // Open and close on this thread at stream start, timeline reset and
+    // stop. Untraced workers never sample on ordinary polling iterations.
     let counters = Reader::current()?.sample()?;
     Some((Instant::now(), counters))
 }
@@ -1612,15 +1614,46 @@ struct Pending {
     cpus_at_open: std::sync::OnceLock<u32>,
     cpus_at_stop: std::sync::OnceLock<u32>,
     worker_timing: std::sync::OnceLock<DispatchTiming>,
+    recording_timing: std::sync::OnceLock<DispatchTiming>,
 }
 
 /// The native streams may take time to close. Stop delivery and wake the
 /// consumer before their destructors run, including on a polling failure.
-struct EndDispatch<'a>(&'a Pending, Option<(Instant, [u64; 3])>);
+struct EndDispatch<'a> {
+    pending: &'a Pending,
+    opened: Option<WorkerSample>,
+    recording: Option<(u64, WorkerSample)>,
+}
+
+impl<'a> EndDispatch<'a> {
+    fn new(pending: &'a Pending) -> Self {
+        Self {
+            pending,
+            opened: worker_sample(),
+            recording: None,
+        }
+    }
+
+    fn publish(&self, end: WorkerSample) {
+        if let Some(start) = self.opened
+            && let Some(timing) = DispatchTiming::between(start, end)
+        {
+            let _ = self.pending.worker_timing.set(timing);
+        }
+        // A reset can race shutdown. Don't report an earlier take if
+        // the worker did not observe the most recent reset.
+        if let Some((boundary, start)) = self.recording
+            && boundary == self.pending.reset_ns.load(Ordering::Acquire)
+            && let Some(timing) = DispatchTiming::between(start, end)
+        {
+            let _ = self.pending.recording_timing.set(timing);
+        }
+    }
+}
 
 impl Drop for EndDispatch<'_> {
     fn drop(&mut self) {
-        let pending = self.0;
+        let pending = self.pending;
         pending.stop.store(true, Ordering::Release);
         // Serialize with the consumer's predicate check and entry into wait.
         drop(pending.queue.lock());
@@ -1630,11 +1663,8 @@ impl Drop for EndDispatch<'_> {
         if let Ok(mask) = rustix::thread::sched_getaffinity(None) {
             let _ = pending.cpus_at_stop.set(mask.count());
         }
-        if let Some(start) = self.1
-            && let Some(end) = worker_sample()
-            && let Some(timing) = DispatchTiming::between(start, end)
-        {
-            let _ = pending.worker_timing.set(timing);
+        if let Some(end) = worker_sample() {
+            self.publish(end);
         }
     }
 }
@@ -1661,6 +1691,7 @@ impl Pending {
             cpus_at_open: Default::default(),
             cpus_at_stop: Default::default(),
             worker_timing: Default::default(),
+            recording_timing: Default::default(),
         }
     }
 
@@ -1704,7 +1735,7 @@ impl Pending {
         let mut streams = Streams::open(pin, requests)?;
         let main = streams.main.clone();
         let _wake = interrupt.map(|reader| attach_stop(&main, reader));
-        let _end = EndDispatch(self, worker_sample());
+        let mut end_dispatch = EndDispatch::new(self);
         // Sample only this thread, before acknowledging readiness. A failed
         // query leaves the field absent and must never prevent capture.
         if let Ok(mask) = rustix::thread::sched_getaffinity(None) {
@@ -1748,6 +1779,7 @@ impl Pending {
                 poll_number = 0;
                 poll_ns = 0;
                 reset_ns = boundary;
+                end_dispatch.recording = worker_sample().map(|start| (boundary, start));
             }
             let tracing = self.trace_scheduler.load(Ordering::Relaxed);
             WaitHook::begin(&mut wait_hook, &main, tracing);
@@ -2274,6 +2306,12 @@ impl DualInput {
     /// A zero wait counter is also possible when kernel accounting is disabled.
     pub fn worker_timing(&self) -> Option<DispatchTiming> {
         self.pending.worker_timing.get().copied()
+    }
+
+    /// From the worker's last observed timeline reset through dispatch stop.
+    /// None without a reset or usable counter readings at both boundaries.
+    pub fn recording_timing(&self) -> Option<DispatchTiming> {
+        self.pending.recording_timing.get().copied()
     }
 
     /// Final worker affinity width, without inferring its history or CPU quota.
@@ -3021,6 +3059,41 @@ fn reset_excludes_both_pending_and_in_flight_preview_packets() {
 }
 
 #[test]
+fn recording_timing_requires_the_latest_reset_and_checked_counters() {
+    let t = Instant::now();
+    let start = (t + Duration::from_secs(3), [100, 80, 12]);
+    let stop = (t + Duration::from_secs(4), [140, 82, 21]);
+    for (boundary, baseline, expected) in [
+        (1, Some(start), true),
+        (2, Some(start), false),
+        (1, None, false),
+        (1, Some((start.0, [100, 83, 12])), false),
+        (1, Some(stop), false),
+    ] {
+        let pending = Pending::new();
+        pending.reset_ns.store(boundary, Ordering::Release);
+        let dispatch = EndDispatch {
+            pending: &pending,
+            opened: Some((t, [1, 2, 3])),
+            recording: baseline.map(|s| (1, s)),
+        };
+        dispatch.publish(stop);
+        let total = pending.worker_timing.get().unwrap();
+        assert_eq!(total.elapsed, Duration::from_secs(4));
+        assert_eq!(total.runnable_wait_ns, 80);
+        assert_eq!(
+            pending.recording_timing.get().copied(),
+            expected.then_some(DispatchTiming {
+                elapsed: Duration::from_secs(1),
+                runtime_ns: 40,
+                runnable_wait_ns: 2,
+                timeslices: 9,
+            })
+        );
+    }
+}
+
+#[test]
 fn failed_dispatch_wakes_an_empty_consumer_before_native_teardown() {
     let pending = Arc::new(Pending::new());
     let queue = pending.queue.lock().unwrap();
@@ -3030,7 +3103,7 @@ fn failed_dispatch_wakes_an_empty_consumer_before_native_teardown() {
     let (closed, close) = mpsc::channel();
     let handle = thread::spawn(move || {
         fail_now.recv().unwrap();
-        drop(EndDispatch(&worker, None));
+        drop(EndDispatch::new(&worker));
         // Simulate a native destructor still waiting for the server.
         close.recv().unwrap();
         Err(io::Error::new(
@@ -3075,7 +3148,7 @@ fn stopped_dispatch_rejects_pending_packets_even_at_an_expired_deadline() {
     let worker = pending.clone();
     let (tx, rx) = mpsc::channel();
     let handle = thread::spawn(move || {
-        drop(EndDispatch(&worker, None));
+        drop(EndDispatch::new(&worker));
         tx.send(()).unwrap();
         Err(io::Error::other("native poll failed"))
     });
@@ -3110,7 +3183,7 @@ fn finished_worker_failure_precedes_every_immediate_queue_gate() {
         let pending = Arc::new(Pending::new());
         let worker = pending.clone();
         let handle = thread::spawn(move || {
-            drop(EndDispatch(&worker, None));
+            drop(EndDispatch::new(&worker));
             Err(io::Error::other(AudioFailure::FixedMicrophone))
         });
         let start = Instant::now();

@@ -1,7 +1,7 @@
-name: Match fixed wait windows around microphone loss starts to nearby intact controls
+name: Verify Linux worker counters after preview and locked workspace builds
 on:
   push:
-    branches: [probe/matched-onset-waits-20261231]
+    branches: [probe/worker-after-preview-20261231]
 permissions:
   contents: read
 env:
@@ -66,10 +66,11 @@ jobs:
           import json
           import traceback, os
           os.environ["RUSTSTUDIO_PRIVATE_NATIVE_TONES"]="1"
+          os.environ["RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING"]="1"
           os.environ["RUSTSTUDIO_PRIVATE_GAP_TAIL"]="1"
           from lite_steady import run
           errors=0
-          for attempt in (6,3):
+          for attempt in (6,):
               route="microphone"
               period,hold=128,False
               trials=[("shared",0),("separate",0)]
@@ -95,6 +96,10 @@ jobs:
                                load={k:sample[k] for k in ("server","capture","span_ns")},
                                frames=r["decoded"]["pictures"],segments=r["decoded"]["segments"],
                                encoder_frames=r["encoder_frames"],nice=nice,encoder=r["encoder"],inputs={})
+                      out["worker_timing_ns"]=r["worker_timing_ns"]
+                      lifetime,recording=out["worker_timing_ns"]["lifetime"],out["worker_timing_ns"]["recording"]
+                      assert all(b<=a for a,b in zip(lifetime,recording,strict=True))
+                      assert lifetime[0]>recording[0]>=sample["span_ns"][0] and recording[1]>0
                       for name,src in r["inputs"].items():
                           t=r["decoded"]["tone_path"][name]
                           data=r["returns"][name]
@@ -162,8 +167,48 @@ jobs:
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 7
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Check recording rates after preview
+        run: |
+          export RUSTSTUDIO_REQUIRE_TC_FONT=1
+          set -o pipefail
+          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording -- recording_worker_rates_keep_each_takes_own_time_base 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 1 passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
+      - name: Exercise remaining Lite interactions
+        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording
+
+      - name: Check reset, missing counters and fresh attempts
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- recording_timing_requires_the_latest_reset_and_checked_counters
+          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib -- audio_worker_timing_is_optional_and_local_to_the_attempt
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check Linux recorder lints
+        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings

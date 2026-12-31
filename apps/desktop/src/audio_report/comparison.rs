@@ -19,6 +19,8 @@ struct Saved {
     worker_cpus: Option<u32>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     worker_timing: Option<studio_platform::linux::audio::DispatchTiming>,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    recording_timing: Option<studio_platform::linux::audio::DispatchTiming>,
 }
 
 // Packet lengths describe the whole raw input, including rejected packets.
@@ -48,12 +50,13 @@ fn packet_range(timing: studio_recorder::InputTiming) -> Option<(u64, u64)> {
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
 fn append_worker_rates(
     text: &mut String,
+    scope: &str,
     timing: Option<studio_platform::linux::audio::DispatchTiming>,
 ) {
     let Some(t) = timing.filter(|t| !t.elapsed.is_zero()) else {
         return;
     };
-    // Counters span preview and capture. Saved video duration can be much shorter.
+    // Each counter range has its own clock, independent of saved video length.
     let elapsed = t.elapsed.as_nanos();
     let rate = |ns: u64| {
         let scaled = u128::from(ns) * 100_000;
@@ -66,7 +69,7 @@ fn append_worker_rates(
     let ms = (elapsed + 500_000) / 1_000_000;
     write!(
         text,
-        "\nAudio worker incl. preview  ·  {}.{:03} s  ·  CPU {} ms/s  ·  Runnable wait {} ms/s",
+        "\nAudio worker {scope}  ·  {}.{:03} s  ·  CPU {} ms/s  ·  Runnable wait {} ms/s",
         ms / 1000,
         ms % 1000,
         rate(t.runtime_ns),
@@ -98,6 +101,8 @@ impl Saved {
             worker_cpus: control.audio_cpus_at_stop(),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             worker_timing: control.audio_worker_timing(),
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            recording_timing: control.recording_worker_timing(),
         };
         for (i, input) in take.saved_inputs.as_ref()?.iter().enumerate() {
             super::unmatched_waiting_frames(take.missing[i], input)?;
@@ -140,7 +145,8 @@ impl Saved {
             if self.worker_cpus == Some(1) && self.holes != [0, 0] {
                 text.push_str(". If your launcher restricts CPUs, compare a take with normal desktop settings.");
             }
-            append_worker_rates(text, self.worker_timing);
+            append_worker_rates(text, "incl. preview", self.worker_timing);
+            append_worker_rates(text, "after preview", self.recording_timing);
         }
         if self.packets.iter().any(Option::is_some) {
             text.push_str("\nRaw packet sizes (frames)");
@@ -357,7 +363,41 @@ mod tests {
             worker_cpus: None,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             worker_timing: None,
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            recording_timing: None,
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn recording_worker_rates_keep_each_takes_own_time_base() {
+        let mut a = take(48000, [128, 0], 0);
+        let b = take(96000, [0, 0], 0);
+        let timing = studio_platform::linux::audio::DispatchTiming {
+            elapsed: std::time::Duration::from_secs(4),
+            runtime_ns: 100_000_000,
+            runnable_wait_ns: 20_000_000,
+            timeslices: 10,
+        };
+        a.worker_timing = Some(timing);
+        a.recording_timing = Some(studio_platform::linux::audio::DispatchTiming {
+            elapsed: std::time::Duration::from_secs(2),
+            runnable_wait_ns: 8_000_000,
+            ..timing
+        });
+        let text = report(a, b);
+        let (previous, latest) = text.split_once("Latest").unwrap();
+        assert!(
+            previous.contains(
+                "incl. preview  ·  4.000 s  ·  CPU 25.00 ms/s  ·  Runnable wait 5.00 ms/s"
+            )
+        );
+        assert!(
+            previous.contains(
+                "after preview  ·  2.000 s  ·  CPU 50.00 ms/s  ·  Runnable wait 4.00 ms/s"
+            )
+        );
+        assert!(!latest.contains("after preview"));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

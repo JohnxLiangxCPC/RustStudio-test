@@ -308,6 +308,8 @@ struct Shared {
     audio_cpus_at_stop: OnceLock<u32>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     audio_worker_timing: OnceLock<DispatchTiming>,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    recording_worker_timing: OnceLock<DispatchTiming>,
     mode: crate::RecordingMode,
     #[cfg(all(
         target_os = "linux",
@@ -455,10 +457,23 @@ impl Control {
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-    pub(crate) fn finish_audio_worker_timing(&self, timing: Option<DispatchTiming>) {
-        if let Some(timing) = timing {
+    pub(crate) fn finish_audio_worker_timing(
+        &self,
+        lifetime: Option<DispatchTiming>,
+        recording: Option<DispatchTiming>,
+    ) {
+        if let Some(timing) = lifetime {
             let _ = self.0.audio_worker_timing.set(timing);
         }
+        if let Some(timing) = recording {
+            let _ = self.0.recording_worker_timing.set(timing);
+        }
+    }
+
+    /// Audio worker counters from the preview handoff through shutdown.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn recording_worker_timing(&self) -> Option<DispatchTiming> {
+        self.0.recording_worker_timing.get().copied()
     }
 
     /// Scheduling counters across this worker's dispatch lifetime, including preview.
@@ -2628,13 +2643,17 @@ fn audio_worker_timing_is_optional_and_local_to_the_attempt() {
         runnable_wait_ns: 0,
         timeslices: 7,
     };
-    control.finish_audio_worker_timing(None);
-    assert_eq!(control.audio_worker_timing(), None);
-    control.finish_audio_worker_timing(Some(timing));
-    control.finish_audio_worker_timing(Some(DispatchTiming {
-        runnable_wait_ns: 10,
+    let recording = DispatchTiming {
+        elapsed: Duration::from_secs(1),
         ..timing
-    }));
+    };
+    control.finish_audio_worker_timing(None, None);
+    assert_eq!(control.audio_worker_timing(), None);
+    assert_eq!(control.recording_worker_timing(), None);
+    control.finish_audio_worker_timing(Some(timing), Some(recording));
+    control.finish_audio_worker_timing(Some(recording), Some(timing));
+    assert_eq!(control.clone().recording_worker_timing(), Some(recording));
+    assert_eq!(control.next_attempt().recording_worker_timing(), None);
     assert_eq!(control.clone().audio_worker_timing(), Some(timing));
     assert_eq!(control.next_attempt().audio_worker_timing(), None);
 }

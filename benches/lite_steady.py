@@ -408,6 +408,11 @@ def review_steady(row, take, text, records, graph, points):
     from pipewire_retry_recording import inspect
 
     row["stage"] = "steady-reports"
+    timing = re.findall(r"^Lite worker timing ns ((?:[0-9]+ ){5}[0-9]+)$", text, re.M)
+    if timing:
+        values, = timing
+        numbers = list(map(int, values.split()))
+        row["worker_timing_ns"] = dict(lifetime=numbers[:3], recording=numbers[3:])
     if "allowed_cpus" in row or "capture_cpus" in row:
         opened, = re.findall(r"^Lite audio worker CPUs at open (\d+)$", text, re.M)
         initial = row.get("allowed_cpus", row.get("capture_cpus"))

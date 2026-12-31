@@ -201,7 +201,11 @@ impl Desktop {
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             append_audio_cpus(&mut report, take.saved_audio_cpus_at_open, take.saved_audio_cpus);
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-            append_worker_timing(&mut report, take.saved_worker_timing);
+            append_worker_timing(
+                &mut report,
+                take.saved_worker_timing,
+                take.recording_worker_timing,
+            );
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             if let Some(files) = take.saved_files() {
                 super::aac_preroll::append_notice(
@@ -458,20 +462,26 @@ fn preview_cpu_hint_only_appears_before_start_for_one_cpu() {
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
 fn append_worker_timing(
     report: &mut String,
-    timing: Option<studio_platform::linux::audio::DispatchTiming>,
+    lifetime: Option<studio_platform::linux::audio::DispatchTiming>,
+    recording: Option<studio_platform::linux::audio::DispatchTiming>,
 ) {
-    let Some(t) = timing else { return };
     let ms = |ns| std::time::Duration::from_nanos(ns).as_secs_f64() * 1000.0;
-    write!(
-        report,
-        "\nAudio worker including preview  ·  {:.3} ms elapsed, {:.3} ms CPU, {:.3} ms runnable wait",
-        t.elapsed.as_secs_f64() * 1000.0,
-        ms(t.runtime_ns),
-        ms(t.runnable_wait_ns)
-    )
-    .unwrap();
-    if t.runnable_wait_ns == 0 {
-        report.push_str(" (kernel wait accounting may be off)");
+    for (scope, timing) in [
+        ("including preview", lifetime),
+        ("after preview", recording),
+    ] {
+        let Some(t) = timing else { continue };
+        write!(
+            report,
+            "\nAudio worker {scope}  ·  {:.3} ms elapsed, {:.3} ms CPU, {:.3} ms runnable wait",
+            t.elapsed.as_secs_f64() * 1000.0,
+            ms(t.runtime_ns),
+            ms(t.runnable_wait_ns)
+        )
+        .unwrap();
+        if t.runnable_wait_ns == 0 {
+            report.push_str(" (kernel wait accounting may be off)");
+        }
     }
 }
 
@@ -479,7 +489,7 @@ fn append_worker_timing(
 #[test]
 fn audio_worker_timing_keeps_unknown_separate_from_zero() {
     let mut report = String::new();
-    append_worker_timing(&mut report, None);
+    append_worker_timing(&mut report, None, None);
     assert!(report.is_empty());
     let mut timing = studio_platform::linux::audio::DispatchTiming {
         elapsed: std::time::Duration::from_millis(1050),
@@ -487,24 +497,46 @@ fn audio_worker_timing_keeps_unknown_separate_from_zero() {
         runnable_wait_ns: 0,
         timeslices: 30,
     };
-    append_worker_timing(&mut report, Some(timing));
+    append_worker_timing(&mut report, Some(timing), None);
+    assert!(!report.contains("after preview"));
     assert!(report.contains("1050.000 ms elapsed, 2.314 ms CPU, 0.000 ms runnable wait"));
     assert!(report.contains("accounting may be off"));
     report.clear();
     timing.runnable_wait_ns = 1_123_000;
-    append_worker_timing(&mut report, Some(timing));
+    append_worker_timing(&mut report, None, Some(timing));
+    assert!(!report.contains("including preview"));
+    assert!(report.contains("Audio worker after preview"));
     assert!(report.ends_with("1.123 ms runnable wait"));
 }
 
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 pub(super) fn check_worker_timing(report: &str, signal: &studio_recorder::Control) {
     let timing = signal.audio_worker_timing();
+    let recording = signal.recording_worker_timing();
     if std::env::var_os("RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING").is_some() {
         let t = timing.expect("Linux worker scheduling counters");
         assert!(!t.elapsed.is_zero() && t.runtime_ns > 0 && t.timeslices > 0);
+        let r = recording.expect("audio worker reset after preview");
+        assert!(r.elapsed < t.elapsed && !r.elapsed.is_zero());
+        assert!(r.runtime_ns > 0 && r.runtime_ns <= t.runtime_ns);
+        assert!(r.runnable_wait_ns <= t.runnable_wait_ns);
+        assert!(r.timeslices > 0 && r.timeslices <= t.timeslices);
+        println!(
+            "Lite worker timing ns {} {} {} {} {} {}",
+            t.elapsed.as_nanos(),
+            t.runtime_ns,
+            t.runnable_wait_ns,
+            r.elapsed.as_nanos(),
+            r.runtime_ns,
+            r.runnable_wait_ns
+        );
     }
     let mut expected = String::new();
-    append_worker_timing(&mut expected, timing);
+    append_worker_timing(&mut expected, timing, recording);
+    assert_eq!(
+        report.matches("Audio worker after preview").count(),
+        usize::from(recording.is_some())
+    );
     assert_eq!(
         report.matches("Audio worker including preview").count(),
         usize::from(timing.is_some())
@@ -567,7 +599,11 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     append_audio_cpus(&mut report, control.audio_cpus_at_open(), control.audio_cpus_at_stop());
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-    append_worker_timing(&mut report, control.audio_worker_timing());
+    append_worker_timing(
+        &mut report,
+        control.audio_worker_timing(),
+        control.recording_worker_timing(),
+    );
     let Some(inputs) = inputs else {
         return Some(report);
     };
