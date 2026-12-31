@@ -676,6 +676,15 @@ impl Desktop {
                         ).size(12.0).color(AMBER)).wrap());
                     }
                 }
+                #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+                if let Some(signal) = self.recorder.control() {
+                    show_packet_frames(
+                        ui,
+                        signal.latest_input_packet_frames(),
+                        signal.audio_latency(),
+                        signal.linux_quantum_lock(),
+                    );
+                }
                 if let Some(text) = self.shared_gap_notice() {
                     ui.add(egui::Label::new(RichText::new(text).color(CORAL).size(12.0)).wrap())
                         .on_hover_text(format!(
@@ -1177,10 +1186,100 @@ fn main() -> eframe::Result {
     )
 }
 
-#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
 fn packet_label(frames: [Option<u64>; 2]) -> String {
     let [system, mic] = frames.map(|n| n.map_or_else(|| "—".to_owned(), |value| value.to_string()));
     format!("Packet frames  ·  System {system}  ·  Mic {mic}")
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn show_packet_frames(
+    ui: &mut egui::Ui,
+    frames: [Option<u64>; 2],
+    request: studio_platform::linux::audio::AudioLatency,
+    steady: bool,
+) {
+    let text = packet_label(frames);
+    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(MUTED)).wrap())
+        .on_hover_ui(|ui| {
+            let duration = |n: u64| format!("{n} frames ({:.2} ms)", n as f64 / 48.0);
+            let [system, mic] = frames.map(|n| {
+                n.filter(|v| *v > 0)
+                    .map_or_else(|| "Waiting for first packet".to_owned(), duration)
+            });
+            let setting = if steady { "on" } else { "off" };
+            let requested = duration(request as u64);
+            ui.label(format!(
+                "Requested per input  ·  {requested}\nKeep audio period steady  ·  {setting}\nSystem audio  ·  {system}\nMicrophone  ·  {mic}"
+            ));
+            ui.label("Latest 48 kHz stereo packets. Packet sizes can change. Duration does not measure end-to-end delay.");
+        });
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+#[test]
+fn live_packet_hover_tracks_both_inputs_and_the_active_request() {
+    use studio_platform::linux::audio::AudioLatency::{Frames960, Frames1024, Frames2048};
+
+    let ctx = egui::Context::default();
+    let render = |time, events, packets, request, steady| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 480.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| show_packet_frames(ui, packets, request, steady));
+        output.textures_delta.clear();
+        assert!(output.platform_output.commands.is_empty());
+        output.shapes
+    };
+    let pending = [None, None];
+    let pos = render(0.0, vec![], pending, Frames960, false)
+        .iter()
+        .find_map(|item| match &item.shape {
+            egui::Shape::Text(t) if t.galley.text() == packet_label(pending) => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .unwrap();
+    render(
+        0.1,
+        vec![egui::Event::PointerMoved(pos)],
+        pending,
+        Frames960,
+        false,
+    );
+    render(1.0, vec![], pending, Frames960, false);
+    let hover = |time, packets, request, steady| {
+        render(time, vec![], packets, request, steady)
+            .iter()
+            .filter_map(|item| match &item.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let first = hover(1.1, pending, Frames960, false);
+    assert_eq!(first.matches("Waiting for first packet").count(), 2);
+    assert!(first.contains("960 frames (20.00 ms)"));
+    assert!(first.contains("Keep audio period steady  ·  off"));
+    let one = hover(1.2, [Some(256), None], Frames1024, true);
+    assert!(one.contains("1024 frames (21.33 ms)"));
+    assert!(one.contains("System audio  ·  256 frames (5.33 ms)"));
+    assert!(one.contains("Microphone  ·  Waiting for first packet"));
+    assert!(one.contains("Keep audio period steady  ·  on"));
+    let both = hover(1.3, [Some(512), Some(128)], Frames2048, true);
+    assert!(both.contains("2048 frames (42.67 ms)"));
+    assert!(both.contains("System audio  ·  512 frames (10.67 ms)"));
+    assert!(both.contains("Microphone  ·  128 frames (2.67 ms)"));
+    assert!(both.contains("does not measure end-to-end delay"));
+    assert!(!both.contains("Waiting for first packet") && !both.contains("5.33 ms"));
 }
 
 #[cfg(test)]
