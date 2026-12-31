@@ -10,6 +10,38 @@ from lite_pause_retry import first_partial
 from worker_trace_pair import NODES
 
 
+def rate(count, elapsed, scale=1000):
+    amount = Fraction(count*scale, elapsed)
+    if 0 < amount < Fraction(1, 100):
+        return "<0.01"
+    rounded = int(amount*100+Fraction(1, 2))
+    return f"{rounded//100}.{rounded%100:02d}"
+
+
+def single_worker_rates(text, takes):
+    """Verify the two standalone reports before reading the combined comparison."""
+    for scope, key in (("saved", "worker"), ("recording", "recording_worker")):
+        lines = re.findall(rf"^Lite {scope} slices (.*)$", text, re.M)
+        for line, take in zip(lines, takes, strict=True):
+            timing = take.get(key)
+            if timing is None:
+                if line != "unavailable":
+                    raise ValueError("unexpected standalone worker rates")
+                continue
+            raw, _, display = line.partition(" ")
+            if not re.fullmatch(r"[0-9]{1,20}", raw) or int(raw) >= 1 << 64:
+                raise ValueError("invalid worker slice count")
+            span = timing["elapsed_ns"]
+            cpu = rate(timing["runtime_ns"], span)
+            wait = timing["wait_ns"]
+            waited = f"{rate(wait, span)} ms/s" if wait else "unavailable"
+            slices = rate(int(raw), span, 1_000_000_000)
+            expected = f"CPU {cpu} ms/s  ·  Runnable wait {waited}  ·  {slices} scheduling slices/s"
+            if display != expected:
+                raise ValueError("standalone worker rates disagree with capture counters")
+            timing.update(slices=int(raw), standalone=display)
+
+
 def worker_rates(raw, scope="incl. preview"):
     """Use the elapsed time of this counter interval, independently of decoded video."""
     if raw == "unavailable":
@@ -21,16 +53,9 @@ def worker_rates(raw, scope="incl. preview"):
     if elapsed <= 0 or max(runtime, wait) >= 1 << 64:
         raise ValueError("invalid worker counters")
 
-    def rate(ns):
-        amount = Fraction(ns*1000, elapsed)
-        if 0 < amount < Fraction(1, 100):
-            return "<0.01"
-        rounded = int(amount*100+Fraction(1, 2))
-        return f"{rounded//100}.{rounded%100:02d}"
-
     ms = (elapsed+500_000)//1_000_000
-    line = (f"Audio worker {scope}  ·  {ms//1000}.{ms%1000:03d} s  ·  CPU {rate(runtime)} ms/s"
-            f"  ·  Runnable wait {rate(wait)} ms/s")
+    line = (f"Audio worker {scope}  ·  {ms//1000}.{ms%1000:03d} s  ·  CPU {rate(runtime, elapsed)} ms/s"
+            f"  ·  Runnable wait {rate(wait, elapsed)} ms/s")
     if not wait:
         line += " (kernel wait accounting may be off)"
     return dict(elapsed_ns=elapsed, runtime_ns=runtime, wait_ns=wait, line=line)
@@ -337,6 +362,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
                          require_first_gap=not row.get("uninterrupted"),
                          second_request=row.get("second_request", 960), pin_first=row.get("pin_first", False),
                          hold_second=row.get("hold_second", False))
+    single_worker_rates(text, row["takes"])
     if row.get("hold_second"):
         advice = re.findall(r"^Lite playback advice (\d+) (\d+)$", text, re.M)
         if len(advice) != 2:

@@ -1,7 +1,24 @@
 """Reconstruct per-minute rates using decoded duration and raw saved counts."""
 import unittest
 
-from lite_compare import check
+from lite_compare import check, single_worker_rates, worker_rates
+
+
+class SingleWorkerRates(unittest.TestCase):
+    def test_each_snapshot_keeps_its_own_counters(self):
+        text = ("Lite saved slices 10 CPU 1.00 ms/s  ·  Runnable wait unavailable  ·  5.00 scheduling slices/s\n"
+                "Lite recording slices unavailable\n"
+                "Lite saved slices unavailable\n"
+                "Lite recording slices 7 CPU <0.01 ms/s  ·  Runnable wait 0.50 ms/s  ·  7.00 scheduling slices/s\n")
+        takes = [dict(worker=worker_rates("2000000000 2000000 0")),
+                 dict(recording_worker=worker_rates("1000000000 1 500000"))]
+        single_worker_rates(text, takes)
+        self.assertEqual(takes[0]["worker"]["slices"], 10)
+        self.assertEqual(takes[1]["recording_worker"]["slices"], 7)
+        for bad in (text.replace("5.00", "10.00"), text.replace("unavailable", "0.00 ms/s"),
+                    text.replace("slices 7", "slices -1"), text.replace("0.50", "0.05"), text+text):
+            with self.assertRaises(ValueError):
+                single_worker_rates(bad, takes)
 
 
 REPORT = """Lite saved 30 frames

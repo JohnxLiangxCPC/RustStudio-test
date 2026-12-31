@@ -111,9 +111,18 @@ pub(super) fn check(
         assert_eq!(app.audio_report().lines().filter(|s| *s == line).count(), 1);
         println!("Lite opened worker CPUs {start}");
         println!("Lite saved worker CPUs {cpus}");
-        for (scope, timing) in [
-            ("saved", app.recorder.saved_worker_timing),
-            ("recording", app.recorder.recording_worker_timing),
+        let report = app.audio_report();
+        for (scope, label, timing) in [
+            (
+                "saved",
+                "including preview",
+                app.recorder.saved_worker_timing,
+            ),
+            (
+                "recording",
+                "after preview",
+                app.recorder.recording_worker_timing,
+            ),
         ] {
             if let Some(t) = timing {
                 println!(
@@ -122,11 +131,17 @@ pub(super) fn check(
                     t.runtime_ns,
                     t.runnable_wait_ns
                 );
+                let prefix = format!("Audio worker {label}  ·");
+                let mut lines = report.lines().skip_while(|s| !s.starts_with(&prefix));
+                lines.next().expect("worker counter interval");
+                let rate = lines.next().expect("worker rates").trim_start();
+                assert!(rate.starts_with("CPU ") && rate.ends_with(" scheduling slices/s"));
+                println!("Lite {scope} slices {} {rate}", t.timeslices);
             } else {
                 println!("Lite {scope} scheduling unavailable");
+                println!("Lite {scope} slices unavailable");
             }
         }
-        let report = app.audio_report();
         if std::env::var_os("RUSTSTUDIO_PRIVATE_REPEAT_SLICE").is_some() {
             let count = report.matches("500 µs CPU time slice").count();
             assert_eq!(count, usize::from(app.recorder.short_audio_slice));
