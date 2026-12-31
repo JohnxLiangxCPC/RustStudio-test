@@ -12,8 +12,14 @@ INPUTS = ("system", "microphone")
 DRIVERS = ("Dummy-Driver", "Second-Driver")
 
 
-def configure(text, separate, quantum=None):
-    if quantum is not None and (separate == "shared" or quantum not in (256, 1024)):
+def configure(text, separate, quantum=None, *, primary_quantum=None):
+    if primary_quantum is not None:
+        if (separate not in INPUTS or any(type(n) is not int or n not in (256, 512)
+                                          for n in (primary_quantum, quantum))):
+            raise ValueError("invalid explicit driver periods")
+        if "node.force-quantum" in text:
+            raise ValueError("conflicting period override")
+    elif quantum is not None and (separate == "shared" or quantum not in (256, 1024)):
         raise ValueError("unexpected secondary period")
     if separate == "shared":
         return text
@@ -23,12 +29,18 @@ def configure(text, separate, quantum=None):
     second = driver.replace(DRIVERS[0], DRIVERS[1]).replace("pipewire.dummy", "pipewire.second")
     text = text.replace(driver, driver + "\n" + second)
     nodes = ("tone-mic",) if separate == "microphone" else ("tone-player", "test-output")
-    for name in nodes:
+    primary = "tone-player" if separate == "microphone" else "tone-mic"
+    periods = {nodes[0]: quantum, primary: primary_quantum}
+    for name in (*nodes, primary) if primary_quantum is not None else nodes:
         start = text.index("node.name = " + name + " ")
         end = text.index("node.param.PortConfig", start)
-        part = text[start:end].replace("pipewire.dummy", "pipewire.second")
-        if quantum is not None and name == nodes[0]:
-            part = part.replace("node.driver = false", f"node.driver = false node.force-quantum = {quantum}")
+        part = text[start:end]
+        if name in nodes:
+            part = part.replace("pipewire.dummy", "pipewire.second")
+        if (frames := periods.get(name)) is not None:
+            if part.count("node.driver = false") != 1:
+                raise ValueError("expected one private follower")
+            part = part.replace("node.driver = false", f"node.driver = false node.force-quantum = {frames}")
         text = text[:start] + part + text[end:]
     return text
 
@@ -167,7 +179,7 @@ def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=(), re
         if summary[key]["driver"] != nodes[target][0]:
             raise ValueError("capture on unintended driver")
         if "quantum" in row:
-            expected = row["quantum"] if key == row["separate"] else 512
+            expected = row["quantum"] if key == row["separate"] else row.get("primary_quantum", 512)
             observed = summary[key]
             if (observed["quanta"] != [expected] or observed["step_frames"] != expected
                     or 2 * observed["other_steps"] >= observed["cycles"] - 1):

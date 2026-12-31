@@ -1,7 +1,7 @@
-name: Reverse driver registration order while preserving both periods and CPU placements
+name: Verify explicit periods on both continuous PipeWire drivers
 on:
   push:
-    branches: [probe/driver-order-load-20261231]
+    branches: [probe/dual-explicit-periods-20261231]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_dual_driver_load test_probe_continuity test_probe_schedule 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_dual_driver_load test_probe_continuity test_probe_schedule test_probe_drivers 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -32,7 +32,7 @@ jobs:
         shell: bash
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-pipewire,linux-codecs 2>&1 | tee "$RUNNER_TEMP/build" || { grep -A5 '^error' "$RUNNER_TEMP/build" | cut -c1-196 | sed 's/^/::error::/'; exit 1; }
-      - name: Compare continuous capture with reversed virtual driver order
+      - name: Compare two forced periods with fixed microphone driver assignment
         shell: bash
         run: |
           failed=0
@@ -48,14 +48,14 @@ jobs:
               python3 -B - <<PYTEST
           import json, traceback
           from pathlib import Path
-          from dual_driver_load import order_cases
+          from dual_driver_load import period_cases
           from probe_relink import trial
           failures=0
-          for case in order_cases():
+          for case in period_cases("microphone"):
               try:
                   trial(Path("/probe"),case)
                   assert case["stage"]=="complete"
-                  data={k:case.get(k) for k in ("stage","slot","shared_cpu","separate","first_period","cut","load","change_frames","mix","windows","interruptions")}
+                  data={k:case.get(k) for k in ("stage","slot","shared_cpu","separate","packets","cut","load","change_frames","mix","windows","interruptions")}
                   if data["interruptions"] and data["interruptions"]["confirmed"]:
                       assert data["interruptions"]["verified_ranges"]
                   print(json.dumps(data),flush=True)

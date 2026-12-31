@@ -2,11 +2,44 @@ import unittest
 
 from pathlib import Path
 
-from dual_driver_load import cases, counters, phases, order_cases, registration, verify_registration, RATE, NS
+from dual_driver_load import (cases, counters, phases, order_cases, packet_periods, period_cases,
+                              registration, verify_registration, RATE, NS)
 from probe_drivers import DRIVERS, configure
 
 
 class DualDriverLoad(unittest.TestCase):
+    def test_force_both_sources_without_changing_monitor_or_registration(self):
+        text = Path(__file__).with_name("pipewire-audio.conf").read_text()
+        for secondary in ("microphone", "system"):
+            rows = list(period_cases(secondary))
+            self.assertEqual(len(rows), 16)
+            self.assertEqual(len({(r["slot"], r["shared_cpu"], r["primary_quantum"], r["quantum"])
+                                  for r in rows}), 16)
+            for row in rows:
+                self.assertIsNone(row["cut"])
+                self.assertEqual(row["separate"], secondary)
+                conf = configure(text, secondary, row["quantum"], primary_quantum=row["primary_quantum"])
+                self.assertEqual(conf.count("node.force-quantum"), 2)
+                for route, node in (("microphone", "tone-mic"), ("system", "tone-player")):
+                    part = conf.split("node.name = "+node+" ")[1].split("node.param.PortConfig")[0]
+                    size = row["quantum"] if route == secondary else row["primary_quantum"]
+                    self.assertIn(f"node.force-quantum = {size}", part)
+                    self.assertEqual("pipewire.second" in part, route == secondary)
+                with self.assertRaises(ValueError):
+                    configure(conf, secondary, 512, primary_quantum=256)
+        for secondary, n in (("shared", 256), ("microphone", 512.0), ("system", None)):
+            with self.assertRaises(ValueError):
+                configure(text, secondary, n, primary_quantum=512)
+
+    def test_do_not_label_variable_packets_as_uniform(self):
+        row = dict(separate="system", primary_quantum=512, quantum=256,
+                   system=dict(min_frames=128, max_frames=256, size_changes=1, packets=100),
+                   microphone=dict(min_frames=512, max_frames=512, size_changes=0, packets=50))
+        self.assertEqual(packet_periods(row)["system"]["changes"], 1)
+        row["primary_quantum"] = 256
+        with self.assertRaises(ValueError):
+            packet_periods(row)
+
     def test_registration_is_the_only_change_in_each_pair(self):
         text = Path(__file__).with_name("pipewire-audio.conf").read_text()
         rows = list(order_cases())

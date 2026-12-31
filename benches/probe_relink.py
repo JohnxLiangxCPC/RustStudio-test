@@ -785,7 +785,8 @@ def trial(binary, row):
             text = config.read_text()
             if "separate" in row:
                 from probe_drivers import configure
-                text = configure(text, row["separate"], row.get("quantum"))
+                text = configure(text, row["separate"], row.get("quantum"),
+                                 primary_quantum=row.get("primary_quantum"))
                 if "first_period" in row:
                     from dual_driver_load import registration
                     text = registration(text, row["first_period"])
@@ -1135,6 +1136,9 @@ def trial(binary, row):
             if "separate" in row:
                 from probe_drivers import packet_sizes
                 packet_sizes(output, row)
+                if "primary_quantum" in row:
+                    from dual_driver_load import packet_periods
+                    row["packets"] = packet_periods(row)
                 if "switch" in row:
                     from probe_drivers import (check_packet_order, check_size_advice,
                                                check_switch_packets, join_switch_gaps, size_clocks)

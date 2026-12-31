@@ -35,6 +35,32 @@ def order_cases():
             yield dict(case, cut=None, first_period=first)
 
 
+def period_cases(secondary="microphone"):
+    """Hold route assignment fixed and change just one requested period at a time."""
+    if secondary not in INPUTS:
+        raise ValueError("unknown secondary driver route")
+    pairs = [(256, 256), (256, 512), (512, 512), (512, 256)]
+    for case in cases():
+        if case["separate"] != secondary:
+            continue
+        reverse = bool(case["slot"]) != case["shared_cpu"]
+        for primary, other in (reversed(pairs) if reverse else pairs):
+            yield dict(case, cut=None, primary_quantum=primary, quantum=other)
+
+
+def packet_periods(row):
+    """The profiler covers two windows. Preserve full-run packet evidence separately."""
+    result = {}
+    for name in INPUTS:
+        request = row["quantum"] if name == row["separate"] else row["primary_quantum"]
+        track = row[name]
+        result[name] = dict(requested=request, minimum=track["min_frames"], maximum=track["max_frames"],
+                            changes=track["size_changes"], packets=track["packets"])
+        if not track["min_frames"] <= request <= track["max_frames"]:
+            raise ValueError("driver period outside observed packet sizes")
+    return result
+
+
 def registration(text, first_period):
     """Move the whole driver definition. Its group, priority and followers stay the same."""
     lines = text.splitlines(keepends=True)
@@ -136,7 +162,8 @@ def match(output, epoch, row, observations, records, graph):
     row["windows"] = []
     for first in (1, 4):
         lower = ((start+first*RATE)*NS + RATE-1)//RATE
-        options = dict(separate=row["separate"], quantum=row["quantum"])
+        options = dict(separate=row["separate"], quantum=row["quantum"],
+                       primary_quantum=row.get("primary_quantum", 512))
         ticks = verify(records, lower, lower+2*NS-1, graph, options,
                        sequence=True, repeated=True, upstream=sum(UPSTREAM, ()))
         window = dict(second=first, waits_us=[])
@@ -151,16 +178,21 @@ def match(output, epoch, row, observations, records, graph):
         row["windows"].append(window)
 
 
-def collect(binary, *, controls=False, driver_order=False):
+def collect(binary, *, controls=False, driver_order=False, explicit_periods=None):
     from probe_relink import trial
-    if controls and driver_order:
+    if sum((controls, driver_order, explicit_periods is not None)) > 1:
         raise ValueError("select only one comparison")
-    for case in order_cases() if driver_order else cases(controls=controls):
+    trials = order_cases() if driver_order else cases(controls=controls)
+    if explicit_periods is not None:
+        trials = period_cases(explicit_periods)
+    for case in trials:
         trial(binary, case)
         result = {k: case.get(k) for k in ("slot", "shared_cpu", "separate", "cut", "load", "change_frames",
                                           "mix", "windows", "interruptions")}
         if driver_order:
             result["first_period"] = case["first_period"]
+        if explicit_periods is not None:
+            result["packets"] = case["packets"]
         yield result
 
 
@@ -170,6 +202,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--controls", action="store_true", help="pair each cut with a continuously linked probe")
     mode.add_argument("--driver-order", action="store_true", help="reverse driver registration on continuous inputs")
+    mode.add_argument("--explicit-periods", choices=INPUTS, help="route on the second of two forced drivers")
     args = parser.parse_args()
-    for result in collect(args.cli.resolve(), controls=args.controls, driver_order=args.driver_order):
+    for result in collect(args.cli.resolve(), controls=args.controls, driver_order=args.driver_order,
+                          explicit_periods=args.explicit_periods):
         print(json.dumps(result), flush=True)
