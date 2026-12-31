@@ -1,7 +1,7 @@
-name: Compare decoder history at the reported stable return
+name: Compare stereo relink command order at the first edited AAC cut
 on:
   push:
-    branches: [probe/replay-return-aac-20261231]
+    branches: [probe/cut-channel-order-20261231]
 permissions:
   contents: read
 env:
@@ -67,26 +67,21 @@ jobs:
           import traceback
           from lite_pause_retry import run
           errors=0
-          prediction=645
-          for i,target in enumerate((-240,0,240,-240,0,240)):
-              case="mic" if i%2 else "system"
-              delay=max(550,min(720,round(prediction+target/48)))
+          for case,order in (("mic","left"),("system","right"),("mic","parallel"),("system","parallel"),("mic","right"),("system","left")):
+              delay=640
               try:
-                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True,two_files=True,cut_delay_ms=delay,replay_return=True)
+                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True,two_files=True,cut_delay_ms=delay,cut_order=order)
                   assert row["stage"]=="complete"
-                  result=dict(case=case,delay_ms=delay,target=target,stage="complete")
+                  result=dict(case=case,order=order,delay_ms=delay,stage="complete")
                   for key in ("archived","saved"):
                       part=row[key]
                       assert part["files"]==2
                       assert part["saved_return"]["inside"]==480
-                      result[key]={k:part[k] for k in ("wait_sources","saved_return","return_history")}
-                      result[key]["cut_delta"]=part["return_audio"]["cut_delta"]
-                      result[key]["reference"]=[part["return_audio"][side]["aac"][1] for side in ("left","right")]
-                  prediction=delay-sum(result[k]["cut_delta"] for k in ("archived","saved"))/96
+                      result[key]={k:part[k] for k in ("wait_sources","saved_return","return_audio","return_commands_ns")}
                   print(json.dumps(result),flush=True)
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,case=case,delay_ms=delay,
+                  print(json.dumps(dict(failure=type(error).__name__,case=case,order=order,delay_ms=delay,
                       where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
                       reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
           raise SystemExit(int(errors>0))

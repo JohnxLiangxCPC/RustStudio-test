@@ -280,6 +280,18 @@ def return_audio(window, sizes, separate, continuous):
     return result
 
 
+def return_commands(order, spans):
+    """Relative command times only. A link command cannot timestamp its first audio packet."""
+    if order not in ("left", "right", "parallel") or set(spans) != {"FL", "FR"}:
+        raise ValueError("unknown stereo return order")
+    (a, b), (c, d) = spans["FL"], spans["FR"]
+    if (a >= b or c >= d or order == "left" and b > c or order == "right" and d > a
+            or order == "parallel" and min(b, d) <= max(a, c)):
+        raise ValueError("unexpected return command intervals")
+    start = min(a, c)
+    return dict(left=[a-start, b-start], right=[c-start, d-start])
+
+
 def replay_return_audio(folder, segments, lengths, reference, cut_delta):
     """Restart at the first unique AAC packet, without moving the reported return."""
     from aac_adts import packet_offsets
@@ -472,9 +484,13 @@ def review(row, text, first, saved, inspect):
 
 def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None,
         system_hz=660, retry_delay_ms=300, first_delay_ms=200, input_marker=False, aac_edits=False,
-        players=False, two_files=False, cut_delay_ms=None, replay_return=False):
+        players=False, two_files=False, cut_delay_ms=None, replay_return=False, cut_order=None):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
+    if cut_order is not None:
+        if cut_order not in ("left", "right", "parallel") or cut_delay_ms is None:
+            raise ValueError("stereo order requires a timed cut")
+        row.update(cut_order=cut_order, parallel_channels=cut_order == "parallel")
     if replay_return:
         if cut_delay_ms is None:
             raise ValueError("return replay requires a timed interruption")
@@ -544,6 +560,7 @@ if __name__ == "__main__":
     parser.add_argument("--system-hz", type=int, choices=(660, 2640), default=660)
     parser.add_argument("--input-marker", action="store_true")
     parser.add_argument("--two-files", action="store_true", help="retain two edited MP4s before retry")
+    parser.add_argument("--cut-order", choices=("left", "right", "parallel"), help="order of relink commands only")
     parser.add_argument("--replay-return", action="store_true", help="compare 0, 1 and 3 preceding AAC packets")
     parser.add_argument("--cut-delay-ms", type=int, help="time a relink near the first edit on both attempts")
     parser.add_argument("--players", action="store_true", help="compare edited audio in mpv and GStreamer")
@@ -556,4 +573,4 @@ if __name__ == "__main__":
                          system_hz=args.system_hz, retry_delay_ms=args.retry_delay_ms,
                          first_delay_ms=args.first_delay_ms, input_marker=args.input_marker,
                          aac_edits=args.aac_edits, players=args.players, two_files=args.two_files,
-                         cut_delay_ms=args.cut_delay_ms, replay_return=args.replay_return)))
+                         cut_delay_ms=args.cut_delay_ms, replay_return=args.replay_return, cut_order=args.cut_order)))

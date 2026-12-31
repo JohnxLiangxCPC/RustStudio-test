@@ -1821,6 +1821,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             operations = []
 
             def record_link(source, target, *opts):
+                if row.get("cut_order") and not opts:
+                    ports = ("FR", "FL") if row["cut_order"] == "right" else ("FL", "FR")
+                    operations.append(reconnect(source, target, ports=ports, delay=0))
+                    return
                 if not row.get("packet_edges"):
                     return link(source, target, *opts)
                 if opts != (("-d",) if len(operations) % 2 == 0 else ()):
@@ -1849,7 +1853,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                         replace()
                         (root / "audio-ready").touch(exist_ok=False)
                 else:
-                    folder = fail_first(row, parent, wait, graph, current_links, link, failed)
+                    folder = fail_first(row, parent, wait, graph, current_links, record_link, failed)
                 # connect checks the interrupted inventory and snapshots it before relinking.
                 retry = connect(graph[NODES[1]][1])
                 if any(retry[n][1] == graph[n][1] for n in NODES):
@@ -1881,6 +1885,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 records = json.load(raw)
             text = log.read()
             review(row, text, folder, saved, inspect)
+            if row.get("cut_order"):
+                from lite_pause_retry import return_commands
+                for key, spans in zip(("archived", "saved"), operations, strict=True):
+                    row[key]["return_commands_ns"] = return_commands(row["cut_order"], spans)
             if profile:
                 row["stage"] = "match-packet-clocks"
                 traces = (None, None)

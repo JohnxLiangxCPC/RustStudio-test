@@ -69,6 +69,22 @@ class LitePauseRetry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timed interruption"):
             run(None, None, "system", replay_return=True)
 
+    def test_relink_only_command_order(self):
+        from lite_pause_retry import return_commands, run
+
+        left = dict(FL=(10, 15), FR=(15, 21))
+        right = dict(FL=(22, 26), FR=(10, 20))
+        both = dict(FL=(12, 16), FR=(10, 15))
+        self.assertEqual(return_commands("left", left)["right"], [5, 11])
+        self.assertEqual(return_commands("right", right)["left"], [12, 16])
+        self.assertEqual(return_commands("parallel", both)["left"], [2, 6])
+        for order, spans in (("left", right), ("right", both), ("parallel", left),
+                             ("left", dict(FL=(10, 10), FR=(11, 20))), ("right", {})):
+            with self.assertRaises(ValueError):
+                return_commands(order, spans)
+        with self.assertRaisesRegex(ValueError, "timed cut"):
+            run(None, None, "system", cut_order="right")
+
     def test_cut_delay_requires_both_edited_takes(self):
         from lite_pause_retry import run
         for amount in (549, 721, 650.5):
