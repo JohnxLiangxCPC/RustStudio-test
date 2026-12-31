@@ -615,8 +615,9 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
             raise ValueError("second driver requires a steady pressure trial without exit phases")
         row["second_driver"] = second_driver
     if second_period is not None:
-        if second_driver is None or type(second_period) is not int or second_period not in (128, 512):
-            raise ValueError("expected a separate 128 or 512 frame driver")
+        periods = (128, 256, 512) if paired is not None else (128, 512)
+        if second_driver is None or type(second_period) is not int or second_period not in periods:
+            raise ValueError("invalid secondary driver period for this comparison")
         row["second_period"] = second_period
     if phases:
         if pause_encoder is None:

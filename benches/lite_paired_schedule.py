@@ -113,9 +113,27 @@ class Timeline:
     def load_sample(self, interval):
         """Only whole paired readings inside the existing 18 s window."""
         a, b = interval
-        result = self.bounds(a, a, b, b)["inner"]
+        first = bisect_left(self.rows, a, key=lambda r: r[0])
+        last = bisect_right(self.rows, b, key=lambda r: r[1])-1
+        result = self.delta(first, last)
         if result is None:
             raise ValueError("missing paired load sample")
+
+        # Bin adjacent counter changes at fixed thresholds, even when the
+        # actual quantum changes. A single charge may cover multiple waits.
+        limits = [frames*10**9 for frames in (128, 256, 512)]
+        result["wait_bins"] = {}
+        for column, name in ((2, "server"), (3, "capture")):
+            counts = [0]*5
+            totals = [0]*5
+            peak = 0
+            for i in range(first, last):
+                wait = self.rows[i+1][column][1]-self.rows[i][column][1]
+                group = 1+bisect_right(limits, wait*48000) if wait else 0
+                counts[group] += 1
+                totals[group] += wait
+                peak = max(peak, wait)
+            result["wait_bins"][name] = dict(counts=counts, ns=totals, peak_ns=peak)
         return result
 
     def gaps(self, source, window, period, interval=None):

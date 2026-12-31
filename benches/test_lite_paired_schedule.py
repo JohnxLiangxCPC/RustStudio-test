@@ -11,6 +11,36 @@ def readings():
 
 
 class PairedSchedule(unittest.TestCase):
+    def test_fixed_wait_bands_include_only_complete_load_pairs(self):
+        # One nanosecond on either side of each fractional period.
+        waits = [90_000_000, 0, 2_666_666, 2_666_667, 5_333_333, 5_333_334,
+                 10_666_666, 10_666_667, 100_000_000]
+        rows = [(0, 2, (0, 0, 0), (0, 0, 0))]
+        for i, wait in enumerate(waits, 1):
+            rows.append((i*10, i*10+2, (i, rows[-1][2][1]+wait, i), (i, i*3, i)))
+        result = Timeline(rows).load_sample((1, 91))
+        server = result["wait_bins"]["server"]
+        self.assertEqual(server["counts"], [1, 1, 2, 2, 1])
+        self.assertEqual(server["ns"], [0, 2_666_666, 8_000_000, 16_000_000, 10_666_667])
+        self.assertEqual(server["peak_ns"], 10_666_667)
+        self.assertEqual(result["wait_bins"]["capture"]["counts"], [0, 7, 0, 0, 0])
+        for name, bins in result["wait_bins"].items():
+            self.assertEqual(sum(bins["ns"]), result[name][1])
+            self.assertEqual(sum(bins["counts"]), result["intervals"])
+
+    def test_midpoint_period_is_limited_to_paired_observation(self):
+        from pathlib import Path
+
+        with patch("pipewire_retry_recording.trial") as trial:
+            options = dict(trace=True, pressure=6, second_driver="microphone", second_period=256,
+                           tones=True, wide=True, sustained=True, encoder_nice=0,
+                           inherited_load="active", server_hold=False)
+            with self.assertRaises(ValueError):
+                run(Path("."), Path("."), 512, **options)
+            row = run(Path("."), Path("."), 512, **options, paired="shared")
+            trial.assert_called_once()
+            self.assertEqual(row["second_period"], 256)
+
     def test_reverse_sparse_cpus_without_publishing_ids(self):
         from lite_paired_schedule import placement
 
