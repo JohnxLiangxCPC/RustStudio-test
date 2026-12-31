@@ -1,7 +1,7 @@
 """Return, following and unlocated PipeWire increments are disjoint."""
 from unittest import TestCase
 
-from capture_slice_xruns import PHASES, cycle_controls, individual, partition, report
+from capture_slice_xruns import PHASES, cycle_controls, individual, partition, post_start, report
 from test_full_hd_repeat_report import rejected_take
 from test_capture_slice_report import take
 
@@ -48,6 +48,7 @@ class CycleControls(TestCase):
         self.assertTrue(row["continuous_clock"])
         self.assertEqual(row["other_shared"], 0)
         self.assertEqual(row["events"], [dict(start=500, frames=128, cycle=11, waited_period=[False, True],
+                                              coverage=dict(returning="inside", following="outside"),
                                               gap=[2, 2], returning=[2, 2], following=[1, 1], signals=None)])
         self.assertEqual(row["counters"]["system"]["worker_following"], 0)
         gap = take["cycles"]["system"]["gaps"][0]
@@ -58,6 +59,40 @@ class CycleControls(TestCase):
         row, = cycle_controls([take])
         self.assertEqual(row["events"], [])
         self.assertEqual(row["other_shared"], 128)
+
+    def test_post_start_only_counts_single_returns_inside_the_checkpoints(self):
+        takes = [cycle_take() for _ in range(4)]
+        for i in (0, 3):
+            takes[i]["capture_slice"].update(mode="short", active_ns=500000)
+        for i in (1, 2):
+            takes[i]["capture_slice"].update(mode="100us", active_ns=100000)
+        takes[0]["worker"]["wait_us"] = takes[0]["capture_schedule"]["wait_ns"] = 0
+        for track in takes[1]["cycles"].values():
+            track["gaps"][0]["return_window"]["returning"] = None
+        broken = takes[2]
+        del broken["worker"], broken["cycles"], broken["packet_clocks"], broken["double_clocks"]
+        broken.update(stage="profile", discontinuity=dict(schedule=broken["capture_schedule"], clock_step_ns=0))
+        a, b, c, d = post_start(takes)
+        self.assertEqual(a["single_return_frames"], dict(inside=128, outside=0, unknown=0))
+        self.assertEqual(b["single_return_frames"]["unknown"], 128)
+        self.assertNotIn("single_return_frames", c)
+        self.assertIsNone(a["rates"]["wait_ms_s"])
+        self.assertEqual(c["rates"]["cpu_ms_s"], [9.999, 10.0])
+        self.assertEqual(d["rates"]["slices_s"], [5.263, 5.264])
+        with self.assertRaisesRegex(ValueError, "balanced"):
+            post_start([takes[i] for i in (0, 1, 3, 2)])
+        with self.assertRaisesRegex(ValueError, "four"):
+            post_start(takes[:3])
+        takes[0]["capture_slice"]["baseline_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "workloads"):
+            post_start(takes)
+
+    def test_disagreeing_checkpoint_flags_cannot_classify_a_shared_return(self):
+        take = cycle_take()
+        gap = take["cycles"]["system"]["gaps"][0]
+        gap["return_window"]["following"]["in_worker"] = True
+        with self.assertRaisesRegex(ValueError, "worker coverage"):
+            cycle_controls([take])
 
     def test_post_start_changes_require_the_exact_observed_slice(self):
         for mode, ns in (("100us", 100000), ("short", 500000)):

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from capture_slice_report import check_counts, compare, measure, recording_conditions
 from full_hd_repeat_report import audit
+from full_hd_one_packet_report import worker_coverage
 
 
 PHASES = ("before", "entry", "worker", "exit", "after")
@@ -198,7 +199,10 @@ def joint_cycles(take):
             edges = [(g.get("return_window") or {}).get(label) for g in pair]
             return [e["delta"] if e is not None else None for e in edges]
 
+        gaps = dict(zip(TRACKS, pair, strict=True))
+        coverage = {k: worker_coverage(gaps, k) for k in ("returning", "following")}
         events.append(dict(start=start, frames=size, cycle=spans[0][1], waited_period=wait,
+                           coverage=coverage,
                            gap=[g.get("xrun_delta") for g in pair],
                            returning=deltas("returning"), following=deltas("following")))
         if size == 128:
@@ -299,6 +303,39 @@ def cycle_controls(takes):
     return rows
 
 
+def post_start(takes):
+    """Compare two externally changed slices. Never assign the first second to the new slice."""
+    if len(takes) != 4:
+        raise ValueError("expected four post-start recordings")
+    rows = cycle_controls(takes)
+    modes = [r["mode"] for r in rows]
+    if modes != modes[::-1] or set(modes) != {"short", "100us"}:
+        raise ValueError("expected balanced post-start controls")
+    conditions = {recording_conditions(t)[1] for t in takes}
+    if len(conditions) != 1:
+        raise ValueError("post-start workloads changed")
+    for row in rows:
+        s = row["schedule"]
+        # Round outwards. The reads straddle the true sampling interval.
+        def rates(count, scale):
+            value = count*scale*1000
+            return [value//s["outer_ns"]/1000, -(-value//s["inner_ns"])/1000]
+
+        row["rates"] = dict(cpu_ms_s=rates(s["cpu_ns"], 1000),
+                            wait_ms_s=rates(s["wait_ns"], 1000) if s["wait_ns"] else None,
+                            slices_s=rates(s["slices"], 10**9))
+        if not row["continuous_clock"]:
+            continue
+        # For a single packet the skipped tick starts the returning edge.
+        # For a double, that edge cannot establish the first tick's coverage.
+        single = dict(inside=0, outside=0, unknown=0)
+        for event in row["events"]:
+            if event["frames"] == 128:
+                single[event["coverage"]["returning"]] += 128
+        row["single_return_frames"] = single
+    return rows
+
+
 def individual(takes):
     """Report each original position without aggregating across a broken order."""
     if not takes:
@@ -336,13 +373,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--post-start", action="store_true",
+                       help="compare four balanced 100 and 500 us controls with checkpoint coverage")
     modes.add_argument("--cycle-controls", action="store_true",
                        help="check per-take xrun counters without continuous scheduler sampling")
     modes.add_argument("--per-take", action="store_true",
                         help="show separate observations including rejected repeat windows, without pooling")
     args = parser.parse_args()
     try:
-        analyze = cycle_controls if args.cycle_controls else individual if args.per_take else report
+        analyze = post_start if args.post_start else cycle_controls if args.cycle_controls else (
+            individual if args.per_take else report)
         print(json.dumps(analyze(json.loads(args.report.read_bytes())["takes"]), indent=2))
     except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
         parser.error(str(exc))

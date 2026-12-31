@@ -1,44 +1,76 @@
-name: Check saved scheduling comparisons and locked Linux workspace
+name: Check audio returns between both scheduler checkpoints
 on:
   push:
-    branches: [probe/lite-schedule-rates-778-20261231]
+    branches: [probe/check-worker-window-779-20261231]
 permissions:
   contents: read
+  checks: read
+  actions: read
 env:
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  linux:
+  retry:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Identify locked workspace
+      - name: Check strict recording and scheduling evidence
+        shell: bash
         run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
+          cd benches
+          python3 -B -m unittest test_worker_trace_pair test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
+            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Read synthetic measurements 164180335913
+        id: source164180335913
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Run the opt-in worker isolation check
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164180335913" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'b13a1cc5d90acb72edc83d3400009e4d2cc7bfcb failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164180335913/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164180335913
+        if: always() && steps.source164180335913.outcome == 'success'
         run: |
-          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- short_audio_slice_is_thread_local --ignored --test-threads=1
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check copied comparisons and scheduling rates
-        run: |
-          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording -- audio_report::comparison
-          rustfmt --edition 2024 --check apps/desktop/src/audio_report/comparison.rs
-          python3 .github/cargo-check.py clippy --locked -p desktop --features linux-recording --all-targets --no-deps -- -D warnings
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,5):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          from capture_slice_xruns import cycle_controls, post_start
+          import traceback
+          try:
+              startup=164180335913==164180335913
+              if startup:
+                  try:
+                      post_start(rows)
+                  except ValueError as err:
+                      assert "balanced" in str(err)
+                  else:
+                      raise AssertionError("accepted mixed controls")
+              checked = cycle_controls(rows) if startup else post_start(rows)
+              for t,r in zip(rows,checked,strict=True):
+                  assert len(t["files"])==7
+                  print("::notice::take "+str((r["take"],r["mode"],r["continuous_clock"],r["missing"],r["shared"],r.get("single_return_frames"),r.get("rates"),r.get("interval_xruns",t.get("worker",{}).get("xruns")),t["capture"]["drops"],t["capture"]["repeats"])))
+                  if not r["continuous_clock"]:
+                      print("::notice::repeated "+str((r.get("repeated_edges"),r.get("repeats",{}).get("inside"),[(e["start"],e["xruns"]) for e in r.get("double_windows",[])]))[:390])
+                      continue
+                  events=r["events"]
+                  assert r["other_shared"]+sum(e["frames"] for e in events)==r["shared"]
+                  print("::notice::events "+str([(e["start"],e["frames"],tuple(e["coverage"].values()),e["returning"],e["following"],e["waited_period"],(e.get("signals") or {}).get("both_reached")) for e in events])[:550])
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-9:]:
+                  print("::error::"+line[:220])
+              raise
+          PY
