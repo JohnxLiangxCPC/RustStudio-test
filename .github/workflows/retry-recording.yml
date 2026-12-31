@@ -1,7 +1,7 @@
 name: Check the first duplicate clock stamp against the measured EMPTY wait
 on:
   push:
-    branches: [probe/first-repeated-tick-and-empty-poll-20261231]
+    branches: [probe/repeat-clock-span-coverage-20261231]
 permissions:
   contents: read
   checks: read

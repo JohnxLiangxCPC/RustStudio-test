@@ -33,7 +33,9 @@ class RepeatSchedule(unittest.TestCase):
         take = trial()
         take["packets"] = recorder_pair()["packets"]
         w, = take["discontinuity"]["unaligned"]["repeat_details"]
-        self.assertIsNone(analyze(take)["pairs"][0]["empty_poll"])
+        # The callback trace requires a measured repeated clock, not just nominal periods.
+        with self.assertRaisesRegex(ValueError, "invalid repeated driver steps"):
+            analyze(take)
 
         def locate(distance):
             w["steps"] = [dict(duration=128, elapsed_ns=t) for t in (8_000_000-distance, 0, 0, distance)]
