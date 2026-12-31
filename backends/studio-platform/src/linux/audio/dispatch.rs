@@ -99,6 +99,31 @@ pub struct DispatchTiming {
     pub timeslices: u64,
 }
 
+impl DispatchTiming {
+    fn between(
+        (start, [old_cpu, old_wait, old_slices]): (Instant, [u64; 3]),
+        (end, [cpu, wait, slices]): (Instant, [u64; 3]),
+    ) -> Option<Self> {
+        let elapsed = end.checked_duration_since(start)?;
+        if elapsed.is_zero() {
+            return None;
+        }
+        Some(Self {
+            elapsed,
+            runtime_ns: cpu.checked_sub(old_cpu)?,
+            runnable_wait_ns: wait.checked_sub(old_wait)?,
+            timeslices: slices.checked_sub(old_slices)?,
+        })
+    }
+}
+
+fn worker_sample() -> Option<(Instant, [u64; 3])> {
+    // Open and close on this thread at each boundary. An untraced worker
+    // keeps no procfs handle and does no sampling inside the poll loop.
+    let counters = Reader::current()?.sample()?;
+    Some((Instant::now(), counters))
+}
+
 /// Reference into the bounded history without retaining a full sample per gap edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DispatchKey {
@@ -639,18 +664,7 @@ impl DispatchSample {
     /// Compare successive packets from one endpoint on the same worker.
     /// Two packets returned by the same poll have no distinct observations.
     pub fn since(self, prior: Self) -> Option<DispatchTiming> {
-        let elapsed = self.at.checked_duration_since(prior.at)?;
-        if elapsed.is_zero() {
-            return None;
-        }
-        let [cpu, wait, slices] = self.counters;
-        let [old_cpu, old_wait, old_slices] = prior.counters;
-        Some(DispatchTiming {
-            elapsed,
-            runtime_ns: cpu.checked_sub(old_cpu)?,
-            runnable_wait_ns: wait.checked_sub(old_wait)?,
-            timeslices: slices.checked_sub(old_slices)?,
-        })
+        DispatchTiming::between((prior.at, prior.counters), (self.at, self.counters))
     }
 }
 
@@ -1597,11 +1611,12 @@ struct Pending {
     trace_scheduler: AtomicBool,
     cpus_at_open: std::sync::OnceLock<u32>,
     cpus_at_stop: std::sync::OnceLock<u32>,
+    worker_timing: std::sync::OnceLock<DispatchTiming>,
 }
 
 /// The native streams may take time to close. Stop delivery and wake the
 /// consumer before their destructors run, including on a polling failure.
-struct EndDispatch<'a>(&'a Pending);
+struct EndDispatch<'a>(&'a Pending, Option<(Instant, [u64; 3])>);
 
 impl Drop for EndDispatch<'_> {
     fn drop(&mut self) {
@@ -1614,6 +1629,12 @@ impl Drop for EndDispatch<'_> {
         // the count, never CPU identities. Failure must not affect shutdown.
         if let Ok(mask) = rustix::thread::sched_getaffinity(None) {
             let _ = pending.cpus_at_stop.set(mask.count());
+        }
+        if let Some(start) = self.1
+            && let Some(end) = worker_sample()
+            && let Some(timing) = DispatchTiming::between(start, end)
+        {
+            let _ = pending.worker_timing.set(timing);
         }
     }
 }
@@ -1639,6 +1660,7 @@ impl Pending {
             trace_scheduler: AtomicBool::new(false),
             cpus_at_open: Default::default(),
             cpus_at_stop: Default::default(),
+            worker_timing: Default::default(),
         }
     }
 
@@ -1682,7 +1704,7 @@ impl Pending {
         let mut streams = Streams::open(pin, requests)?;
         let main = streams.main.clone();
         let _wake = interrupt.map(|reader| attach_stop(&main, reader));
-        let _end = EndDispatch(self);
+        let _end = EndDispatch(self, worker_sample());
         // Sample only this thread, before acknowledging readiness. A failed
         // query leaves the field absent and must never prevent capture.
         if let Ok(mask) = rustix::thread::sched_getaffinity(None) {
@@ -2246,6 +2268,12 @@ impl DualInput {
     /// Worker affinity width when the streams opened, before the first poll.
     pub fn worker_cpus_at_open(&self) -> Option<u32> {
         self.pending.cpus_at_open.get().copied().filter(|&n| n > 0)
+    }
+
+    /// Dispatch lifetime including preview, excluding stream setup and teardown.
+    /// A zero wait counter is also possible when kernel accounting is disabled.
+    pub fn worker_timing(&self) -> Option<DispatchTiming> {
+        self.pending.worker_timing.get().copied()
     }
 
     /// Final worker affinity width, without inferring its history or CPU quota.
@@ -3002,7 +3030,7 @@ fn failed_dispatch_wakes_an_empty_consumer_before_native_teardown() {
     let (closed, close) = mpsc::channel();
     let handle = thread::spawn(move || {
         fail_now.recv().unwrap();
-        drop(EndDispatch(&worker));
+        drop(EndDispatch(&worker, None));
         // Simulate a native destructor still waiting for the server.
         close.recv().unwrap();
         Err(io::Error::new(
@@ -3047,7 +3075,7 @@ fn stopped_dispatch_rejects_pending_packets_even_at_an_expired_deadline() {
     let worker = pending.clone();
     let (tx, rx) = mpsc::channel();
     let handle = thread::spawn(move || {
-        drop(EndDispatch(&worker));
+        drop(EndDispatch(&worker, None));
         tx.send(()).unwrap();
         Err(io::Error::other("native poll failed"))
     });
@@ -3082,7 +3110,7 @@ fn finished_worker_failure_precedes_every_immediate_queue_gate() {
         let pending = Arc::new(Pending::new());
         let worker = pending.clone();
         let handle = thread::spawn(move || {
-            drop(EndDispatch(&worker));
+            drop(EndDispatch(&worker, None));
             Err(io::Error::other(AudioFailure::FixedMicrophone))
         });
         let start = Instant::now();

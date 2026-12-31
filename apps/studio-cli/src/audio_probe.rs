@@ -1234,6 +1234,9 @@ impl Inputs {
         self.levels
             .control
             .finish_audio_cpus(self.devices.worker_cpus_at_stop());
+        self.levels
+            .control
+            .finish_audio_worker_timing(self.devices.worker_timing());
         result
     }
 

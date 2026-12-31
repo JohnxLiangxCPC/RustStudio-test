@@ -31,7 +31,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use studio_core::{audio::RecentLoss, recording::RecordingProgress};
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-use studio_platform::linux::audio::{AudioLatency, DispatchWatch, MicrophonePin};
+use studio_platform::linux::audio::{AudioLatency, DispatchTiming, DispatchWatch, MicrophonePin};
 #[cfg(all(target_os = "macos", feature = "macos-capture"))]
 use studio_platform::macos::MicrophonePin;
 #[cfg(windows)]
@@ -302,6 +302,8 @@ struct Shared {
     audio_cpus_at_open: OnceLock<u32>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     audio_cpus_at_stop: OnceLock<u32>,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    audio_worker_timing: OnceLock<DispatchTiming>,
     mode: crate::RecordingMode,
     #[cfg(all(
         target_os = "linux",
@@ -444,6 +446,19 @@ impl Control {
         if let Some(n) = count.filter(|&n| n > 0) {
             let _ = self.0.audio_cpus_at_stop.set(n);
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn finish_audio_worker_timing(&self, timing: Option<DispatchTiming>) {
+        if let Some(timing) = timing {
+            let _ = self.0.audio_worker_timing.set(timing);
+        }
+    }
+
+    /// Scheduling counters across this worker's dispatch lifetime, including preview.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn audio_worker_timing(&self) -> Option<DispatchTiming> {
+        self.0.audio_worker_timing.get().copied()
     }
 
     /// Number of logical CPUs in the audio worker's mask when it stopped.
@@ -2573,6 +2588,27 @@ fn linux_preview_preserves_sixty_fps_across_start_and_reselection() {
             assert!(retry.waiting());
         }
     }
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+fn audio_worker_timing_is_optional_and_local_to_the_attempt() {
+    let control = Control::with_preview();
+    let timing = DispatchTiming {
+        elapsed: Duration::from_secs(2),
+        runtime_ns: 400,
+        runnable_wait_ns: 0,
+        timeslices: 7,
+    };
+    control.finish_audio_worker_timing(None);
+    assert_eq!(control.audio_worker_timing(), None);
+    control.finish_audio_worker_timing(Some(timing));
+    control.finish_audio_worker_timing(Some(DispatchTiming {
+        runnable_wait_ns: 10,
+        ..timing
+    }));
+    assert_eq!(control.clone().audio_worker_timing(), Some(timing));
+    assert_eq!(control.next_attempt().audio_worker_timing(), None);
 }
 
 #[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]

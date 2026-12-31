@@ -1,7 +1,7 @@
-name: Check two confirmed edited MP4 files before and after manual Lite retry
+name: Verify Linux audio scheduling in saved and interrupted recordings
 on:
   push:
-    branches: [probe/lite-two-file-edited-interruption-20261231]
+    branches: [probe/lite-audio-dispatch-schedule-20261231]
 permissions:
   contents: read
 env:
@@ -55,11 +55,9 @@ jobs:
             -v "$PWD/benches:/project/benches:ro" \
             -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
             debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
+              export DEBIAN_FRONTEND=noninteractive RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING=1
               apt-get update -qq
-              apt-get install -y --no-install-recommends mpv gstreamer1.0-tools gstreamer1.0-libav python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
-              mpv --version | head -1 | sed "s/^/::notice::/"
-              gst-launch-1.0 --version | head -1 | sed "s/^/::notice::/"
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               /lite --exact lite_session --list | grep "^lite_session: test"
               cd /project/benches
@@ -69,22 +67,12 @@ jobs:
           import traceback
           from lite_pause_retry import run
           errors=0
-          for case in ("clean","mic","system"):
+          for case,keep in (("clean",False),("mic",True),("system",True)):
               try:
-                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True,players=True,two_files=True)
-                  out=dict(case=case,stage=row["stage"],terminal_ns=row["terminal_ns"])
-                  for section in ("archived","saved"):
-                      take=row[section]
-                      out[section]={k:take[k] for k in ("submitted","pictures","files","presentation","mp4","players")}
-                      assert take["files"]==2 and take["presentation"]["seeks"]==8
-                      if section=="archived":
-                          assert take["presentation"]["frames"]==96000 and take["pictures"]==59
-                      assert set(take["players"])=={"mpv","gst","mpv_trim"}
-                      for playback in take["players"].values():
-                          assert len(playback["files"])==take["files"]
-                  compact=json.dumps(out,separators=(",",":"))
-                  assert len(compact)<4050
-                  print(compact,flush=True)
+                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True,two_files=keep)
+                  assert row["stage"]=="complete"
+                  assert row["archived"]["files"]==1+keep and row["saved"]["files"]==2
+                  print(json.dumps(dict(case=case,stage=row["stage"],files=[row[k]["files"] for k in ("archived","saved")])),flush=True)
               except Exception as error:
                   errors+=1
                   print(json.dumps(dict(failure=type(error).__name__,case=case,
@@ -100,3 +88,38 @@ jobs:
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 7
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Check scheduler report counters
+        run: |
+          export RUSTSTUDIO_REQUIRE_TC_FONT=1
+          set -o pipefail
+          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording -- audio_worker_timing_ 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. 1 passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
+      - name: Exercise remaining Lite interactions
+        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording
+
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check Linux desktop lints
+        run: python3 .github/cargo-check.py clippy --locked -p desktop --bin desktop --features linux-recording -- -D warnings

@@ -151,6 +151,8 @@ pub struct Recorder {
     pub(super) saved_audio_cpus_at_open: Option<u32>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_audio_cpus: Option<u32>,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) saved_worker_timing: Option<studio_platform::linux::audio::DispatchTiming>,
     pub saved_dropouts: [Option<studio_recorder::DropoutWindow>; 2],
     pub saved_gaps: [Option<std::ops::Range<u64>>; 2],
     pub(super) saved_clipping: Option<studio_core::audio::Clipping>,
@@ -168,6 +170,7 @@ impl Recorder {
             self.saved_aac_preroll = false;
             self.saved_audio_cpus_at_open = None;
             self.saved_audio_cpus = None;
+            self.saved_worker_timing = None;
         }
         self.saved_dropouts = Default::default();
         self.saved_gaps = Default::default();
@@ -576,6 +579,7 @@ impl Recorder {
                 self.saved_aac_preroll = job.control.linux_aac_edits();
                 self.saved_audio_cpus_at_open = job.control.audio_cpus_at_open();
                 self.saved_audio_cpus = job.control.audio_cpus_at_stop();
+                self.saved_worker_timing = job.control.audio_worker_timing();
             }
             self.saved_dropouts = job.control.peak_audio_dropouts();
             self.saved_gaps = job.control.longest_audio_gaps();
