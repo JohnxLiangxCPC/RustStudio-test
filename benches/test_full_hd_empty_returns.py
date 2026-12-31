@@ -20,6 +20,36 @@ def fixture():
 
 
 class EmptyPair(unittest.TestCase):
+    def test_read_waits_cross_markers_and_preserve_raw_packet_holes(self):
+        take = fixture()
+        tracks = take["packets"]
+        self.assertIsNone(summarize(take)["reads_outside_holes"])
+        tracks["shared_empty"] = dict(both=128, system_only=0, microphone_only=0, neither=128, unknown=0)
+        tracks["buffered_holes"] = [dict(start=200, frames=96)]
+        tracks["other_reads"] = [dict(start=40, frames=160, system="underrun", microphone="hole")]
+        loss, = take["aac_losses"]
+        loss.update(buffered_holes=96, empty_windows=[
+            dict(marked="neither", start=40, frames=128, buffered_holes=0),
+            dict(marked="both", start=168, frames=128, buffered_holes=96)])
+        tracks["system"]["gaps"][0]["shared_frames"] -= 1
+        rows = summarize(take)["reads_outside_holes"]
+        self.assertEqual([(r["marked"], r["frames"]) for r in rows], [("neither", 128), ("both", 32)])
+        self.assertEqual(rows[1]["system"]["state"], "underrun")
+        self.assertEqual(rows[1]["system"]["packet_gap"]["wait_ns"], 100)
+        self.assertIsNone(rows[1]["microphone"]["packet_gap"]["xrun_delta"])
+        loss["inputs"]["system"] = []
+        loss.pop("empty_windows")
+        tracks["shared_empty"].update(both=0, neither=0, unknown=256)
+        row, = summarize(take)["reads_outside_holes"]
+        self.assertIsNone(row["system"]["packet_gap"])
+        self.assertEqual(row["marked"], "unknown")
+        span, = tracks["other_reads"]
+        for change in (dict(start=41), dict(start=39), dict(frames=159), dict(system="hole"),
+                       dict(microphone="invalid")):
+            tracks["other_reads"] = [dict(span, **change)]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                summarize(take)
+
     def test_replay_holes_against_positions_even_when_the_half_totals_balance(self):
         from full_hd_empty_returns import buffered_coverage
 

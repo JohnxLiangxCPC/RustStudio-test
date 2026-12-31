@@ -121,6 +121,59 @@ def buffered_coverage(tracks, losses):
     return buffered
 
 
+def read_coverage(tracks, losses):
+    """Locate waits inside and outside raw timestamp gaps on each input."""
+    reads = tracks.get("other_reads")
+    if reads is None:
+        return None
+    holes = tracks.get("buffered_holes")
+    if holes is None:
+        raise ValueError("read states without paired hole trace")
+    # A waiting mixer does not imply a sample was available later. Check
+    # whether a pair of raw packets actually straddled that position.
+    result = []
+    previous = 0
+    for span in reads:
+        start, size = span["start"], span["frames"]
+        states = {n: span[n] for n in INPUTS}
+        if (type(start) is not int or type(size) is not int or start < previous or size <= 0
+                or any(s not in ("expired", "hole", "underrun") for s in states.values())
+                or all(s == "hole" for s in states.values())):
+            raise ValueError("invalid read state or range")
+        previous = start+size
+        if any(h["start"] < previous and h["start"]+h["frames"] > start for h in holes):
+            raise ValueError("read overlaps paired holes")
+        covered = 0
+        for index, loss in enumerate(losses):
+            owners = loss["inputs"]
+            if not all(n in owners for n in INPUTS):
+                continue
+            a = max(start, loss["start"])
+            b = min(previous, loss["start"]+loss["frames"])
+            if a >= b:
+                continue
+            for label, left, right in shared_parts(tracks, a, b, owners):
+                row = dict(start=left, frames=right-left, marked=label, decoded_loss=index)
+                covered += right-left
+                for name in INPUTS:
+                    raw = None
+                    if len(owners[name]) == 1:
+                        i, = owners[name]
+                        gap = tracks[name]["gaps"][i]
+                        # declaration() checked the packet and mix boundaries.
+                        dispatch = gap.get("dispatch") or {}
+                        timeout = (dispatch.get("earlier") or {}).get("timeout")
+                        raw = dict(index=i, frames=gap["frames"], wait_ns=gap.get("wait_ns"),
+                                   xrun_delta=gap.get("xrun_delta"), timeout=timeout)
+                    row[name] = dict(state=states[name], packet_gap=raw)
+                result.append(row)
+        if covered != size:
+            raise ValueError("read outside decoded shared losses")
+    if sum(r["frames"] for r in result) + sum(r["frames"] for r in holes) != sum(tracks["shared_empty"].values()):
+        raise ValueError("incomplete read coverage")
+    return result
+
+
 def summarize(take):
     """Pair only identical mix ranges and retain rejected clocks as rejected."""
     strict = take["stage"] == "complete"
@@ -161,7 +214,8 @@ def summarize(take):
             row["repeat"] = dict(offset_ns=w["offset_ns"], span_ns=w["span_ns"], xruns=w["xruns"])
         pairs.append(row)
     return dict(continuous_clock=strict, candidates={k: len(v) for k, v in selected.items()}, pairs=pairs,
-                buffered_by_empty=buffered_coverage(tracks, take["aac_losses"]))
+                buffered_by_empty=buffered_coverage(tracks, take["aac_losses"]),
+                reads_outside_holes=read_coverage(tracks, take["aac_losses"]))
 
 
 if __name__ == "__main__":
