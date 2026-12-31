@@ -1,7 +1,7 @@
-name: Compare scheduling and counter ranges on either side of pending packets
+name: Verify three paired packet returns against missing samples and scheduler waits
 on:
   push:
-    branches: [probe/measure-pending-return-edges-20261231]
+    branches: [probe/check-return-xrun-observations-20261231]
 permissions:
   contents: read
   checks: read
@@ -26,16 +26,16 @@ jobs:
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read synthetic measurements 164123419301
-        id: source164123419301
+      - name: Read synthetic measurements 164135240025
+        id: source164135240025
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164123419301" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '0e66ddac9c8ae34a5301993a81426c316098bddb failure' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164123419301/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164123419301
-        if: always() && steps.source164123419301.outcome == 'success'
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164135240025" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'be45eb2f0b4cde885598158a8a4b71188420a830 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164135240025/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164135240025
+        if: always() && steps.source164135240025.outcome == 'success'
         run: |
           python3 - "$RUNNER_TEMP" <<'PY'
           import base64,gzip,json,sys
@@ -54,222 +54,42 @@ jobs:
           try:
               for i,t in enumerate(rows):
                   out=summarize(t)
-                  for case in out["return_context"] or []:
-                      print("::notice::edges "+str((i,case))[:810])
-                  if 164123419301==164129869751 and i==1:
-                      one,two=out["return_context"]
-                      assert one["after"]==two["before"]
-                      assert one["before"]==dict(xruns=[1,1], runnable_ns=9755, reached_period=False,timeouts=10,timeout_wait_ns=100677538)
-                      assert one["after"]==dict(xruns=[2,2], runnable_ns=6959, reached_period=False,timeouts=0,timeout_wait_ns=None)
-                      assert two["after"]["xruns"]==[9,9]
-                  tr=t["cycles" if out["continuous_clock"] else "packets"]
+                  tr=t["packets"]
                   cap=t["capture"]
+                  assert t["stage"]=="profile" and not out["continuous_clock"]
                   assert cap["frames"]==1800 and cap["missing"]==cap["microphone"]+cap["system"]-cap["both"]
-                  print("::notice::comparison "+str((i,t["player_frames"],t["stage"],out["pending_returns"]))[:790])
-                  if 164123419301==164123419301 and i==1:
-                      assert out["pending_returns"]==[dict(input="microphone",gap=0,start=1199990,pending=10,available=118,confirmed=None,timing=None)]
-                  if t.get("audio_server_pause"):
-                      p=t["audio_server_pause"]
-                      hits=overlap(p,tr)
-                      print("::notice::hold "+str((i,p["observed_ns"],{n:[(g["index"],g["ticks"]) for g in hits[n]] for n in hits}))[:640])
-                  if 164123419301==164129869751:
-                      if not i:
-                          local=t["discontinuity"]["uninterrupted"]
-                          assert [s["missing"] for s in local["skips"]]==[1]
-                          for n,absent in (("system",[2]),("microphone",[2,3])):
-                              assert [j for j,b in enumerate(local["gap_bounds"][n]) if b is None]==absent
-                              for (x,y),bound in zip(p["packet_offsets"][n],local["gap_bounds"][n],strict=True):
-                                  if not bound: continue
-                                  for s in local["skips"]:
-                                      a=(s["offset_ns"]-p["offset_ns"])*48000
-                                      b=a+s["span_ns"]*48000
-                                      assert (y+p["confirmed_ticks"])*10**9<a or x*10**9>b
-                      else:
-                          assert [(r["input"],r["start"],r["pending"],r["available"]) for r in out["pending_returns"]]==[("system",1199868,128,0),("system",1200380,128,0)]
+                  assert t["discontinuity"]["clock_step_ns"]==0
+                  print("::notice::counts "+str((i,out["counter_coverage"]))[:850])
+                  for case in out["return_context"]:
+                      print("::notice::context "+str((i,case))[:810])
                   cuts=t["aac_losses"]
                   print("::notice::decoded "+str((i,len(cuts),sum(x["missing"]["restart_frames"] for x in cuts),max((x["missing"]["max_difference"] for x in cuts),default=None))))
                   for n in ("system","microphone"):
-                      group=[]
-                      for k,g in enumerate(tr[n]["gaps"]):
-                          r=g.get("late_prefix")
-                          if not r: continue
-                          a,b,c=r["start"],r["cursor"],r["end"]
-                          def losses(x,y):
-                              return sum(max(0,min(y,w["start"]+w["frames"])-max(x,w["start"])) for w in cuts if n in w["inputs"])
-                          assert 0<=a<b<c and b%480==0 and r["corrected_minus_raw"]==a-g["start"]-g["frames"]
-                          assert losses(a,b)==r["late_in_mix"] and r["ahead_in_mix"]-losses(b,c)==r["available"]
-                          if "timing" in r:
-                              h=r["timing"]
-                              assert h["block"]+480==b and h["due_ns"]<=0<=h["delivery_ns"]
-                              assert h["dequeue_ns"]<=h["dispatch_ns"]<=h["delivery_ns"]
-                          group.append((k,r))
-                      print("::notice::split "+str((i,n,group))[:570])
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-7:]:
-                  print("::error::"+line[:220])
-              raise
-          PY
-      - name: Read synthetic measurements 164129869751
-        id: source164129869751
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164129869751" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'd6d3ab902b37559adeab9245973121905c4f42df failure' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164129869751/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164129869751
-        if: always() && steps.source164129869751.outcome == 'success'
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          sys.path.insert(0,"benches")
-          from full_hd_empty_returns import summarize
-          from audio_hold_report import overlap
-          import traceback
-          try:
-              for i,t in enumerate(rows):
-                  out=summarize(t)
-                  for case in out["return_context"] or []:
-                      print("::notice::edges "+str((i,case))[:810])
-                  if 164129869751==164129869751 and i==1:
-                      one,two=out["return_context"]
-                      assert one["after"]==two["before"]
-                      assert one["before"]==dict(xruns=[1,1], runnable_ns=9755, reached_period=False,timeouts=10,timeout_wait_ns=100677538)
-                      assert one["after"]==dict(xruns=[2,2], runnable_ns=6959, reached_period=False,timeouts=0,timeout_wait_ns=None)
-                      assert two["after"]["xruns"]==[9,9]
-                  tr=t["cycles" if out["continuous_clock"] else "packets"]
-                  cap=t["capture"]
-                  assert cap["frames"]==1800 and cap["missing"]==cap["microphone"]+cap["system"]-cap["both"]
-                  print("::notice::comparison "+str((i,t["player_frames"],t["stage"],out["pending_returns"]))[:790])
-                  if 164129869751==164123419301 and i==1:
-                      assert out["pending_returns"]==[dict(input="microphone",gap=0,start=1199990,pending=10,available=118,confirmed=None,timing=None)]
-                  if t.get("audio_server_pause"):
-                      p=t["audio_server_pause"]
-                      hits=overlap(p,tr)
-                      print("::notice::hold "+str((i,p["observed_ns"],{n:[(g["index"],g["ticks"]) for g in hits[n]] for n in hits}))[:640])
-                  if 164129869751==164129869751:
-                      if not i:
-                          local=t["discontinuity"]["uninterrupted"]
-                          assert [s["missing"] for s in local["skips"]]==[1]
-                          for n,absent in (("system",[2]),("microphone",[2,3])):
-                              assert [j for j,b in enumerate(local["gap_bounds"][n]) if b is None]==absent
-                              for (x,y),bound in zip(p["packet_offsets"][n],local["gap_bounds"][n],strict=True):
-                                  if not bound: continue
-                                  for s in local["skips"]:
-                                      a=(s["offset_ns"]-p["offset_ns"])*48000
-                                      b=a+s["span_ns"]*48000
-                                      assert (y+p["confirmed_ticks"])*10**9<a or x*10**9>b
-                      else:
-                          assert [(r["input"],r["start"],r["pending"],r["available"]) for r in out["pending_returns"]]==[("system",1199868,128,0),("system",1200380,128,0)]
-                  cuts=t["aac_losses"]
-                  print("::notice::decoded "+str((i,len(cuts),sum(x["missing"]["restart_frames"] for x in cuts),max((x["missing"]["max_difference"] for x in cuts),default=None))))
+                      gaps=tr[n]["gaps"]
+                      ids=[]
+                      for j,g in enumerate(gaps):
+                          r=g.get("adjacent_return")
+                          if r is None: continue
+                          a=g["start"]+g["frames"]
+                          b=gaps[j+1]["start"]
+                          assert b-a==128 and r["accepted"]
+                          ids.append(r["packet"])
+                          losses=sum(max(0,min(b,w["start"]+w["frames"])-max(a,w["start"])) for w in cuts if n in w["inputs"])
+                          print("::notice::delivery "+str((i,n,j,r,a,b,losses)))
+                          assert losses==sum(r["late_bins"])==(128 if j==2 else 0)
+                      assert ids==([9394,9395,9396] if i and n=="system" else [])
+                  print("::notice::pending "+str(out["pending_returns"])[:780])
+                  if i:
+                      p,=out["pending_returns"]
+                      assert p["pending"]==128 and p["available"]==0 and p["start"]==1201751 and p["confirmed"] is None
+                      assert p["delivery"]==dict(packet=9394,late_bins=[128,0,0],late_minus_pending=0)
+                      q,=out["return_context"]
+                      assert (q["before"]["runnable_ns"],q["after"]["runnable_ns"])==(21567,15906)
+                  else:
+                      assert not out["pending_returns"]
+                  hold=overlap(t["audio_server_pause"],tr)
                   for n in ("system","microphone"):
-                      group=[]
-                      for k,g in enumerate(tr[n]["gaps"]):
-                          r=g.get("late_prefix")
-                          if not r: continue
-                          a,b,c=r["start"],r["cursor"],r["end"]
-                          def losses(x,y):
-                              return sum(max(0,min(y,w["start"]+w["frames"])-max(x,w["start"])) for w in cuts if n in w["inputs"])
-                          assert 0<=a<b<c and b%480==0 and r["corrected_minus_raw"]==a-g["start"]-g["frames"]
-                          assert losses(a,b)==r["late_in_mix"] and r["ahead_in_mix"]-losses(b,c)==r["available"]
-                          if "timing" in r:
-                              h=r["timing"]
-                              assert h["block"]+480==b and h["due_ns"]<=0<=h["delivery_ns"]
-                              assert h["dequeue_ns"]<=h["dispatch_ns"]<=h["delivery_ns"]
-                          group.append((k,r))
-                      print("::notice::split "+str((i,n,group))[:570])
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-7:]:
-                  print("::error::"+line[:220])
-              raise
-          PY
-      - name: Read synthetic measurements 164131251621
-        id: source164131251621
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164131251621" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '0c21e06c4a66442847242d3d0c8536f7aa80d3b1 failure' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164131251621/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164131251621
-        if: always() && steps.source164131251621.outcome == 'success'
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          sys.path.insert(0,"benches")
-          from full_hd_empty_returns import summarize
-          from audio_hold_report import overlap
-          import traceback
-          try:
-              for i,t in enumerate(rows):
-                  out=summarize(t)
-                  for case in out["return_context"] or []:
-                      print("::notice::edges "+str((i,case))[:810])
-                  if 164131251621==164129869751 and i==1:
-                      one,two=out["return_context"]
-                      assert one["after"]==two["before"]
-                      assert one["before"]==dict(xruns=[1,1], runnable_ns=9755, reached_period=False,timeouts=10,timeout_wait_ns=100677538)
-                      assert one["after"]==dict(xruns=[2,2], runnable_ns=6959, reached_period=False,timeouts=0,timeout_wait_ns=None)
-                      assert two["after"]["xruns"]==[9,9]
-                  tr=t["cycles" if out["continuous_clock"] else "packets"]
-                  cap=t["capture"]
-                  assert cap["frames"]==1800 and cap["missing"]==cap["microphone"]+cap["system"]-cap["both"]
-                  print("::notice::comparison "+str((i,t["player_frames"],t["stage"],out["pending_returns"]))[:790])
-                  if 164131251621==164123419301 and i==1:
-                      assert out["pending_returns"]==[dict(input="microphone",gap=0,start=1199990,pending=10,available=118,confirmed=None,timing=None)]
-                  if t.get("audio_server_pause"):
-                      p=t["audio_server_pause"]
-                      hits=overlap(p,tr)
-                      print("::notice::hold "+str((i,p["observed_ns"],{n:[(g["index"],g["ticks"]) for g in hits[n]] for n in hits}))[:640])
-                  if 164131251621==164129869751:
-                      if not i:
-                          local=t["discontinuity"]["uninterrupted"]
-                          assert [s["missing"] for s in local["skips"]]==[1]
-                          for n,absent in (("system",[2]),("microphone",[2,3])):
-                              assert [j for j,b in enumerate(local["gap_bounds"][n]) if b is None]==absent
-                              for (x,y),bound in zip(p["packet_offsets"][n],local["gap_bounds"][n],strict=True):
-                                  if not bound: continue
-                                  for s in local["skips"]:
-                                      a=(s["offset_ns"]-p["offset_ns"])*48000
-                                      b=a+s["span_ns"]*48000
-                                      assert (y+p["confirmed_ticks"])*10**9<a or x*10**9>b
-                      else:
-                          assert [(r["input"],r["start"],r["pending"],r["available"]) for r in out["pending_returns"]]==[("system",1199868,128,0),("system",1200380,128,0)]
-                  cuts=t["aac_losses"]
-                  print("::notice::decoded "+str((i,len(cuts),sum(x["missing"]["restart_frames"] for x in cuts),max((x["missing"]["max_difference"] for x in cuts),default=None))))
-                  for n in ("system","microphone"):
-                      group=[]
-                      for k,g in enumerate(tr[n]["gaps"]):
-                          r=g.get("late_prefix")
-                          if not r: continue
-                          a,b,c=r["start"],r["cursor"],r["end"]
-                          def losses(x,y):
-                              return sum(max(0,min(y,w["start"]+w["frames"])-max(x,w["start"])) for w in cuts if n in w["inputs"])
-                          assert 0<=a<b<c and b%480==0 and r["corrected_minus_raw"]==a-g["start"]-g["frames"]
-                          assert losses(a,b)==r["late_in_mix"] and r["ahead_in_mix"]-losses(b,c)==r["available"]
-                          if "timing" in r:
-                              h=r["timing"]
-                              assert h["block"]+480==b and h["due_ns"]<=0<=h["delivery_ns"]
-                              assert h["dequeue_ns"]<=h["dispatch_ns"]<=h["delivery_ns"]
-                          group.append((k,r))
-                      print("::notice::split "+str((i,n,group))[:570])
+                      print("::notice::hold "+str((i,n,[(r["index"],r["ticks"]) for r in hold[n]])))
           except Exception:
               for line in traceback.format_exc().splitlines()[-7:]:
                   print("::error::"+line[:220])
