@@ -312,14 +312,21 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
     if no_profiler and (not (no_gap_trace or packet_clocks_only) or quantum is not None or server_pause_ms is not None
                         or paired_workers or gst_aac):
         raise ValueError("unprofiled recording requires ordinary or packet-only output and negotiated periods")
+    # Keep the same encoder, requested period and AAC layout as the
+    # recorder-only trial. Add pw-profiler without continuous worker reads.
+    cycle_control = (trace_cycles and not paired_workers and not no_profiler
+                     and capture_slice in ("inherited", "native") and player_frames == 128
+                     and quantum is None and expect_first == "system" and encoder_fps == 30
+                     and not (trace_wakeups or trace_encoder or trace_driver_timers
+                              or decode_audio_gaps or aac_edits or gst_aac))
     if capture_slice is not None and (capture_slice not in ("inherited", "short", "native")
-                                      or (capture_slice == "native" and not no_profiler
+                                      or (capture_slice == "native" and paired_workers
                                           and not (aac_edits and decode_audio_gaps))
-                                      or not (paired_workers or no_profiler)
+                                      or not (paired_workers or no_profiler or cycle_control)
                                       or not extra_encoder or encoder_nice != 0 or encoder_batch
                                       or server_pause_ms is not None or reference_pause
                                       or recorder_nice is not None or temporary_player is not None):
-        raise ValueError("slice comparison needs paired or unprofiled capture and a normal nice 0 encoder without pauses")
+        raise ValueError("slice comparison needs a normal nice 0 encoder and paired, cycle-only or unprofiled capture")
     if player_pause_ms is not None:
         if (type(player_pause_ms) is not int or not 1 <= player_pause_ms <= 100
                 or not trace_driver_timers or player_frames != 128 or server_pause_ms is not None
@@ -440,7 +447,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if no_gap_trace:
             scenario = "short-audio-slice" if capture_slice == "native" else "segments"
         elif capture_slice == "native":
-            scenario = "trace-short-audio" if packet_clocks_only else "trace-short-audio-edits"
+            scenario = "trace-short-audio-edits" if aac_edits else "trace-short-audio"
         elif recorder_lock:
             scenario = "trace-lock-edits"
         priority_args = []
@@ -608,6 +615,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if not frames or frames + busy > slots:
             raise ValueError("invalid producer counters")
         report["production"] = dict(slots=slots, frames=frames, busy=busy, skipped=slots-frames-busy)
+        if cycle_control:
+            report["slice_cycles_only"] = True
+            report["capture_schedule"] = capture_schedule(*points)
         if no_profiler:
             if packet_clocks_only:
                 from full_hd_cycles import packet_only
@@ -758,6 +768,10 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             report["cycles"] = summarize(text, records, worker, points[0][1], points[1][0],
                                          SECONDS * RATE, graph["Dummy-Driver"][0], pause=pause, signals=signals)
             verify_recorder(text, report["cycles"])
+            if report.get("slice_cycles_only"):
+                from full_hd_dispatch import verify_packet_clocks
+                report["packet_clocks"] = verify_packet_clocks(text, report["cycles"])
+                report["double_clocks"] = verify_packet_clocks(text, report["cycles"], double=True)
             if "input_sizes" in report:
                 from clock_rejections import correlate
                 report["rejections"] = correlate(text, report["input_sizes"], report["cycles"],
