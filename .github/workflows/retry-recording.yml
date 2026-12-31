@@ -1,7 +1,7 @@
 name: Bound the intervening empty callback from both sides of the returning poll
 on:
   push:
-    branches: [probe/empty-callback-waits-20261231]
+    branches: [probe/sampled-empty-control-20261231]
 permissions:
   contents: read
   checks: read

@@ -59,6 +59,14 @@ class PairedRecording(unittest.TestCase):
         self.assertEqual(cb["offset_ns"], [-3499160, -3499000])
         self.assertEqual(cb["before"]["server"], [4*MS, 4*MS])
         self.assertEqual(cb["after"]["server"], [0, 0])
+        # The capture charge first appears in the very next sample.
+        # Without an intervening read it could be on either side.
+        self.assertEqual(cb["after"]["capture"], [0, MS//2])
+        self.assertEqual(cb["before"]["capture"], [0, MS//2])
+        rows = self.timeline.rows.copy()
+        rows.insert(35, (34_750_000, 34_750_100, *rows[34][2:]))
+        self.timeline = Timeline(rows)
+        cb = self.inspect()["packets"]["system"][0]["empty_callback"]
         self.assertEqual(cb["after"]["capture"], [MS//2, MS//2])
         self.assertEqual(cb["before"]["capture"], [0, 0])
         # An uncertain callback straddles the first observed nonzero
