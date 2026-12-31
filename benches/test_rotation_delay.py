@@ -180,6 +180,12 @@ class RotationDelay(unittest.TestCase):
             return timeout_tones(pcm, windows*SHORT, [4, 3], loss, "microphone")
 
         self.assertEqual(check()["recovered"]["delay"]["both"], 0)
+        bounds = dict(saved=dict(minimum=8), outside=dict(maximum=2))
+        extra = dict(inputs=dict(system=bounds, microphone=bounds))
+        with self.assertRaisesRegex(ValueError, "isolated microphone.*system.*10"):
+            timeout_tones([], 0, [], extra, "microphone")
+        with self.assertRaisesRegex(ValueError, "no reported loss"):
+            timeout_tones([], 0, [], None, "system")
         for invalid in (dict(right=False), dict(end=1), dict(end=7), dict(windows=9)):
             with self.assertRaises(ValueError):
                 check(**invalid)

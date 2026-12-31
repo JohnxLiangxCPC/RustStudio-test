@@ -250,8 +250,12 @@ def timeout_tones(pcm, frames, packets, loss, cut):
     """Check an isolated input cut and the first stable return on both speakers."""
     from recording_content import SHORT, decoded_recovery, stereo_windows
 
-    if not loss or set(loss["inputs"]) != {cut}:
-        raise ValueError("expected an isolated timeout input interruption")
+    if not loss:
+        raise ValueError("no reported loss during timeout interruption")
+    if set(loss["inputs"]) != {cut}:
+        totals = {name: b["saved"]["minimum"] + b["outside"]["maximum"]
+                  for name, b in loss["inputs"].items()}
+        raise ValueError(f"expected isolated {cut} interruption, missing frames {totals}")
     gap = loss["longest"]
     start = gap["start"]
     end = start + gap["frames"]
