@@ -194,13 +194,13 @@ def waited_period(gap):
     return ns*48000 >= prior*10**9
 
 
-def counter_coverage(take, tracks):
-    """Partition decoded losses by packet counter bounds and capture runnable wait."""
+def counter_coverage(take, tracks, *, regions=None):
+    """Partition decoded losses by packet counters, runnable wait and optional gap regions."""
     broken = take.get("discontinuity", {})
     if "uninterrupted" in broken and "unaligned" in broken:
         raise ValueError("conflicting packet counter sources")
     data = broken.get("uninterrupted", broken.get("unaligned", {}))
-    if "gap_bounds" not in data:
+    if "gap_bounds" not in data and regions is None:
         return None
     if "uninterrupted" in broken:
         skips = data["skips"]
@@ -222,33 +222,52 @@ def counter_coverage(take, tracks):
         previous = at+size
     result = {}
     for name in INPUTS:
-        gaps, bounds = tracks[name]["gaps"], data["gap_bounds"][name]
-        if len(bounds) != len(gaps):
+        gaps = tracks[name]["gaps"]
+        bounds = data["gap_bounds"][name] if "gap_bounds" in data else [None]*len(gaps)
+        if len(bounds) != len(gaps) or regions is not None and len(regions[name]) != len(gaps):
             raise ValueError("incomplete packet bounds")
-        rows = result[name] = {}
+        by_region = {}
         for loss in take["aac_losses"]:
             owners = loss["inputs"].get(name)
             if owners is None:
                 continue
             xrun = wait = "unknown"
+            region = "unmatched"
             if len(owners) == 1:
                 i, = owners
                 if type(i) is not int or not 0 <= i < len(gaps):
                     raise ValueError("invalid packet index")
                 gap, bound = gaps[i], bounds[i]
+                if regions is not None:
+                    region = regions[name][i]
                 if not gap["start"] <= loss["start"] < loss["start"]+loss["frames"] <= gap["start"]+gap["frames"]:
                     raise ValueError("decoded loss outside packet gap")
-                if bound is not None:
-                    lo, hi = counter_range(bound)
+                span = packet_counter_range(take, gap, bound)
+                if span is not None:
+                    lo, hi = span
                     xrun = "rise" if lo else "uncertain" if hi else "flat"
                 reached = waited_period(gap)
                 if reached is not None:
                     wait = "reached" if reached else "below"
+            rows = by_region.setdefault(region if regions is not None else "all", {})
             group = rows.setdefault(xrun, dict(below=0, reached=0, unknown=0))
             group[wait] += loss["frames"]
-        if sum(sum(group.values()) for group in rows.values()) != take["capture"][name]:
+        counted = sum(sum(group.values()) for rows in by_region.values() for group in rows.values())
+        if counted != take["capture"][name]:
             raise ValueError("incomplete decoded counter coverage")
+        result[name] = by_region if regions is not None else by_region.get("all", {})
     return result
+
+
+def packet_counter_range(take, gap, bound):
+    if take.get("stage") != "complete":
+        return counter_range(bound)
+    delta = gap.get("xrun_delta")
+    if delta is None:
+        return None
+    if type(delta) is not int or delta < 0:
+        raise ValueError("invalid xrun count")
+    return [delta, delta]
 
 
 def pending_returns(take, tracks, reads):
@@ -334,11 +353,7 @@ def return_context(take, tracks, returns):
         reached = waited_period(gap)
         if dispatch.get("waited_period") is not None and dispatch["waited_period"] is not reached:
             raise ValueError("inconsistent runnable wait")
-        xruns = counter_range(bounds[name][index]) if bounds is not None else None
-        if take["stage"] == "complete" and (delta := gap.get("xrun_delta")) is not None:
-            if type(delta) is not int or delta < 0:
-                raise ValueError("invalid xrun count")
-            xruns = [delta, delta]
+        xruns = packet_counter_range(take, gap, bounds[name][index] if bounds is not None else None)
         return dict(xruns=xruns, runnable_ns=gap["wait_ns"], reached_period=reached,
                     timeouts=timeouts, timeout_wait_ns=elapsed)
 

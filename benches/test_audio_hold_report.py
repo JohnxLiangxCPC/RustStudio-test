@@ -35,6 +35,46 @@ class TestAudioHoldReport(TestCase):
             with self.assertRaises(ValueError):
                 relative_to_hold(*bad)
 
+    def test_loss_regions_preserve_unknowns_and_separate_unpaused_recordings(self):
+        from audio_hold_report import loss_regions
+
+        edges = [[-140, -252], [-128, -240], [0, -112], [240, 128], [252, 140]]
+        pause = dict(requested_ms=5, observed_ns=5_000_000, confirmed_ticks=240,
+                     confirmation_ns=100_000, resume_ns=100_000,
+                     packet_offsets=dict(system=edges, microphone=[]))
+        gaps = [dict(start=i*128, frames=64, prior_frames=64, driver_step=128,
+                     wait_ns=2_000_000 if i == 2 else 0, xrun_delta=int(i == 2)) for i in range(5)]
+        losses = [dict(start=i*128, frames=64, inputs=dict(system=[i])) for i in range(5)]
+        losses.append(dict(start=640, frames=8, inputs=dict(system=[])))
+        tracks = dict(system=dict(gaps=gaps), microphone=dict(gaps=[]))
+        t = dict(stage="complete", cycles=tracks, audio_server_pause=pause,
+                 aac_losses=losses, capture=dict(system=328, microphone=0))
+        r = loss_regions(t)["frames"]["system"]
+        self.assertEqual(r["before"]["flat"]["below"], 64)
+        self.assertEqual(r["after"]["flat"]["below"], 64)
+        self.assertEqual(r["boundary"]["flat"]["below"], 128)
+        self.assertEqual(r["overlap"]["rise"]["reached"], 64)
+        self.assertEqual(r["unmatched"]["unknown"]["unknown"], 8)
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            loss_regions(dict(t, audio_player_pause=pause))
+        del t["audio_server_pause"]
+        r = loss_regions(t)["frames"]["system"]
+        self.assertEqual(r["control"]["flat"]["below"], 256)
+        self.assertEqual(r["control"]["rise"]["reached"], 64)
+
+        # A broken clock cannot borrow a delta from a strict capture.
+        del t["cycles"]
+        t.update(stage="profile", packets=tracks, discontinuity={})
+        r = loss_regions(t)["frames"]["system"]
+        self.assertEqual(r["control"]["unknown"]["reached"], 64)
+        bound = dict(minimum=0, maximum=0, observations=[1, 1])
+        t["discontinuity"]["unaligned"] = dict(gap_bounds=dict(system=[bound]*5, microphone=[]))
+        r = loss_regions(t)["frames"]["system"]
+        self.assertEqual(r["control"]["flat"]["reached"], 64)
+        t["capture"]["system"] -= 1
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            loss_regions(t)
+
     def test_conflicting_control(self):
         t = sample()
         t["audio_server_pause"] = t["audio_player_pause"]

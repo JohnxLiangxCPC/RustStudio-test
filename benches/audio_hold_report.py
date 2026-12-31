@@ -54,6 +54,44 @@ def locate_reads(pause, paired, coverage):
     return coverage
 
 
+def loss_regions(take):
+    """Group decoded losses by the driver bracket of their unique raw gap."""
+    from full_hd_empty_returns import counter_coverage
+
+    continuous = take["stage"] == "complete"
+    if (not continuous and take["stage"] != "profile") or continuous == ("discontinuity" in take):
+        raise ValueError("inconsistent profile state")
+    tracks = take["cycles" if continuous else "packets"]
+    modes = [m for m in ("player", "server") if "audio_"+m+"_pause" in take]
+    if len(modes) > 1:
+        raise ValueError("conflicting test pauses")
+    names = ("system", "microphone")
+    if not modes:
+        regions = {n: ["control"]*len(tracks[n]["gaps"]) for n in names}
+    else:
+        pause = take["audio_"+modes[0]+"_pause"]
+        hits = overlap(pause, tracks)
+        stop = count(pause["confirmation_ns"])*48000
+        resume = count(pause["resume_ns"])*48000
+        regions = {}
+        for name in names:
+            touched = {h["index"] for h in hits[name]}
+            rows = regions[name] = []
+            for i, (a, b) in enumerate(pause["packet_offsets"][name]):
+                # Positions are differences between independently rounded
+                # 48 kHz ticks. Allow one tick at each command boundary.
+                if i in touched:
+                    rows.append("overlap")
+                elif (b+pause["confirmed_ticks"]+1)*10**9 < -stop:
+                    rows.append("before")
+                elif (a-pause["confirmed_ticks"]-1)*10**9 > resume:
+                    rows.append("after")
+                else:
+                    rows.append("boundary")
+    return dict(continuous_clock=continuous, child=modes[0] if modes else None,
+                frames=counter_coverage(take, tracks, regions=regions))
+
+
 def compare(take):
     continuous = take["stage"] == "complete"
     if continuous:
@@ -105,8 +143,10 @@ def compare(take):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
+    parser.add_argument("--losses", action="store_true", help="partition decoded losses by packet brackets")
     args = parser.parse_args()
     try:
-        print(json.dumps([compare(t) for t in json.loads(args.report.read_bytes())["takes"]], indent=2))
+        analyze = loss_regions if args.losses else compare
+        print(json.dumps([analyze(t) for t in json.loads(args.report.read_bytes())["takes"]], indent=2))
     except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
         parser.error(str(exc))
