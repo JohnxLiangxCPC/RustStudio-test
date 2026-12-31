@@ -527,12 +527,17 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                             if capture_slice is not None:
                                 from capture_slice import begin as start_slice, finish as end_slice
                                 slice_token = start_slice(recorder, task.parent, capture_slice)
+                            if capture_slice is not None or trace_driver_timers:
+                                from capture_cost import measure, snapshot
+                                cost_start = snapshot(recorder, audio_daemon)
                             quota_start = quota_sample(*members)
                         points.append(sample(handle))
                         if temporary_player is not None:
                             phase_points.append(points[-1])
                         if len(points) == 2:
                             report["cgroup"] = quota_report(quota_start, quota_sample(*members), points)
+                            if capture_slice is not None or trace_driver_timers:
+                                report["process_cost"] = measure(cost_start, snapshot(recorder, audio_daemon))
                             load.end(recorder, task.parent)
                             if capture_slice is not None:
                                 report["capture_slice"] = end_slice(recorder, task.parent, slice_token)
