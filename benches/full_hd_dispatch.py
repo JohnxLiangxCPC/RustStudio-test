@@ -81,6 +81,16 @@ def delivery_order(cycles, end, pair, dispatch):
         delay = parts["first_to_input"] + parts["input_to_dequeue"]
     result["exit_ns"] = [t - parts["after"] for t in bounds]
     result["dequeue_ns"] = [t + delay for t in bounds]
+    other = (dispatch.get("earlier") or {}).get("other")
+    if (dispatch.get("intervening") == 1 and other and "after_ns" in other
+            and other.get("ready", {}).get("count") == 1):
+        # The time outside polls can fall before or after the sole earlier
+        # poll. Bound its wait exit without guessing how that time was split.
+        if other["wall_ns"] != parts["intervening"] or other["ready"]["wall_ns"] != other["wall_ns"]:
+            raise ValueError("inconsistent single ready poll duration")
+        tail = parts["before"] + parts["wait"] + other["after_ns"]
+        low, high = result["exit_ns"]
+        result["ready_exit_ns"] = [low - tail - parts["between_polls"], high - tail]
     for name, signal in (("prior", previous), ("return", returning)):
         if signal is None:
             continue

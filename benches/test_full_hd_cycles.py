@@ -255,6 +255,30 @@ class CycleLoss(unittest.TestCase):
         times[0]["duration"] = 128
         self.assertIsNone(read())
 
+    def test_single_ready_wait_preserves_all_unallocated_time(self):
+        from full_hd_dispatch import delivery_order
+        cycles = [dict(stamp=10**9 + i*10**7, duration=480) for i in range(2)]
+        other = dict(wall_ns=5273835, after_ns=6797, ready=dict(count=1, wall_ns=5273835))
+        parts = dict(before=1194, wait=1040, after=3640, callback_to_dequeue=264,
+                     intervening=5273835, between_polls=6813)
+        dispatch = dict(callback_cycle_ns=[54870, 54907], poll_ns=parts,
+                        earlier=dict(other=other), intervening=1)
+
+        def read():
+            return delivery_order(cycles, 1, dict(preceding=None, returning=None), dispatch)
+
+        self.assertEqual(read()["ready_exit_ns"], [35386, 42236])
+        parts["between_polls"] = 0
+        self.assertEqual(read()["ready_exit_ns"], [42199, 42236])
+        dispatch["intervening"] = 2
+        self.assertNotIn("ready_exit_ns", read())
+        dispatch["intervening"] = 1
+        other["ready"]["wall_ns"] -= 1
+        with self.assertRaisesRegex(ValueError, "single ready poll"):
+            read()
+        del other["ready"]
+        self.assertNotIn("ready_exit_ns", read())
+
     def test_event_wait_and_signals_use_common_cycle_origin(self):
         text = LOG.replace("poll: 0 unavailable", (
             "poll: 0 0 intervening, before final poll 99 ns, until dequeue 24999900 ns, "
