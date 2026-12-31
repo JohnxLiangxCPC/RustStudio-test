@@ -180,6 +180,56 @@ def details(trace, paired):
     return output
 
 
+def recovery_edges(entries, paired):
+    """Count each observed wait increment once, including partially shared pairs."""
+    total = paired["total"]
+    size = count(paired["samples"])
+    if size < 2 or count(total["intervals"]) != size-1:
+        raise ValueError("invalid recovery sample count")
+    samples, owners, unobserved = {}, {}, []
+
+    def delta(a, b):
+        return {key: b[key+"_ns"]-a[key+"_ns"] for key in WORKERS}
+
+    for n, (entry, group) in enumerate(zip(entries, paired["recovery_reads"], strict=True)):
+        if group is None:
+            unobserved.append(n)
+            continue
+        if len(group) not in (2, 3) or type(entry["ready_ns"]) is not int:
+            raise ValueError("invalid recovery sample group")
+        ready = count(entry["offset_ns"]) + entry["ready_ns"]
+        for pos, row in enumerate(group):
+            index = count(row["index"])
+            if index >= size or index != group[0]["index"]+pos or samples.setdefault(index, row) != row:
+                raise ValueError("conflicting recovery sample identity")
+            start, end = row["start_ns"], row["end_ns"]
+            if (type(start) is not int or type(end) is not int or start > end
+                    or pos == 0 and end > ready or pos == len(group)-1 and start < ready
+                    or pos == 1 and len(group) == 3 and not start < ready < end):
+                raise ValueError("recovery time outside sample bracket")
+            for name in WORKERS:
+                value = count(row[name+"_ns"])
+                limit = count(total[name][1])
+                if value > limit or index == 0 and value or index == size-1 and value != limit:
+                    raise ValueError("recovery counter outside recording")
+            if pos:
+                owners.setdefault(index-1, []).append(n)
+        charge = entry["charge_ns"]
+        if charge is not None and charge != delta(group[0], group[-1]):
+            raise ValueError("recovery counter and timer split disagree")
+
+    previous = None
+    for index in sorted(samples):
+        row = samples[index]
+        if previous and (row["start_ns"] < previous["end_ns"] or min(delta(previous, row).values()) < 0):
+            raise ValueError("out-of-order recovery readings")
+        previous = row
+    edges = [dict(left=i, entries=owners[i], wait_ns=delta(samples[i], samples[i+1])) for i in sorted(owners)]
+    # This total covers only the measured union, never the full pause.
+    waits = {k: sum(edge["wait_ns"][k] for edge in edges) for k in WORKERS} if edges else None
+    return dict(unobserved=unobserved, edges=edges, observed_wait_ns=waits)
+
+
 def analyze(take):
     trace = take["driver_deadlines"]
     paired = take["paired_workers"]
@@ -193,6 +243,8 @@ def analyze(take):
             dict(offset_ns=e["offset_ns"], ready_ns=e.get("ready_ns"),
                  charge_ns=(detail or {}).get(e["offset_ns"], {}).get("ready_charge_ns"))
             for e in trace["timeline"]]
+    if "recovery_reads" in paired and "entries" in recovery:
+        recovery["read_coverage"] = recovery_edges(recovery["entries"], paired)
     if detail is not None and "single_recoveries" in trace:
         # Only strict interior targets belong to a repeat window. Keep
         # singletons in one dedicated list even if two windows touch.

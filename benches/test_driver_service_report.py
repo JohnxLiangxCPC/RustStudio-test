@@ -1,6 +1,7 @@
 import unittest
 
-from driver_service import observe
+from driver_service import observe, recovery_reads
+from driver_service_report import recovery_edges
 from driver_service_report import analyze, crossing, details, difference, read_interval, split_charge
 from lite_paired_schedule import Timeline
 from test_full_hd_repeat_report import with_timers
@@ -13,6 +14,51 @@ def measured():
                       for i in range(100)])
     t["paired_workers"]["timer_charges"] = observe(t["driver_deadlines"], times, 0, 9000000)
     return t
+
+
+class RecoveryEdges(unittest.TestCase):
+    def setUp(self):
+        rows = [(i*100, i*100+10, (1, 900+i*7, i), (0, 3+i, i)) for i in range(9)]
+        self.times = Timeline(rows)
+        self.entries = [dict(offset_ns=t, ready_ns=0, charge_ns=dict(server=7, capture=1))
+                        for t in (120, 130, 140, 205, 290, 450)]
+        self.entries[3]["charge_ns"] = dict(server=14, capture=2)
+        self.paired = self.times.summary((20, 780))
+        self.paired["recovery_reads"] = recovery_reads(dict(timeline=self.entries), self.times, 0, 800)
+
+    def test_partial_overlap_and_equal_independent_waits(self):
+        result = recovery_edges(self.entries, self.paired)
+        self.assertEqual(result["observed_wait_ns"], dict(server=21, capture=3))
+        self.assertEqual([(edge["left"], edge["entries"]) for edge in result["edges"]],
+                         [(1, [0, 1, 2, 3]), (2, [3, 4]), (4, [5])])
+        self.assertEqual(result["unobserved"], [])
+
+    def test_missing_and_zero_are_distinct(self):
+        unknown = dict(offset_ns=12, ready_ns=None, charge_ns=None)
+        blank = recovery_edges([unknown], self.paired | dict(recovery_reads=[None]))
+        self.assertIsNone(blank["observed_wait_ns"])
+        self.assertEqual(blank["unobserved"], [0])
+        rows = Timeline([(i*100, i*100+5, (0, 3, i), (0, 4, i)) for i in range(4)])
+        data = rows.summary((30, 280))
+        entry = dict(offset_ns=120, ready_ns=0, charge_ns=None)
+        data["recovery_reads"] = recovery_reads(dict(timeline=[entry]), rows, 0, 300)
+        result = recovery_edges([entry], data)
+        self.assertEqual(result["observed_wait_ns"], dict(server=0, capture=0))
+
+    def test_invalid_order_time_identity_and_counter(self):
+        from copy import deepcopy
+        for pos, side, patch in [(0, 0, dict(server_ns=6)), (3, 1, dict(index=7)),
+                                 (5, 0, dict(end_ns=451)), (5, 0, dict(server_ns=2)),
+                                 (5, 1, dict(capture_ns=30)), (5, 1, dict(index=True))]:
+            paired = deepcopy(self.paired)
+            paired["recovery_reads"][pos][side].update(patch)
+            with self.assertRaises(ValueError):
+                recovery_edges(self.entries, paired)
+        self.entries[3]["charge_ns"]["capture"] = 1
+        with self.assertRaisesRegex(ValueError, "split disagree"):
+            recovery_edges(self.entries, self.paired)
+        with self.assertRaises(ValueError):
+            recovery_edges(self.entries[:-1], self.paired)
 
 
 class ServiceReport(unittest.TestCase):
