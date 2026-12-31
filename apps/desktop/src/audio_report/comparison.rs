@@ -278,21 +278,34 @@ fn report(previous: Saved, current: Saved) -> String {
     previous.append(&mut text, "Previous");
     current.append(&mut text, "Latest");
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-    if previous.request != current.request {
-        for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
-            // Equal ranges need not have the same distribution. Only report
-            // a fixed packet length observed on a route with saved holes.
-            if (previous.holes[i] > 0 || current.holes[i] > 0)
-                && let Some((lo, hi)) = current.packets[i]
-                && lo == hi
-                && previous.packets[i] == current.packets[i]
-            {
-                write!(
-                    text,
-                    "\n{name} used {lo}-frame packets in both takes despite the change in requested latency."
-                )
-                .unwrap();
-            }
+    for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+        if previous.holes[i] == 0 && current.holes[i] == 0 {
+            continue;
+        }
+        let (Some((a, b)), Some((lo, hi))) = (previous.packets[i], current.packets[i]) else {
+            continue;
+        };
+        // Overlapping ranges cannot establish a direction for every packet.
+        if previous.request == current.request {
+            let direction = if hi < a {
+                "shorter"
+            } else if lo > b {
+                "longer"
+            } else {
+                continue;
+            };
+            write!(
+                text,
+                "\n{name} packets were {direction} in the latest take with the same {}-frame request. Check which playback apps were active.",
+                current.request
+            )
+            .unwrap();
+        } else if lo == hi && (a, b) == (lo, hi) {
+            write!(
+                text,
+                "\n{name} used {lo}-frame packets in both takes despite the change in requested latency."
+            )
+            .unwrap();
         }
     }
     text.push_str("\nShared frames count toward both inputs. Expired frames and waits for input are excluded. Check that the sources and load were similar.");
@@ -512,6 +525,46 @@ mod tests {
         assert!(!text.contains("launcher"));
         lost.worker_cpus = Some(1);
         assert_eq!(report(clean, lost).matches("launcher").count(), 1);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn same_request_only_reports_disjoint_ranges_on_affected_inputs() {
+        let mut a = take(48_000, [0, 256], 0);
+        a.packets = [Some((512, 512)), Some((256, 512))];
+        let mut b = take(96_000, [0, 0], 0);
+        b.packets = [Some((128, 128)), Some((64, 128))];
+        let text = report(a, b);
+        assert!(text.contains("Microphone packets were shorter in the latest take"));
+        assert!(!text.contains("System audio packets were"));
+        assert!(report(b, a).contains("Microphone packets were longer"));
+        for range in [None, Some((64, 256)), Some((300, 300)), Some((512, 960))] {
+            b.packets[1] = range;
+            assert!(!report(a, b).contains("packets were"));
+            assert!(!report(b, a).contains("packets were"));
+        }
+        b.packets[1] = Some((128, 128));
+        b.request = 1024;
+        assert!(!report(a, b).contains("packets were"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn same_request_clipboard_keeps_opposite_input_changes_separate() {
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        let mut a = take(48_000, [128, 0], 0);
+        a.packets = [Some((512, 512)), Some((128, 128))];
+        let mut b = take(96_000, [0, 256], 0);
+        b.packets = [Some((128, 128)), Some((512, 512))];
+        app.recorder.gap_comparison.push(Some(a));
+        app.recorder.gap_comparison.push(Some(b));
+        let text = copy_comparison(&mut app, egui::vec2(400.0, 800.0));
+        assert_eq!(text, report(a, b));
+        assert_eq!(text.matches("same 960-frame request").count(), 2);
+        assert!(text.contains("System audio packets were shorter"));
+        assert!(text.contains("Microphone packets were longer"));
+        assert!(!app.audio_report().contains("same 960-frame request"));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
