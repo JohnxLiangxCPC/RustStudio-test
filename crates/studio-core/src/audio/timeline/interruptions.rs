@@ -23,6 +23,7 @@ pub struct InterruptionStats {
 #[derive(Default)]
 pub(super) struct Tracker {
     pub(super) stats: InterruptionStats,
+    pub(super) longest: Option<(Range<u64>, u64)>,
     // First miss through the end of the most recent missing run. The
     // healthy suffix after this range is a candidate until it reaches 10 ms.
     pending: Range<u64>,
@@ -45,7 +46,10 @@ impl Tracker {
         self.stats.confirmed += 1;
         self.stats.total_wait_frames += wait;
         self.stats.brief_return_frames += self.brief;
-        self.stats.max_wait_frames = self.stats.max_wait_frames.max(wait);
+        if wait > self.stats.max_wait_frames {
+            self.stats.max_wait_frames = wait;
+            self.longest = Some((self.pending.clone(), self.brief));
+        }
         self.pending = 0..0;
         self.brief = 0;
     }
@@ -110,6 +114,38 @@ mod tests {
             }
         );
         assert!(gaps.recovery().is_none());
+        assert_eq!(gaps.longest_confirmed_wait(), Some((0..481, 479)));
+    }
+
+    #[test]
+    fn longest_confirmed_wait_keeps_first_tie_and_excludes_an_open_tail() {
+        let mut gaps = SharedGaps::default();
+        let origin = u64::MAX - 8 * FRAMES as u64;
+        for (i, missing) in [
+            &[16, 17][..],
+            &[],
+            &[6, 7],
+            &[],
+            &[2, 9],
+            &[],
+            &[10, 24],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let first = origin + (i * FRAMES) as u64;
+            gaps.observe(&block(first, missing), &block(first, &[]));
+            let expected = match i {
+                0 => None,
+                1..=4 => Some((16..18, 0)),
+                _ => Some((1922..1930, 6)),
+            };
+            assert_eq!(gaps.longest_confirmed_wait(), expected);
+        }
+        // Rewinding a read breaks the correspondence with output offsets.
+        gaps.observe(&block(0, &[]), &block(0, &[]));
+        assert_eq!(gaps.longest_confirmed_wait(), None);
+        assert_eq!(gaps.interruptions().max_wait_frames, 8);
     }
 
     #[test]

@@ -549,6 +549,14 @@ pub(super) fn check_worker_timing(report: &str, signal: &studio_recorder::Contro
     let timing = signal.audio_worker_timing();
     let recording = signal.recording_worker_timing();
     if std::env::var_os("RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING").is_some() {
+        let prefix = "Longest recovered wait in full mix at 48 kHz:";
+        let locations: Vec<_> = report.lines().filter(|s| s.starts_with(prefix)).collect();
+        let summary = signal.mix_interruption_report().unwrap_or_default();
+        let expected: Vec<_> = summary.lines().filter(|s| s.starts_with(prefix)).collect();
+        assert_eq!(locations, expected);
+        if let [line] = locations.as_slice() {
+            println!("Lite {line}");
+        }
         let t = timing.expect("Linux worker scheduling counters");
         assert!(!t.elapsed.is_zero() && t.runtime_ns > 0 && t.timeslices > 0);
         let r = recording.expect("audio worker reset after preview");

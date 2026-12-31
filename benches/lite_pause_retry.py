@@ -308,6 +308,17 @@ def review(row, text, first, saved, inspect):
         row["archived"]["last_delivery_to_stop_ns"] = dict(zip(LABELS, map(int, offsets[0]), strict=True))
     if "Lite worker timing ns" in text:
         for key, part in (("archived", first_report), ("saved", retry_report)):
+            locations = [s for s in part.splitlines() if s.startswith("Lite Longest recovered wait")]
+            if locations:
+                match = re.fullmatch(
+                    r"Lite Longest recovered wait in full mix at 48 kHz: start frame (\d+), stable from frame (\d+), "
+                    r"(\d+) missing, (\d+) briefly complete", locations[0])
+                if not match or len(locations) != 1:
+                    raise ValueError("invalid recovered wait location")
+                start, end, missing, brief = map(int, match.groups())
+                if not missing or end-start != missing+brief or brief > 479*(missing-1):
+                    raise ValueError("invalid recovered wait duration")
+                row[key]["recovered_wait"] = dict(start=start, end=end, missing=missing, brief=brief)
             if (timing := worker_timing(part)) is None:
                 raise ValueError("missing worker timing for one attempt")
             row[key]["worker_timing_ns"] = timing

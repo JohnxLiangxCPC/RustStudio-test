@@ -11,7 +11,7 @@ pub use backlog::EncoderBacklog;
 mod interrupted_mix;
 mod interval_loss;
 pub(crate) use interval_loss::IntervalLoss;
-mod mix_returns;
+pub(crate) mod mix_returns;
 pub use interrupted_mix::InputGapPublication;
 mod pictures;
 #[cfg(any(windows, test))]
@@ -381,6 +381,7 @@ struct FinishedAudio {
     intervals: IntervalLoss,
     inputs: [InputDiagnostics; 2],
     interruptions: studio_core::audio::InterruptionStats,
+    longest_wait: Option<(std::ops::Range<u64>, u64)>,
 }
 
 impl Shared {
@@ -1492,6 +1493,7 @@ impl Control {
                 intervals,
                 inputs: snapshot,
                 interruptions: gaps.interruptions(),
+                longest_wait: gaps.longest_confirmed_wait(),
             });
         }
     }

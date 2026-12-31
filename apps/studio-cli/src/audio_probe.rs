@@ -525,6 +525,9 @@ impl AudioReport {
                 "Mix brief returns in confirmed waits: {} frames",
                 interruptions.brief_return_frames,
             );
+            if let Some((span, brief)) = levels.shared.longest_confirmed_wait() {
+                println!("{}", crate::control::mix_returns::location(span, brief));
+            }
         }
         println!(
             "Both inputs missing: {} stereo frames",
@@ -2990,6 +2993,7 @@ fn finalized_mix_returns_survive_a_worker_exit_but_not_a_retry() {
     let line = control.mix_interruption_report().unwrap();
     assert!(line.contains("2 started, 1 recovered for at least 10 ms, 1 unconfirmed"));
     assert!(line.contains("480 frames total, 480 longest"));
+    assert!(line.ends_with("start frame 480, stable from frame 960, 480 missing, 0 briefly complete"));
     assert!(line.contains("480 in recovered interruptions, 480 in unconfirmed interruptions"));
     let retry = control.next_attempt();
     retry.submitted(1);

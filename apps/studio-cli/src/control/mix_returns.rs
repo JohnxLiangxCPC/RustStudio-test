@@ -10,7 +10,11 @@ impl Control {
         if self.frames() == 0 || self.waiting() {
             return None;
         }
-        let stats = self.0.diagnostics.lock().ok()?.as_ref()?.interruptions;
+        let (stats, longest) = {
+            let lock = self.0.diagnostics.lock().ok()?;
+            let finished = lock.as_ref()?;
+            (finished.interruptions, finished.longest_wait.clone())
+        };
         let [a, b] = self.missing_audio_frames();
         let both = self.both_missing_frames();
         if both > a.min(b) {
@@ -21,8 +25,22 @@ impl Control {
             .0
             .mixed_frames
             .load(std::sync::atomic::Ordering::Relaxed);
-        describe(stats, lost, mixed)
+        let mut report = describe(stats, lost, mixed)?;
+        if let Some((span, brief)) = longest
+            && span.end.checked_add(FRAMES as u64)? <= mixed
+        {
+            write!(report, "\n{}", location(span, brief)).ok()?;
+        }
+        Some(report)
     }
+}
+
+pub(crate) fn location(span: std::ops::Range<u64>, brief: u64) -> String {
+    let missing = span.end - span.start - brief;
+    format!(
+        "Longest recovered wait in full mix at 48 kHz: start frame {}, stable from frame {}, {missing} missing, {brief} briefly complete",
+        span.start, span.end
+    )
 }
 
 fn describe(stats: InterruptionStats, lost: u64, mixed: u64) -> Option<String> {

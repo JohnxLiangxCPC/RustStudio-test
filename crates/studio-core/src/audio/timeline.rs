@@ -241,6 +241,7 @@ fn missing_runs(base: u64, mut bits: u64) -> impl Iterator<Item = std::ops::Rang
 #[derive(Default)]
 pub struct SharedGaps {
     interruptions: interruptions::Tracker,
+    mix_origin: Option<u64>,
     incomplete: std::ops::Range<u64>,
     longest_incomplete: std::ops::Range<u64>,
     current: std::ops::Range<u64>,
@@ -291,6 +292,13 @@ impl SharedGaps {
         }
         let end = left.first.checked_add(FRAMES as u64)?;
         let previous = self.longest.clone();
+        // The first complete read always ends above zero. Once a read is
+        // skipped or replayed, absolute ranges no longer map to mix offsets.
+        if self.incomplete.end == 0 {
+            self.mix_origin = Some(left.first);
+        } else if self.incomplete.end != left.first {
+            self.mix_origin = None;
+        }
         if self.incomplete.end != left.first {
             self.interruptions.discontinuity();
             self.incomplete = left.first..left.first;
@@ -368,6 +376,16 @@ impl SharedGaps {
     /// Skipped reads leave an unconfirmed episode in the totals.
     pub fn interruptions(&self) -> InterruptionStats {
         self.interruptions.stats
+    }
+
+    /// First longest confirmed interruption, relative to the first paired
+    /// read, and the number of complete frames within that wait. Its end is
+    /// the first frame of the confirming 10 ms window. Returns None after
+    /// a discontinuous read or before any interruption has recovered.
+    pub fn longest_confirmed_wait(&self) -> Option<(std::ops::Range<u64>, u64)> {
+        let origin = self.mix_origin?;
+        let (range, brief) = self.interruptions.longest.as_ref()?;
+        Some((range.start - origin..range.end - origin, *brief))
     }
 
     /// Length of the trailing run with at least one input missing.

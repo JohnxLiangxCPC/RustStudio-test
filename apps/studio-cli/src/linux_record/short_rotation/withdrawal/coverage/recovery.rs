@@ -13,6 +13,8 @@ struct Recovery {
     recovered_loss: usize,
     unresolved_loss: usize,
     longest: usize,
+    longest_start: usize,
+    longest_loss: usize,
     near_cut: usize,
     // Mix, continuous AAC and independent MP4, each left then right.
     away: [f64; 6],
@@ -55,8 +57,12 @@ fn measure(missing: &[u8], pcm: [&[Stereo]; 3], seam: Option<usize>) -> Recovery
                 result.total_wait += wait;
                 result.brief += wait - lost;
                 result.recovered_loss += lost;
+                if wait > result.longest {
+                    result.longest = wait;
+                    result.longest_start = begin;
+                    result.longest_loss = lost;
+                }
                 lost = 0;
-                result.longest = result.longest.max(wait);
                 if seam.is_some_and(|cut| first < cut + AAC_FRAMES && i >= cut) {
                     result.near_cut += 1;
                     energy(&mut result.near, first);
@@ -104,6 +110,15 @@ impl Capture {
             line.push_str(&format!(
                 "  ·  {} frames of shorter returns included",
                 expected.brief
+            ));
+        }
+        if expected.complete > 0 {
+            line.push_str(&format!(
+                "\nLongest recovered wait in full mix at 48 kHz: start frame {}, stable from frame {}, {} missing, {} briefly complete",
+                expected.longest_start,
+                expected.longest_start + expected.longest,
+                expected.longest_loss,
+                expected.longest - expected.longest_loss
             ));
         }
         assert_eq!(observed, Some(line));
