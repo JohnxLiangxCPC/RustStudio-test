@@ -99,6 +99,37 @@ class RepeatSchedule(unittest.TestCase):
         event["offset_ns"][1] = -10418
         self.assertIsNone(check())
 
+    def test_indexed_pair_reconstructs_order_and_charges_on_a_shared_driver_clock(self):
+        take = trial()
+        w, = take["discontinuity"]["unaligned"]["repeat_details"]
+        w["steps"] = [dict(duration=128, elapsed_ns=t) for t in (5333334, 0, 0, 2666666)]
+        schedule = take["paired_workers"]
+        schedule["repeats"][0].update(whole=sample(10, 10), initial=sample(0, 0))
+        reads = schedule["packets"] = {}
+
+        def measure(x):
+            return dict(server=[x, x], capture=[0, 0], pair="short_short")
+
+        for name, lead, charge in (("system", 24000, 7), ("microphone", 21000, 9)):
+            gap, = take["packets"][name]["gaps"]
+            cb = gap["dispatch"]["earlier"]["callback"]
+            cb.update(wall_ns=5100000, before_first_ns=5070000, last_route=dict(index=0, lead_ns=lead))
+            gap["dispatch"].update(callback_cycle_ns=[100000, 100050],
+                                   poll_ns=dict(before=1000, wait=2500000, after=2000,
+                                                between_polls=0, intervening=5100000))
+            reads[name] = [dict(prior_ns=[-7900000, -7899950], returning_ns=[110000, 110050],
+                                dequeue=measure(10), empty_callback=dict(
+                                    before=measure(charge), after=measure(10-charge),
+                                    offset_ns=[-2403000-lead, -2402950-lead]))]
+        pair, = analyze(take)["pairs"]
+        order = pair["callback_order"]
+        self.assertEqual(order["first"], "system")
+        self.assertEqual(order["microphone_minus_system_ns"], [2950, 3050])
+        self.assertEqual(order["workers"]["server"], dict(through_first_ns=[7, 7], between_ns=[2, 2]))
+        cb["last_route"]["lead_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "callback position"):
+            analyze(take)
+
     def test_compare_callback_charges_once_against_a_shared_tick(self):
         from full_hd_empty_schedule import shared_charges
 
