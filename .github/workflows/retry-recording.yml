@@ -1,11 +1,9 @@
-name: Check return coverage on balanced slice and private hold recordings
+name: Inspect relative profiler timings during graph recovery
 on:
   push:
-    branches: [probe/driver-wake-slice-evidence-20261231]
+    branches: [probe/recovery-timeline-20261231]
 permissions:
   contents: read
-  checks: read
-  actions: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
@@ -17,169 +15,64 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check strict recording and scheduling evidence
+      - name: Inspect timing coverage on a disposable graph
         shell: bash
         run: |
-          cd benches
-          python3 -B -m unittest test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
-            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read only synthetic measurements from the completed test job
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164056519425" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'a90aba359541aad5f3facec6ffa1593d083a03d2 failure' || { echo "::error::source check failed"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164056519425/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check timer and xrun evidence on recorded inputs
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
+          (cd benches && python3 -B -m unittest test_driver_deadlines test_full_hd_repeat_report test_capture_slice_xruns test_full_hd_capture) 2>&1 | sed 's/^/::notice::/'
+          docker run --rm -i -v "$PWD/benches:/project/benches:ro" debian:trixie-slim sh -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends python3 pipewire-bin libpipewire-0.3-modules libspa-0.2-modules >/dev/null
+            cd /project/benches
+            python3 -B -
+          ' <<'PY'
           from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,5):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
+          import os, signal, json, subprocess as sp, tempfile,time,re
+          from audio_server_hold import hold
+          from driver_deadlines import inspect, logging_env
+          with tempfile.TemporaryDirectory() as d:
+              f=Path(d)/"audio.conf"
+              cfg=Path("pipewire-audio.conf").read_text()
+              f.write_text(cfg.replace("{ name = libpipewire-module-metadata }","{ name = libpipewire-module-metadata }\n    { name = libpipewire-module-profiler }"))
+              env=dict(os.environ,XDG_RUNTIME_DIR=d,PIPEWIRE_REMOTE="ruststudio-audio-test",PIPEWIRE_RUNTIME_DIR=d,XDG_CONFIG_HOME=d)
+              with (Path(d)/"log").open("w+") as log, (Path(d)/"raw").open("w+") as raw:
+                  proc=sp.Popen(["pipewire","-c",f],env=logging_env(env),stderr=log)
+                  time.sleep(.25)
+                  for side in ("FL","FR"):
+                      sp.check_call(["pw-link","tone-player:capture_"+side,"test-output:playback_"+side],env=env)
+                  sp.check_call(["pw-metadata","-n","settings","0","clock.force-quantum","128"],env=env)
+                  profile=sp.Popen(["pw-profiler","-J","-r","ruststudio-audio-test"],env=env,stdout=raw)
+                  time.sleep(.5)
+                  start=time.monotonic_ns()
+                  time.sleep(1)
+                  for duration in (3,6,9,14):
+                      pause=hold(proc,f,duration)
+                      time.sleep(.25)
+                  time.sleep(1)
+                  end=time.monotonic_ns()
+                  time.sleep(.5)
+                  profile.send_signal(signal.SIGINT)
+                  profile.wait(4)
+                  proc.terminate()
+                  proc.wait(4)
+                  raw.seek(0)
+                  rows=json.load(raw)
+                  log.seek(0)
+                  driver=next(r["id"] for r in rows if r.get("type")=="clock")
+                  summary=inspect(log,rows,driver,start,end,dict(offset_ns=pause[1]-start,observed_ns=pause[2]-pause[1]))
+                  print("::notice::recovery "+json.dumps(summary["recovery"]))
+                  print("::notice::timers "+json.dumps({k:summary[k] for k in ("requests","clocks","timer_only","duplicate_rows","overdue")}))
+                  print("::notice::orders "+json.dumps([[e["status"]+str(int(e["recover"])) for e in r["events"]] for r in summary["repeats"]])[:700])
+                  for i,row in enumerate(rows):
+                      if row.get("type")=="clock" and row["flags"]&2:
+                          times=[]
+                          print("::notice::keys "+str(list(rows[i+1].keys())))
+                          for r in rows[max(0,i-12):i+11]:
+                              if r["type"]=="clock":
+                                  times.append(["clock",r["cycle"]-row["cycle"],r["nsec"]-row["nsec"],r["flags"]])
+                              if r["type"] in ("driver","follower"):
+                                  name=r.get("name","")
+                                  times.append([name if name in ("test-output","tone-player","Dummy-Driver") else r["type"], r["status"],*[r[k]-row["nsec"] if k in r and abs(r[k]-row["nsec"])<10**9 else None for k in ("signal","awake","finish")]])
+                          for n in range(0,len(times),6):
+                              print("::notice::times "+json.dumps(times[n:n+6]))
+                          break
           PY
-          python3 -B benches/full_hd_wake.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/return.json" 2> "$RUNNER_TEMP/err" || {
-            tail -6 "$RUNNER_TEMP/err" | cut -c1-200 | sed 's/^/::error::/'
-            exit 1
-          }
-          python3 -B benches/full_hd_wake.py --summary "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/summary"
-          python3 -B - "$RUNNER_TEMP" <<'PY'
-          from pathlib import Path
-          import json,sys
-          from collections import Counter
-          folder=Path(sys.argv[1])
-          takes=json.loads((folder/"recordings.json").read_text())["takes"]
-          rows=json.loads((folder/"return.json").read_text())
-          sys.path.insert(0,"benches")
-          from capture_slice_report import compare,recording_conditions
-          groups=json.loads((folder/"summary").read_text())
-          assert len(rows)==len(takes)==len(groups)==4
-          assert [t["capture_slice"]["mode"] for t in takes]==["inherited","native","native","inherited"]
-          for i,(r,t,g) in enumerate(zip(rows,takes,groups,strict=True),1):
-              assert sum(x["frames"] for x in r["events"])+r["unmatched"]==t["capture"]["both"]
-              assert g["shared"]==r["shared"] and g["unmatched"]==r["unmatched"]
-              print("::notice::summary "+str(i)+" "+json.dumps(g))
-              recording_conditions(t)
-              if "discontinuity" in t:
-                  assert not r["events"] and g["continuous_clock"] is False
-                  continue
-              assert g["continuous_clock"] is True and sum(x["events"] for x in g["system"])==len(r["events"])
-              tr=t["driver_deadlines"]
-              assert t["worker"]["cycles"]==tr["clocks"]
-              for name in ("system","microphone"):
-                  for x in r["events"]:
-                      v=x[name]["delivery"]
-                      if v["state"]=="ordered":
-                          assert v["awake_minus_exit_ns"][0]>=0 and v["callback_minus_awake_ns"][0]>=0
-                          assert [d+v["callback_to_dequeue_ns"] for d in v["callback_minus_awake_ns"]]==v["dequeue_minus_awake_ns"]
-          if all(g["continuous_clock"] for g in groups):
-              print("::notice::balanced "+json.dumps(compare(takes)))
-          else:
-              try:
-                  compare(takes)
-              except ValueError:
-                  print("::notice::balanced comparison correctly rejected")
-              else:
-                  raise AssertionError("accepted an invalid profile")
-          PY
-      - name: Load comparison 614 with an unpaused control
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164051204875" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'ee9a4f68f8544bad4d2dd777998e069c29cd45bb failure' || { echo "::error::source check failed"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164051204875/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Read plain job log for the selected run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          curl -fsL --retry 2 -H "Authorization: Bearer $GH_TOKEN" -w '::notice::log status %{http_code} bytes %{size_download}\n' -o "$RUNNER_TEMP/job.log" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/jobs/164051204875/logs"
-      - name: Recover only numbered synthetic measurement chunks omitted from annotations
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import json,sys,re
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=json.loads((folder/"notes").read_text())
-          original={n["message"] for n in notes}
-          seen=set()
-          for line in (folder/"job.log").read_text(errors="replace").splitlines():
-              m=re.search(r"GZIP [12] [0-9]+/[0-9]+ [A-Za-z0-9+/=]{4,3600}$",line)
-              if m:
-                  s=m[0]
-                  if s not in seen and s not in original:
-                      notes.append(dict(message=s))
-                      pass
-                  seen.add(s)
-          print("::notice::observed",len(seen))
-          (folder/"notes").write_text(json.dumps(notes))
-          PY
-      - name: Check timer and xrun evidence on recorded inputs
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
-          PY
-          python3 -B benches/full_hd_wake.py --summary "$RUNNER_TEMP/recordings.json" | sed 's/^/::notice::control 614 /'
-
-      - name: Load comparison 617 with an unpaused control
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164053072320" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '02dc516b30a61efe426b4aefde8e6d297fa0b435 failure' || { echo "::error::source check failed"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164053072320/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Read plain job log for the selected run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          curl -fsL --retry 2 -H "Authorization: Bearer $GH_TOKEN" -w '::notice::log status %{http_code} bytes %{size_download}\n' -o "$RUNNER_TEMP/job.log" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/jobs/164053072320/logs"
-      - name: Recover only numbered synthetic measurement chunks omitted from annotations
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import json,sys,re
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=json.loads((folder/"notes").read_text())
-          original={n["message"] for n in notes}
-          seen=set()
-          for line in (folder/"job.log").read_text(errors="replace").splitlines():
-              m=re.search(r"GZIP [12] [0-9]+/[0-9]+ [A-Za-z0-9+/=]{4,3600}$",line)
-              if m:
-                  s=m[0]
-                  if s not in seen and s not in original:
-                      notes.append(dict(message=s))
-                      pass
-                  seen.add(s)
-          print("::notice::observed",len(seen))
-          (folder/"notes").write_text(json.dumps(notes))
-          PY
-      - name: Check timer and xrun evidence on recorded inputs
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
-          PY
-          python3 -B benches/full_hd_wake.py --summary "$RUNNER_TEMP/recordings.json" | sed 's/^/::notice::control 617 /'
