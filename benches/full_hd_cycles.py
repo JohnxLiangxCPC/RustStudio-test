@@ -358,6 +358,59 @@ def buffered_holes(text, mix, total):
     return spans
 
 
+def other_reads(text, mix, total, holes):
+    """Check all eight other state pairs against the read matrix and exact mixer positions."""
+    import re
+    from audio_gaps import shared_gap, shared_loss_totals
+
+    header = "Shared reads outside joint holes: "
+    lines = [s for s in text.splitlines() if s.startswith((header, "Shared read state:"))]
+    if not lines or lines == [header+"unavailable"]:
+        return None
+    if holes is None or len(lines) > 65 or lines[0] != f"{header}{len(lines)-1} intervals":
+        raise ValueError("invalid shared read header")
+    peak = shared_gap(text, mix["shared"], total)
+    totals = shared_loss_totals(text, mix["shared"], peak)
+    if not totals or "breakdown" not in peak:
+        raise ValueError("missing shared read matrix")
+    labels = ("expired", "holes", "underrun")
+    measured = {name: dict.fromkeys(labels, 0) for name in labels}
+    longest = {name: dict.fromkeys(labels, 0) for name in TRACKS}
+    spans = []
+    previous = -1
+    for index, line in enumerate(lines[1:]):
+        row = re.fullmatch(rf"Shared read state: {index} starts ([0-9]{{1,20}}) for ([0-9]{{1,20}}) mix frames, "
+                           r"system (expired|hole|underrun), microphone (expired|hole|underrun)", line)
+        if not row:
+            raise ValueError("invalid shared read row")
+        start, size = int(row[1]), int(row[2])
+        system, mic = row[3], row[4]
+        if (not size or start < previous or start+size > total or system == mic == "hole"
+                or start == previous and (system, mic) == (spans[-1]["system"], spans[-1]["microphone"])):
+            raise ValueError("invalid shared read boundaries")
+        spans.append(dict(start=start, frames=size, system=system, microphone=mic))
+        previous = start+size
+
+    shared = [(r["start"], r["start"]+r["frames"]) for r in mix["ranges"] if all(n in r for n in TRACKS)]
+    previous = -1
+    for r in sorted(holes+spans, key=lambda s: s["start"]):
+        start, size = r["start"], r["frames"]
+        end = start+size
+        if start < previous or sum(max(0, min(b, end)-max(a, start)) for a, b in shared) != size:
+            raise ValueError("shared read outside mixer coverage or overlapping holes")
+        previous = end
+        left, right = (r.get(name, "hole") for name in TRACKS)
+        left = "holes" if left == "hole" else left
+        right = "holes" if right == "hole" else right
+        measured[left][right] += size
+        inside = max(0, min(end, peak["start"]+peak["frames"])-max(start, peak["start"]))
+        longest["system"][left] += inside
+        longest["microphone"][right] += inside
+    if measured != totals or longest != peak["breakdown"]:
+        raise ValueError("shared read counts disagree with read matrix or longest gap")
+    return spans
+
+
 def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
     from lite_mixer_onsets import mix_origin
 
@@ -390,6 +443,8 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
             data["clock_overlap"] = clock_overlap(pairs, data["gaps"], data["losses"], origin)
     if "Simultaneous buffer hole" in text:
         tracks["buffered_holes"] = buffered_holes(text, mix, total)
+    if "Shared reads outside joint holes:" in text or "Shared read state:" in text:
+        tracks["other_reads"] = other_reads(text, mix, total, tracks.get("buffered_holes"))
     tracks["shared_empty"] = coverage(tracks, mix)
     tracks["clock_partition"] = clock_partition(mix, tracks)
     attach(text, tracks, clocks, intervals, shared)

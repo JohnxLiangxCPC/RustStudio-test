@@ -267,6 +267,8 @@ def verify_recorder(text, tracks):
     verify_shared(text, tracks["shared_empty"])
     if sum(tracks["shared_empty"].values()) and "buffered_holes" not in tracks:
         raise ValueError("missing simultaneous buffer hole trace")
+    if sum(tracks["shared_empty"].values()) and "other_reads" not in tracks:
+        raise ValueError("missing shared read trace")
     verify_long_waits(text, tracks)
     verify_short_waits(text, tracks)
     if [s for s in text.splitlines() if " had one earlier ready poll " in s] != ready_lines(tracks):

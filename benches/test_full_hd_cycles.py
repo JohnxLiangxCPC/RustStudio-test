@@ -60,6 +60,22 @@ Simultaneous buffer hole: 1 starts 180 for 50 mix frames"""
                            dict(start=138, frames=128, **both)])
         self.assertEqual(buffered_holes(summary+trace, mix, 480),
                          [dict(start=11, frames=150), dict(start=180, frames=50)])
+        from full_hd_cycles import other_reads
+        holes = buffered_holes(summary+trace, mix, 480)
+        reads = """Shared reads outside joint holes: 3 intervals
+Shared read state: 0 starts 10 for 1 mix frames, system hole, microphone expired
+Shared read state: 1 starts 161 for 19 mix frames, system hole, microphone underrun
+Shared read state: 2 starts 230 for 36 mix frames, system hole, microphone underrun"""
+        expected = other_reads(summary+reads, mix, 480, holes)
+        self.assertEqual(expected[0], dict(start=10, frames=1, system="hole", microphone="expired"))
+        self.assertEqual(sum(r["frames"] for r in expected), 56)
+        self.assertIsNone(other_reads(summary, mix, 480, holes))
+        self.assertIsNone(other_reads(summary+"Shared reads outside joint holes: unavailable", mix, 480, holes))
+        for old, new in (("3 intervals", "2 intervals"), ("161 for", "160 for"), ("10 for", "9 for"),
+                         ("system hole,", "system expired,"), ("microphone expired", "microphone hole"),
+                         ("19 mix", "18 mix"), ("2 starts", "1 starts")):
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, "shared read"):
+                other_reads(summary+reads.replace(old, new), mix, 480, holes)
         self.assertIsNone(buffered_holes(summary, mix, 480))
         self.assertIsNone(buffered_holes(summary+"Simultaneous buffer hole trace: unavailable", mix, 480))
         for old, new in (("2 intervals", "1 intervals"), ("11 for", "9 for"), ("180 for", "161 for"),
