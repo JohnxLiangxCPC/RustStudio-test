@@ -27,6 +27,49 @@ def trial():
 
 
 class RepeatSchedule(unittest.TestCase):
+    def test_split_wait_does_not_sum_shared_upper_bounds(self):
+        from full_hd_empty_schedule import split_wait
+
+        self.assertEqual(split_wait([5, 5], [0, 5], [0, 5])["placement"], "unresolved")
+        self.assertEqual(split_wait([5, 5], [0, 5], [0, 0]),
+                         dict(before_ns=[5, 5], after_ns=[0, 0], placement="before"))
+        self.assertEqual(split_wait([5, 5], [0, 0], [0, 5])["placement"], "after")
+        self.assertEqual(split_wait([5, 5], [0, 2], [0, 4])["placement"], "both")
+        self.assertEqual(split_wait([0, 0], [0, 4], [0, 4])["placement"], "none")
+        self.assertIsNone(split_wait([5, 5], [None, 5], [0, 0]))
+        for bad in ([2, 4], [11, 12], [True, 3], [5, 4]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                split_wait(bad, [3, 5], [2, 5])
+
+    def test_repeat_callback_offsets_and_charge_evidence_are_independent(self):
+        from full_hd_empty_schedule import callback_evidence
+
+        gap = dict(prior_frames=128, dispatch=dict(
+            intervening=1, callback_cycle_ns=[58464, 58514],
+            earlier=dict(callback=dict(count=1, routes=["empty_sized"], wall_ns=5413457, before_first_ns=5402531)),
+            poll_ns=dict(intervening=5413457, between_polls=7351, before=2354, wait=2554090, after=5468)))
+        w = dict(span_ns=8000000, steps=[dict(elapsed_ns=t) for t in (5333334, 0, 0, 2666666)])
+        old = callback_evidence(gap, {}, w)
+        self.assertEqual(old["from_first_repeat_ns"], [134523, 173686])
+        self.assertIsNone(old["waits"])
+        def measure(x):
+            return dict(server=[x, x], capture=[0, 0], pair="short_short")
+        recorded = dict(before=measure(12), after=measure(0), offset_ns=old["offset_ns"])
+        packet = dict(dequeue=measure(12), empty_callback=recorded)
+        result = callback_evidence(gap, packet)
+        self.assertNotIn("from_first_repeat_ns", result)
+        self.assertEqual(result["waits"]["server"]["placement"], "before")
+        self.assertEqual(result["waits"]["capture"]["placement"], "none")
+        recorded["before"]["pair"] = "long_short"
+        with self.assertRaisesRegex(ValueError, "wait label"):
+            callback_evidence(gap, packet)
+        recorded["offset_ns"][0] += 1
+        with self.assertRaisesRegex(ValueError, "position"):
+            callback_evidence(gap, packet)
+        w["steps"][1]["elapsed_ns"] = 1
+        with self.assertRaisesRegex(ValueError, "driver steps"):
+            callback_evidence(gap, {}, w)
+
     def test_charge_before_first_read_excludes_the_shared_window(self):
         packet = dict(samples_ns=[[-4_566_242, -4_556_955], [84_479, 90_961]],
                       read=dict(capture=[373_644, 3_769_972]))

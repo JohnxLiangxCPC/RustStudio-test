@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from full_hd_empty_returns import summarize
-from full_hd_schedule import ROUNDING_NS
+from full_hd_schedule import ROUNDING_NS, empty_callback_bounds
 from lite_paired_schedule import wait_pair
 
 
@@ -88,12 +88,92 @@ def read_boundaries(packet, span_ns, measured, whole):
                 after_driver_min_ns=measured-overlap_max)
 
 
+def split_wait(total, before, after):
+    """Constrain charges on the two sides using the same dequeue endpoints."""
+    for lo, hi in (total, before, after):
+        if (any(type(v) is not int or v < 0 for v in (lo, hi) if v is not None)
+                or None not in (lo, hi) and lo > hi):
+            raise ValueError("invalid callback wait bounds")
+    if any(None in row for row in (total, before, after)):
+        return None
+
+    def tighten(side, other):
+        lo = max(side[0], total[0]-other[1])
+        hi = min(side[1], total[1]-other[0])
+        if lo > hi:
+            raise ValueError("inconsistent callback wait partition")
+        return [lo, hi]
+
+    first, last = tighten(before, after), tighten(after, before)
+    if first[1] == last[1] == 0:
+        placement = "none"
+    elif first[0] and last[0]:
+        placement = "both"
+    elif first[0] and not last[1]:
+        placement = "before"
+    elif last[0] and not first[1]:
+        placement = "after"
+    else:
+        placement = "unresolved"
+    return dict(before_ns=first, after_ns=last, placement=placement)
+
+
+def callback_evidence(gap, packet, repeat=None):
+    """Callback time can be reconstructed from older traces, counter samples cannot."""
+    offsets = empty_callback_bounds(gap.get("dispatch") or {})
+    observed = packet.get("empty_callback") if packet else None
+    if observed is not None and (offsets is None or observed["offset_ns"] != offsets):
+        raise ValueError("inconsistent EMPTY callback position")
+    if offsets is None:
+        return None
+    result = dict(offset_ns=offsets, waits=None)
+    if repeat is not None:
+        steps = [step.get("elapsed_ns") for step in repeat["steps"]]
+        if (len(steps) < 3 or any(type(v) is not int or v < 0 for v in steps)
+                or not steps[0] or steps[1] or not steps[-1] or sum(steps) != repeat["span_ns"]):
+            raise ValueError("invalid repeated driver steps")
+        # The first positive step ends at the first duplicate timestamp.
+        # Only the returning driver tick introduces rounding uncertainty.
+        delta = repeat["span_ns"]-steps[0]
+        result["from_first_repeat_ns"] = [offsets[0]+delta-ROUNDING_NS, offsets[1]+delta+ROUNDING_NS]
+    if observed is None:
+        return result
+    period = gap["prior_frames"]
+    for sample in (packet["dequeue"], observed["before"], observed["after"]):
+        if sample is None:
+            return result
+        if sample["pair"] != wait_pair({
+                edge: {n: [0, sample[n][i], 0] for n in WORKERS}
+                if all(sample[n][i] is not None for n in WORKERS) else None
+                for i, edge in enumerate(("inner", "outer"))}, period):
+            raise ValueError("inconsistent callback wait label")
+    result["waits"] = {n: split_wait(packet["dequeue"][n], observed["before"][n], observed["after"][n])
+                       for n in WORKERS}
+    return result
+
+
 def analyze(take):
     data = summarize(take)
     windows = take.get("discontinuity", {}).get("unaligned", {}).get("repeat_details", [])
     timings = take["paired_workers"].get("repeats", [])
     if len(windows) != len(timings):
         raise ValueError("missing repeated clock measurements")
+    tracks = take["cycles" if data["continuous_clock"] else "packets"]
+    packets = take["paired_workers"].get("packets")
+    callbacks = data["empty_callbacks"] = {}
+    for name in ("system", "microphone"):
+        gaps = tracks[name]["gaps"]
+        reads = packets[name] if packets is not None else [None]*len(gaps)
+        events = callbacks[name] = []
+        for i, (gap, read) in enumerate(zip(gaps, reads, strict=True)):
+            repeat = next((w for w in windows if w["exact"][name] == i), None)
+            if repeat and (not repeat["unique"] or repeat["omitted"] or repeat["partial"][name]
+                           or repeat["span"] != gap["driver_step"] or repeat["position"] != repeat["span"]
+                           or gap["prior_frames"]+gap["frames"] != repeat["span"]):
+                repeat = None
+            event = callback_evidence(gap, read, repeat)
+            if event is not None:
+                events.append(dict(gap=i, **event))
     for pair in data["pairs"]:
         if pair["repeat"] is None:
             continue
