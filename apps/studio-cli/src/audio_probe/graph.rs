@@ -765,6 +765,10 @@ impl Stats {
         }
     }
 
+    pub(super) fn interrupted_waits(&self, gaps: u64) -> Option<String> {
+        self.ready_pairs.as_ref()?.interrupted(self.packets, gaps)
+    }
+
     pub(super) fn enable_trace(&mut self) {
         self.tone_tail = None;
         self.prior_late = None;

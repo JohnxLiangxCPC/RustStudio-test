@@ -1,13 +1,18 @@
-name: Reconcile worker footers with the interrupted pulse reader
+name: Check interrupted raw packet scheduling with one live input
 on:
   push:
-    branches: [probe/interrupted-read-footer-20261231]
+    branches: [probe/interrupted-packet-waits-20261231]
 permissions:
   contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
   lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -16,5 +21,159 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_audio_device_review test_interrupted_worker 2>&1 | tee "$RUNNER_TEMP/out" || { tail -32 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_audio_device_review test_interrupted_worker 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Build release probe
+        shell: bash
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-pipewire,linux-codecs 2>&1 | tee "$RUNNER_TEMP/build" || { grep -A5 '^error' "$RUNNER_TEMP/build" | cut -c1-196 | sed 's/^/::error::/'; exit 1; }
+      - name: Check probe with generated tones on isolated graphs
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm \
+            -v "$PWD/target/release/studio-cli:/probe:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              cd /project/benches
+              python3 -B - <<PYTEST
+          from pathlib import Path
+          import json, re, os, subprocess as sp, tempfile
+          from contextlib import ExitStack
+          from worker_trace_pair import NODES, PORTS, REMOTE, stop, wait_for
+          from worker_clock import attach, rates
+          import time
+          from audio_probe_report import interrupted_pulses
+          from audio_device_review import stopped
+          def probe(seconds, flags, cut=None, lost=None):
+              with ExitStack() as stack:
+                  root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+                  env = dict(os.environ, PIPEWIRE_REMOTE=REMOTE, PIPEWIRE_RUNTIME_DIR=str(root), XDG_RUNTIME_DIR=str(root))
+                  def spawn(*args, out=sp.DEVNULL):
+                      child = sp.Popen(args, env=env, cwd=root, stdout=out, stderr=sp.STDOUT)
+                      stack.callback(stop, child)
+                      return child
+
+                  def run(*args):
+                      return sp.check_output(args, env=env, cwd=root, stderr=sp.DEVNULL, timeout=3)
+
+                  def nodes():
+                      graph = {v["info"]["props"].get("node.name"): v["id"]
+                               for v in json.loads(run("pw-dump")) if v["type"] == "PipeWire:Interface:Node"}
+                      return graph if all(k in graph for k in NODES) else None
+
+                  def link(source, dest):
+                      for channel in ("FL", "FR"):
+                          run("pw-link", source + "_" + channel, dest + "_" + channel)
+
+                  daemon = spawn("pipewire", "-c", Path("pipewire-audio.conf").resolve())
+                  wait_for(daemon, (root / REMOTE).is_socket)
+                  link("tone-player:capture", "test-output:playback")
+                  log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+                  err = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+                  child = sp.Popen(["/probe", "probe-audio", "--system-and-mic", "--seconds", str(seconds), *flags],
+                                   cwd=root, env=env, stdout=log, stderr=err)
+                  stack.callback(stop, child)
+                  graph = wait_for(child, nodes)
+                  for key in NODES:
+                      run("pw-cli", "set-param", str(graph[key]), "PortConfig", PORTS)
+                  link("test-output:monitor", "ruststudio-system:input")
+                  link("tone-mic:capture", "ruststudio-mic:input")
+                  if cut is not None:
+                      time.sleep(cut)
+                      source, target = (("tone-mic:capture", "ruststudio-mic:input") if lost=="microphone"
+                                        else ("test-output:monitor", "ruststudio-system:input"))
+                      for side in ("FL","FR"):
+                          run("pw-link","-d",source+"_"+side,target+"_"+side)
+                      time.sleep(0.12)
+                      link(source,target)
+                      time.sleep(1.2)
+                      for side in ("FL","FR"):
+                          run("pw-link","-d",source+"_"+side,target+"_"+side)
+                  code = child.wait(timeout=seconds+10)
+                  log.seek(0)
+                  text = log.read()
+                  err.seek(0)
+                  diagnostic = err.read()
+                  if cut is not None:
+                      assert code == 1, (code, diagnostic[-200:])
+                      assert "Interrupted pulse probe:" in text, (text[-150:], diagnostic[-200:])
+                      report = interrupted_pulses(text, seconds)
+                      row = stopped(report)
+                      assert row["mixed_frames"] >= 48000 and row["mixed_frames"] < 48000*seconds
+                      assert "worker" in row and "worker" not in report and "pulses" not in report, list(report)
+                      assert row["worker"]["elapsed_ns"] >= cut*0.9*1e9 and row["worker"]["runtime_ns"] > 0
+                      assert row["worker"]["timeslices"] > 0 and "PipeWire probe worker" not in diagnostic
+                      assert text.count("PipeWire probe worker") == 1
+                      assert "runnable_waits" in row, (list(report),text[-270:])
+                      other = "system" if lost=="microphone" else "microphone"
+                      reason = next((s for s in diagnostic.splitlines() if s.startswith("probe-audio:")), "")
+                      assert "PipeWire "+lost+" stopped delivering audio" in reason, reason
+                      assert row["ending_frames"][lost]>40000 and row["ending_frames"][other]==0, row["ending_frames"]
+                      waits = row["runnable_waits"]
+                      assert waits[other]["packets"] > waits[lost]["packets"]
+                      for w in waits.values():
+                          assert w["contiguous"]["measured"] > 0, w
+                      print(json.dumps(dict(stage="complete", interrupted=lost, exit=code, **row)), flush=True)
+                      return row["worker"]
+                  assert code == 0, (text[-150:], diagnostic[-200:])
+                  data = {}
+                  attach(data, text)
+                  metrics = rates(data["worker"])
+                  assert metrics["elapsed_ns"] > (seconds-0.2)*1_000_000_000 and metrics["runtime_ns"] > 0 and metrics["timeslices"] > 0, metrics
+                  inputs = {}
+                  for name in ("system", "microphone"):
+                      match = re.search("^"+name+r": ([0-9]+)/([0-9]+) aligned frames, missing ([0-9]+),", text, re.M)
+                      assert match, text[:340]
+                      aligned, total, missing = map(int, match.groups())
+                      assert aligned > 0 and total == seconds*48000 and aligned+missing == total
+                      inputs[name] = dict(aligned=aligned, expected=total, missing=missing)
+                  print(json.dumps(dict(stage="complete",seconds=seconds,flags=flags,inputs=inputs,worker=metrics)),flush=True)
+                  return metrics
+          for name in ("system", "microphone"):
+              probe(9, ["--same-microphone", "--trace-pulses", "--trace-gaps"], 1.35, name)
+              probe(2, ["--trace-gaps"])
+          PYTEST
+            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          if test "$failed" -ne 0; then
+            tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          fi
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 7
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check Linux recorder lints
+        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings

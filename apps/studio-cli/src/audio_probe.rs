@@ -202,9 +202,21 @@ fn run_with(
                     let ending = inputs.buffers.each_ref().map(|b| b.gaps().current_frames);
                     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
                     let _ = inputs.shutdown();
+                    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                    let waits = inputs.stats.each_ref().map(|s| {
+                        s.dispatch.graph.interrupted_waits(s.stamps.gaps)
+                    });
                     drop(inputs);
                     let mut out = std::io::stdout().lock();
                     if let Ok(true) = pulses.write_interrupted(blocks * FRAMES as u64, ending, &mut out) {
+                        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                        if let [Some(system), Some(mic)] = waits {
+                            use std::io::Write;
+                            let _ = writeln!(
+                                out,
+                                "Interrupted system waits: {system}\nInterrupted microphone waits: {mic}"
+                            );
+                        }
                         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
                         let _ = write_probe_worker(control, true, &mut out);
                     }

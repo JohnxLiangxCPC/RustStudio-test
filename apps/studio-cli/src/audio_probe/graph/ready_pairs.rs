@@ -139,6 +139,28 @@ impl Summary {
         )
     }
 
+    // All three categories include unmeasured pairs. A stopped stream
+    // cannot contribute a final pair without its next delivered packet.
+    pub(super) fn interrupted(&self, packets: u64, gaps: u64) -> Option<String> {
+        if self.gap.pairs != gaps
+            || packets.checked_sub(1)
+                != Some(self.contiguous.pairs + self.gap.pairs + self.other.pairs)
+        {
+            return None;
+        }
+        let counts = |t: &Tally| {
+            let w = &t.runnable;
+            (w.below + w.reached + w.unknown == t.pairs)
+                .then(|| format!("{}/{}/{}", w.below, w.reached, w.unknown))
+        };
+        Some(format!(
+            "{packets} raw packets, {gaps} timestamp gaps, contiguous {}, gap {}, other {}",
+            counts(&self.contiguous)?,
+            counts(&self.gap)?,
+            counts(&self.other)?,
+        ))
+    }
+
     pub(super) fn write(&self, out: &mut impl Write, name: &str) -> io::Result<()> {
         for (kind, t) in [
             ("contiguous", &self.contiguous),
@@ -167,6 +189,22 @@ impl Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_pairs_require_coverage_and_preserve_unknown_waits() {
+        let mut summary = Summary::default();
+        summary.observe(0, 480, None, Some(0));
+        summary.observe(480, 480, None, Some(10_000_000));
+        summary.observe(-480, 480, None, None);
+        assert_eq!(
+            summary.interrupted(4, 1).unwrap(),
+            "4 raw packets, 1 timestamp gaps, contiguous 1/0/0, gap 0/1/0, other 0/0/1"
+        );
+        assert!(summary.interrupted(4, 0).is_none());
+        assert!(summary.interrupted(5, 1).is_none());
+        summary.other.add(None);
+        assert!(summary.interrupted(5, 1).is_none());
+    }
 
     #[test]
     fn measured_zero_is_distinct_from_missing_timing_and_small_offsets() {

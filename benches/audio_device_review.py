@@ -154,7 +154,8 @@ def comparison(pulses, seconds, frames):
 
 
 def capture(report, *, baseline):
-    if report.get("interrupted", False) is not False or "interrupted_worker" in report:
+    if (report.get("interrupted", False) is not False or "interrupted_worker" in report
+            or "interrupted_waits" in report):
         raise ValueError("expected a completed probe")
     seconds, frames = bounds(report)
     if report.get("report_type") not in (None, "offline_clock_replay"):
@@ -251,6 +252,11 @@ def stopped(report):
         if ending is None or not shared:
             raise ValueError("interrupted worker needs a measured ending and shared loss")
         result["worker"] = worker_rates(report["interrupted_worker"])
+    if "interrupted_waits" in report:
+        waits = report["interrupted_waits"]
+        if ending is None or not shared or not isinstance(waits, dict) or set(waits) != set(INPUTS):
+            raise ValueError("invalid interrupted waits")
+        result["runnable_waits"] = {name: runnable_summary(waits[name]) for name in INPUTS}
     return result
 
 

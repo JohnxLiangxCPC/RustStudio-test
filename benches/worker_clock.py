@@ -43,6 +43,35 @@ def take_interrupted(lines):
     return values
 
 
+def take_waits(lines):
+    """Read both raw-pair summaries immediately before the optional worker footer."""
+    names = ("system", "microphone")
+    prefixes = tuple(f"Interrupted {name} waits" for name in names)
+    indexes = [i for i, line in enumerate(lines) if line.startswith(prefixes)]
+    if not indexes:
+        return None
+    if indexes != [len(lines)-2, len(lines)-1]:
+        raise ValueError("incomplete interrupted waits")
+    number = r"([0-9]{1,20})"
+    group = "/".join([number]*3)
+    pattern = (rf": {number} raw packets, {number} timestamp gaps, contiguous {group}, "
+               rf"gap {group}, other {group}")
+    waits = {}
+    for name, prefix, line in zip(names, prefixes, lines[-2:], strict=True):
+        if not (match := re.fullmatch(prefix + pattern, line)):
+            raise ValueError("invalid interrupted waits")
+        packets, gaps, *counts = map(int, match.groups())
+        if packets >= 2**64 or sum(counts) != packets-1 or sum(counts[3:6]) != gaps:
+            raise ValueError("inconsistent interrupted waits")
+        groups = dict(packets=packets)
+        for i, label in enumerate(("contiguous", "gap", "other")):
+            below, reached, unavailable = counts[3*i:3*i+3]
+            groups[label] = dict(below=below, reached=reached, unavailable=unavailable)
+        waits[name] = dict(timestamp_gaps=gaps, runnable_waits=groups)
+    del lines[-2:]
+    return waits
+
+
 def rates(values):
     """Use worker elapsed time. A wait charged on resumption can exceed this span."""
     counts = checked(values)

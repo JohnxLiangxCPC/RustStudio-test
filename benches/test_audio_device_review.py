@@ -196,6 +196,29 @@ class RecoveryReview(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "completed"):
             review(dict(fixture(), interrupted_worker=data["interrupted_worker"]), "unknown")
 
+    def test_interrupted_pair_waits_never_include_the_unfinished_pair(self):
+        from worker_clock import take_waits
+
+        rows = [f"Interrupted {name} waits: 6 raw packets, 2 timestamp gaps, "
+                "contiguous 1/0/1, gap 0/1/1, other 1/0/0" for name in ("system", "microphone")]
+        lines = ["prefix", *rows]
+        raw = dict(prefix(), interrupted_waits=take_waits(lines))
+        self.assertEqual(lines, ["prefix"])
+        item = review(fixture(), "synthetic", hotplug=(raw, fixture(6)))["recovery"]["hotplug"]
+        counts = item["interrupted"]["runnable_waits"]["system"]
+        self.assertEqual(counts["packets"], 6)
+        self.assertEqual(counts["gap"], dict(measured=1, reached=1, unavailable=1, reached_percent=100))
+        self.assertNotIn("worker", item["interrupted"])
+        self.assertNotIn("runnable_waits", item["restarted"]["tracks"]["system"])
+        for bad in (rows[:1], rows[::-1], rows*2, rows + ["extra"],
+                    [rows[0].replace("2 timestamp", "0 timestamp"), rows[1]],
+                    [rows[0].replace("6 raw", "5 raw"), rows[1]]):
+            with self.assertRaisesRegex(ValueError, "waits"):
+                take_waits(bad)
+        del raw["interrupted_waits"]["system"]
+        with self.assertRaisesRegex(ValueError, "waits"):
+            review(fixture(), "synthetic", hotplug=(raw, fixture(6)))
+
     def test_late_group_coverage_can_change_across_restarts(self):
         from copy import deepcopy
 

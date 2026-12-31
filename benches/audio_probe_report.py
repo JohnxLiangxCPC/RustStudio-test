@@ -87,7 +87,7 @@ def device_row(text, name, mixed, *, recovery):
 import re
 from mix_buckets import WINDOW_SECONDS, check_intersection, loss_windows, per_second_rows
 from pulse_pairs import MAX_TRACE_SECONDS
-from worker_clock import take_interrupted
+from worker_clock import take_interrupted, take_waits
 from audio_gaps import shared_gap, incomplete_gap, shared_loss_totals
 
 
@@ -319,6 +319,7 @@ def interrupted_pulses(text, seconds):
     """Accept only a contiguous prefix. Never fill unmeasured seconds with zeros."""
     lines = text.splitlines()
     worker = take_interrupted(lines)
+    waits = take_waits(lines)
     if not lines or not 3 <= seconds <= MAX_TRACE_SECONDS:
         raise ValueError("invalid interrupted pulse duration")
     header = re.fullmatch(r"Interrupted pulse probe: (\d+) of (\d+) frames at 48000 Hz", lines[0])
@@ -403,6 +404,13 @@ def interrupted_pulses(text, seconds):
                     raise ValueError("simultaneous loss disagrees with interrupted suffix")
             buckets[-1]["missing"]["both"] = shared[i]
     result = dict(interrupted=True, requested_seconds=seconds, mixed_frames=mixed, seconds=buckets)
+    if waits is not None:
+        if ending is None or shared is None:
+            raise ValueError("interrupted waits need a measured ending and shared loss")
+        for name, source in inputs.items():
+            if source["accepted_packets"] > waits[name]["runnable_waits"]["packets"]:
+                raise ValueError("more accepted packets than interrupted raw packets")
+        result["interrupted_waits"] = waits
     if worker is not None:
         if ending is None or shared is None:
             raise ValueError("interrupted worker needs a measured ending and shared loss")
