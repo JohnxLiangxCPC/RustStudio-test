@@ -503,11 +503,12 @@ def review_steady(row, take, text, records, graph, points):
     for name, data in row["inputs"].items():
         data["runs"] = gap_runs(text, name, data["gaps"], row.get("returns", {}).get(name))
     row["stage"] = "steady-decode"
-    if fps == 60 and text.splitlines().count("Lite verified 720p60 preview, F9 and saved take.") != 1:
+    height = row.get("draft_height", 720)
+    if fps == 60 and text.splitlines().count(f"Lite verified {height}p60 preview, F9 and saved take.") != 1:
         raise ValueError("missing 60 fps saved mode")
     if row.get("draft"):
         from lite_overlay import check, costs
-        row["overlay"] = check(take, text, fps=fps)
+        row["overlay"] = check(take, text, fps=fps, height=height)
         row["program_cost"] = costs(text, int(count))
     if row.get("restart_60"):
         from lite_steady_cuts import boundary_replay
@@ -566,7 +567,8 @@ def review_steady(row, take, text, records, graph, points):
             raise ValueError("expected a whole number of 10 ms windows for AAC replay")
         row["decoded"] = summarize(inspect(take, 30, int(count), shared=set()))
     else:
-        row["decoded"] = inspect(take, fps, int(count))
+        expected = (height*16//9, height) if row.get("draft") else None
+        row["decoded"] = inspect(take, fps, int(count), expected_size=expected)
 
 
 def pressure_case(attempt):

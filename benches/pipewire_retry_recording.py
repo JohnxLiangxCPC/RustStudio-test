@@ -1102,7 +1102,7 @@ def stereo_bookends(audio, gaps):
 
 def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microphone", gaps=None,
             retry=False, history=False, edited=False, shared=None, on_decode=None, microphone_marker=None, lite_gap=None,
-            system_hz=660, on_audio=None):
+            system_hz=660, on_audio=None, expected_size=None):
     paths = inventory(folder, interrupted)
     step = 48000 // fps
     segments = []
@@ -1114,7 +1114,11 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
             previous, segment = retry_edits.segment(path, fps, previous)
         else:
             data = probe(path, "-show_packets", "-show_entries",
-                         "packet=stream_index,pts,dts,duration,flags:stream=time_base,codec_name")
+                         "packet=stream_index,pts,dts,duration,flags:stream=time_base,codec_name,width,height")
+            if expected_size:
+                stream = data["streams"][0]
+                if (stream["width"], stream["height"]) != expected_size:
+                    raise ValueError("unexpected encoded frame size")
             if ([s["codec_name"] for s in data["streams"]] != ["h264", "aac"]
                     or "K" not in next(p["flags"] for p in data["packets"] if p["stream_index"] == 0)):
                 raise ValueError("expected independent AVC and AAC segments")
@@ -1618,7 +1622,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
         def launch(duration, args, output, stdin=sp.DEVNULL):
             return start(["dbus-run-session", "--", portal, cli, str(pattern), str(duration),
-                          *args, "1", f"720p{fps}"], audio, output, stdin=stdin)
+                          *args, "1", f"{row.get('draft_height', 720)}p{fps}"], audio, output, stdin=stdin)
 
         def wait(read, seconds=10):
             end = time.monotonic() + seconds
@@ -1697,7 +1701,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
             period = row["lite_steady"]
             if not profile or period not in (128, 512) or fps not in (30, 60):
-                raise ValueError("expected a steady 720p capture on the isolated audio server")
+                raise ValueError("expected a steady capture on the isolated audio server")
             replay = row.get("restart_60", False)
             if replay and fps != 60:
                 raise ValueError("expected the 60 fps AAC replay")
@@ -1736,7 +1740,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
             profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, raw)
             row["stage"] = "start-steady"
-            proc = launch(24, ["lite-720p60" if fps == 60 else "lite-paced", folder], log)
+            mode = "lite-720p60" if fps == 60 else "lite-paced"
+            if row.get("draft_height") == 1080:
+                mode = "lite-1080p60" if fps == 60 else "lite-paced-full-hd"
+            proc = launch(24, [mode, folder], log)
             try:
                 graph = connect()
                 row["stage"] = "sample-steady"

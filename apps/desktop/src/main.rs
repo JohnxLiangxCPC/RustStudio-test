@@ -1751,7 +1751,10 @@ fn lite_session() {
         None
     };
     let steady = parent.is_some()
-        && matches!(scenario.as_str(), "lite-paced" | "lite-720p60")
+        && matches!(
+            scenario.as_str(),
+            "lite-paced" | "lite-720p60" | "lite-paced-full-hd" | "lite-1080p60"
+        )
         && env::var_os("RUSTSTUDIO_PRIVATE_STEADY").as_deref() == Some("1".as_ref());
     let (timeout, max_seconds) = if steady {
         (38, 27)
@@ -2066,7 +2069,7 @@ fn lite_session() {
             Duration::from_millis(25)
         });
     }
-    if draft.is_some() {
+    if draft.is_some() && desktop.recorder.has_saved_take() {
         studio::live::finish(&ctx, &mut desktop);
     }
     if global {

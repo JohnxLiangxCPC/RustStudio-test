@@ -17,6 +17,14 @@ class ProgramCost(unittest.TestCase):
 
 
 class Transition(unittest.TestCase):
+    def test_mint_and_fade_probes_follow_the_output_size(self):
+        from lite_overlay import patch
+        for height, point, expected in [(720, (32, 16), "128:64"), (1080, (32, 16), "192:96"),
+                                         (1080, (100, 16), "600:96"), (1080, (128, 72), "768:432")]:
+            self.assertEqual(patch(*point, height), f"crop=8:8:{expected},format=yuv420p")
+        with self.assertRaises(ValueError):
+            patch(32, 16, 768)
+
     def test_sixty_fps_requires_eighteen_steps_even_across_a_segment_cut(self):
         from lite_overlay import verify_fade
         a = 128+round(.4392*88-.3989*217-.0403*186)

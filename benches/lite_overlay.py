@@ -1,4 +1,4 @@
-"""Read two interior blocks of the Mint layer in decoded 720p MP4s."""
+"""Read two interior blocks of the Mint layer in decoded 720p and 1080p MP4s."""
 import os
 import subprocess
 
@@ -33,18 +33,26 @@ def image_trial(lite, portal, period):
         return row
 
 
-def fade_trial(lite, portal, period, fps):
-    """Exercise the same live scene edits with either 720p output cadence."""
+def fade_trial(lite, portal, period, fps, *, height=720):
+    """Exercise the same live scene edits with both output sizes and cadences."""
     from pipewire_retry_recording import trial
 
-    if fps not in (30, 60) or period not in (128, 512):
-        raise ValueError("expected a private 720p draft profile")
-    row = dict(lite_steady=period, trace=True, restart=False, draft=True)
+    if fps not in (30, 60) or period not in (128, 512) or height not in (720, 1080):
+        raise ValueError("expected a private draft profile")
+    row = dict(lite_steady=period, trace=True, restart=False, draft=True, draft_height=height)
     trial(lite, portal, fps, row, profile=True)
     return row
 
 
-def check(folder, text="", *, fps=30):
+def patch(x, y, height):
+    """Project an interior draft coordinate from the 320 by 180 canvas."""
+    if height not in (720, 1080):
+        raise ValueError("unexpected overlay size")
+    scale = height//180
+    return f"crop=8:8:{x*scale}:{y*scale},format=yuv420p"
+
+
+def check(folder, text="", *, fps=30, height=720):
     # Compare raw limited-range Y, U and V to avoid display conversion and
     # leave two seconds around each UI action for scheduling and rotation.
     r, g, b = 88, 217, 186
@@ -55,14 +63,14 @@ def check(folder, text="", *, fps=30):
     for number, active in [(4, False), (9, True), (13, True), (18, False)]:
         path = folder/f"{number:05d}.mp4"
         counts = []
-        probes = [(400, 64, target), (512, 288, target)]
+        probes = [(100, 16, target), (128, 72, target)]
         if os.environ.get("RUSTSTUDIO_PRIVATE_DRAFT_IMAGE"):
             # BT.709 limited-range red at draft (16, 64), outside the Coral layer.
-            probes.append((64, 256, (63, 102, 240)))
+            probes.append((16, 64, (63, 102, 240)))
         for x, y, expected in probes:
             raw = subprocess.check_output([
                 "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-i", path, "-map", "0:v:0",
-                "-vf", f"crop=8:8:{x}:{y},format=yuv420p", "-fps_mode", "passthrough",
+                "-vf", patch(x, y, height), "-fps_mode", "passthrough",
                 "-f", "rawvideo", "-"], timeout=20)
             if len(raw) != fps*96:
                 raise ValueError("expected one second of decoded overlay blocks")
@@ -77,7 +85,7 @@ def check(folder, text="", *, fps=30):
         observed[number] = counts
     if os.environ.get("RUSTSTUDIO_PRIVATE_CAPTION"):
         observed["caption"] = caption_match(folder, text, fps=fps)
-    observed["fade"] = decoded_fade(folder, fps=fps)
+    observed["fade"] = decoded_fade(folder, fps=fps, height=height)
     return observed
 
 
@@ -113,13 +121,13 @@ def caption_match(folder, text, *, fps=30):
     return result
 
 
-def decoded_fade(folder, *, fps=30):
-    # At (128, 64) the opaque Coral placement replaces opaque Mint.
+def decoded_fade(folder, *, fps=30, height=720):
+    # At draft (32, 16) the opaque Coral placement replaces opaque Mint.
     values = []
     for part in (10, 11, 12):
         raw = subprocess.check_output([
             "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-i", folder/f"{part:05d}.mp4",
-            "-map", "0:v:0", "-vf", "crop=8:8:128:64,format=yuv420p", "-fps_mode", "passthrough",
+            "-map", "0:v:0", "-vf", patch(32, 16, height), "-fps_mode", "passthrough",
             "-f", "rawvideo", "-"], timeout=20)
         if len(raw) != fps*96:
             raise ValueError("expected a full second of transition samples")
