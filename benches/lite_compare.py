@@ -65,6 +65,9 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
     packets = re.findall(r"^Lite saved packets (\d+) (\d+)$", text, re.M)
+    if (second_request == 960 and not hold_second
+            and "Lite slice request 1" not in text):
+        text = packet_report(text, packets)
     lines = re.findall(r"^Lite comparison (.*)$", text, re.M)
     if hold_second:
         # The previous and latest settings belong to two separate saved controls.
@@ -252,9 +255,31 @@ def slice_report(text):
     if (re.findall(r"^Lite slice request (.*)$", text, re.M) != ["0", "1"]
             or re.findall(r"^Lite comparison Audio CPU time slice.*$", text, re.M) != [label]):
         raise ValueError("incorrect audio slice comparison")
+    return scheduling_change(text.replace(label+"\n", ""))
+
+
+def packet_report(text, packets):
+    """Check a common, fixed packet duration on both inputs before comparing rates."""
+    if len(packets) != 4:
+        raise ValueError("incomplete packet ranges")
+    before, after = packets[0][0], packets[2][0]
+    if (before == after or packets != [(before, before)]*2+[(after, after)]*2
+            or not min(int(before), int(after))):
+        return text
+
+    def label(size):
+        return f"{size} frames ({int(size)/48:.2f} ms)"
+
+    line = f"Lite comparison Packet duration on both inputs  ·  {label(before)} → {label(after)}"
+    if re.findall(r"^Lite comparison Packet duration.*$", text, re.M) != [line]:
+        raise ValueError("wrong measured packet duration")
+    return scheduling_change(text.replace(line+"\n", ""))
+
+
+def scheduling_change(text):
     readings = [worker_rates(raw) for raw in re.findall(r"^Lite recording scheduling (.*)$", text, re.M)]
     if readings and len(readings) != 2:
-        raise ValueError("incomplete slice scheduling counters")
+        raise ValueError("incomplete post-preview scheduling counters")
     expected = []
     if readings and all(readings) and all(t["elapsed_ns"] < 1 << 64 for t in readings):
         def change(key):
@@ -271,10 +296,10 @@ def slice_report(text):
         expected.append(f"Lite comparison After preview  ·  Audio thread CPU {change('runtime_ns')}"
                         f"  ·  Runnable wait {change('wait_ns')}")
     if re.findall(r"^Lite comparison After preview.*$", text, re.M) != expected:
-        raise ValueError("wrong slice scheduling change")
+        raise ValueError("wrong post-preview scheduling change")
     if expected:
         text = text.replace(expected[0]+"\n", "")
-    return text.replace(label+"\n", "")
+    return text
 
 
 def read_slice(task, proc, portal, cli):
@@ -385,14 +410,14 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
         hold_second=False, pause_held=False, short_second=False, uninterrupted=False):
     from pipewire_retry_recording import trial
 
-    if period not in (128, 512):
-        raise ValueError("expected the private 128 or 512 frame driver")
+    if period not in (128, 256, 512):
+        raise ValueError("expected the private 128, 256 or 512 frame driver")
     if second_request not in (960, 1024, 2048):
         raise ValueError("unsupported PipeWire request")
     row = dict(lite_compare=period, second_request=second_request)
     if uninterrupted:
-        if not short_second:
-            raise ValueError("uninterrupted comparison requires a time slice change")
+        if not short_second and (repeat_period in (None, period) or pin_first):
+            raise ValueError("uninterrupted comparison requires a time slice or packet duration change")
         row["uninterrupted"] = True
     if short_second:
         if (hold_second or pin_first or second_request != 960
@@ -412,7 +437,7 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
             raise ValueError("expected a temporary period within a fixed-request comparison")
         row["middle_period"] = middle_period
     if repeat_period is not None:
-        if repeat_period not in (128, 512) or second_request != 960:
+        if repeat_period not in (128, 256, 512) or second_request != 960:
             raise ValueError("expected a second private period at the original request")
         row["repeat_period"] = repeat_period
     if pin_first:

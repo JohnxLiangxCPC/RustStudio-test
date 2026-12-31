@@ -4,6 +4,24 @@ import unittest
 from lite_compare import check, single_worker_rates, worker_rates
 
 
+class PacketDuration(unittest.TestCase):
+    def test_duration_and_wait_come_from_observed_inputs(self):
+        from lite_compare import packet_report
+        packets = [("128", "128")]*2+[("256", "256")]*2
+        raw = ("Lite recording scheduling 1000000000 10000000 3000000\n"
+               "Lite recording scheduling 2000000000 20000000 2000000\n")
+        line = "Lite comparison Packet duration on both inputs  ·  128 frames (2.67 ms) → 256 frames (5.33 ms)\n"
+        delta = "Lite comparison After preview  ·  Audio thread CPU unchanged  ·  Runnable wait down 2.00 ms/s\n"
+        self.assertEqual(packet_report(raw+line+delta, packets), raw)
+        self.assertEqual(packet_report(line, packets), "")
+        for wrong in (raw+line, raw+delta, raw+line*2+delta, raw+line.replace("2.67", "2.66")+delta,
+                      raw+line+delta.replace("down", "up"), line+delta):
+            with self.assertRaises(ValueError):
+                packet_report(wrong, packets)
+        with self.assertRaises(ValueError):
+            packet_report(line, packets[::-1])
+
+
 class SingleWorkerRates(unittest.TestCase):
     def test_each_snapshot_keeps_its_own_counters(self):
         text = ("Lite saved slices 10 CPU 1.00 ms/s  ·  Runnable wait unavailable  ·  5.00 scheduling slices/s\n"

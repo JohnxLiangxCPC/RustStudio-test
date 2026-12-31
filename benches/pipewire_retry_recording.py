@@ -1727,7 +1727,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         if "lite_compare" in row:
             from lite_compare import exercise
             period = row["lite_compare"]
-            if fps != 30 or period not in (128, 512) or not profile:
+            if fps != 30 or period not in (128, 256, 512) or not profile:
                 raise ValueError("expected a private comparison at 720p30")
             audio.pop("RUSTSTUDIO_PRIVATE_REPEAT_LOCK", None)
             if row.get("hold_second"):
