@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 
 from capture_slice_report import check_counts, ordinary_schedule, recording_conditions
+from capture_slice_waits import coverage, table
 from driver_service_report import analyze
+from full_hd_wake import worker_waits
 
 
 def process_times(cost):
@@ -44,8 +46,16 @@ def observation(take):
     if not proof["observed"]:
         raise ValueError("missing timer observation")
     trace = dict(continuous_clock=proof["continuous_clock"], repeats=len(proof["windows"]),
-                 sampler_cpu_s=cpu/1e9, samples=samples)
+                 sampler_cpu_s=cpu/1e9, samples=samples,
+                 mean_step_us=round((low+high)/2/(samples-1)/1000, 3))
+    read = worker_waits(take)
+    if read["continuous_clock"] != proof["continuous_clock"]:
+        raise ValueError("conflicting clock status")
+    trace["unmatched_shared"] = read["unmatched"]
     if proof["continuous_clock"]:
+        # Classify a shared hole only once, even if both follower counters
+        # increase on return. No per-gap attribution after a repeated clock.
+        trace["shared_waits"] = table(coverage(read))
         worker = take["worker"]
         if (worker["periods"] != [dict(frames=128, cycles=worker["cycles"])]
                 or worker["cycles"] <= 0 or worker["period_changes"]

@@ -41,8 +41,33 @@ class CostReport(unittest.TestCase):
         self.assertIsNone(a["continuous_clock"])
         self.assertNotIn("sampler_cpu_s", a)
         self.assertNotIn("worker_xruns", a)
+        self.assertNotIn("shared_waits", a)
+        self.assertNotIn("unmatched_shared", a)
+        self.assertEqual(c["shared_waits"], [])
+        self.assertEqual(c["mean_step_us"], 1160.023)
         self.assertEqual(b["sampler_cpu_s"], .123)
         self.assertEqual(c["worker_xruns"], [0, 0])
+
+    def test_shared_gap_charge_and_xruns_counted_once(self):
+        from test_full_hd_wake import example
+
+        sample = example()
+        t = self.takes[2]
+        t["capture"].update(system=128, microphone=128, both=128, missing=128)
+        t["paired_workers"].update(sample["paired_workers"])
+        t["worker"]["xruns"] = [1, 1]
+        for name, track in t["cycles"].items():
+            track.update(sample["cycles"][name], worker_xruns=1)
+            track["gaps"][0].update(xrun_delta=1)
+            p = t["paired_workers"]["packets"][name][0]
+            p.update(samples_ns=[[-5_200_000, -5_190_000], [200, 220]],
+                     read=dict(pair="short_short", server=[0, 33], capture=[0, 1250]))
+        c = compare(self.takes)[2]
+        self.assertEqual(c["shared_waits"], [dict(wait="below", xrun="both", frames=128)])
+        self.assertEqual(c["unmatched_shared"], 0)
+        p["read"]["server"] = [3000000, 4000000]
+        with self.assertRaises(ValueError):
+            compare(self.takes)
 
     def test_rejected_clock_keeps_both_counter_windows(self):
         row = self.takes[2]
@@ -55,6 +80,8 @@ class CostReport(unittest.TestCase):
         c = compare(self.takes)[2]
         self.assertFalse(c["continuous_clock"])
         self.assertNotIn("worker_xruns", c)
+        self.assertNotIn("shared_waits", c)
+        self.assertEqual(c["unmatched_shared"], 384)
         self.assertEqual((c["repeats"], c["worker_wait_s"], c["media"]["shared"]), (1, .012, 384))
 
     def test_only_balanced_uninterrupted_trials(self):
