@@ -70,6 +70,35 @@ class RepeatSchedule(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "driver steps"):
             callback_evidence(gap, {}, w)
 
+    def test_repeat_charge_requires_strict_order_and_two_overlapping_intervals(self):
+        from full_hd_empty_schedule import repeat_charges
+
+        prior = dict(before_ns=[6, 10], after_ns=[0, 2])
+        event = dict(waits=dict(server=prior, capture=None), offset_ns=[-1900000, -1800000],
+                     from_first_repeat_ns=[750000, 900000])
+        packet = dict(prior_ns=[-7950000, -7940000], returning_ns=[20000, 21000])
+        def check():
+            return repeat_charges(event, packet, 8000000, 5333334,
+                                  bounds(sample(2, 3), 128), bounds(sample(12, 13), 128))
+
+        self.assertEqual(check(), dict(server=[7, 10], capture=None))
+        prior.update(before_ns=[12, 14])
+        self.assertEqual(check()["server"], [9, 11])
+        prior.update(before_ns=[15, 18])
+        with self.assertRaisesRegex(ValueError, "inconsistent repeated"):
+            check()
+        prior.update(before_ns=[6, 10])
+        for key, value in (("prior_ns", [-7990000, -7900000]), ("prior_ns", [-3000000, -2670000]),
+                           ("returning_ns", [10000, 11000])):
+            old, packet[key] = packet[key], value
+            self.assertIsNone(check())
+            packet[key] = old
+        event["from_first_repeat_ns"][0] = 0
+        self.assertIsNone(check())
+        event["from_first_repeat_ns"][0] = 750000
+        event["offset_ns"][1] = -10418
+        self.assertIsNone(check())
+
     def test_charge_before_first_read_excludes_the_shared_window(self):
         packet = dict(samples_ns=[[-4_566_242, -4_556_955], [84_479, 90_961]],
                       read=dict(capture=[373_644, 3_769_972]))

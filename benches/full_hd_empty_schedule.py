@@ -152,6 +152,40 @@ def callback_evidence(gap, packet, repeat=None):
     return result
 
 
+def repeat_charges(event, packet, span, step, initial, whole):
+    """Bound wait counter increments from the first repeated tick to local EMPTY."""
+    if not (event and event.get("waits") and initial and whole and packet):
+        return None
+    # Prove driver start < previous dequeue < first duplicate < EMPTY
+    # < driver end < returning dequeue, allowing for timestamp rounding.
+    a, b = packet["prior_ns"]
+    c, d = packet["returning_ns"]
+    if not a <= b < c <= d:
+        raise ValueError("invalid dequeue order")
+    if (a-ROUNDING_NS <= -span or b+ROUNDING_NS >= step-span
+            or event["from_first_repeat_ns"][0] <= 0 or event["offset_ns"][1]+ROUNDING_NS >= 0
+            or c-ROUNDING_NS <= 0):
+        return None
+    result = {}
+    for worker in WORKERS:
+        cut = event["waits"][worker]
+        x, y = initial[worker]["wait_ns"]
+        u, v = whole[worker]["wait_ns"]
+        if not cut or None in (x, y, u, v):
+            result[worker] = None
+            continue
+        # Previous dequeue to callback includes at most the initial
+        # driver's charge before the duplicate. The rest of the driver
+        # window after the callback is contained in the last dequeue leg.
+        first, last = cut["before_ns"]
+        lo = max(0, first-y, u-y-cut["after_ns"][1])
+        hi = min(last, v-x)
+        if lo > hi:
+            raise ValueError("inconsistent repeated callback charges")
+        result[worker] = [lo, hi]
+    return result
+
+
 def analyze(take):
     data = summarize(take)
     windows = take.get("discontinuity", {}).get("unaligned", {}).get("repeat_details", [])
@@ -190,6 +224,11 @@ def analyze(take):
             pair["boundaries"] = {
                 name: read_boundaries(reads[name][i], w["span_ns"], pair["waits"][name]["runnable_ns"], whole)
                 for name, i in pair["indices"].items()}
+            pair["repeat_to_empty_ns"] = {}
+            for name, index in pair["indices"].items():
+                event = next((z for z in callbacks[name] if z["gap"] == index), None)
+                pair["repeat_to_empty_ns"][name] = repeat_charges(
+                    event, reads[name][index], w["span_ns"], w["steps"][0].get("elapsed_ns"), first, whole)
         if first and whole:
             for worker in WORKERS:
                 for key in METRICS:

@@ -1,7 +1,7 @@
-name: Check scheduling charges on each side of unpaused empty callbacks
+name: Check overlap from repeated timestamps to local empty callbacks
 on:
   push:
-    branches: [probe/paired-unpaused-local-replay-20261231]
+    branches: [probe/verify-first-duplicate-charges-20261231]
 permissions:
   contents: read
   checks: read
@@ -60,6 +60,117 @@ jobs:
                       print("::notice::positions "+str((i,n,len(events),pairs))[:790])
                       for z in events:
                           print("::notice::charge "+str((i,n,z))[:810])
+                  for p in results["pairs"]:
+                      if "repeat_to_empty_ns" in p:
+                          print("::notice::overlap "+str((i,p["start"],p["repeat_to_empty_ns"]))[:570])
+                  if 164144795272==164144795272 and i==1:
+                      p,=results["pairs"]
+                      assert p["start"]==1828569
+                      assert p["repeat"]["xruns"]=={"system":0,"microphone":0}
+                      assert all(p["repeat_to_empty_ns"][n]==dict(server=[3329159,3329159],capture=[0,58279]) for n in ("system","microphone"))
+                      print("::notice::verified duplicate to EMPTY, 3329159 ns")
+                  print("::notice::coverage "+str((i,results["counter_coverage"]))[:730])
+                  print("::notice::pairs "+str((i,[(p["indices"],p.get("whole"),p.get("initial")) for p in results["pairs"]]))[:830])
+                  print("::notice::files "+str((i,len(t["files"]),len(t["aac_cuts"]["cuts"]),len(t["aac_losses"]),sum(x["missing"]["restart_frames"] for x in t["aac_losses"]),max((x["missing"]["max_difference"] for x in t["aac_losses"]),default=0))))
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-8:]:
+                  print("::error::"+line[:230])
+              raise
+          PY
+      - name: Read synthetic measurements 164140004435
+        id: source164140004435
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164140004435" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '1613107c49d5776b519f004bfb25d076f61933a7 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164140004435/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164140004435
+        if: always() && steps.source164140004435.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,3):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          from full_hd_empty_schedule import analyze
+          from audio_hold_report import loss_regions
+          import traceback
+          try:
+              for i,t in enumerate(rows):
+                  results=analyze(t)
+                  print("::notice::control "+str((i,t["stage"],loss_regions(t)["shared_flat"]))[:740])
+                  for n,events in results["empty_callbacks"].items():
+                      pairs=[(z["gap"],z.get("from_first_repeat_ns")) for z in events]
+                      print("::notice::positions "+str((i,n,len(events),pairs))[:790])
+                      for z in events:
+                          print("::notice::charge "+str((i,n,z))[:810])
+                  for p in results["pairs"]:
+                      if "repeat_to_empty_ns" in p:
+                          print("::notice::overlap "+str((i,p["start"],p["repeat_to_empty_ns"]))[:570])
+                  if 164140004435==164144795272 and i==1:
+                      p,=results["pairs"]
+                      assert p["start"]==1828569
+                      assert p["repeat"]["xruns"]=={"system":0,"microphone":0}
+                      assert all(p["repeat_to_empty_ns"][n]==dict(server=[3329159,3329159],capture=[0,58279]) for n in ("system","microphone"))
+                      print("::notice::verified duplicate to EMPTY, 3329159 ns")
+                  print("::notice::coverage "+str((i,results["counter_coverage"]))[:730])
+                  print("::notice::pairs "+str((i,[(p["indices"],p.get("whole"),p.get("initial")) for p in results["pairs"]]))[:830])
+                  print("::notice::files "+str((i,len(t["files"]),len(t["aac_cuts"]["cuts"]),len(t["aac_losses"]),sum(x["missing"]["restart_frames"] for x in t["aac_losses"]),max((x["missing"]["max_difference"] for x in t["aac_losses"]),default=0))))
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-8:]:
+                  print("::error::"+line[:230])
+              raise
+          PY
+      - name: Read synthetic measurements 164135240025
+        id: source164135240025
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164135240025" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'be45eb2f0b4cde885598158a8a4b71188420a830 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164135240025/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164135240025
+        if: always() && steps.source164135240025.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,3):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          from full_hd_empty_schedule import analyze
+          from audio_hold_report import loss_regions
+          import traceback
+          try:
+              for i,t in enumerate(rows):
+                  results=analyze(t)
+                  print("::notice::control "+str((i,t["stage"],loss_regions(t)["shared_flat"]))[:740])
+                  for n,events in results["empty_callbacks"].items():
+                      pairs=[(z["gap"],z.get("from_first_repeat_ns")) for z in events]
+                      print("::notice::positions "+str((i,n,len(events),pairs))[:790])
+                      for z in events:
+                          print("::notice::charge "+str((i,n,z))[:810])
+                  for p in results["pairs"]:
+                      if "repeat_to_empty_ns" in p:
+                          print("::notice::overlap "+str((i,p["start"],p["repeat_to_empty_ns"]))[:570])
+                  if 164135240025==164144795272 and i==1:
+                      p,=results["pairs"]
+                      assert p["start"]==1828569
+                      assert p["repeat"]["xruns"]=={"system":0,"microphone":0}
+                      assert all(p["repeat_to_empty_ns"][n]==dict(server=[3329159,3329159],capture=[0,58279]) for n in ("system","microphone"))
+                      print("::notice::verified duplicate to EMPTY, 3329159 ns")
                   print("::notice::coverage "+str((i,results["counter_coverage"]))[:730])
                   print("::notice::pairs "+str((i,[(p["indices"],p.get("whole"),p.get("initial")) for p in results["pairs"]]))[:830])
                   print("::notice::files "+str((i,len(t["files"]),len(t["aac_cuts"]["cuts"]),len(t["aac_losses"]),sum(x["missing"]["restart_frames"] for x in t["aac_losses"]),max((x["missing"]["max_difference"] for x in t["aac_losses"]),default=0))))
