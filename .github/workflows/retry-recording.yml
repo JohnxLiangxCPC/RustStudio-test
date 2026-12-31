@@ -1,121 +1,40 @@
-name: Check the per-take CLI on two rejected capture orders
+name: Verify the six locked workspace members with traced startup support
 on:
   push:
-    branches: [probe/retain-individual-capture-clock-status-20261231]
+    branches: [probe/linux-workspace-traced-startup-20261231]
 permissions:
   contents: read
-  checks: read
 env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  retry:
+  linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check strict recording and scheduling evidence
-        shell: bash
+      - name: Identify locked workspace
         run: |
-          cd benches
-          python3 -B -m unittest test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
-            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read only synthetic measurements from the completed test job
-        env:
-          GH_TOKEN: ${{ github.token }}
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164039373908" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '6da1c84e9af27f9701ec2c1410d3e2338beadc80 failure'
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164039373908/annotations?per_page=100" > "$RUNNER_TEMP/notes"
-      - name: Check four real capture reports together
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Verify default workspace
         run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,5):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
-          PY
-          python3 -B benches/full_hd_repeat_report.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/report" 2>"$RUNNER_TEMP/err" || {
-            tail -5 "$RUNNER_TEMP/err" | cut -c1-160 | sed 's/^/::error::/'
-            exit 1
-          }
-          python3 -B benches/capture_slice_xruns.py --per-take "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/rows"
-          jq -e 'length == 4 and ([.[].take] == [1,2,3,4]) and any(.[]; .continuous_clock) and any(.[]; .continuous_clock == false)' "$RUNNER_TEMP/rows"
-          jq -c '[.[] | [.take,.mode,.continuous_clock,.missing_frames,.shared_frames]]' "$RUNNER_TEMP/rows" | sed 's/^/::notice::/'
-          python3 -B - "$RUNNER_TEMP/recordings.json" <<'PY'
-          import json,sys
-          sys.path.insert(0,"benches")
-          from capture_slice_report import compare,measure
-          from capture_slice_xruns import partition
-          rows=json.load(open(sys.argv[1]))["takes"]
-          try:
-              compare(rows)
-          except ValueError as exc:
-              assert "broken clock" in str(exc)
-          else:
-              raise AssertionError("accepted rejected order")
-          for i,t in enumerate(rows,1):
-              assert len(t["files"])==7 and len(t["aac_cuts"]["cuts"])==6
-              assert t["capture"]["frames"]==1800 and t["gap_trace"]
-              if t["stage"]!="complete":continue
-              mode,settings,totals=measure(t)
-              report={n:partition(t["cycles"][n]) for n in ("system","microphone")}
-              print("::notice::"+json.dumps(dict(take=i,mode=mode,missing=totals["missing"],**report),separators=(",",":")))
-          PY
-      - name: Read only synthetic measurements from the completed test job
-        env:
-          GH_TOKEN: ${{ github.token }}
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164039374158" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '6da1c84e9af27f9701ec2c1410d3e2338beadc80 failure'
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164039374158/annotations?per_page=100" > "$RUNNER_TEMP/notes"
-      - name: Check four real capture reports together
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check example portal and recording code
         run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,5):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
-          PY
-          python3 -B benches/full_hd_repeat_report.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/report" 2>"$RUNNER_TEMP/err" || {
-            tail -5 "$RUNNER_TEMP/err" | cut -c1-160 | sed 's/^/::error::/'
-            exit 1
-          }
-          python3 -B benches/capture_slice_xruns.py --per-take "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/rows"
-          jq -e 'length == 4 and ([.[].take] == [1,2,3,4]) and any(.[]; .continuous_clock) and any(.[]; .continuous_clock == false)' "$RUNNER_TEMP/rows"
-          jq -c '[.[] | [.take,.mode,.continuous_clock,.missing_frames,.shared_frames]]' "$RUNNER_TEMP/rows" | sed 's/^/::notice::/'
-          python3 -B - "$RUNNER_TEMP/recordings.json" <<'PY'
-          import json,sys
-          sys.path.insert(0,"benches")
-          from capture_slice_report import compare,measure
-          from capture_slice_xruns import partition
-          rows=json.load(open(sys.argv[1]))["takes"]
-          try:
-              compare(rows)
-          except ValueError as exc:
-              assert "broken clock" in str(exc)
-          else:
-              raise AssertionError("accepted rejected order")
-          for i,t in enumerate(rows,1):
-              assert len(t["files"])==7 and len(t["aac_cuts"]["cuts"])==6
-              assert t["capture"]["frames"]==1800 and t["gap_trace"]
-              if t["stage"]!="complete":continue
-              mode,settings,totals=measure(t)
-              report={n:partition(t["cycles"][n]) for n in ("system","microphone")}
-              print("::notice::"+json.dumps(dict(take=i,mode=mode,missing=totals["missing"],**report),separators=(",",":")))
-          PY
+          python3 .github/cargo-check.py clippy --locked -p studio-platform --example test_portal --features linux-pipewire,linux-codecs --no-deps -- -D warnings
+          python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-wait-trace,linux-codecs -- -D warnings
