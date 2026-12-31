@@ -71,6 +71,7 @@ const MAX_AUDIO_SEGMENTS: usize = 32_768;
 struct Publication {
     phase: Phase,
     audio_ends: Vec<u64>,
+    first_cut_audio_edit: Option<Range<u64>>,
     last_audio_edit: Option<Range<u64>>,
 }
 
@@ -241,6 +242,12 @@ impl RecordingProgress {
         publication.audio_ends.last().copied()
     }
 
+    /// Half-open range of stereo frames to keep in a full decode of
+    /// 00002.mp4 with edits disabled. Later cuts leave this window intact.
+    pub fn first_cut_audio_edit(&self) -> Option<Range<u64>> {
+        self.publication().first_cut_audio_edit.clone()
+    }
+
     /// Half-open 48 kHz stereo frame range in the last confirmed MP4 after
     /// decoding its full AAC track with edit lists disabled. Only available
     /// for an edited recording and the exact publication count requested.
@@ -380,6 +387,9 @@ impl RecordingProgress {
             let start = u64::from(frames);
             start..start + audio_ticks
         });
+        if publication.audio_ends.len() == 1 {
+            publication.first_cut_audio_edit = publication.last_audio_edit.clone();
+        }
         let ends = &mut publication.audio_ends;
         if ends.len() < MAX_AUDIO_SEGMENTS {
             ends.push(ends.last().copied().unwrap_or(0) + audio_ticks);
@@ -824,7 +834,25 @@ mod tests {
     }
 
     #[test]
-    fn only_the_last_confirmed_file_has_an_edit_window() {
+    fn first_cut_audio_edit_stays_with_the_second_confirmed_file() {
+        let progress = RecordingProgress::new(Path::new("demo"));
+        progress.published([48_000; 2], Some(0));
+        progress.phase(Phase::Publishing);
+        assert_eq!(progress.first_cut_audio_edit(), None);
+        progress.published([48_000; 2], Some(2944));
+        assert_eq!(progress.first_cut_audio_edit(), Some(2944..50_944));
+        progress.published([6400; 2], Some(2816));
+        assert_eq!(progress.first_cut_audio_edit(), Some(2944..50_944));
+        assert_eq!(progress.last_audio_edit(3), Some(2816..9216));
+
+        let plain = RecordingProgress::new(Path::new("plain"));
+        plain.published([48_000, 48_128], None);
+        plain.published([48_000, 48_128], None);
+        assert_eq!(plain.first_cut_audio_edit(), None);
+    }
+
+    #[test]
+    fn last_audio_edit_requires_the_exact_publication_count() {
         let progress = RecordingProgress::new(Path::new("demo"));
         assert_eq!(progress.last_audio_edit(0), None);
         progress.published([14_401_600; 2], Some(0));

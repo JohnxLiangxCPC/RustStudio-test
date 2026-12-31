@@ -104,6 +104,15 @@ impl Viewer {
             Some("first-cut"),
         );
         ui.add(egui::Label::new(RichText::new(tip).size(12.0)).wrap());
+        if recorder.saved_aac_preroll
+            && let Some(range) = &recorder.saved_first_cut
+        {
+            let detail = format!(
+                "Only if your decoder ignores MP4 edit lists, keep frames {}..{} of the full AAC decode (48 kHz stereo, zero-based, end excluded).",
+                range.start, range.end
+            );
+            ui.add(egui::Label::new(RichText::new(detail).size(12.0)).wrap());
+        }
     }
 
     fn show_button(

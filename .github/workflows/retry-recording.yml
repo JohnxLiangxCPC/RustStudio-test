@@ -1,72 +1,52 @@
-name: Verify edited presentation and matched AAC restart differences per speaker
+name: Confirm the first MP4 cut window in Lite and both Linux workspace profiles
 on:
   push:
-    branches: [probe/lite-aac-playback-replay-20261231]
+    branches: [probe/lite-saved-second-aac-window-20261231]
 permissions:
   contents: read
-  checks: read
-  actions: read
 env:
   CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
   lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 34
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify matching, uncertainty, counters and schedule checks
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Check the saved comparison parser
         working-directory: benches
         run: |
           set -o pipefail
-          python3 -B -m unittest test_lite_preview_restart test_full_hd_lock test_preview_watch test_preview_pressure test_preview_compare test_preview_fixed_player test_saved_player test_lite_compare test_saved_player_compare test_saved_aac_history test_saved_history_compare 2>&1 | tee "$RUNNER_TEMP/result" || { tail -16 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_compare test_saved_player test_saved_player_compare test_saved_player_order test_preview_pressure test_saved_aac_history test_saved_history_compare 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Verify saved observations before matching recording trials
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify saved and retried AAC windows
         run: |
-          set -eo pipefail
-          out="$RUNNER_TEMP"
-          touch "$out/log"
-          trap 'tail -12 "$out/log" | sed "s/^/::error::/"' ERR
-          replay() {
-            label="$1"
-            id="$2"
-            sha="$3"
-            shift 3
-            for n in $(seq 1 155);do
-              status=$(gh api repos/$GITHUB_REPOSITORY/actions/jobs/$id --jq '.status')
-              if test "$status" = completed; then break; fi
-              sleep 12
-            done
-            test "$(gh api repos/$GITHUB_REPOSITORY/actions/jobs/$id --jq '[.head_sha,.conclusion]|join(" ")')" = "$sha success"
-            gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations?per_page=100" > "$out/notes"
-            python3 - "$out" 2> "$out/log" <<'PY'
-          import json,base64,hashlib,gzip,sys
-          from pathlib import Path
-          root=Path(sys.argv[1])
-          messages=[n["message"] for n in json.loads((root/"notes").read_bytes())]
-          _,length,sha=next(m for m in messages if m.startswith("LINKED ")).split()
-          chunks=sorted([m.split(" ")[1:] for m in messages if m.startswith("BYTES ")],key=lambda x:int(x[0].split("/")[0]))
-          assert [p for p,b in chunks]==[f"{j}/{len(chunks)}" for j in range(1,len(chunks)+1)]
-          raw=gzip.decompress(base64.b64decode("".join(v for _,v in chunks),validate=True))
-          assert len(raw)==int(length) and hashlib.sha256(raw).hexdigest()==sha
-          (root/"report").write_bytes(raw)
-          PY
-            python3 -B benches/saved_history_compare.py "$out/report" "$@" > "$out/$label" 2> "$out/log"
-          }
-          replay summary 163982987222 04507b0a17e103df35682acd9ab31fecf8148b88
-          python3 - "$out" <<'PY'
-          import json,base64,hashlib,gzip,sys
-          from pathlib import Path
-          root=Path(sys.argv[1])
-          raw=(root/"summary").read_bytes()
-          print("::notice::LINKED",len(raw),hashlib.sha256(raw).hexdigest())
-          data=base64.b64encode(gzip.compress(raw)).decode()
-          blocks=[data[i:i+3600] for i in range(0,len(data),3600)]
-          for i,block in enumerate(blocks,1):
-              print(f"::notice::BYTES {i}/{len(blocks)} {block}")
-          PY
+          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording -- aac_first_cut aac_preroll
+          python3 .github/cargo-check.py test --locked -p studio-core -- first_cut_audio_edit last_audio_edit
+          python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- stopping_an_edited_retry
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check Linux desktop lints
+        run: python3 .github/cargo-check.py clippy --locked -p desktop --features linux-recording --no-deps -- -D warnings
+
+      - name: Check Linux recorder lints
+        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings

@@ -154,6 +154,8 @@ pub struct Recorder {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_aac_preroll: bool,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) saved_first_cut: Option<std::ops::Range<u64>>,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_period_request: bool,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_audio_cpus_at_open: Option<u32>,
@@ -178,6 +180,7 @@ impl Recorder {
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         {
             self.saved_aac_preroll = false;
+            self.saved_first_cut = None;
             self.saved_period_request = false;
             self.saved_audio_cpus_at_open = None;
             self.saved_audio_cpus = None;
@@ -600,6 +603,7 @@ impl Recorder {
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             {
                 self.saved_aac_preroll = job.control.linux_aac_edits();
+                self.saved_first_cut = job.control.linux_first_cut_edit();
                 self.saved_period_request = job.control.linux_quantum_lock();
                 self.saved_audio_cpus_at_open = job.control.audio_cpus_at_open();
                 self.saved_audio_cpus = job.control.audio_cpus_at_stop();
@@ -896,6 +900,31 @@ mod tests {
             recorder.published.as_mut().unwrap().folder = None;
             assert!(cut_text(&recorder).is_empty());
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn aac_first_cut_range_follows_the_saved_take_only() {
+        let mut recorder = Recorder::default();
+        recorder.aac_preroll = true;
+        recorder.launch("private-take".into(), [100; 2], |_| {
+            Ok(Outcome::Saved { segments: 3 })
+        });
+        finish(&mut recorder);
+        assert!(!cut_text(&recorder).contains("keep frames"));
+        recorder.saved_first_cut = Some(2944..50_944);
+        recorder.aac_preroll = false;
+        let text = cut_text(&recorder);
+        assert!(text.contains("keep frames 2944..50944"));
+        assert!(text.contains("end excluded"));
+        assert!(text.contains("ignores MP4 edit lists"));
+        assert!(!text.contains("private-take"));
+        recorder.launch("next".into(), [100; 2], |_| {
+            Ok(Outcome::Saved { segments: 2 })
+        });
+        finish(&mut recorder);
+        assert!(recorder.saved_first_cut.is_none());
+        assert!(!cut_text(&recorder).contains("keep frames"));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

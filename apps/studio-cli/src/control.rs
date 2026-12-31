@@ -707,6 +707,19 @@ impl Control {
         self.0.commands.aac_edits
     }
 
+    /// Use the actual first cut, including any delay for the next keyframe.
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-codecs",
+        feature = "linux-pipewire"
+    ))]
+    pub fn linux_first_cut_edit(&self) -> Option<std::ops::Range<u64>> {
+        if !self.linux_aac_edits() {
+            return None;
+        }
+        self.0.publication.get()?.first_cut_audio_edit()
+    }
+
     /// Inspect only confirmed files after the writer has joined. An edited
     /// track plays for exactly the video duration, including the black lead.
     #[cfg(all(
@@ -1920,6 +1933,11 @@ fn stopping_an_edited_retry_waits_for_the_last_publication() {
                 0
             };
             let end = start + tail;
+            assert_eq!(first.linux_first_cut_edit(), None);
+            assert_eq!(
+                retry.linux_first_cut_edit(),
+                (count == 2).then_some(u64::from(start)..u64::from(end))
+            );
             let window = format!("keep frames {start}..{end} (zero-based, end excluded)");
             assert!(report.contains(&window));
         }
