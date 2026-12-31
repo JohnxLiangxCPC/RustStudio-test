@@ -8,12 +8,21 @@
 +            std::thread::sleep(std::time::Duration::from_millis(189));
 +        }
          let mut file = self.writer.into_writer();
-@@ -257,3 +262,13 @@
+@@ -257,3 +262,22 @@
          file.sync_all()?;
 +        if progress.completed_segments() == 0
 +            && std::env::var("RUSTSTUDIO_TEST_CUT_PAUSE").as_deref() == Ok("sync")
 +        {
 +            std::thread::sleep(std::time::Duration::from_millis(189));
++        }
++        let target = match progress.completed_segments() {
++            0 => "sync1",
++            1 => "sync2",
++            2 => "sync3",
++            _ => "none",
++        };
++        if target != "none" && std::env::var("RUSTSTUDIO_TEST_CUT_PAUSE").as_deref() == Ok(target) {
++            std::thread::sleep(std::time::Duration::from_micros(206_608));
 +        }
          let publishing = std::time::Instant::now();
 +        if progress.completed_segments() == 0
@@ -22,7 +31,7 @@
 +            std::thread::sleep(std::time::Duration::from_millis(189));
 +        }
          #[cfg(test)]
-@@ -412,2 +427,7 @@
+@@ -412,2 +436,7 @@
              self.segment_leading = next_leading;
 +            if self.completed_segments() == 1
 +                && std::env::var("RUSTSTUDIO_TEST_CUT_PAUSE").as_deref() == Ok("other_output")

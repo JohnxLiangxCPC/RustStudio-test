@@ -25,6 +25,26 @@ class RotationDelay(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check(dict(row, **change))
 
+    def test_sync_delay_must_belong_to_the_right_file_and_phase(self):
+        plans_by_sync = list(plans(sync_phases=True))
+        self.assertEqual([p["pause"] for p in plans_by_sync],
+                         [None, "sync1", "sync2", "sync3", "sync3", "sync2", "sync1", None])
+        rotation = dict(segment=1, next_queue_ns=1, output_ns=1000, trailer_ns=0,
+                        sync_ns=1000, publication_ns=0, other_output_ns=0)
+        phases = dict(encoding=dict(segments=1, segment=1, peak_us=1),
+                      drain=dict(segments=2, segment=2, peak_us=206608))
+        row = dict(rotation=rotation, syncs=phases, pause="sync2", over_budget=0,
+                   residence=dict(over_100_ms=0))
+        check(row)
+        with self.assertRaisesRegex(ValueError, "wrong sync"):
+            check(dict(row, pause="sync3"))
+        phases["drain"]["peak_us"] -= 1
+        with self.assertRaisesRegex(ValueError, "duration"):
+            check(row)
+        phases["encoding"]["peak_us"] = 206608
+        with self.assertRaisesRegex(ValueError, "in-frame"):
+            check(dict(row, pause="sync1"))
+
     def test_capture_failure_restores_control_environment(self):
         with patch.dict(os.environ, {}, clear=True), patch("rotation_delay.capture") as capture:
             def fail(*args):
