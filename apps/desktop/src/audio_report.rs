@@ -889,6 +889,9 @@ fn short_packets(
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+const PLAYER_BUFFER_HINT: &str = "Keep your recording source playing. Try a larger buffer in the player if available. This may increase playback latency.";
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
 const STEADY_PLAYBACK_HINT: &str = "Pause other low-latency playback before starting the next preview. Compare packet sizes and input gaps.";
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -940,6 +943,7 @@ fn playback_guidance(
         } else {
             "Try another recording with other low-latency playback paused. Compare the input gaps."
         });
+        ui.label(PLAYER_BUFFER_HINT);
     }
 }
 
@@ -982,6 +986,10 @@ fn append_playback_hint(
                 report.push_str(STEADY_PLAYBACK_HINT);
             } else {
                 report.push_str(" Compare input gaps with other low-latency playback paused.");
+            }
+            if !report.contains(PLAYER_BUFFER_HINT) {
+                report.push('\n');
+                report.push_str(PLAYER_BUFFER_HINT);
             }
         }
     }
@@ -1283,6 +1291,25 @@ mod tests {
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     #[test]
+    fn preview_buffer_tip_requires_a_short_packet_on_an_affected_input() {
+        use studio_platform::linux::audio::AudioLatency::Frames960;
+        for steady in [false, true] {
+            let render = |sizes| preview_hover_periods(sizes, [0, 4], Frames960, steady);
+            for mic in [None, Some(0), Some(960), Some(1024)] {
+                assert!(!render([Some(128), mic]).contains(PLAYER_BUFFER_HINT));
+            }
+            for n in [128, 256, 512] {
+                let hint = render([None, Some(n)]);
+                assert!(hint.contains("larger buffer in the player"));
+                assert!(hint.contains("may increase playback latency"));
+                let report = preview_periods([Some(n); 2], [1, 2], Frames960, steady);
+                assert_eq!(report.matches(PLAYER_BUFFER_HINT).count(), 1);
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
     fn playback_hint_uses_the_saved_request_and_only_the_affected_route() {
         use studio_platform::linux::audio::AudioLatency::{Frames960, Frames2048};
         use studio_recorder::{InputDiagnostics, InputPacketSizes, InputTiming};
@@ -1313,6 +1340,7 @@ mod tests {
         let text = app.audio_report();
         assert_eq!(text.matches("Short PipeWire packets").count(), 1);
         assert!(text.contains("Microphone  ·  Longest 1024 frames, requested 2048."));
+        assert!(text.contains(PLAYER_BUFFER_HINT));
         assert!(text.contains("low-latency playback paused"));
         app.recorder.hold_period = true;
         assert_eq!(app.audio_report(), text);
@@ -1325,6 +1353,7 @@ mod tests {
         let excluded = app.audio_report();
         assert!(excluded.contains("Microphone  ·  Longest 1024 frames, requested 2048."));
         assert!(excluded.contains("All buffer gaps for this input were outside saved video."));
+        assert!(!excluded.contains(PLAYER_BUFFER_HINT));
         assert!(!excluded.contains("low-latency playback"));
         app.recorder.saved_period_request = false;
         app.recorder.published_input_holes = Some([0, 1]);
@@ -1734,6 +1763,8 @@ mod tests {
         );
         assert!(both.contains("System audio  ·  Up to 960 frames (20.00 ms) per packet."));
         assert!(both.contains("Microphone  ·  Up to 512 frames (10.67 ms) per packet."));
+        assert_eq!(both.matches(PLAYER_BUFFER_HINT).count(), 1);
+        assert_eq!(app.audio_report().matches(PLAYER_BUFFER_HINT).count(), 1);
         assert!(!both.contains("Buffer gaps within saved video total"));
         assert_eq!(both.matches("low-latency playback").count(), 1);
         assert!(both.contains("Check the playback routing."));
@@ -1741,6 +1772,7 @@ mod tests {
         app.recorder.saved_period_request = true;
         let held = hints(&mut app, 1.11);
         assert_eq!(held.matches("before starting the next preview").count(), 1);
+        assert_eq!(held.matches(PLAYER_BUFFER_HINT).count(), 1);
         assert!(!held.contains("low-latency playback paused"));
         app.recorder.published_input_holes = Some([0, 1]);
         let one = hints(&mut app, 1.12);
@@ -1764,6 +1796,7 @@ mod tests {
         let paused = hints(&mut app, 1.2);
         assert!(paused.contains("Check the microphone connection and routing."));
         assert!(!paused.contains("low-latency playback"));
+        assert!(!paused.contains(PLAYER_BUFFER_HINT));
         app.recorder.missing = [480, 0];
         app.recorder.saved_inputs = Some([input(960, 0), input(512, 0)]);
         assert!(!hints(&mut app, 1.3).contains("low-latency playback"));
@@ -2704,6 +2737,8 @@ fn preview_periods(
         } else {
             text.push_str(" Compare gaps with other low-latency playback paused.");
         }
+        text.push('\n');
+        text.push_str(PLAYER_BUFFER_HINT);
     }
     text
 }
