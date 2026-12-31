@@ -53,8 +53,17 @@ def measure(take, *, ordinary=False):
         raise ValueError("incomplete capture or broken clock")
     config = take["capture_slice"]
     mode = config["mode"]
-    base = config["baseline_ns"]
-    if (mode not in ("short", "inherited") or base <= SHORT_NS
+    # The CLI changes the slice before any external read. Use the process
+    # leader only as a cross-check against the unmodified control workers.
+    if mode == "native":
+        if not ordinary or "baseline_ns" in config:
+            raise ValueError("expected ordinary CLI startup without an external change")
+        base = config.get("leader_ns")
+    else:
+        if mode not in ("short", "inherited") or "leader_ns" in config:
+            raise ValueError("expected an external capture slice comparison")
+        base = config.get("baseline_ns")
+    if (type(base) is not int or base <= SHORT_NS or type(config.get("active_ns")) is not int
             or config["active_ns"] != (base if mode == "inherited" else SHORT_NS)):
         raise ValueError("unverified capture time slice")
     priority = take["priority"]
@@ -92,12 +101,12 @@ def compare(takes, *, ordinary=False):
     if len(takes) != 4:
         raise ValueError("expected four captures")
     modes, settings, rows = zip(*(measure(t, ordinary=ordinary) for t in takes))
-    if modes != modes[::-1] or modes[0] == modes[1]:
+    if modes != modes[::-1] or modes[0] == modes[1] or "inherited" not in modes:
         raise ValueError("expected a balanced four-take order")
     if len(set(settings)) != 1:
         raise ValueError("inherited slice or CPU allocation changed")
     result = {}
-    for mode in ("inherited", "short"):
+    for mode in ("inherited", "native" if "native" in modes else "short"):
         totals = Counter()
         for label, row in zip(modes, rows):
             if label == mode:

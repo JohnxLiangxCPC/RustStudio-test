@@ -77,6 +77,27 @@ class SliceSummary(TestCase):
         for row in (result["inherited"], result["short"]):
             self.assertTrue({"system_xruns", "mic_xruns", "paired", "sampler_cpu_ns"}.isdisjoint(row))
 
+    def test_cli_startup_is_distinct_from_external_changes(self):
+        rows = self.ordinary_rows()
+        native = dict(mode="native", active_ns=500000, leader_ns=2100000)
+        for index in (1, 2):
+            rows[index]["capture_slice"] = native.copy()
+        for order in (rows, rows[2:]+rows[:2]):
+            result = compare(order, ordinary=True)
+            self.assertNotIn("short", result)
+            self.assertEqual(result["native"]["cpu_ms_per_second"], [9.999, 10])
+            self.assertEqual(result["inherited_ns"], 2100000)
+        for change in (dict(leader_ns=1900000), dict(active_ns=2100000), dict(baseline_ns=2100000),
+                       dict(leader_ns=None), dict(active_ns=500000.0)):
+            rows[1]["capture_slice"] = native | change
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                compare(rows, ordinary=True)
+        rows[1]["capture_slice"] = native
+        for index in (0, 3):
+            rows[index]["capture_slice"] = dict(mode="short", active_ns=500000, baseline_ns=2100000)
+        with self.assertRaisesRegex(ValueError, "balanced"):
+            compare(rows, ordinary=True)
+
     def test_no_mixing_profile_modes_or_missing_proof(self):
         rows = self.ordinary_rows()
         with self.assertRaisesRegex(ValueError, "profiled"):
