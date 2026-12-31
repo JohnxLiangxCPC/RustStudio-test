@@ -236,6 +236,25 @@ class CycleLoss(unittest.TestCase):
             "(before first 0 ns), timeout polls 0 ns, interrupted 0, first callback unavailable"))
         self.assertEqual(observe(text)["gaps"][0]["dispatch"]["earlier"], {})
 
+    def test_dispatch_timeline_distinguishes_scheduled_and_actual_driver(self):
+        from full_hd_dispatch import delivery_order
+        times = [dict(stamp=10**9 + i*10**7, driver_signal=10**9 + i*10**7 + 310,
+                      duration=480) for i in range(2)]
+        pair = dict(preceding=None, returning=dict(signal_ns=410))
+        poll = dict(callback_cycle_ns=[400, 420], poll_ns=dict(after=25, first_to_input=5, input_to_dequeue=20),
+                    signals=dict(returning=dict(exit_minus_signal_ns=[-35, -15])))
+        def read():
+            return delivery_order(times, 1, pair, poll)
+        self.assertEqual(read(), dict(scheduled_ns=0, prior_driver_ns=-9999690, return_driver_ns=310,
+                                      return_input_ns=410, exit_ns=[375, 395], dequeue_ns=[425, 445]))
+        times[1]["driver_signal"] = times[0]["driver_signal"]
+        self.assertNotIn("return_driver_ns", read())
+        poll["signals"]["returning"]["exit_minus_signal_ns"][0] += 1
+        with self.assertRaises(ValueError):
+            read()
+        times[0]["duration"] = 128
+        self.assertIsNone(read())
+
     def test_event_wait_and_signals_use_common_cycle_origin(self):
         text = LOG.replace("poll: 0 unavailable", (
             "poll: 0 0 intervening, before final poll 99 ns, until dequeue 24999900 ns, "
@@ -249,6 +268,8 @@ class CycleLoss(unittest.TestCase):
         self.assertEqual((signal["cycle"], signal["observed"], signal["phase"]), (4, 4, "inside"))
         self.assertEqual(signal["exit_minus_signal_ns"], [190, 192])
         self.assertEqual(data["signals"]["preceding"]["cycle"], 3)
+        self.assertEqual(data["order"], dict(scheduled_ns=0, prior_input_ns=-9999900, return_input_ns=100,
+                                             exit_ns=[290, 292], dequeue_ns=[399, 401]))
         with self.assertRaises(ValueError):
             observe(text.replace("24999786", "24999787"))
 

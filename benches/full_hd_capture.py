@@ -255,10 +255,14 @@ def checkpoints(reference_pause, advance_ms):
 def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False,
           reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None,
           trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False,
-          temporary_player=None, lock_period=False, recorder_lock=False, player_first=False):
+          temporary_player=None, lock_period=False, recorder_lock=False, player_first=False, recorder_nice=None):
     from cut_pressure import Load
     from native_priority import recorder_error
     schedule = checkpoints(reference_pause, pause_advance_ms)
+    if recorder_nice is not None and (type(recorder_nice) is not int or recorder_nice not in (0, 5)
+                                     or not trace_cycles or temporary_player is not None
+                                     or lock_period or recorder_lock or reference_pause):
+        raise ValueError("need a continuous traced recorder priority trial")
     if temporary_player is not None:
         from full_hd_player import SCHEDULE, join, leave
         if (temporary_player not in (128, 256, 512) or quantum is not None or player_frames is not None
@@ -367,8 +371,12 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         scenario = "trace-edits" if aac_edits else "trace-segments"
         if recorder_lock:
             scenario = "trace-lock-edits"
+        priority_args = []
+        if recorder_nice is not None:
+            scenario = "trace-nice-edits" if aac_edits else "trace-nice"
+            priority_args.append(str(recorder_nice))
         proc = start(["dbus-run-session", "--", portal, cli, str(node), str(SECONDS),
-                      scenario, folder, str(SEGMENT), "1080p30"], capture, stdout=log, stderr=errors)
+                      scenario, folder, *priority_args, str(SEGMENT), "1080p30"], capture, stdout=log, stderr=errors)
         try:
             def ready():
                 available = nodes(audio)
@@ -476,6 +484,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         output, diagnostics = log.read(), errors.read()
         text = output+"\n"+diagnostics
         report["capture"] = recording(text)
+        if recorder_nice is not None:
+            from linux_encoder import verify_nice
+            from video_modes import MODES
+            report["recorder_priority"] = verify_nice(text, recorder_nice, MODES["1080p30"],
+                                                       report["capture"]["frames"])
         report["input_sizes"] = input_sizes(text)
         report["playback_hints"] = recording_hints(output, diagnostics, report["input_sizes"])
         output, _ = source.communicate(timeout=4)
@@ -692,6 +705,8 @@ if __name__ == "__main__":
     lock.add_argument("--recorder-lock", action="store_true", help="use the CLI --lock-quantum option")
     parser.add_argument("--temporary-player", type=int, choices=(128, 256, 512),
                         help="join a second silent playback client from 15 to 45 seconds")
+    parser.add_argument("--recorder-nice", type=int, choices=(0, 5),
+                        help="verify the recorder OpenH264 priority on every picture")
     parser.add_argument("--player-first", action="store_true",
                         help="start that client before recording and remove it from 15 to 45 seconds")
     load = parser.add_mutually_exclusive_group()
@@ -748,7 +763,8 @@ if __name__ == "__main__":
               encoder_nice=args.extra_encoder_nice, trace_wakeups=args.trace_wakeups,
               decode_audio_gaps=args.decode_audio_gaps, pause_advance_ms=args.pause_advance_ms,
               aac_edits=args.aac_edits, gst_aac=args.gst_aac, temporary_player=args.temporary_player,
-              lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first)
+              lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first,
+              recorder_nice=args.recorder_nice)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

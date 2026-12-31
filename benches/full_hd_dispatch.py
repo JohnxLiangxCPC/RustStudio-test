@@ -56,6 +56,41 @@ def attach_ready(text, name, gaps):
         other["ready"] = dict(count=count, max_result=result, wall_ns=wall, cpu_ns=cpu, wait_ns=wait)
 
 
+def delivery_order(cycles, end, pair, dispatch):
+    """Locate worker handoff relative to the next driver and input notifications."""
+    from pipewire_cycles import cycle_reference_ns, ticks
+    prior, current = cycles[end-1], cycles[end]
+    if (end == 0 or current["duration"] != prior["duration"]
+            or ticks(current["stamp"]) - ticks(prior["stamp"]) != prior["duration"]):
+        return None
+    reference = cycle_reference_ns(ticks(current["stamp"]))
+    deadline = current["stamp"] - reference
+    result = dict(scheduled_ns=deadline)
+    previous, returning = pair["preceding"], pair["returning"]
+    for name, row in (("prior", previous), ("return", returning)):
+        if row is not None:
+            result[name + "_input_ns"] = row["signal_ns"]
+    a, b = prior.get("driver_signal"), current.get("driver_signal")
+    if a is not None and b is not None and a < b:
+        result.update(prior_driver_ns=a-reference, return_driver_ns=b-reference)
+    bounds, parts = dispatch.get("callback_cycle_ns"), dispatch.get("poll_ns")
+    if bounds is None or parts is None or "after" not in parts:
+        return result
+    delay = parts.get("callback_to_dequeue")
+    if delay is None:
+        delay = parts["first_to_input"] + parts["input_to_dequeue"]
+    result["exit_ns"] = [t - parts["after"] for t in bounds]
+    result["dequeue_ns"] = [t + delay for t in bounds]
+    for name, signal in (("prior", previous), ("return", returning)):
+        if signal is None:
+            continue
+        label = "preceding" if name == "prior" else "returning"
+        diff = [t - signal["signal_ns"] for t in result["exit_ns"]]
+        if diff != dispatch["signals"][label]["exit_minus_signal_ns"]:
+            raise ValueError("event wait and input signal clocks disagree")
+    return result
+
+
 def attach(text, tracks, clocks, intervals, shared):
     """Compare the last skipped and returning cycle signals with the final poll."""
     edges = {name: tracks[name]["gaps"] for name in ("system", "microphone")}
@@ -90,6 +125,7 @@ def attach(text, tracks, clocks, intervals, shared):
                     signal["observed"] += base
                 signals[label] = signal
             gap["dispatch"]["signals"] = signals
+            gap["dispatch"]["order"] = delivery_order(cycles, end, pair, gap["dispatch"])
 
 
 def verify_recorder(text, tracks):
