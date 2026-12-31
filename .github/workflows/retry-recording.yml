@@ -1,7 +1,7 @@
 name: Verify single-input losses with a peer callback and either ready order
 on:
   push:
-    branches: [probe/recorder-peer-order-20261231]
+    branches: [probe/return-rounding-20261231]
 permissions:
   contents: read
   checks: read

@@ -365,7 +365,13 @@ def recorder_peer_polls(dispatch, frames):
     def window(exit_ns, wait):
         def inside(t):
             error = ROUNDING_NS + int(t != 0)
-            return both_inside(exit_ns, wait, t-error, t+error)
+            # One uncertain instant, not a pair of observed signals.
+            lo, hi = exit_ns
+            if hi-wait < t-error and t+error < lo:
+                return True
+            if t+error < lo-wait or t-error > hi:
+                return False
+            return None
         return dict(exit_ns=exit_ns, wait_ns=wait, missing_inside=inside(missing), return_inside=inside(0))
 
     cases = []
