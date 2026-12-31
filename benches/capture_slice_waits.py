@@ -1,0 +1,100 @@
+"""Cross-check paired worker waits and follower increments under a fixed encoder load."""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+
+from capture_slice_report import compare, recording_conditions
+from capture_slice_xruns import individual, TRACKS
+from full_hd_wake import NS, RATE, worker_waits
+
+
+def classify(event):
+    """Prove the threshold on both routes, or disprove it on at least one."""
+    width = event["frames"]
+    bounds = [event[name]["capture_minus_server_ns"] for name in TRACKS]
+    if all(lo is not None and lo*RATE >= width*NS for lo, _ in bounds):
+        wait = "both_long"
+    elif any(hi is not None and hi*RATE < width*NS for _, hi in bounds):
+        wait = "below"
+    else:
+        wait = "unknown"
+    rises = [event[name]["xrun_delta"] for name in TRACKS]
+    if None in rises:
+        xrun = "unknown"
+    else:
+        xrun = ("neither", "system", "microphone", "both")[(rises[0] > 0) + 2*(rises[1] > 0)]
+    return wait, xrun
+
+
+def coverage(observation):
+    # Two routes can charge the same wait and lose the same mix frames.
+    # Classify each shared interval once, regardless of increment magnitude.
+    cells = Counter()
+    for event in observation["events"]:
+        cells[classify(event)] += event["frames"]
+    if (sum(cells.values()) + observation["unmatched"] != observation["shared"]
+            or sum(v for (w, _), v in cells.items() if w == "both_long") != observation["capture_excess_frames"]):
+        raise ValueError("inconsistent paired wait coverage")
+    return cells
+
+
+def table(cells):
+    return [dict(wait=w, xrun=x, frames=v) for (w, x), v in sorted(cells.items())]
+
+
+def matched_load(takes):
+    if len(takes) != 4:
+        raise ValueError("need four recordings in their original order")
+    modes, settings, media = zip(*(recording_conditions(t) for t in takes))
+    if modes != modes[::-1] or modes[0] == modes[1] or "inherited" not in modes:
+        raise ValueError("unbalanced slice order")
+    if len(set(settings)) != 1 or len({"driver_deadlines" in t for t in takes}) != 1:
+        raise ValueError("changed allocation or timer tracing")
+    for take in takes:
+        sampler = take["paired_workers"]["sampler"]
+        if (take.get("gap_trace") is not True or sampler["delay_us"] != 1000 or sampler["cpu_ns"] <= 0
+                or any(take.get(k) is not None for k in ("pause", "audio_player_pause", "driver_timer_error"))
+                or "pause" in take.get("driver_deadlines", {})):
+            raise ValueError("expected uninterrupted paired sampling")
+    # Audit each clock, including repeated timestamps. A broken take can
+    # invalidate the comparison but must never disappear from its position.
+    rows = []
+    grouped = {mode: Counter() for mode in modes}
+    for take, counts, detail in zip(takes, media, individual(takes), strict=True):
+        read = worker_waits(take)
+        if read["continuous_clock"] != detail["continuous_clock"] or read["shared"] != counts["shared"]:
+            raise ValueError("clock or loss mismatch")
+        if ("driver_deadlines" in take
+                and take["driver_deadlines"]["duplicate_rows"] != detail.get("repeated_edges", 0)):
+            raise ValueError("timer and profiler disagree on repeated clocks")
+        cells = coverage(read)
+        row = dict(take=detail["take"], mode=detail["mode"], continuous_clock=detail["continuous_clock"],
+                   **counts, unmatched=read["unmatched"], cells=table(cells))
+        if row["continuous_clock"]:
+            worker = take["worker"]
+            row["worker"] = {k: worker[k] for k in ("span_us", "cpu_us", "wait_us", "xruns")}
+            grouped[row["mode"]].update(cells)
+        else:
+            row["repeated_edges"] = detail["repeated_edges"]
+        rows.append(row)
+    result = dict(takes=rows, rejected=[r["take"] for r in rows if not r["continuous_clock"]])
+    if not result["rejected"]:
+        totals = compare(takes)
+        for mode, cells in grouped.items():
+            totals[mode].update(cells=table(cells), unmatched=totals[mode]["shared"]-sum(cells.values()))
+        result["comparison"] = totals
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path)
+    args = parser.parse_args()
+    try:
+        result = matched_load(json.loads(args.report.read_bytes())["takes"])
+    except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, indent=2))
+    if result["rejected"]:
+        parser.exit(1, "repeated clock in recording order, withholding pooled comparison\n")
