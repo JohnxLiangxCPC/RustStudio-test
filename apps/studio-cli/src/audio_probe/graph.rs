@@ -544,6 +544,61 @@ pub(super) struct SilentReturn {
     pub frames: u64,
 }
 
+// Only relative times leave the process. A consumer can finish a queued
+// delivery after a failed worker has stopped, so preserve signed offsets.
+pub(super) fn interrupted_stop(
+    inputs: [&Stats; 2],
+    stopped: Option<Instant>,
+    noticed: Instant,
+) -> Option<String> {
+    let stop = stopped?;
+    let offsets = |stats: &Stats| {
+        let packet = stats.previous.as_ref()?;
+        if packet.dispatch > packet.delivered || packet.delivered > noticed {
+            return None;
+        }
+        Some((
+            stop.checked_duration_since(packet.dispatch)?.as_nanos(),
+            relative_ns(stop, packet.delivered),
+        ))
+    };
+    let (system, left) = offsets(inputs[0])?;
+    let (mic, right) = offsets(inputs[1])?;
+    let error = relative_ns(stop, noticed);
+    Some(format!(
+        "Interrupted dispatch stop: error to stop {error} ns, system dispatch to stop {system} ns, delivery to stop {left} ns, microphone dispatch to stop {mic} ns, delivery to stop {right} ns"
+    ))
+}
+
+#[test]
+fn interrupted_stop_preserves_late_delivery_and_worker_exit_order() {
+    let mut stats = Stats::default();
+    let stop = Instant::now();
+    let at = |ns| stop + Duration::from_nanos(ns);
+    assert!(interrupted_stop([&stats; 2], Some(stop), stop).is_none());
+    let graph = GraphTime {
+        cycle: 0,
+        ticks: 0,
+        rate: (1, 48_000),
+    };
+    let mut packet = Stats::test_boundary(graph, 0, 480);
+    packet.dispatch = at(2);
+    packet.delivered = at(7);
+    stats.previous = Some(packet);
+    assert_eq!(
+        interrupted_stop([&stats; 2], Some(at(5)), at(10)).unwrap(),
+        "Interrupted dispatch stop: error to stop -5 ns, system dispatch to stop 3 ns, delivery to stop -2 ns, microphone dispatch to stop 3 ns, delivery to stop -2 ns"
+    );
+    assert!(
+        interrupted_stop([&stats; 2], Some(at(7)), at(7))
+            .unwrap()
+            .contains("delivery to stop 0 ns")
+    );
+    assert!(interrupted_stop([&stats; 2], None, at(7)).is_none());
+    assert!(interrupted_stop([&stats; 2], Some(at(1)), at(10)).is_none());
+    assert!(interrupted_stop([&stats; 2], Some(at(10)), at(6)).is_none());
+}
+
 impl Stats {
     /// Called once per forward gap with an EMPTY marker. Use raw stream
     /// coordinates before resampling, including when no trace is retained.

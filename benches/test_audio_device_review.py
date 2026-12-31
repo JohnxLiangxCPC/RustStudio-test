@@ -224,6 +224,44 @@ class RecoveryReview(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "waits"):
             review(fixture(), "synthetic", hotplug=(raw, fixture(6)))
 
+    def test_dispatch_exit_can_precede_a_queued_delivery(self):
+        from worker_clock import attach, take_stop
+
+        line = ("Interrupted dispatch stop: error to stop -5 ns, system dispatch to stop 3 ns, "
+                "delivery to stop -2 ns, microphone dispatch to stop 99 ns, delivery to stop 90 ns")
+        lines = ["prefix", line]
+        raw = dict(prefix(), dispatch_stop=take_stop(lines, None))
+        self.assertEqual(lines, ["prefix"])
+        pair = review(fixture(), "synthetic", hotplug=(raw, fixture(6)))["recovery"]["hotplug"]
+        times = pair["interrupted"]["dispatch_stop"]
+        self.assertEqual(times["system"]["dispatch_to_delivery_ns"], 5)
+        self.assertEqual(times["system"]["delivery_to_error_ns"], 3)
+        self.assertEqual(times["microphone"]["delivery_to_error_ns"], 95)
+        self.assertNotIn("dispatch_stop", pair["restarted"])
+        self.assertNotIn("delivery_to_error_ns", raw["dispatch_stop"]["system"])
+        self.assertIsNone(take_stop(lines, None))
+        with self.assertRaisesRegex(ValueError, "dispatch stop"):
+            attach({}, line)
+        for bad in ([line, line], [line, "extra"], [line.replace("-5 ns", "1 ns")],
+                    [line.replace("-2 ns", "4 ns")], [line.replace("99 ns", str(2**64)+" ns")]):
+            with self.assertRaisesRegex(ValueError, "dispatch stop"):
+                take_stop(bad, None)
+        raw["dispatch_stop"]["system"]["delivery_to_stop_ns"] = True
+        with self.assertRaisesRegex(ValueError, "dispatch stop"):
+            review(fixture(), "unknown", permission=(raw, fixture(6)))
+
+    def test_dispatch_stop_zero_and_optional_lifetime_bound(self):
+        from worker_clock import attach, take_stop
+
+        row = ("Interrupted dispatch stop: error to stop 0 ns, system dispatch to stop 0 ns, "
+               "delivery to stop 0 ns, microphone dispatch to stop 100 ns, delivery to stop 0 ns")
+        data = {}
+        attach(data, WorkerClock.line)
+        self.assertEqual(take_stop([row], data["worker"])["error_to_stop_ns"], 0)
+        data["worker"]["elapsed_ns"] = 99
+        with self.assertRaisesRegex(ValueError, "dispatch stop"):
+            take_stop([row], data["worker"])
+
     def test_late_group_coverage_can_change_across_restarts(self):
         from copy import deepcopy
 

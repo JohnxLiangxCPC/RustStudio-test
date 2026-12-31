@@ -1613,6 +1613,7 @@ struct Pending {
     trace_scheduler: AtomicBool,
     cpus_at_open: std::sync::OnceLock<u32>,
     cpus_at_stop: std::sync::OnceLock<u32>,
+    dispatch_stopped_at: std::sync::OnceLock<Instant>,
     worker_timing: std::sync::OnceLock<DispatchTiming>,
     recording_timing: std::sync::OnceLock<DispatchTiming>,
 }
@@ -1654,6 +1655,9 @@ impl<'a> EndDispatch<'a> {
 impl Drop for EndDispatch<'_> {
     fn drop(&mut self) {
         let pending = self.pending;
+        // Mark worker exit before queue synchronization and native teardown.
+        // The consumer may have requested a stop or still be draining a batch.
+        let _ = pending.dispatch_stopped_at.set(Instant::now());
         pending.stop.store(true, Ordering::Release);
         // Serialize with the consumer's predicate check and entry into wait.
         drop(pending.queue.lock());
@@ -1690,6 +1694,7 @@ impl Pending {
             trace_scheduler: AtomicBool::new(false),
             cpus_at_open: Default::default(),
             cpus_at_stop: Default::default(),
+            dispatch_stopped_at: Default::default(),
             worker_timing: Default::default(),
             recording_timing: Default::default(),
         }
@@ -2300,6 +2305,12 @@ impl DualInput {
     /// Worker affinity width when the streams opened, before the first poll.
     pub fn worker_cpus_at_open(&self) -> Option<u32> {
         self.pending.cpus_at_open.get().copied().filter(|&n| n > 0)
+    }
+
+    /// When native dispatch ended, independent of scheduler accounting.
+    /// Query after shutdown, including when joining returned an error.
+    pub fn dispatch_stopped_at(&self) -> Option<Instant> {
+        self.pending.dispatch_stopped_at.get().copied()
     }
 
     /// Dispatch lifetime including preview, excluding stream setup and teardown.
@@ -3056,6 +3067,22 @@ fn reset_excludes_both_pending_and_in_flight_preview_packets() {
     drop(queue);
     pending.reset_timeline();
     assert!(pending.queue_for_poll(reset).unwrap().is_none());
+}
+
+#[test]
+fn dispatch_stop_is_published_even_without_opening_counters() {
+    let pending = Pending::new();
+    pending.stop.store(true, Ordering::Release);
+    assert!(pending.dispatch_stopped_at.get().is_none());
+    let before = Instant::now();
+    drop(EndDispatch {
+        pending: &pending,
+        opened: None,
+        recording: None,
+    });
+    let at = *pending.dispatch_stopped_at.get().unwrap();
+    assert!((before..=Instant::now()).contains(&at));
+    assert!(pending.worker_timing.get().is_none());
 }
 
 #[test]

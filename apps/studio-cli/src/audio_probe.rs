@@ -139,6 +139,15 @@ pub fn trace_pulses(seconds: u32) -> std::io::Result<()> {
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+fn interrupted_stop(inputs: &Inputs, noticed: std::time::Instant) -> Option<String> {
+    graph::interrupted_stop(
+        inputs.stats.each_ref().map(|s| &s.dispatch.graph),
+        inputs.devices.dispatch_stopped_at(),
+        noticed,
+    )
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 fn write_probe_worker(
     control: &crate::Control,
     interrupted: bool,
@@ -199,9 +208,13 @@ fn run_with(
             Ok(sample) => sample,
             Err(error) => {
                 if let Some(pulses) = pulses.as_ref().filter(|p| p.is_traced()) {
+                    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                    let noticed = Instant::now();
                     let ending = inputs.buffers.each_ref().map(|b| b.gaps().current_frames);
                     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
                     let _ = inputs.shutdown();
+                    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                    let dispatch_stop = interrupted_stop(&inputs, noticed);
                     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
                     let waits = inputs.stats.each_ref().map(|s| {
                         s.dispatch.graph.interrupted_waits(s.stamps.gaps)
@@ -216,6 +229,11 @@ fn run_with(
                                 out,
                                 "Interrupted system waits: {system}\nInterrupted microphone waits: {mic}"
                             );
+                        }
+                        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                        if let Some(line) = dispatch_stop {
+                            use std::io::Write;
+                            let _ = writeln!(out, "{line}");
                         }
                         #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
                         let _ = write_probe_worker(control, true, &mut out);

@@ -3,6 +3,7 @@ import re
 
 FIELDS = ("elapsed_ns", "runtime_ns", "runnable_wait_ns", "timeslices")
 PREFIX = "PipeWire probe worker"
+STOP = "Interrupted dispatch stop"
 INTERRUPTED = "Interrupted " + PREFIX
 WAIT_PREFIXES = ("Interrupted system waits", "Interrupted microphone waits")
 
@@ -30,6 +31,8 @@ def _read(lines, *, interrupted=False):
 
 def attach(report, text, *, host=False, replay=False):
     lines = text.splitlines()
+    if any(line.startswith(STOP) for line in lines):
+        raise ValueError("unexpected dispatch stop in a complete probe")
     if any(line.startswith(WAIT_PREFIXES) for line in lines):
         raise ValueError("unexpected interrupted waits in a complete probe")
     values = _read(lines)
@@ -45,6 +48,53 @@ def take_interrupted(lines):
     if values is not None:
         lines.pop()
     return values
+
+
+def checked_stop(data, worker=None):
+    """Enforce dispatch <= delivery <= observed error. Stop may precede delivery."""
+    names = ("system", "microphone")
+    if not isinstance(data, dict) or set(data) != {"error_to_stop_ns", *names}:
+        raise ValueError("invalid dispatch stop")
+    error = data["error_to_stop_ns"]
+    limit = checked(worker)["elapsed_ns"] if worker is not None else 2**64-1
+    for name in names:
+        row = data[name]
+        if not isinstance(row, dict) or set(row) != {"dispatch_to_stop_ns", "delivery_to_stop_ns"}:
+            raise ValueError("invalid dispatch stop clocks")
+        dispatch, delivery = row["dispatch_to_stop_ns"], row["delivery_to_stop_ns"]
+        if (any(type(n) is not int for n in (dispatch, delivery, error))
+                or not 0 <= dispatch <= limit or not error <= delivery <= dispatch
+                or dispatch-error >= 2**64):
+            raise ValueError("inconsistent dispatch stop order")
+    return data
+
+
+def take_stop(lines, worker):
+    indexes = [i for i, line in enumerate(lines) if line.startswith(STOP)]
+    if not indexes:
+        return None
+    signed = r"(-?[0-9]{1,20})"
+    offsets = rf"dispatch to stop ([0-9]{{1,20}}) ns, delivery to stop {signed} ns"
+    pattern = rf"{STOP}: error to stop {signed} ns, system {offsets}, microphone {offsets}"
+    if indexes != [len(lines)-1] or not (match := re.fullmatch(pattern, lines[-1])):
+        raise ValueError("unexpected dispatch stop row")
+    error, a, b, c, d = map(int, match.groups())
+    data = dict(error_to_stop_ns=error,
+                system=dict(dispatch_to_stop_ns=a, delivery_to_stop_ns=b),
+                microphone=dict(dispatch_to_stop_ns=c, delivery_to_stop_ns=d))
+    checked_stop(data, worker)
+    lines.pop()
+    return data
+
+
+def stop_summary(data, worker):
+    result = checked_stop(data, worker).copy()
+    for name in ("system", "microphone"):
+        row = result[name]
+        delivery = row["delivery_to_stop_ns"]
+        result[name] = dict(row, dispatch_to_delivery_ns=row["dispatch_to_stop_ns"]-delivery,
+                            delivery_to_error_ns=delivery-result["error_to_stop_ns"])
+    return result
 
 
 def take_waits(lines):
