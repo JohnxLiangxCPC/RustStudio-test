@@ -349,6 +349,46 @@ fn write_native_poll(
     Ok(())
 }
 
+// The clock anchor already brackets the Instant conversion. A graph clock
+// was also rounded to 48 kHz frames and then back to whole nanoseconds.
+fn wait_cycle_position((low, high): (i128, i128), wait_ns: u32) -> &'static str {
+    const ERROR: i128 = 10_418;
+    let wait = i128::from(wait_ns);
+    if high < -ERROR {
+        "after"
+    } else if low - wait > ERROR {
+        "before"
+    } else if low > ERROR && high - wait < -ERROR {
+        "inside"
+    } else {
+        "uncertain"
+    }
+}
+
+fn write_wait_cycle(
+    out: &mut impl std::io::Write,
+    name: &str,
+    index: usize,
+    interval: &Interval,
+    anchor: &ClockAnchor,
+) -> std::io::Result<()> {
+    if let Some(poll) = interval.native_poll
+        && let Some(phases) = poll.phases
+        && let Some((wait, tail)) = recording_wait::final_event_ns(&poll)
+    {
+        let start = interval.dispatch[0] + poll.before_final_poll;
+        let [before, _, _] = phases.wall_ns;
+        let exit = start + Duration::from_nanos(u64::from(before) + u64::from(wait));
+        let (low, high) = anchor.offset(exit, interval.after);
+        let position = wait_cycle_position((low, high), wait);
+        writeln!(
+            out,
+            "{name} gap event wait: {index} exit {low} to {high} ns from cycle, cycle {position} wait, {tail} ns to dequeue"
+        )?;
+    }
+    Ok(())
+}
+
 fn write_scheduler(
     out: &mut impl std::io::Write,
     timing: Option<DispatchTiming>,
@@ -1607,6 +1647,7 @@ impl Stats {
                     interval.after,
                     &anchor,
                 )?;
+                write_wait_cycle(out, name, index, interval, &anchor)?;
                 #[cfg(feature = "linux-wait-trace")]
                 if let Some(work) = interval.native_poll.and_then(|p| p.intervening_work)
                     && work.with_callback > 1
@@ -2862,6 +2903,68 @@ mod tests {
                 assert!(rows.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn wait_cycle_position_includes_conversion_uncertainty_at_both_edges() {
+        for (bounds, expected) in [
+            ((-10_430, -10_419), "after"),
+            ((-10_430, -10_418), "uncertain"),
+            ((10_418, 10_450), "uncertain"),
+            ((10_419, 89_581), "inside"),
+            ((10_419, 89_582), "uncertain"),
+            ((110_418, 110_425), "uncertain"),
+            ((110_419, 110_425), "before"),
+        ] {
+            assert_eq!(wait_cycle_position(bounds, 100_000), expected);
+        }
+        assert_eq!(wait_cycle_position((0, 0), 0), "uncertain");
+    }
+
+    #[test]
+    fn wait_cycle_position_reports_the_event_exit_before_the_first_callback() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for i in 0..2 {
+            stats.observe(time(i * 960, i * 960), i * 960, 480);
+        }
+        let gap = &mut stats.trace.as_mut().unwrap()[0];
+        let ns = Duration::from_nanos;
+        let anchor = ClockAnchor {
+            before: gap.dispatch[0],
+            after: gap.dispatch[0] + ns(25),
+            ns: 19_950_000,
+        };
+        gap.after = 960;
+        let mut out = Vec::new();
+        write_wait_cycle(&mut out, "system", 0, gap, &anchor).unwrap();
+        assert!(out.is_empty());
+        gap.native_poll = Some(NativePollTiming {
+            poll_request_ms: 10,
+            previous_publication: None,
+            intervening_polls: 0,
+            intervening_work: None,
+            intervening_time: None,
+            before_final_poll: ns(20),
+            until_dequeue: ns(100_100),
+            until_first_process: Some(ns(100_050)),
+            first_process_cpu: None,
+            phases: Some(studio_platform::linux::audio::NativePollPhases {
+                wall_ns: [10, 100_000, 40],
+                cpu_ns: None,
+                wait_cpu_ns: None,
+            }),
+            input_after_first: None,
+        });
+        write_wait_cycle(&mut out, "system", 0, gap, &anchor).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "system gap event wait: 0 exit 50005 to 50030 ns from cycle, cycle inside wait, 90 ns to dequeue\n"
+        );
+        gap.native_poll.as_mut().unwrap().until_first_process = Some(ns(100_049));
+        let mut out = Vec::new();
+        write_wait_cycle(&mut out, "system", 0, gap, &anchor).unwrap();
+        assert!(out.is_empty());
     }
 
     #[test]
