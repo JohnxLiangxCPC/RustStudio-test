@@ -1,7 +1,7 @@
 name: Verify recorded gap timestamps without a profiler
 on:
   push:
-    branches: [probe/recorder-only-gap-clocks-20261231]
+    branches: [probe/capture-packet-clock-intervals-20261231]
 permissions:
   contents: read
 env:
@@ -48,6 +48,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
       - name: Check private capture and every MP4
+        id: capture
         shell: bash
         run: |
           failed=0
@@ -74,7 +75,7 @@ jobs:
             exit 1
           fi
       - name: Retain capture 1
-        if: always()
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
         run: |
           python3 - "$RUNNER_TEMP/results" 1 <<'PYTHON'
           import base64, gzip, json, sys
@@ -99,19 +100,19 @@ jobs:
                           print(f"::notice::GZIP {index} {i}/{len(parts)} {part}",file=f)
           PYTHON
       - name: Export measurement 1 part 1
-        if: always()
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
         run: sed -n '1,9p' "$RUNNER_TEMP/results1.txt"
       - name: Export measurement 1 part 2
-        if: always()
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
         run: sed -n '10,18p' "$RUNNER_TEMP/results1.txt"
       - name: Export measurement 1 part 3
-        if: always()
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
         run: sed -n '19,27p' "$RUNNER_TEMP/results1.txt"
       - name: Export measurement 1 part 4
-        if: always()
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
         run: sed -n '28,36p' "$RUNNER_TEMP/results1.txt"
       - name: Retain capture 2
-        if: always()
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
         run: |
           python3 - "$RUNNER_TEMP/results" 2 <<'PYTHON'
           import base64, gzip, json, sys
@@ -136,19 +137,19 @@ jobs:
                           print(f"::notice::GZIP {index} {i}/{len(parts)} {part}",file=f)
           PYTHON
       - name: Export measurement 2 part 1
-        if: always()
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
         run: sed -n '1,9p' "$RUNNER_TEMP/results2.txt"
       - name: Export measurement 2 part 2
-        if: always()
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
         run: sed -n '10,18p' "$RUNNER_TEMP/results2.txt"
       - name: Export measurement 2 part 3
-        if: always()
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
         run: sed -n '19,27p' "$RUNNER_TEMP/results2.txt"
       - name: Export measurement 2 part 4
-        if: always()
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
         run: sed -n '28,36p' "$RUNNER_TEMP/results2.txt"
       - name: Verify all decoded files and clock coverage
-        if: always()
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
         run: |
           python3 -B - "$RUNNER_TEMP/results" <<'PY'
           import json, sys, traceback

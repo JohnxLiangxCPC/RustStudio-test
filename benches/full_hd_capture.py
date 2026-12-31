@@ -285,7 +285,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
     if (no_gap_trace or packet_clocks_only) and (
             trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
             or aac_edits or temporary_player is not None or recorder_lock or recorder_nice is not None):
-        raise ValueError("selected recording mode cannot use additional tracing scenarios")
+        mode = "ordinary recording" if no_gap_trace else "packet clock recording"
+        raise ValueError(f"{mode} cannot use tracing scenarios")
     if trace_driver_timers and (not trace_cycles or temporary_player is not None
                                 or not (quantum == 128 or quantum is None and player_frames == 128)):
         raise ValueError("driver timers require cycle tracing and a continuous 128-frame period")
