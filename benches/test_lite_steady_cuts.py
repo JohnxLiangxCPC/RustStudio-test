@@ -16,6 +16,37 @@ def sample(bins):
 
 
 class Restarts(unittest.TestCase):
+    def test_boundary_replay_tracks_signed_offsets_and_new_speakers(self):
+        from lite_steady_cuts import boundary_replay
+        data = sample([17, 18, 37])
+        data["segments"] = 3
+        data["edits"] = []
+        data["weak_positions"] = sample([19])["weak_positions"]
+        for n, item in data["history"].items():
+            item["cuts"] = [dict(file=i, first_peak=0.1, rest_peak=None) for i in (2, 3)]
+            if n:
+                item["weak_positions"] = sample([18] if n == 1 else [])["weak_positions"]
+        result = boundary_replay(data)["boundary"]
+        self.assertEqual(result["continuous"], 1)
+        self.assertEqual(result["retained"], [3, 1, 0, 0, 0])
+        self.assertEqual(result["added"], [0, 0, 0, 0, 1])
+        self.assertEqual(result["overlapping"], 2)
+        self.assertEqual(result["examples"][-1], [37, 3, -96, 384, 1, 0, 0, 0, 0])
+
+    def test_boundary_replay_rejects_mismatched_continuous_reference_and_missing_cuts(self):
+        from lite_steady_cuts import boundary_replay
+        for kind in ("continuous", "cuts"):
+            data = sample([])
+            data["segments"] = 2
+            for item in data["history"].values():
+                item["cuts"] = [dict(file=2, first_peak=0, rest_peak=0)]
+            if kind == "cuts":
+                data["history"][1]["cuts"] = []
+            else:
+                data["history"][1]["weak_positions"] = []
+            with self.assertRaises(ValueError):
+                boundary_replay(data)
+
     def test_exact_and_straddling_cuts(self):
         result = summarize(sample([17, 18, 20, 21, 37]))["restart"]
         self.assertEqual(result["counts"], [[5, 3, 1]] * 4)

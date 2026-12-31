@@ -1698,9 +1698,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             period = row["lite_steady"]
             if not profile or period not in (128, 512) or fps not in (30, 60):
                 raise ValueError("expected a steady 720p capture on the isolated audio server")
-            if fps == 60 and (not row.get("draft") or any(row.get(k) for k in
+            replay = row.get("restart_60", False)
+            if replay and fps != 60:
+                raise ValueError("expected the 60 fps AAC replay")
+            if fps == 60 and (not (replay or row.get("draft")) or any(row.get(k) for k in
                     ("loud_mix", "tones", "restart", "second_driver", "attempt"))):
-                raise ValueError("60 fps steady capture requires the isolated draft trial")
+                raise ValueError("expected the isolated 60 fps draft or AAC trial")
             row["steady_fps"] = fps
             if "second_period" not in row:
                 run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum",
@@ -1709,8 +1712,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             audio["RUSTSTUDIO_PRIVATE_STEADY"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_AAC_PREROLL", None)
             if edited:
-                if not row.get("loud_mix") or row.get("restart"):
-                    raise ValueError("expected the adjusted mix trial for edited AAC")
+                if not (row.get("loud_mix") or replay) or row.get("restart"):
+                    raise ValueError("expected adjusted mix or 60 fps replay for edited AAC")
                 audio["RUSTSTUDIO_PRIVATE_AAC_PREROLL"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_LOUD_MIX", None)
             if row.get("loud_mix"):

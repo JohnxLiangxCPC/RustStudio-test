@@ -1,7 +1,7 @@
-name: Separate private PipeWire placement from encoder contention
+name: Compare 720p60 audio restarts with the same packets and with edited MP4 playback
 on:
   push:
-    branches: [probe/lite-audio-server-cpu-pair-20261231]
+    branches: [probe/lite-720p60-aac-window-history-20261231]
 permissions:
   contents: read
 env:
@@ -17,11 +17,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check matched worker boundaries and controlled server placement
+      - name: Check weak speaker locations and replay alignment
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_lite_paired_schedule test_lite_driver_steps test_lite_steady_poll test_lite_steady_tones test_lite_steady_order test_lite_steady_load test_lite_steady_placement test_lite_steady_encoder test_lite_steady test_lite_steady_window test_lite_steady_edges test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_steady_cuts test_lite_overlay test_lite_steady 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -64,50 +64,24 @@ jobs:
               python3 -B - <<PYTEST
           from pathlib import Path
           import json
-          import traceback, os
-          os.environ["RUSTSTUDIO_PRIVATE_NATIVE_TONES"]="1"
-          os.environ["RUSTSTUDIO_PRIVATE_GAP_TAIL"]="1"
-          from lite_steady import run
+          import traceback
+          from lite_steady_cuts import trial_60
           errors=0
-          for attempt in (6,3):
-              route="microphone"
-              trials=[("separate",False),("shared",False)]
-              for mode,hold in (trials if attempt==6 else reversed(trials)):
-                  try:
-                      r=run(Path("/lite"),Path("/portal"),512,trace=True,pressure=attempt,tones=True,
-                            second_driver=route,second_period=128,wide=True,sustained=True,
-                            encoder_nice=0,inherited_load="active",server_hold=hold,paired=mode)
-                      paired=r["paired_schedule"]
-                      assert r["worker_cpus_at_open"]==r["worker_cpus_at_stop"]==len(r["allowed_cpus"])
-                      assert paired["control"]["outer"] and paired["total"]["capture"][0]>0 and paired["total"]["server"][0]>0
-                      assert r["capture_cpu"] is None and r["encoder_frames"]>0
-                      slot=int(attempt==6)
-                      assert r["slots"]==dict(encoder=slot,server=slot if mode=="shared" else 1-slot)
-                      assert paired["load"]["span_ns"][0]>17_000_000_000
-                      out=dict(attempt=attempt,mode=mode,hold=hold,server_ns=r["server_ns"],stage=r["stage"],
-                               slots=r["slots"],paired=paired,cpus=r["worker_cpus_at_stop"],frames=r["decoded"]["pictures"],
-                               segments=r["decoded"]["segments"],encoder_frames=r["encoder_frames"],inputs={})
-                      for name,src in r["inputs"].items():
-                          t=r["decoded"]["tone_path"][name]
-                          data=r["returns"][name]
-                          g=data["paired_gaps"]
-                          assert not t["tail"]["omitted"] and sum(g["counts"].values())==len(g["examples"])+g["omitted"]
-                          out["inputs"][name]=dict(missing=src["missing"],gaps=src["gaps"],period=r["periods"][name],
-                              xruns=data["wide"]["xruns"],weak=t["aac"],partial=t["partial_input"],driver=g,
-                              windows=t["driver_windows"]["windows"],steps=data["steps"]["counts"])
-                      def compact():
-                          return json.dumps(out,separators=(",",":"))
-                      while len(compact())>=4050:
-                          group=max((v["driver"] for v in out["inputs"].values()),key=lambda c:len(c["examples"]))
-                          assert group["examples"]
-                          group["examples"].pop()
-                          group["omitted"]+=1
-                      print(compact(),flush=True)
-                  except Exception as error:
-                      errors+=1
-                      print(json.dumps(dict(failure=type(error).__name__,attempt=attempt,mode=mode,hold=hold,
-                          where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
-                          reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
+          for draft,edited in [(False,False),(True,True),(True,False),(False,True)]:
+              try:
+                  r=trial_60(Path("/lite"),Path("/portal"),draft=draft,edited=edited)
+                  t=r["decoded"]
+                  assert t["segments"]==25 and r["stage"]=="complete"
+                  if edited:
+                      assert r["presentation"]["frames"]==1600+t["pictures"]*800
+                  print(json.dumps(dict(draft=draft,edited=edited,stage=r["stage"],fade=r.get("overlay",{}).get("fade"),
+                       presentation=r.get("presentation"),frames=t["pictures"],segments=t["segments"],
+                       weak=t["weak"],boundary=t["boundary"],missing={k:v["missing"] for k,v in r["inputs"].items()})),flush=True)
+              except Exception as error:
+                  errors+=1
+                  print(json.dumps(dict(failure=type(error).__name__,draft=draft,edited=edited,
+                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
+                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
