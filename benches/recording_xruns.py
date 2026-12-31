@@ -43,6 +43,9 @@ def profile_cycles(records):
             if (current["driver"] == clock and item.get("status") == "finished"
                     and type(signal) is int and 0 < signal < 2**64):
                 current["driver_signal"] = signal
+                awake, finish = item.get("awake"), item.get("finish")
+                if type(awake) is int and type(finish) is int and signal <= awake <= finish < 2**64:
+                    current["driver_awake"] = awake
         elif kind == "follower" and item.get("name") in NODES:
             node = item["name"]
             if current is None or node in current["inputs"]:

@@ -27,6 +27,49 @@ class OnePacket(unittest.TestCase):
         data = dict(cycles=self.tracks, aac_losses=[self.loss])
         return one_packet(data, self.records, self.timeline, 0, 130*10**6, self.text)
 
+    def with_drivers(self):
+        for i in range(12, 0, -1):
+            delay = 4_000_000 if i == 6 else 100
+            signal = i*10**7 + delay
+            self.records.insert((i-1)*4+2, dict(type="driver", id=8, status="finished",
+                                               signal=signal, awake=signal+20, finish=signal+30))
+        self.timeline = Timeline([(t*10**6, t*10**6+1,
+                                   (t, 3_000_000 if t >= 62 else 0, t), (t, 0, t)) for t in range(131)])
+
+    def test_server_counters_stop_at_the_actual_missing_cycle_signal(self):
+        self.with_drivers()
+        row = self.run_trial()[0]["driver"]
+        self.assertEqual(row["gap"]["offset_ns"], 4_000_000)
+        self.assertEqual(row["gap"]["wake_ns"], 20)
+        self.assertEqual(row["gap"]["spacing_ns"], 13_999_900)
+        self.assertEqual(row["gap"]["through_signal"]["wait_ns"], [3_000_000, 3_000_000])
+        self.assertEqual(row["gap"]["until_next_tick"]["wait_ns"], [0, 0])
+        for side in ("before", "after"):
+            self.assertEqual(row[side]["offset_ns"], 100)
+            self.assertEqual(row[side]["through_signal"]["wait_ns"], [0, 0])
+
+    def test_reject_bad_driver_identity_stale_wake_and_signal_on_next_tick(self):
+        self.with_drivers()
+        self.records[2*5+2]["id"] = 9
+        self.records[5*5+2]["awake"] = 1
+        self.records[8*5+2]["signal"] = 100_000_000
+        row = self.run_trial()[0]["driver"]
+        self.assertIsNone(row["before"])
+        self.assertIsNone(row["gap"]["wake_ns"])
+        self.assertIsNone(row["after"])
+        self.records[5*5+2]["status"] = "triggered"
+        self.assertIsNone(self.run_trial()[0]["driver"]["gap"])
+
+    def test_missing_driver_and_overlapping_control_preserve_worker_bounds(self):
+        row = self.run_trial()[0]
+        self.assertEqual(row["driver"], dict(before=None, gap=None, after=None))
+        self.with_drivers()
+        self.records[2*5+1]["cycle"] += 1
+        row = self.run_trial()[0]
+        self.assertIsNone(row["driver"]["before"])
+        self.assertIsNotNone(row["driver"]["after"])
+        self.assertIsNotNone(row["whole"])
+
     def test_separate_following_rise_and_exclude_it_from_controls(self):
         row, = self.run_trial()
         self.assertTrue(row["matched"])
