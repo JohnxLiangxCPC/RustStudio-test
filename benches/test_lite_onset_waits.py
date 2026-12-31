@@ -1,0 +1,61 @@
+from unittest import TestCase
+
+from lite_onset_waits import _stamp, compare
+from lite_paired_schedule import Timeline
+
+
+def trial(runs, server=(), capture=(), origin=0, load=(0, 40_000_000), frames=1920):
+    def stats(i, charges):
+        return (i, 1_000_000*sum(i >= change for change in charges), i)
+
+    readings = [(i*100_000, i*100_000+1, stats(i, server), stats(i, capture)) for i in range(401)]
+    return compare(runs, origin, Timeline(readings), load, 48, frames)
+
+
+class MatchedWaits(TestCase):
+    def test_enclose_anchor_rounding(self):
+        self.assertEqual(_stamp(1), (10416, 31250))
+        self.assertEqual(_stamp(48), (989583, 1010417))
+
+    def test_same_period_controls_and_two_independent_workers(self):
+        # Center at 10 ms, first intact window at 6 ms. Three periods
+        # apart would reuse the outer reads, even without shared audio.
+        result = trial([(480, 500)], server=(95,), capture=(65, 115))
+        self.assertEqual((result["earlier"], result["later"], result["farthest_frames"]), (1, 0, 192))
+        a, b = result["counts"].values()
+        self.assertEqual(a["before"][6], 1)
+        self.assertEqual(a["start"][0], 1)
+        self.assertEqual(b["start"][2], 1)
+        self.assertEqual(b["after"][6], 1)
+        self.assertEqual(b["whole"][8], 1)
+
+    def test_ambiguous_boundary_does_not_hide_a_definite_full_span(self):
+        result = trial([(480, 490)], server=(100,))
+        worker = result["counts"]["server"]
+        self.assertEqual(worker["before"][3], 1)
+        self.assertEqual(worker["start"][3], 1)
+        self.assertEqual(worker["whole"][6], 1)
+
+    def test_distinct_reads_are_reserved_for_all_cases_before_matching(self):
+        result = trial([(480, 489), (624, 630), (864, 880)])
+        self.assertEqual(result["omitted"], {"shared": 1})
+        self.assertEqual((result["pairs"], result["earlier"], result["later"]), (2, 1, 1))
+        for worker in result["counts"].values():
+            self.assertEqual([sum(v) for v in worker.values()], [2]*4)
+
+    def test_nearby_loss_and_long_tails_cannot_supply_a_control(self):
+        result = trial([(48, 408), (480, 1800)])
+        self.assertEqual(result["omitted"], {"outside": 1, "unmatched": 1})
+        self.assertEqual(result["pairs"], 0)
+        self.assertEqual(trial([(480, 510), (520, 521)])["omitted"], {"cluster": 2})
+        # The tail covers the whole nearest earlier candidate.
+        self.assertEqual(trial([(1, 402), (480, 481)])["later"], 1)
+
+    def test_bounds_anchor_and_invalid_runs(self):
+        self.assertEqual(trial([(480, 500)], origin=None)["omitted"], {"unanchored": 1})
+        self.assertEqual(trial([(480, 500)], load=(9_000_000, 20_000_000))["omitted"], {"outside": 1})
+        self.assertEqual(trial([(480, 500)], frames=575)["omitted"], {"outside": 1})
+        self.assertEqual(trial([])["pairs"], 0)
+        for runs in ([(2, 3), (3, 9)], [(5, 4)], [(9, 2000)]):
+            with self.assertRaisesRegex(ValueError, "intervals"):
+                trial(runs)

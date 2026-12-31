@@ -1,7 +1,7 @@
-name: Compare wait time and xrun exposure for intact and missing mixer intervals
+name: Match fixed wait windows around microphone loss starts to nearby intact controls
 on:
   push:
-    branches: [probe/paired-wait-controls-20261231]
+    branches: [probe/matched-onset-waits-20261231]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_lite_missing_report test_lite_missing_runs test_lite_paired_schedule test_lite_paired_loss test_lite_mixer_onsets test_lite_driver_steps test_lite_steady_poll test_lite_steady_tones test_lite_steady_order test_lite_steady_load test_lite_steady_placement test_lite_steady_encoder test_lite_steady test_lite_steady_window test_lite_steady_edges test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_missing_report test_lite_missing_runs test_lite_paired_schedule test_lite_paired_loss test_lite_mixer_onsets test_lite_onset_waits test_lite_driver_steps test_lite_steady_poll test_lite_steady_tones test_lite_steady_order test_lite_steady_load test_lite_steady_placement test_lite_steady_encoder test_lite_steady test_lite_steady_window test_lite_steady_edges test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -141,8 +141,15 @@ jobs:
                           assert sum(g[2] for g in groups)<=starts["intervals"]<=starts["runs"]
                           if not info["frames"]:
                               assert all(g[1:]==[0,0] for g in groups)
-                          out["inputs"][name]=dict(submitted=info["frames"],runs=starts["runs"],intervals=starts["intervals"],
-                              exposure=exposure)
+                          matches=data["matched_waits"]
+                          pairs=matches["pairs"]
+                          assert pairs+sum(matches["omitted"].values())==info["runs"]
+                          assert pairs==matches["earlier"]+matches["later"]
+                          assert 0<=matches["farthest_frames"]<=12000
+                          for counts in matches["counts"].values():
+                              assert len(counts)==(4 if pairs else 0)
+                              assert all(len(v)==9 and sum(v)==pairs for v in counts.values())
+                          out["inputs"][name]=dict(submitted=info["frames"],runs=starts["runs"],matches=matches)
                       line=json.dumps(out,separators=(",",":"))
                       assert len(line)<3900
                       print(line,flush=True)

@@ -582,6 +582,7 @@ def review_steady(row, take, text, records, graph, points):
             row["block_comparison"] = comparison(text, row["inputs"], row["decoded"]["tone_path"])
             if "paired_schedule" in row:
                 from lite_missing_runs import positions
+                from lite_onset_waits import compare as matched_waits
                 from lite_paired_loss import capture_totals, partition as paired_loss
                 from lite_mixer_onsets import mix_origin, summarize as mixer_onsets
 
@@ -598,6 +599,8 @@ def review_steady(row, take, text, records, graph, points):
                     source["onsets"] = mixer_onsets(
                         runs, origin, clocks[name], (node, *source["wide"]["upstream"]),
                         schedule=(timeline, interval, period, int(count)*(48000//fps)))
+                    source["matched_waits"] = matched_waits(
+                        runs, origin, timeline, interval, period, int(count)*(48000//fps))
     elif row.get("restart"):
         from lite_steady_cuts import summarize
         if int(count) % 3:
