@@ -27,6 +27,7 @@ impl Default for Caption {
 #[derive(Default)]
 pub(super) struct Captions {
     new: Caption,
+    pending: Option<crate::text_input::Preedit>,
     // Only this temporary editor holds the wording. Program snapshots
     // and layer names contain no editable text or font information.
     saved: std::collections::HashMap<SourceId, Caption>,
@@ -61,10 +62,16 @@ impl Captions {
         if let Some(source) = source
             && let Some(caption) = self.saved.get(&source)
             && ui
-                .add_enabled(ready, egui::Button::new("Edit text"))
+                .add_enabled(
+                    ready && self.pending.is_none(),
+                    egui::Button::new("Edit text"),
+                )
                 .on_hover_text("Change only this layer. Other scenes keep their text.")
                 .clicked()
         {
+            // An edit must not inherit selection or undo history from another layer.
+            egui::text_edit::TextEditState::default()
+                .store(ui.ctx(), super::caption_editor_id(true));
             self.editing = Some((id, source, caption.clone()));
         }
     }
@@ -76,11 +83,12 @@ impl Draft {
             ui.label(format!("Editing Text #{}", id.0 + 1));
             let (update, cancel) = ui
                 .push_id(("caption", id.0), |ui| {
-                    let update = text.controls(ui, "Update text", true);
+                    let update = text.controls(ui, true, true, &mut self.caption.pending);
                     (update, ui.button("Cancel edit").clicked())
                 })
                 .inner;
             if cancel {
+                self.caption.pending = None;
                 self.caption.editing = None;
                 self.error = None;
             } else if update {
@@ -89,11 +97,12 @@ impl Draft {
             return;
         }
         ui.collapsing("Text layer", |ui| {
-            if self
-                .caption
-                .new
-                .controls(ui, "Add text", self.loading.is_none())
-            {
+            if self.caption.new.controls(
+                ui,
+                false,
+                self.loading.is_none(),
+                &mut self.caption.pending,
+            ) {
                 self.error = self.add_caption(ui.ctx()).err().map(String::from);
             }
         });
@@ -133,13 +142,32 @@ impl Draft {
 }
 
 impl Caption {
-    fn controls(&mut self, ui: &mut Ui, label: &str, ready: bool) -> bool {
-        let field = egui::TextEdit::multiline(&mut self.text)
-            .desired_width(ui.available_width())
-            .desired_rows(2)
-            .char_limit(MAX_CHARS)
-            .hint_text("Title or caption");
-        ui.add(field);
+    fn controls(
+        &mut self,
+        ui: &mut Ui,
+        updating: bool,
+        ready: bool,
+        pending: &mut Option<crate::text_input::Preedit>,
+    ) -> bool {
+        let id = super::caption_editor_id(updating);
+        let label = if updating { "Update text" } else { "Add text" };
+        // A button click can surrender focus before the editor sees it.
+        let was_composing = pending.is_some();
+        crate::text_input::prepare(ui.ctx(), id, &self.text, pending);
+        crate::text_input::edit(ui, id, &mut self.text, pending, |ui, buffer| {
+            ui.add(
+                egui::TextEdit::multiline(buffer)
+                    .id(id)
+                    .desired_width(ui.available_width())
+                    .desired_rows(2)
+                    .char_limit(MAX_CHARS)
+                    .hint_text("Title or caption"),
+            )
+        });
+        let ready = ready && !was_composing && pending.is_none();
+        if pending.is_some() {
+            ui.label("Finish typing to use this text.");
+        }
         ui.horizontal_wrapped(|ui| {
             let size = egui::DragValue::new(&mut self.size)
                 .range(10..=56)
@@ -264,6 +292,87 @@ mod tests {
         .textures_delta
         .clear();
         result.unwrap()
+    }
+
+    #[test]
+    fn caption_input_keeps_preedit_out_of_the_draft_and_escape_out_of_window_close() {
+        use egui::{
+            Event, ImeEvent, Key, TextEdit, ViewportCommand, ViewportId, text::CCursorRange,
+        };
+        for updating in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = crate::Desktop::new(false);
+            let mut caption = Caption {
+                text: "Title".into(),
+                ..Default::default()
+            };
+            let mut pending = None;
+            let id = super::super::caption_editor_id(updating);
+            let mut frame =
+                |events,
+                 caption: &mut Caption,
+                 pending: &mut Option<crate::text_input::Preedit>| {
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            assert!(!app.close_input(ui.ctx()));
+                            caption.controls(ui, updating, true, pending);
+                        },
+                    );
+                    assert!(
+                        !out.viewport_output[&ViewportId::ROOT]
+                            .commands
+                            .contains(&ViewportCommand::Close)
+                    );
+                };
+            let focus = || {
+                ctx.memory_mut(|m| m.request_focus(id));
+                let mut state = TextEdit::load_state(&ctx, id).unwrap();
+                state
+                    .cursor
+                    .set_char_range(Some(CCursorRange::select_all_str("Title")));
+                state.store(&ctx, id);
+            };
+            let candidate = || {
+                Event::Ime(ImeEvent::Preedit {
+                    text: "ㄓ".into(),
+                    active_range_chars: Some(0..1),
+                })
+            };
+            frame(vec![], &mut caption, &mut pending);
+            focus();
+            frame(vec![], &mut caption, &mut pending);
+            frame(vec![candidate()], &mut caption, &mut pending);
+            assert!(pending.is_some());
+            assert_eq!(caption.text, "Title");
+            let escape = |pressed| Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            frame(
+                vec![escape(true), escape(false)],
+                &mut caption,
+                &mut pending,
+            );
+            assert!(pending.is_none());
+            assert_eq!(caption.text, "Title");
+            focus();
+            frame(vec![], &mut caption, &mut pending);
+            frame(vec![candidate()], &mut caption, &mut pending);
+            frame(
+                vec![Event::Ime(ImeEvent::Commit("中文".into()))],
+                &mut caption,
+                &mut pending,
+            );
+            assert!(pending.is_none());
+            assert_eq!(caption.text, "中文");
+        }
     }
 
     #[test]

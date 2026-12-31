@@ -10,6 +10,10 @@ mod caption;
 mod still;
 mod transform;
 
+pub(super) fn caption_editor_id(updating: bool) -> egui::Id {
+    egui::Id::unique(("studio-caption", updating))
+}
+
 const COLORS: [(&str, [u8; 4], u32, u32); 3] = [
     ("Navy", [25, 44, 76, 255], 320, 180),
     ("Mint", [88, 217, 186, 255], 160, 90),

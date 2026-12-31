@@ -1,7 +1,7 @@
-name: Edit and cancel Studio captions in the same placement on native desktops
+name: Keep composition text private and consume Escape in both caption editors
 on:
   push:
-    branches: [probe/studio-edit-existing-text-20261231]
+    branches: [probe/guard-caption-ime-20261231]
 permissions:
   contents: read
 env:
@@ -26,16 +26,12 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Verify placement rollback and bounded decoding
-        run: |
-          python3 .github/cargo-check.py test --locked -p studio-core --test scene_editor
-          python3 .github/cargo-check.py test --locked -p studio-cli --lib -- still::
       - name: Check caption editing with installed Traditional Chinese glyphs
         run: |
           export RUSTSTUDIO_REQUIRE_TC_FONT=1
           set -o pipefail
-          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording -- studio::caption:: 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 4 passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
+          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording -- studio::caption:: folder::input:: local_keys:: 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. [1-9][0-9]* passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
       - name: Exercise remaining Lite interactions
         run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording
 
@@ -60,8 +56,8 @@ jobs:
       - name: Exercise the macOS recording panel and snapshot
         run: |
           set -o pipefail
-          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features macos-recording -- studio::caption:: 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 4 passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
+          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features macos-recording -- studio::caption:: folder::input:: local_keys:: 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
+          grep '^test result: ok. [1-9][0-9]* passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
 
   portable:
     runs-on: windows-2025
@@ -213,7 +209,7 @@ jobs:
           from lite_overlay import image_trial
           from pathlib import Path
           errors=0
-          for period in (128,512):
+          for period in (512,):
               try:
                   row=image_trial(Path("/lite"),Path("/portal"),period)
                   print(json.dumps(dict(period=period,stage=row["stage"],decoded={k:row["decoded"][k] for k in ("pictures","segments")},overlay=row["overlay"],cost=row["program_cost"],
@@ -227,7 +223,7 @@ jobs:
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 1 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

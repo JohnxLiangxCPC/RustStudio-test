@@ -1,112 +1,32 @@
 //! Keep transient input method text out of the recording destination.
 use super::{Desktop, editor_id};
-use eframe::egui::{
-    Context, Event, ImeEvent, TextBuffer, TextEdit, Ui, text::CCursorRange,
-    text_edit::TextEditState,
-};
-
-pub(super) struct Draft {
-    text: String,
-    before: TextEditState,
-}
+use crate::text_input;
+use eframe::egui::{Context, TextEdit, Ui};
 
 impl Desktop {
     // The preview and settings buttons are evaluated before the editor. Block
     // them from the first candidate frame until the editor processes a commit.
     pub(crate) fn prepare_folder_input(&mut self, ctx: &Context) {
-        let id = editor_id();
-        // Window focus and widget focus are distinct. A late preedit may
-        // accompany deactivation even while the widget still owns IME events.
-        if !ctx.input(|i| i.focused) {
-            ctx.memory_mut(|m| m.surrender_focus(id));
-        }
-        if !ctx.memory(|m| m.has_focus(id)) {
-            if let Some(draft) = self.picker.draft.take() {
-                draft.before.store(ctx, id);
-                ctx.memory_mut(|m| m.interrupt_ime());
-            }
-            return;
-        }
-        if self.picker.draft.is_none()
-            && ctx.input(|i| {
-                i.events.iter().any(
-                    |e| matches!(e, Event::Ime(ImeEvent::Preedit { text, .. }) if !text.is_empty()),
-                )
-            })
-        {
-            // egui writes preedit text directly into the TextBuffer. Give it
-            // separate undo history so undo cannot bring back a candidate.
-            let before = TextEdit::load_state(ctx, id).unwrap_or_default();
-            let mut state = TextEditState::default();
-            state.cursor = before.cursor;
-            state.store(ctx, id);
-            self.picker.draft = Some(Draft {
-                text: self.folder.clone(),
-                before,
-            });
-        }
+        text_input::prepare(ctx, editor_id(), &self.folder, &mut self.picker.draft);
     }
 
     pub(super) fn edit_destination(&mut self, ui: &mut Ui, editable: bool, width: f32) -> bool {
         let id = editor_id();
-        let buffer = self
-            .picker
-            .draft
-            .as_mut()
-            .map_or(&mut self.folder, |d| &mut d.text);
-        let edit = ui.add_enabled(
-            editable,
-            TextEdit::singleline(buffer)
-                .id(id)
-                .desired_width(width)
-                .hint_text("Existing folder"),
-        );
-        let Some(mut draft) = self.picker.draft.take() else {
-            return edit.changed();
-        };
-        let (committed, composing) = ui.input(|i| {
-            let mut committed = false;
-            let mut composing = true;
-            for event in &i.events {
-                match event {
-                    Event::Ime(ImeEvent::Commit(text)) => {
-                        committed |= !text.is_empty();
-                        composing = false;
-                    }
-                    Event::Ime(ImeEvent::Preedit { text, .. }) => composing = !text.is_empty(),
-                    _ => {}
-                }
-            }
-            (committed, composing)
-        });
-
-        if committed {
-            let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-            if !composing {
-                self.folder = draft.text;
-                state.set_undoer(draft.before.undoer());
-                state.store(ui.ctx(), id);
-                ui.ctx().request_repaint();
-                return true;
-            }
-            // One input batch can commit a word and start the next. egui
-            // selects the entire new candidate, including multibyte text.
-            if let Some(range) = state.cursor.char_range() {
-                self.folder.clone_from(&draft.text);
-                self.folder.delete_char_range(range.as_sorted_char_range());
-                draft
-                    .before
-                    .cursor
-                    .set_char_range(Some(CCursorRange::one(range.sorted_cursors()[0])));
-            }
-        }
-        if edit.has_focus() && composing {
-            self.picker.draft = Some(draft);
-        } else {
-            draft.before.store(ui.ctx(), id);
-            ui.ctx().request_repaint();
-        }
-        committed
+        text_input::edit(
+            ui,
+            id,
+            &mut self.folder,
+            &mut self.picker.draft,
+            |ui, buffer| {
+                ui.add_enabled(
+                    editable,
+                    TextEdit::singleline(buffer)
+                        .id(id)
+                        .desired_width(width)
+                        .hint_text("Existing folder"),
+                )
+            },
+        )
     }
 }
 

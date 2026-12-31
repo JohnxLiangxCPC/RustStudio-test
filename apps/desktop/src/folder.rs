@@ -98,7 +98,7 @@ type Selection = io::Result<Option<PathBuf>>;
 #[derive(Default)]
 pub(super) struct Picker {
     worker: Option<JoinHandle<Selection>>,
-    draft: Option<input::Draft>,
+    draft: Option<crate::text_input::Preedit>,
     pub(super) notice: Option<&'static str>,
 }
 

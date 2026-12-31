@@ -5,7 +5,13 @@ use egui::{Context, Event, Key, Modifiers};
 
 pub(super) fn editing(ctx: &Context) -> bool {
     // egui clears focus on Escape before Desktop::view receives the key.
-    ctx.text_edit_focused() || ctx.memory(|m| m.had_focus_last_frame(super::folder::editor_id()))
+    ctx.text_edit_focused()
+        || ctx.memory(|m| {
+            m.had_focus_last_frame(super::folder::editor_id())
+                || [false, true].into_iter().any(|updating| {
+                    m.had_focus_last_frame(super::studio::caption_editor_id(updating))
+                })
+        })
 }
 
 fn pressed(ctx: &Context, chord: Modifiers) -> bool {

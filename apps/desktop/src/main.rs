@@ -28,6 +28,7 @@ mod session;
 mod shortcut;
 mod storage;
 mod studio;
+mod text_input;
 mod window_close;
 
 use eframe::egui::{
