@@ -1,116 +1,50 @@
-name: Explain skipped counter bounds on rejected clock traces
+name: Check simultaneous read states on Linux across workspace builds
 on:
   push:
-    branches: [probe/explain-omitted-counter-bounds-20261231]
+    branches: [probe/paired-read-states-20261231]
 permissions:
   contents: read
-  checks: read
-  actions: read
 env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  retry:
+  linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check strict recording and scheduling evidence
-        shell: bash
+      - name: Identify locked workspace
         run: |
-          cd benches
-          python3 -B -m unittest test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
-            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read synthetic measurements 164114772259
-        id: source164114772259
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164114772259" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'c1dd0a257f598daa5aa2560ed68b93c3043f3591 failure' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164114772259/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164114772259
-        if: always() && steps.source164114772259.outcome == 'success'
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Run the opt-in worker isolation check
         run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          sys.path.insert(0,"benches")
-          from full_hd_repeat_report import audit
-          def target_rows(t, summary):
-              if summary["continuous_clock"]:
-                  return []
-              tracks=t["packets"]
-              proof=audit(t)
-              by_offset={w["offset_ns"]:w for w in proof["timer_windows"]}
-              result=[]
-              for p in summary["pairs"]:
-                  if not p["repeat"]:
-                      continue
-                  window=by_offset[p["repeat"]["offset_ns"]]
-                  assert p["indices"]==window["exact"] and len(window["copies"])==2
-                  shifts=[]
-                  for n,j in p["indices"].items():
-                      gap=tracks[n]["gaps"][j]
-                      assert gap["prior_frames"]==128 and gap["driver_step"]==384
-                      shifts.extend([gap["driver_minus_raw_start"],gap["driver_minus_raw_end"]])
-                  result.append((p["start"],shifts,window["copies"],window["overdue"],window["in_pause"]))
-              return result
-          from audio_hold_report import compare
-          from full_hd_empty_schedule import analyze
-          import traceback
-          try:
-              for i,t in enumerate(rows):
-                  assert t["capture"]["frames"]==1800
-                  assert [f["video_packets"] for f in t["files"]]==[300]*6+[1]
-                  assert t["aac_cuts"]["edited"] and len(t["aac_cuts"]["cuts"])==6
-                  if i==0:
-                      from audio_hold_report import overlap
-                      assert t["stage"]=="profile" and t["discontinuity"]["clock_step_ns"]==0
-                      assert "unaligned" not in t["discontinuity"] and "repeats" not in t["paired_workers"]
-                      proof=dict(packet_brackets=overlap(t["audio_server_pause"],t["packets"]))
-                  else:
-                      proof=compare(t)
-                  print("::notice::status "+str((i,t["stage"],proof.get("packet_brackets"),len(t["aac_losses"]),t["capture"]["both"])))
-                  analysis=analyze(t)
-                  tracks=t.get("packets") or t["cycles"]
-                  print("::notice::read coverage "+str((i,tracks["shared_empty"],analysis["buffered_by_empty"],t["capture"]["missing"],t.get("discontinuity",{}).get("unaligned",{}).get("repeated_edges"))))
-                  pairs=analysis["pairs"]
-                  result=[]
-                  for pair in pairs:
-                      a,b=pair["decoded"].values()
-                      repeat=pair["repeat"]
-                      wait=pair.get("whole") or {}
-                      result.append((pair["start"],a["restart_frames"]+b["restart_frames"],max(a["max_difference"],b["max_difference"]),a.get("buffered_holes"),b.get("buffered_holes"),repeat and list(repeat["xruns"].values()),[wait.get(w,{}).get("wait_ns") for w in ("server","capture")]))
-                  print("::notice::cases "+str(result))
-                  if i==0:
-                      assert all(p["repeat"] is None for p in pairs)
-                      loss,=[r for r in t["aac_losses"] if r["frames"]==3328]
-                      assert loss["start"]==1597643 and loss["buffered_holes"]==2571
-                      assert dict(start=1598400,frames=2571) in tracks["buffered_holes"]
-                      for name, (index,) in loss["inputs"].items():
-                          gap=tracks[name]["gaps"][index]
-                          assert gap["empty"]=="none" and gap["dispatch"]["counts"]["timeouts"]==7
-                          assert gap["driver_minus_raw_start"]==gap["driver_minus_raw_end"]==0
-                          assert gap["dispatch"]["earlier"]["timeout"]["wait_ns"]==70451026
-                      print("::notice::independent ranges "+str([(r["start"],r["frames"],r["buffered_holes"]) for r in t["aac_losses"] if r["frames"]>256 or r["buffered_holes"]!=r["frames"]]))
-                  else:
-                      print("::notice::targets "+str(target_rows(t,analysis)))
-                  print("::notice::largest "+str(sorted([(r["frames"],r["start"],r["buffered_holes"]) for r in t["aac_losses"]],reverse=True)[:4]))
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-6:]:
-                  print("::error::"+line[:180])
-              raise
-          PY
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- short_audio_slice_is_thread_local --ignored --test-threads=1
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check the Linux Lite session and report controls
+        run: |
+          python3 .github/cargo-check.py test --locked -p desktop --all-features --bin desktop -- short_audio_slice
+      - name: Verify mixed read states across clock and buffer boundaries
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-cli --all-features -- shared_read_states_use_relative_positions
+          python3 .github/cargo-check.py test --locked -p studio-core --lib -- shared_read_states
+      - name: Check example portal and recording code
+        run: |
+          python3 .github/cargo-check.py clippy --locked -p studio-platform --example test_portal --features linux-pipewire,linux-codecs --no-deps -- -D warnings
+          python3 .github/cargo-check.py clippy --locked -p studio-cli --bin studio-cli --features linux-wait-trace,linux-codecs -- -D warnings

@@ -741,6 +741,42 @@ fn write_buffered_holes(
     Ok(())
 }
 
+fn write_other_reads(
+    out: &mut impl Write,
+    spans: Option<&[studio_core::audio::SharedRead]>,
+    origin: u64,
+    expected: u64,
+) -> io::Result<()> {
+    use studio_core::audio::GapState;
+    let label = |state| match state {
+        GapState::Expired => "expired",
+        GapState::Hole => "hole",
+        GapState::Underrun => "underrun",
+    };
+    let Some(spans) = spans.filter(|rows| {
+        rows.iter().all(|row| {
+            row.range.start >= origin && !row.range.is_empty() && row.range.end - origin <= expected
+        })
+    }) else {
+        return writeln!(out, "Shared reads outside joint holes: unavailable");
+    };
+    writeln!(
+        out,
+        "Shared reads outside joint holes: {} intervals",
+        spans.len()
+    )?;
+    for (i, row) in spans.iter().enumerate() {
+        let [system, mic] = row.states.map(label);
+        writeln!(
+            out,
+            "Shared read state: {i} starts {} for {} mix frames, system {system}, microphone {mic}",
+            row.range.start - origin,
+            row.range.end - row.range.start
+        )?;
+    }
+    Ok(())
+}
+
 pub(in crate::audio_probe) fn recording_waits(
     out: &mut impl Write,
     report: &AudioReport,
@@ -754,6 +790,12 @@ pub(in crate::audio_probe) fn recording_waits(
         write_buffered_holes(
             out,
             report.levels.shared.shared_hole_ranges(),
+            origin,
+            report.expected,
+        )?;
+        write_other_reads(
+            out,
+            report.levels.shared.shared_reads_outside_holes(),
             origin,
             report.expected,
         )?;
@@ -942,6 +984,44 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "Microphone EMPTY declarations for 13 missing mix frames. Covered 4, outside 4, unknown 5.\n"
         );
+    }
+
+    #[test]
+    fn shared_read_states_use_relative_positions_and_keep_input_order() {
+        use studio_core::audio::{GapState::*, SharedRead};
+        fn render(rows: Option<&[SharedRead]>) -> String {
+            let mut out = Vec::new();
+            write_other_reads(&mut out, rows, 100, 480).unwrap();
+            String::from_utf8(out).unwrap()
+        }
+        let mut rows = [
+            SharedRead {
+                range: 102..130,
+                states: [Hole, Expired],
+            },
+            SharedRead {
+                range: 130..580,
+                states: [Underrun, Hole],
+            },
+        ];
+        assert_eq!(
+            render(Some(&rows)),
+            concat!(
+                "Shared reads outside joint holes: 2 intervals\n",
+                "Shared read state: 0 starts 2 for 28 mix frames, system hole, microphone expired\n",
+                "Shared read state: 1 starts 30 for 450 mix frames, system underrun, microphone hole\n"
+            )
+        );
+        assert_eq!(
+            render(Some(&[])),
+            "Shared reads outside joint holes: 0 intervals\n"
+        );
+        rows[1].range.end += 1;
+        assert_eq!(
+            render(Some(&rows)),
+            "Shared reads outside joint holes: unavailable\n"
+        );
+        assert_eq!(render(Some(&rows)), render(None));
     }
 
     #[test]

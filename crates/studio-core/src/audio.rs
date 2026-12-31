@@ -242,8 +242,9 @@ pub fn limit_interval(mix: &mut [Stereo]) -> Option<Clipping> {
 
 mod timeline;
 pub use timeline::{
-    BlockCoverage, GapBreakdown, GapStats, InterruptionStats, LateFrames, LossWindow, RecentLoss,
-    RecoveredWait, RejectionStats, SharedGaps, SharedLoss, SharedRecovery, TimelineBuffer,
+    BlockCoverage, GapBreakdown, GapState, GapStats, InterruptionStats, LateFrames, LossWindow,
+    RecentLoss, RecoveredWait, RejectionStats, SharedGaps, SharedLoss, SharedRead, SharedRecovery,
+    TimelineBuffer,
 };
 
 mod clock;
