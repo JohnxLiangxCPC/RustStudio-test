@@ -5,6 +5,28 @@ import pipewire_manual_recovery as manual
 
 
 class Recovery(unittest.TestCase):
+    def test_first_publication_brackets_file_probes(self):
+        def wait(check):
+            for _ in range(3):
+                if found := check():
+                    return found
+            self.fail("publication not observed")
+
+        with patch.object(manual, "monotonic_ns", side_effect=[53, 57, 61, 66]):
+            bounds = manual.first_publication(wait, iter([False, False, True]).__next__, 40)
+        self.assertEqual(bounds, (57, 66))
+        self.assertEqual(manual.recovery_times(10, 13, 30, 40, 51, bounds), dict(
+            command_ns=3, exit_observed_ns=17, verification_ns=10, launch_and_link_ns=11,
+            from_launch_ns=[17, 26], from_command_end_ns=[44, 53]))
+
+    def test_already_visible_at_first_probe_keeps_launch_as_lower_bound(self):
+        with patch.object(manual, "monotonic_ns", side_effect=[60, 67]):
+            bounds = manual.first_publication(lambda check: check(), lambda: True, 40)
+        self.assertEqual(manual.recovery_times(5, 9, 21, 40, 55, bounds)["from_launch_ns"], [0, 27])
+        for bad in [(39, 56), (60, 57), (41, 50)]:
+            with self.assertRaises(ValueError):
+                manual.recovery_times(5, 9, 21, 40, 55, bad)
+
     def setUp(self):
         self.graph = {k: (i, i+20) for i, k in enumerate((*manual.SOURCES, *manual.NODES, "pw-play"), 1)}
         self.objects = [{"id": n, "type": "PipeWire:Interface:Node",
@@ -100,3 +122,17 @@ class Recovery(unittest.TestCase):
             samples[-959+i*2] += .1*math.sin(math.tau*440*i/48000)
         with self.assertRaisesRegex(ValueError, "440 Hz microphone on right"):
             manual.edges(samples, 9600, manual.ALTERNATE_MIC)
+
+    def test_packet_cut_uses_the_original_mix_grid(self):
+        samples = [0.] * (2*(144000+manual.LEAD_IN))
+        samples[2*(142800+manual.LEAD_IN)+1] = .5
+        rows = manual.cut_levels(samples, 144000, [142784])
+        self.assertEqual([r["frame"] for r in rows], [142080, 142560, 143040])
+        self.assertEqual(rows[1]["old"][0], 0)
+        self.assertGreater(rows[1]["old"][1], 0)
+        with self.assertRaises(ValueError):
+            manual.cut_levels(samples, 144000, [144000])
+
+    def test_restart_checks_exclude_unpublished_tail(self):
+        points = manual.cut_levels([0.] * 12000, 4160, [3968])
+        self.assertEqual([r["frame"] for r in points], [3360])

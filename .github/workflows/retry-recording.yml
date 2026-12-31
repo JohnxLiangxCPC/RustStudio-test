@@ -1,49 +1,37 @@
-name: Verify capture wait comparisons on both sides of timestamp gaps
+name: Measure first MP4 after a virtual microphone change
 on:
   push:
-    branches: [probe/linux-prior-vs-return-waits-20261231]
+    branches: [probe/linux-republish-mic-change-20261231]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  lite:
+  retry:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify timings and loss partitions
+      - name: Verify capture ownership and playback analysis
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_pipewire_manual_recovery test_full_hd_gst test_pipewire_retry_recording test_worker_trace_pair 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
-          if python3 -B full_hd_capture.py cli portal pattern --player-frames 128 --quantum 256 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--player-frames requires --negotiated-quantum' "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --trace-encoder --trace-cycles 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --extra-encoder-nice 0 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Build the native source with Ubuntu headers
-        run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
       - name: Build recorder
         run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-wait-trace
+          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
@@ -52,7 +40,6 @@ jobs:
         run: |
           failed=0
           docker run --rm \
-            -v "$RUNNER_TEMP/pattern:/pattern:ro" \
             -v "$PWD/target/release/studio-cli:/cli:ro" \
             -v "$PWD/target/release/examples/test_portal:/portal:ro" \
             -v "$PWD/benches:/project/benches:ro" \
@@ -60,140 +47,37 @@ jobs:
             debian:trixie-slim sh -ec '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-tools gstreamer1.0-libav
               failed=0
-              dpkg-query -W pipewire-bin
-              for trial in hold load; do
-                if test "$trial" = hold; then
-                  set -- --audio-server-pause-ms 6
-                else
-                  set -- --extra-encoder --extra-encoder-nice 0
-                fi
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --negotiated-quantum --player-frames 128 --paired-delay-us 1000 --decode-audio-gaps --aac-edits --expect-first system "$@" || failed=1
-              done
+              dpkg-query -W pipewire-bin gstreamer1.0-libav gstreamer1.0-tools
+              python3 -B /project/benches/pipewire_manual_recovery.py /cli /portal --replace-mic --aac-edits || failed=1
+              python3 -B /project/benches/pipewire_manual_recovery.py /cli /portal --aac-edits || failed=1
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          python3 - "$RUNNER_TEMP/results" <<'PYTHON'
+          import base64, gzip, json, sys
+          index = 0
+          with open(sys.argv[1]) as rows:
+              for line in rows:
+                  if line.startswith(("pipewire-bin","gstreamer1.0-")):
+                      print("::notice::" + line.strip())
+                  if not line.startswith("{"):
+                      continue
+                  index += 1
+                  row = json.loads(line)
+                  report = {k:row[k] for k in ("manual_recovery","publication","refusal","aac_edits","stage","preserved","first","fresh","mix") if k in row}
+                  if "restart" in row:
+                      report["markers"]=row["restart"].get("markers")
+                  if row["stage"]=="complete":
+                      assert row["publication"]["from_launch_ns"][1] > 0
+                  body = json.dumps(report, separators=(",",":"))
+                  body = base64.b64encode(gzip.compress(body.encode())).decode()
+                  parts = [body[i:i+3600] for i in range(0,len(body),3600)]
+                  for i, part in enumerate(parts):
+                      print(f"::notice::GZIP {index} {i}/{len(parts)} {part}")
+          PYTHON
           test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-      - name: Retain capture 1
-        if: always()
-        run: |
-          python3 - "$RUNNER_TEMP/results" 1 <<'PYTHON'
-          import base64, gzip, json, sys
-          index = 0
-          with open(sys.argv[1]) as rows:
-              for line in rows:
-                  if sys.argv[2] == "1" and line.startswith(("pipewire-bin","gstreamer1.0-")):
-                      print("::notice::" + line.strip())
-                  if not line.startswith("{"):
-                      continue
-                  index += 1
-                  row = json.loads(line)
-                  report = {k:row[k] for k in ("preceding","one_packet","paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
-                  if index != int(sys.argv[2]):
-                      continue
-                  if row.get("stage") == "complete":
-                      assert all("contiguous_timing" in row["cycles"][n] for n in ("system","microphone"))
-                  if "unaligned" in row.get("discontinuity", {}) and "packets" in row:
-                      assert "repeat_details" in row["discontinuity"]["unaligned"]
-                  if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
-                      assert "packets" in row["paired_workers"]
-                      assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
-                      assert row["paired_workers"]["sampler"]["delay_us"] == 1000
-                      assert "preceding" in report and "one_packet" in report
-                  sys.path.insert(0, "benches")
-                  from full_hd_dispatch import ready_lines,shared_packet_lines
-                  if "cycles" in report or "packets" in report:
-                      tracks=report.get("cycles") or report["packets"]
-                      report["ready_lines"]=ready_lines(tracks)
-                      report["shared_packet_lines"]=shared_packet_lines(tracks)
-                      for name in ("system","microphone"):
-                          for gap in tracks[name]["gaps"]:
-                              cb=(gap["dispatch"].get("earlier") or {}).get("callback") or {}
-                              if 2 <= len(cb.get("routes",())) <= 8 and "wait_ns" in cb:
-                                  assert sum(cb["waits_ns"])==cb["wait_ns"]
-                  body = json.dumps(report, separators=(",",":"))
-                  body = base64.b64encode(gzip.compress(body.encode())).decode()
-                  parts = [body[i:i+3600] for i in range(0,len(body),3600)]
-                  for i, part in enumerate(parts):
-                      print(f"::notice::GZIP {index} {i}/{len(parts)} {part}")
-          PYTHON
-      - name: Retain capture 2
-        if: always()
-        run: |
-          python3 - "$RUNNER_TEMP/results" 2 <<'PYTHON'
-          import base64, gzip, json, sys
-          index = 0
-          with open(sys.argv[1]) as rows:
-              for line in rows:
-                  if sys.argv[2] == "1" and line.startswith(("pipewire-bin","gstreamer1.0-")):
-                      print("::notice::" + line.strip())
-                  if not line.startswith("{"):
-                      continue
-                  index += 1
-                  row = json.loads(line)
-                  report = {k:row[k] for k in ("preceding","one_packet","paired_workers","paired_error","audio_server_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
-                  if index != int(sys.argv[2]):
-                      continue
-                  if row.get("stage") == "complete":
-                      assert all("contiguous_timing" in row["cycles"][n] for n in ("system","microphone"))
-                  if "unaligned" in row.get("discontinuity", {}) and "packets" in row:
-                      assert "repeat_details" in row["discontinuity"]["unaligned"]
-                  if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
-                      assert "packets" in row["paired_workers"]
-                      assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
-                      assert row["paired_workers"]["sampler"]["delay_us"] == 1000
-                      assert "preceding" in report and "one_packet" in report
-                  sys.path.insert(0, "benches")
-                  from full_hd_dispatch import ready_lines,shared_packet_lines
-                  if "cycles" in report or "packets" in report:
-                      tracks=report.get("cycles") or report["packets"]
-                      report["ready_lines"]=ready_lines(tracks)
-                      report["shared_packet_lines"]=shared_packet_lines(tracks)
-                      for name in ("system","microphone"):
-                          for gap in tracks[name]["gaps"]:
-                              cb=(gap["dispatch"].get("earlier") or {}).get("callback") or {}
-                              if 2 <= len(cb.get("routes",())) <= 8 and "wait_ns" in cb:
-                                  assert sum(cb["waits_ns"])==cb["wait_ns"]
-                  body = json.dumps(report, separators=(",",":"))
-                  body = base64.b64encode(gzip.compress(body.encode())).decode()
-                  parts = [body[i:i+3600] for i in range(0,len(body),3600)]
-                  for i, part in enumerate(parts):
-                      print(f"::notice::GZIP {index} {i}/{len(parts)} {part}")
-          PYTHON
-
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Check the shared timing report
-        run: |
-          python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-wait-trace,linux-codecs -- recording_wait::tests
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux desktop lints
-        run: python3 .github/cargo-check.py clippy --locked -p desktop --features linux-recording --no-deps -- -D warnings
-
-      - name: Check Linux recorder lints
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-wait-trace,linux-codecs -- -D warnings

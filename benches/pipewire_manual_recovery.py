@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+from time import monotonic_ns
 
 from full_hd_gst import playback
 from pipewire_retry_recording import (NODES, REMOTE, capture_task, inspect, inventory, retry_attempts,
@@ -104,11 +105,64 @@ def edges(samples, frames, marker=None):
             for key, start in (("first", 0), ("last", frames-width))}
 
 
-def decoded(folder, *, interrupted=False, edited=False, marker=None):
+def cut_levels(samples, frames, starts):
+    """Measure the same 10 ms windows before, across and after each AAC restart."""
+    from recording_content import tone_level, tone_window
+
+    if len(samples) < 2*(LEAD_IN+frames) or not starts:
+        raise ValueError("incomplete restart reference")
+    levels = []
+    for cut in starts:
+        if not 0 < cut < frames:
+            raise ValueError("invalid AAC restart position")
+        center = cut//SHORT*SHORT
+        for offset in range(center-SHORT, center+2*SHORT, SHORT):
+            if offset < 0 or offset+SHORT > frames:
+                continue
+            channels = [tone_window(samples, offset, i) for i in (0, 1)]
+            row = dict(cut=cut, frame=offset)
+            for name, hz in (("old", ORIGINAL_MIC), ("new", ALTERNATE_MIC), ("system", 660)):
+                row[name] = [tone_level(channel, hz) for channel in channels]
+            levels.append(row)
+    return levels
+
+
+def restart_evidence(folder, segments, frames, edited, separate, reference):
+    from aac_adts import packet_offsets
+    from reselection_markers import classify
+    from pipewire_retry_recording import decode_packets, replay_cuts
+    from recording_content import joined_aac
+
+    counts = [s["audio_packets"] for s in segments]
+    with joined_aac(folder, segments, edited=edited) as stream:
+        offsets = list(packet_offsets(stream, sum(counts)))
+        offsets.append(stream.tell())
+
+        def decode(start, end):
+            return decode_packets(stream, offsets, start, end)
+
+        cold, cuts = replay_cuts(counts, frames, 0, reference, decode)
+        warm, history = replay_cuts(counts, frames, 3, reference, decode)
+    end = 2*(frames+LEAD_IN)
+    if not edited and cold[:end] != separate[:end]:
+        raise ValueError("raw AAC restart did not reproduce independent MP4 playback")
+    if warm[:end] != reference[:end]:
+        raise ValueError("three preceding packets did not restore continuous playback")
+    starts = [s["start"] for s in cuts]
+    return dict(cold=cuts, warm=history, without_history=cut_levels(cold, frames, starts),
+                with_history=cut_levels(warm, frames, starts),
+                markers=classify(separate, reference, cold, frames, starts))
+
+
+def decoded(folder, *, interrupted=False, edited=False, marker=None, evidence=None):
     report = {}
 
     def compare(segments, lengths, separate, continuous):
         frames = sum(s["video_packets"] for s in segments)*1600 - LEAD_IN
+        if evidence is not None:
+            from reselection_markers import require_clean
+            evidence.update(restart_evidence(folder, segments, frames, edited, separate, continuous))
+            require_clean(evidence["markers"])
         report["padding"] = len(continuous)//2 - LEAD_IN - frames
         report["independent"] = edges(separate, frames, marker)
         report["continuous"] = edges(continuous, frames, marker)
@@ -119,6 +173,31 @@ def decoded(folder, *, interrupted=False, edited=False, marker=None):
     result = inspect(folder, 30, 150 if interrupted else 90, interrupted=interrupted,
                      edited=edited, on_decode=compare, microphone_marker=marker)
     return dict(result, **report)
+
+
+def first_publication(wait, present, started):
+    """Bracket publication using the start of the last negative probe and end of the first positive."""
+    lower = started
+
+    def check():
+        nonlocal lower
+        before = monotonic_ns()
+        if present():
+            return lower, monotonic_ns()
+        lower = before
+
+    return wait(check)
+
+
+def recovery_times(issued, changed, closed, started, linked, published):
+    lower, upper = published
+    if not (issued <= changed <= closed <= started <= linked <= upper
+            and started <= lower <= upper):
+        raise ValueError("invalid recording recovery clock")
+    return dict(command_ns=changed-issued, exit_observed_ns=closed-changed,
+                verification_ns=started-closed, launch_and_link_ns=linked-started,
+                from_launch_ns=[lower-started, upper-started],
+                from_command_end_ns=[lower-changed, upper-changed])
 
 
 def exercise(row, folder, record, audio, run, portal, cli, replace):
@@ -151,15 +230,20 @@ def exercise(row, folder, record, audio, run, portal, cli, replace):
     refused = root / "recovered"
     if replacing:
         row["stage"] = "replace"
+        issued = monotonic_ns()
         run(audio, "pw-cli", "destroy", str(original[0]))
+        changed = monotonic_ns()
         replacement = replace()
         check_replacement(json.loads(run(audio, "pw-dump")), graph, replacement)
         row["stage"] = "refuse"
     else:
         row["stage"] = "revoke"
         # A permissions readback may race the CLI exit. Require the typed failure.
+        issued = monotonic_ns()
         run(audio, "pw-cli", "--", "permissions", str(client), str(original[0]), "-----")
+        changed = monotonic_ns()
     code = proc.wait(timeout=12)
+    closed = monotonic_ns()
     log.seek(0)
     if replacing:
         row["refusal"] = check_refusal(code, log.read())
@@ -175,8 +259,13 @@ def exercise(row, folder, record, audio, run, portal, cli, replace):
     row["stage"] = "restart"
     edited = row["aac_edits"]
     try:
+        if recovered.exists():
+            raise ValueError("expected a fresh recording directory")
+        started = monotonic_ns()
         proc, log, current, wait = record("trace-edits" if edited else "trace-segments", recovered, 3)
-        wait((recovered / "00001.mp4").is_file)
+        linked = monotonic_ns()
+        bounds = first_publication(wait, (recovered / "00001.mp4").is_file, started)
+        row["publication"] = recovery_times(issued, changed, closed, started, linked, bounds)
         _, new_pid = owner(proc, current)
         verify_fresh(graph, current, pid, new_pid, replacement)
         if proc.wait(timeout=12) != 0:
@@ -195,7 +284,8 @@ def exercise(row, folder, record, audio, run, portal, cli, replace):
     if replacing and row["first"]["pictures"] != row["refusal"]["saved"]:
         raise ValueError("saved picture count differs from published prefix")
     row["stage"] = "recovered-playback"
-    row["fresh"] = decoded(recovered, edited=edited, marker=ALTERNATE_MIC if replacing else None)
+    row["fresh"] = decoded(recovered, edited=edited, marker=ALTERNATE_MIC if replacing else None,
+                           evidence=row.setdefault("restart", {}) if replacing else None)
     if edited:
         from retry_edits import verify_report
         verify_report(text, row["fresh"]["edits"])
