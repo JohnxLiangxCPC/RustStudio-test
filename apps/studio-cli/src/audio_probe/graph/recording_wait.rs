@@ -70,11 +70,23 @@ pub(super) fn peer_wait_ns(poll: &NativePollTiming) -> Option<u32> {
         .then_some(wait)
 }
 
+// One callback-free ready iteration gives an individual wait, even
+// when other iterations served audio callbacks in an unknown order.
+fn single_ready_wait(poll: &NativePollTiming) -> Option<u32> {
+    let work = poll.intervening_work?;
+    if work.ready_polls != 1 || work.interrupted != 0 {
+        return None;
+    }
+    let wait = work.ready_wait_ns()?;
+    (u64::from(wait) <= work.ready_ns).then_some(wait)
+}
+
 struct Jump {
     stream_paused: bool,
     empty: EmptySpan,
     intervening: Option<Duration>,
     peer_wait_ns: Option<u32>,
+    ready_wait_ns: Option<u32>,
     event: Option<EventWait>,
     range: Range<u64>,
     prior: u64,
@@ -141,6 +153,10 @@ struct Counts {
     long: u64,
     long_measured: u64,
     long_event_quick_dequeue: u64,
+    // A short final event wait can follow a long callback-free ready wait.
+    ready_frames: u64,
+    ready_period: u64,
+    ready_long_runnable: u64,
     shorter: u64,
     // Within shorter, count uniquely attributed mix positions. Rank by
     // elapsed event wait, never by CPU time or number of affected frames.
@@ -218,7 +234,19 @@ impl Counts {
             let ns = timing.runnable_wait_ns;
             let rate = u128::from(studio_media::SAMPLE_RATE);
             let period = u128::from(jump.prior) * 1_000_000_000;
-            if u128::from(ns) * rate >= period {
+            let long = u128::from(ns) * rate >= period;
+            if let (Some(event), Some(wait)) = (jump.event, jump.ready_wait_ns)
+                && u128::from(event.wall_ns) * rate < period
+            {
+                self.ready_frames += frames;
+                if u128::from(wait) * rate >= period {
+                    self.ready_period += frames;
+                    if long {
+                        self.ready_long_runnable += frames;
+                    }
+                }
+            }
+            if long {
                 self.long += frames;
                 if let Some(event) = jump.event {
                     self.long_measured += frames;
@@ -330,6 +358,13 @@ impl Counts {
                     out,
                     "{name} long runnable wait covered {} {kind} missing frames. For {} of {} measured frames the final event wait lasted at least one packet period and dequeue followed in less than one period.",
                     self.long, self.long_event_quick_dequeue, self.long_measured
+                )?;
+            }
+            if self.ready_frames > 0 {
+                writeln!(
+                    out,
+                    "{name} had one earlier ready poll without audio callbacks and a short final event wait for {} {kind} missing frames. The earlier wait reached one packet period for {} of them, including {} with runnable wait at least one period.",
+                    self.ready_frames, self.ready_period, self.ready_long_runnable
                 )?;
             }
             if self.intervening_frames > 0 {
@@ -448,6 +483,7 @@ fn input(report: &AudioReport, index: usize, missing: u64, both: u64) -> Option<
             worker_cpu: gap.worker_cpu,
             intervening: gap.native_poll.as_ref().and_then(|p| p.intervening_time),
             peer_wait_ns: gap.native_poll.as_ref().and_then(peer_wait_ns),
+            ready_wait_ns: gap.native_poll.as_ref().and_then(single_ready_wait),
             event: gap.native_poll.as_ref().and_then(EventWait::read),
         });
     }
@@ -570,6 +606,7 @@ mod tests {
             event: None,
             intervening: None,
             peer_wait_ns: None,
+            ready_wait_ns: None,
             timing: wait.map(|runnable_wait_ns| DispatchTiming {
                 elapsed: std::time::Duration::from_millis(10),
                 runtime_ns: 1000,
@@ -847,6 +884,48 @@ mod tests {
         let mut j = jump(range, Some(wait));
         j.timing.as_mut().unwrap().elapsed = std::time::Duration::from_nanos(elapsed);
         j
+    }
+
+    #[test]
+    fn ready_wait_separates_runnable_delay_and_excludes_unmeasured_positions() {
+        let make = |range, wait, ready_wait_ns, wall_ns| Jump {
+            prior: 128,
+            ready_wait_ns,
+            event: Some(EventWait {
+                wall_ns,
+                to_dequeue_ns: 0,
+                cpu_ns: None,
+                after_ns: 0,
+                after_cpu_ns: None,
+            }),
+            ..jump(range, wait)
+        };
+        let long = Some(2_666_667);
+        let short = Some(2_666_666);
+        let jumps = [
+            make(0..8, long, Some(2_666_667), 2_666_666),
+            make(6..10, short, Some(2_666_667), 0),
+            make(10..11, long, Some(2_666_666), 0),
+            make(11..12, short, None, 0),
+            make(12..13, long, Some(2_666_667), 2_666_667),
+            make(13..14, None, Some(2_666_667), 0),
+        ];
+        let [only, both] = classify(
+            from_ref(&(0..14)),
+            from_ref(&(4..6)),
+            &jumps,
+            0..14,
+            [12, 2],
+        )
+        .unwrap();
+        let mut text = Vec::new();
+        only.write(&mut text, "Microphone", "single-input").unwrap();
+        assert!(String::from_utf8(text).unwrap().contains(
+            "for 7 single-input missing frames. The earlier wait reached one packet period for 6 of them, including 4 with runnable wait at least one period."
+        ));
+        assert_eq!(both.ready_frames, 2);
+        assert_eq!(both.ready_period, 2);
+        assert_eq!(both.ready_long_runnable, 2);
     }
 
     #[test]

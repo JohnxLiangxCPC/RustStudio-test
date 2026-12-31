@@ -411,6 +411,29 @@ class ReferencePause(unittest.TestCase):
 
 
 class LongWaitReport(unittest.TestCase):
+    def test_ready_wait_beside_other_callbacks(self):
+        from full_hd_dispatch import ready_lines
+
+        def gap(wait=2_666_667, final=0, count=1, interrupted=0, waited=False):
+            other = dict(interrupted=interrupted, ready=dict(count=count, wait_ns=wait))
+            return dict(prior_frames=128, shared_frames=1, dispatch=dict(
+                poll_ns=dict(wait=final), waited_period=waited,
+                earlier=dict(other=other, callback=dict(count=1))))
+
+        gaps = [gap(final=2_666_666, waited=True), gap(), gap(2_666_666), gap(None),
+                gap(count=2), gap(interrupted=1), gap(final=2_666_667), gap(waited=None), gap(final=None)]
+        losses = [dict(gap=i, frames=i+2) for i in range(len(gaps))]
+        losses.extend([dict(gap=0, frames=1), dict(frames=100)])
+        tracks = dict(system=dict(gaps=[], losses=[]), microphone=dict(gaps=gaps, losses=losses))
+        a, b = ready_lines(tracks)
+        self.assertIn("for 7 single-input missing frames", a)
+        self.assertIn("period for 4 of them, including 2", a)
+        self.assertIn("for 3 shared missing frames", b)
+        self.assertIn("period for 2 of them, including 1", b)
+        gaps[1]["shared_frames"] = 4
+        with self.assertRaises(ValueError):
+            ready_lines(tracks)
+
     def test_only_long_waits_with_unique_loss_and_measured_phases(self):
         from full_hd_dispatch import verify_long_waits
 

@@ -216,6 +216,8 @@ def verify_recorder(text, tracks):
         raise ValueError("trailing EMPTY report disagrees with mixed frames")
     verify_long_waits(text, tracks)
     verify_short_waits(text, tracks)
+    if [s for s in text.splitlines() if " had one earlier ready poll " in s] != ready_lines(tracks):
+        raise ValueError("earlier ready wait disagrees with mixed frames")
     for name in ("system", "microphone"):
         tracks[name]["ready_pairs"] = ready_pairs(text, name, tracks[name]["gaps"])
         if "contiguous_timing" in tracks[name]:
@@ -223,6 +225,43 @@ def verify_recorder(text, tracks):
             check_totals(tracks[name]["contiguous_timing"], tracks[name]["ready_pairs"]["contiguous"])
         tracks[name]["gap_widths"] = gap_widths(text, name, tracks[name]["gaps"])
         tracks[name]["raw_gap_waits"] = raw_gap_waits(text, name, tracks[name]["gaps"])
+
+
+def ready_lines(tracks):
+    """A single positive return can coexist with other audio callbacks."""
+    lines = []
+    for name, label in (("system", "System audio"), ("microphone", "Microphone")):
+        track = tracks[name]
+        for kind in ("single-input", "shared"):
+            measured = reached = delayed = 0
+            for index, gap in enumerate(track["gaps"]):
+                data = gap["dispatch"]
+                other = (data.get("earlier") or {}).get("other") or {}
+                ready = other.get("ready") or {}
+                wait = ready.get("wait_ns")
+                final = (data["poll_ns"] or {}).get("wait")
+                if (ready.get("count") != 1 or other["interrupted"] != 0 or wait is None
+                        or final is None or data["waited_period"] is None):
+                    continue
+                threshold = gap["prior_frames"]*10**9
+                if final*48000 >= threshold:
+                    continue
+                lost = sum(row["frames"] for row in track["losses"] if row.get("gap") == index)
+                shared = gap["shared_frames"]
+                if not 0 <= shared <= lost:
+                    raise ValueError("shared loss outside mixer coverage")
+                n = shared if kind == "shared" else lost-shared
+                measured += n
+                if wait*48000 >= threshold:
+                    reached += n
+                    if data["waited_period"]:
+                        delayed += n
+            if measured:
+                lines.append(f"{label} had one earlier ready poll without audio callbacks and a short "
+                             f"final event wait for {measured} {kind} missing frames. The earlier wait "
+                             f"reached one packet period for {reached} of them, including {delayed} "
+                             "with runnable wait at least one period.")
+    return lines
 
 
 def verify_long_waits(text, tracks):
