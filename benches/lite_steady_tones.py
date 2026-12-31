@@ -338,6 +338,11 @@ def tone_path(text, returns, audio, frames):
             if sum(group[key] for group in by_gap.values()) != totals[total]:
                 raise ValueError("inconsistent weak window classification")
         result[name] = dict(totals, aac_by_gap={k: dict(v) for k, v in by_gap.items()})
+        from lite_missing_runs import positions, summarize
+        runs = positions(text, name, count*SHORT)
+        if runs is not None:
+            stages = [[(int(c, 16) >> (2*route)) & 3 for c in masks[k::2]] for k in (0, 1)]
+            result[name]["loss_positions"] = summarize(runs, activity[route::2], *stages, joined)
         if tail is not None:
             result[name]["tail"] = _correlation(details["rows"], tail, count, joined, labels, rises)
             # Count the mixer's gap flag once per input and 10 ms, independent

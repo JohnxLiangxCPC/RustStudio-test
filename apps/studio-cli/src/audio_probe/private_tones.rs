@@ -1,10 +1,11 @@
 //! Compare the private fixture's tones before source gain and after limiting.
-//! Retain only tone masks and input activity codes for at most one minute.
+//! Retain tone masks, input activity and optional missing ranges for at most one minute.
 use std::{f64::consts::TAU, io};
 use studio_core::audio::{FRAMES, MixBlock};
 use studio_media::{SAMPLE_RATE, Stereo};
 
 mod native;
+mod runs;
 
 const WINDOWS: usize = 60 * SAMPLE_RATE as usize / FRAMES;
 const HZ: [f64; 2] = [660.0, 440.0];
@@ -60,6 +61,7 @@ impl Activity {
 
 pub(super) struct Trace {
     native: Option<native::Native>,
+    missing: Option<[runs::Runs; 2]>,
     hann: [f64; FRAMES],
     coefficients: [f64; 2],
     system: (u8, Activity),
@@ -77,6 +79,9 @@ impl Trace {
                 == Some("ruststudio-audio-test".as_ref());
         enabled.then(|| {
             let mut trace = Box::new(Self::new());
+            if std::env::var_os("RUSTSTUDIO_PRIVATE_MIX_RUNS").as_deref() == Some("1".as_ref()) {
+                trace.missing = Some(std::array::from_fn(|_| runs::Runs::new()));
+            }
             if std::env::var_os("RUSTSTUDIO_PRIVATE_NATIVE_TONES").as_deref() == Some("1".as_ref()) {
                 trace.native = Some(native::Native::new());
             }
@@ -87,6 +92,7 @@ impl Trace {
     pub(super) fn new() -> Self {
         Self {
             native: None,
+            missing: None,
             hann: std::array::from_fn(|i| 1.0 - (TAU * i as f64 / FRAMES as f64).cos()),
             coefficients: HZ.map(|hz| 2.0 * (TAU * hz / f64::from(SAMPLE_RATE)).cos()),
             system: (0, Activity::Gap),
@@ -115,6 +121,18 @@ impl Trace {
     fn mask(&self, route: usize, bins: [Bin; 2]) -> u8 {
         let [left, right] = bins.map(|bin| u8::from(bin.weak(self.coefficients[route])));
         (left | right << 1) << (2 * route)
+    }
+
+    pub fn coverage(&mut self, route: usize, coverage: &studio_core::audio::BlockCoverage) {
+        if self.inputs.len() < WINDOWS
+            && let Some(runs) = &mut self.missing
+        {
+            // Both reads precede committing the microphone mask for this block.
+            let base = self.inputs.len() * FRAMES;
+            for gap in coverage.missing_ranges() {
+                runs[route].push((base + gap.start) as u32..(base + gap.end) as u32);
+            }
+        }
     }
 
     pub fn input(&mut self, route: usize, block: &MixBlock, state: Activity) {
@@ -169,6 +187,11 @@ impl Trace {
         }
         if let Some(native) = &self.native {
             native.write(&mut out, count)?;
+        }
+        if let Some(runs) = &self.missing {
+            for (source, name) in runs.iter().zip(["system", "microphone"]) {
+                source.write(&mut out, name, (count * FRAMES) as u32)?;
+            }
         }
         let mut masks = String::with_capacity(2 * count);
         for i in 0..count {

@@ -1726,6 +1726,10 @@ impl Levels {
             let coverage = buffer.read_coverage(first, &mut pcm);
             input_holes[i] = (buffer.gaps().holes - previous) as u16;
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+            if let Some(trace) = &mut self.tones {
+                trace.coverage(i, &coverage);
+            }
+            #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             if let Some(reads) = &mut self.cut_reads {
                 let (low, high) = coverage.retention_bounds();
                 for gap in coverage.missing_ranges() {
