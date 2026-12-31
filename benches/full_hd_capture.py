@@ -274,7 +274,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False,
           temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
           recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False,
-          paired_delay_us=None, encoder_batch=False):
+          paired_delay_us=None, encoder_batch=False, capture_slice=None):
     from cut_pressure import Load
     from native_priority import recorder_error
     if no_gap_trace and (trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
@@ -299,6 +299,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         raise ValueError("sampling delay requires paired workers")
     if paired_workers and not trace_cycles:
         raise ValueError("paired workers require cycle tracing")
+    if capture_slice is not None and (capture_slice not in ("inherited", "short") or not paired_workers
+                                      or not extra_encoder or encoder_nice != 0 or encoder_batch
+                                      or server_pause_ms is not None or reference_pause
+                                      or recorder_nice is not None or temporary_player is not None):
+        raise ValueError("slice comparison needs paired workers and a normal nice 0 encoder without pauses")
     server_stop = None
     if server_pause_ms is not None:
         if (type(server_pause_ms) is not int or not 1 <= server_pause_ms <= 100 or not trace_cycles
@@ -489,6 +494,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                             continue
                         if not points:
                             load.begin(recorder, task.parent)
+                            if capture_slice is not None:
+                                from capture_slice import begin as start_slice, finish as end_slice
+                                slice_token = start_slice(recorder, task.parent, capture_slice)
                             quota_start = quota_sample(*members)
                         points.append(sample(handle))
                         if temporary_player is not None:
@@ -496,6 +504,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                         if len(points) == 2:
                             report["cgroup"] = quota_report(quota_start, quota_sample(*members), points)
                             load.end(recorder, task.parent)
+                            if capture_slice is not None:
+                                report["capture_slice"] = end_slice(recorder, task.parent, slice_token)
                             report["external"] = load.summary
                             if encoder_nice is not None:
                                 report["priority"] = load.priority
@@ -809,6 +819,8 @@ if __name__ == "__main__":
                         help="also compare per-file GStreamer avdec_aac playback with both FFmpeg decodes")
     parser.add_argument("--trace-encoder", action="store_true",
                         help="sample the auxiliary FFmpeg CPU clock around final SPA waits")
+    parser.add_argument("--capture-slice", choices=("inherited", "short"),
+                        help="compare the private capture task's inherited and 500 us normal scheduler slices")
     parser.add_argument("--paired-delay-us", type=int, choices=(100, 1000),
                         help="pause after each paired read in microseconds (default 1000)")
     parser.add_argument("--paired-workers", action="store_true",
@@ -858,7 +870,7 @@ if __name__ == "__main__":
               lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first,
               recorder_nice=args.recorder_nice, no_gap_trace=args.no_gap_trace, expect_first=args.expect_first,
               server_pause_ms=args.audio_server_pause_ms, paired_workers=args.paired_workers,
-              paired_delay_us=args.paired_delay_us)
+              paired_delay_us=args.paired_delay_us, capture_slice=args.capture_slice)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:
