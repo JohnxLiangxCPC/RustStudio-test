@@ -76,6 +76,12 @@ fn append_worker_rates(
     if t.runnable_wait_ns == 0 {
         text.push_str(" (kernel wait accounting may be off)");
     }
+    write!(
+        text,
+        "  ·  {} scheduling slices/s",
+        super::worker_rate(t.timeslices, elapsed, 1_000_000_000)
+    )
+    .unwrap();
 }
 
 impl Saved {
@@ -327,8 +333,16 @@ fn worker_change(previous: Saved, current: Saved) -> Option<String> {
             "ms/s",
         )
     };
+    let slices = change(
+        old,
+        new,
+        a.timeslices,
+        b.timeslices,
+        1_000_000_000,
+        "slices/s",
+    );
     Some(format!(
-        "After preview  ·  Audio thread CPU {cpu}  ·  Runnable wait {wait}"
+        "After preview  ·  Audio thread CPU {cpu}  ·  Runnable wait {wait}  ·  Scheduling {slices}"
     ))
 }
 
@@ -756,6 +770,9 @@ mod tests {
             "After preview  ·  Audio thread CPU up <0.01 ms/s  ·  Runnable wait down 1.50 ms/s";
         let copied = copy_comparison(&mut app, egui::vec2(480.0, 900.0));
         assert_eq!(copied.matches(line).count(), 1);
+        assert!(copied.contains("12.00 scheduling slices/s"));
+        assert!(copied.contains("6.00 scheduling slices/s"));
+        assert!(copied.contains("Scheduling down 6.00 slices/s"));
         assert!(report(b, a).contains("CPU down <0.01 ms/s  ·  Runnable wait up 1.50 ms/s"));
         b.recording_timing = Some(DispatchTiming {
             runnable_wait_ns: 0,
@@ -766,6 +783,47 @@ mod tests {
         assert!(worker_change(a, b).is_none());
         b.recording_timing.as_mut().unwrap().elapsed = Duration::MAX;
         assert!(worker_change(a, b).is_none());
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn scheduling_rates_follow_their_own_intervals_when_wait_accounting_is_off() {
+        use std::time::Duration;
+        use studio_platform::linux::audio::DispatchTiming;
+
+        let t = DispatchTiming {
+            elapsed: Duration::from_secs(4),
+            runtime_ns: 10_000_000,
+            runnable_wait_ns: 0,
+            timeslices: 20,
+        };
+        let mut a = take(48000, [0, 0], 0);
+        a.worker_timing = Some(t);
+        a.recording_timing = Some(DispatchTiming {
+            elapsed: Duration::from_secs(2),
+            timeslices: 9,
+            ..t
+        });
+        a.packets = [Some((128, 128)); 2];
+        let mut b = Saved {
+            packets: [Some((256, 256)); 2],
+            recording_timing: Some(DispatchTiming {
+                elapsed: Duration::from_secs(1),
+                timeslices: 6,
+                ..t
+            }),
+            ..a
+        };
+        let text = report(a, b);
+        assert_eq!(text.matches("5.00 scheduling slices/s").count(), 2);
+        assert!(text.contains("4.50 scheduling slices/s"));
+        assert!(text.contains("Runnable wait unavailable  ·  Scheduling up 1.50 slices/s"));
+        b.recording_timing = a.recording_timing;
+        assert!(report(a, b).contains("Scheduling unchanged"));
+        b.recording_timing.as_mut().unwrap().elapsed += Duration::from_nanos(1);
+        assert!(report(a, b).contains("Scheduling down <0.01 slices/s"));
+        b.recording_timing = None;
+        assert!(!report(a, b).contains("Scheduling down"));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
