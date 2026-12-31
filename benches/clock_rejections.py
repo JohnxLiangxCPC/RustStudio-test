@@ -55,6 +55,9 @@ def repeat_count(text, name, sizes, gaps, returns, rows, omitted):
     """Bound the live count using delivery indices, independent of driver ticks."""
     prefix = f"{name} rejected repeated starts immediately after one-packet gaps"
     lines = [line for line in text.splitlines() if line.startswith(prefix)]
+    positions = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat positions")]
+    if not lines and positions:
+        raise ValueError("repeat positions without packet count")
     if not lines:
         return None  # Zero is suppressed. Older binaries have no counter.
     if len(lines) != 1 or not (m := re.fullmatch(re.escape(prefix) + r": ([1-9]\d{0,19})", lines[0])):
@@ -83,7 +86,18 @@ def repeat_count(text, name, sizes, gaps, returns, rows, omitted):
     upper = possible + min(omitted, unknown)
     if not located <= count <= upper:
         raise ValueError("rejected repeat count disagrees with packet order")
-    return dict(reported=count, located=located, upper=upper)
+    result = dict(reported=count, located=located, upper=upper)
+    if positions:
+        pattern = (rf"{name} rejected repeat positions: (\d{{1,20}}) equal, "
+                   r"(\d{1,20}) different, (\d{1,20}) unavailable")
+        if len(positions) != 1 or not (m := re.fullmatch(pattern, positions[0])):
+            raise ValueError("invalid repeat positions")
+        equal, different, unavailable = map(int, m.groups())
+        frames = equal + different + unavailable
+        if not count*sizes["min_frames"] <= frames <= min(count*sizes["max_frames"], sizes["rejected_frames"]):
+            raise ValueError("repeat positions disagree with packet sizes")
+        result["positions"] = dict(equal=equal, different=different, unavailable=unavailable)
+    return result
 
 
 def annotate(text, name, sizes, track, stamps, lower, upper):

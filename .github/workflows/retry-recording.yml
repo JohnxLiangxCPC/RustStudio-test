@@ -1,7 +1,7 @@
-name: Read injected PipeWire returns through both report paths
+name: Check rejected samples and both Cargo workspace profiles
 on:
   push:
-    branches: [probe/check-traced-returns-787-20261231]
+    branches: [probe/repeat-samples-788-20261231]
 permissions:
   contents: read
 env:
@@ -39,6 +39,7 @@ jobs:
         shell: bash
         run: |
           export TRACE_DIR="$RUNNER_TEMP"
+          cp apps/studio-cli/src/audio_probe.rs "$RUNNER_TEMP/probe"
           cat >>apps/studio-cli/src/audio_probe.rs <<'RUST'
 
           #[cfg(all(test, feature="linux-pipewire"))]
@@ -49,6 +50,7 @@ jobs:
               for (start, copies) in [(143271u64,1u64), (904891,2)] {
                   let mut stats = EndpointStats::default();
                   stats.dispatch.graph.enable_trace();
+                  stats.dispatch.rejected = Some(Default::default());
                   let mut buffer = studio_core::audio::ClockedInput::default();
                   let mut out = Vec::new();
                   let frames = [start-128,start+128,start+128,start+256];
@@ -81,7 +83,7 @@ jobs:
                   track=dict(gaps=[dict(start=gap,frames=128,prior_frames=128)],losses=[dict(start=gap,frames=128)])
                   sizes=dict(packets=4,rejected_frames=128,min_frames=128,max_frames=128)
                   row=annotate(text,"microphone",sizes,track,Counter({gap+128:copies}),1,gap+500)
-                  assert row["repeated_returns"]==dict(reported=1,located=1,upper=1)
+                  assert row["repeated_returns"]==dict(reported=1,located=1,upper=1,positions=dict(equal=0,different=128,unavailable=0))
                   follow,=row["rows"]
                   assert follow["mix_overlap"]==0 and follow["packet"]==2 and follow["start"]==gap+128
                   assert follow["neighbors"]==[dict(gap=0,role="following")]
@@ -91,3 +93,31 @@ jobs:
                   print("::error::"+line[:210])
               raise
           PY
+          cd ..
+          cp "$RUNNER_TEMP/probe" apps/studio-cli/src/audio_probe.rs
+          git diff --exit-code
+          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib -- rejected_repeat_after_gap
+      - name: Run the opt-in worker isolation check
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- short_audio_slice_is_thread_local --ignored --test-threads=1
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check repeated packet returns in the CLI and Lite
+        shell: bash
+        run: |
+          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording -- rejected_repeat_after_gap
+          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib -- rejected_repeat_after_gap
+          cargo clippy --locked -p studio-cli --lib --features linux-pipewire --no-deps --message-format=short -- -D warnings 2>&1 | tee "$RUNNER_TEMP/check" || {
+            tail -15 "$RUNNER_TEMP/check" | cut -c1-240 | sed 's/^/::error::/'
+            exit 1
+          }
+          cargo clippy --locked -p desktop --features linux-recording --all-targets --no-deps -- -D warnings 2>&1 | tee "$RUNNER_TEMP/warnings" || {
+            tail -28 "$RUNNER_TEMP/warnings" | cut -c1-240 | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          }
