@@ -28,6 +28,32 @@ def overlap(pause, tracks):
     return result
 
 
+def relative_to_hold(pause, start, end):
+    """Only label observations entirely clear of the stop and resume commands."""
+    lower = count(pause["offset_ns"])
+    upper = lower + count(pause["observed_ns"])
+    sent = lower - count(pause["confirmation_ns"])
+    resumed = upper + count(pause["resume_ns"])
+    if sent < 0 or type(start) is not int or type(end) is not int or end < start:
+        raise ValueError("invalid hold or observation boundaries")
+    if end < sent:
+        return "before_stop_request"
+    if start >= resumed:
+        return "after_resume"
+    if lower <= start and end < upper:
+        return "confirmed_hold"
+    return "boundary"
+
+
+def locate_reads(pause, paired, coverage):
+    """Keep each edge intact even when it covers several recovery entries."""
+    by_index = {r["index"]: r for group in paired["recovery_reads"] if group for r in group}
+    for edge in coverage["edges"]:
+        a, b = by_index[edge["left"]], by_index[edge["left"]+1]
+        edge["location"] = relative_to_hold(pause, a["start_ns"], b["end_ns"])
+    return coverage
+
+
 def compare(take):
     continuous = take["stage"] == "complete"
     if continuous:
@@ -63,6 +89,15 @@ def compare(take):
             raise ValueError("inconsistent driver entry time")
         if start <= t+delta < end:
             ready.append(i)
+    if "recovery_reads" in take.get("paired_workers", {}):
+        from driver_service_report import analyze
+
+        proof = analyze(take)
+        result["read_coverage"] = locate_reads(pause, take["paired_workers"], proof["read_coverage"])
+        result["repeat_windows"] = [
+            dict(location=relative_to_hold(pause, w["offset_ns"], w["offset_ns"]+w["span_ns"]),
+                 offset_ns=w["offset_ns"], overlap=w["overlap"], xruns=w["xruns"])
+            for w in proof["windows"]]
     return dict(**result, child=mode, confirmed_ticks=pause["confirmed_ticks"], packet_brackets=gaps,
                 targets_inside=targets, ready_inside=ready, ready_unknown=unknown)
 

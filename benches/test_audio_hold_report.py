@@ -1,7 +1,7 @@
 """Keep target times, observed entry and packet bracket overlap separate."""
 from unittest import TestCase
 
-from audio_hold_report import compare
+from audio_hold_report import compare, relative_to_hold
 
 
 def sample():
@@ -23,6 +23,17 @@ class TestAudioHoldReport(TestCase):
         self.assertEqual(r["targets_inside"], [0])
         self.assertEqual(r["ready_inside"], [1])
         self.assertEqual(r["ready_unknown"], [2])
+
+    def test_hold_boundaries_include_signal_uncertainty(self):
+        p = dict(offset_ns=110, observed_ns=100, confirmation_ns=10, resume_ns=20)
+        for a, b, location in ((10, 99, "before_stop_request"), (10, 100, "boundary"),
+                               (100, 109, "boundary"), (110, 209, "confirmed_hold"),
+                               (209, 210, "boundary"), (215, 229, "boundary"), (230, 231, "after_resume"),
+                               (50, 290, "boundary")):
+            self.assertEqual(relative_to_hold(p, a, b), location)
+        for bad in ((p, 3, 2), (p | dict(confirmation_ns=111), 0, 2), (p, True, 2)):
+            with self.assertRaises(ValueError):
+                relative_to_hold(*bad)
 
     def test_conflicting_control(self):
         t = sample()

@@ -1,7 +1,7 @@
-name: Reconcile observed wait changes at shared and overlapping driver entries
+name: Separate pre-existing clock repeats from deliberate private service holds
 on:
   push:
-    branches: [probe/check-recovery-sample-identities-20261231]
+    branches: [probe/recovery-stop-boundaries-20261231]
 permissions:
   contents: read
   checks: read
@@ -59,7 +59,7 @@ jobs:
                   assert trial["aac_cuts"]["edited"] and [c["file"] for c in trial["aac_cuts"]["cuts"]]==list(range(2,8))
                   r=analyze(trial)
                   coverage=r["read_coverage"]
-                  print("::notice::union "+str((delay,coverage)))
+
                   assert not coverage["unobserved"] and coverage["edges"]
                   pairs=trial["paired_workers"]["recovery_reads"]
                   for j,(entry,group) in enumerate(zip(r["entries"],pairs,strict=True)):
@@ -69,14 +69,14 @@ jobs:
                           if entry["charge_ns"] is not None:
                               assert actual==entry["charge_ns"][name]
                   hold=compare(trial)
+                  print("::notice::wait "+str((delay,hold["read_coverage"])))
+                  print("::notice::repeats "+str((delay,hold["repeat_windows"])))
                   print("::notice::targets "+str((hold["targets_inside"],hold["ready_inside"],hold["ready_unknown"],trial["capture"]["missing"],trial["capture"]["both"])))
                   print("::notice::charges "+str([(i,e["ready_ns"],e["charge_ns"]) for i,e in enumerate(r["entries"])]))
-                  print("::notice::single "+str([(s["offset_ns"],s.get("ready_charge_ns"),s.get("target_charge_ns")) for s in r["singletons"]]))
                   assert len(r["entries"])==hold["recoveries"]
                   for s in r["singletons"]:
                       e,=[e for e in r["entries"] if e["offset_ns"]==s["offset_ns"]]
                       assert e["charge_ns"]==s.get("ready_charge_ns")
-                  print("::notice::repeat "+str([(w["copies"],w["span_ns"],w["xruns"]) for w in r["windows"]]))
           except Exception:
               for line in traceback.format_exc().splitlines()[-6:]:
                   print("::error::"+line[:180])
