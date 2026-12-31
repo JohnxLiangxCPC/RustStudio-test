@@ -1,7 +1,7 @@
 name: Cross-check return wake and dequeue bounds on recorded inputs
 on:
   push:
-    branches: [probe/packet-dequeue-wake-20261231]
+    branches: [probe/packet-wake-bounds-20261231]
 permissions:
   contents: read
   checks: read

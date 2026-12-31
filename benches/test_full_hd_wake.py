@@ -24,10 +24,10 @@ class WakeTiming(unittest.TestCase):
     def test_return_uses_own_callback_and_signed_calibration_bounds(self):
         take = example()
         d = take["cycles"]["system"]["gaps"][0]["dispatch"]
-        d["signals"]["returning"].update(observed=13, wake_ns=90)
+        d["signals"]["returning"].update(observed=13, wake_ns=100)
         row, = summarize(take)["events"]
         self.assertEqual(row["system"]["delivery"],
-                         dict(state="ordered", signal_to_awake_ns=90, exit_minus_signal_ns=[30, 40],
+                         dict(state="ordered", signal_to_awake_ns=100, exit_minus_signal_ns=[40, 50],
                               awake_minus_exit_ns=[50, 60], dequeue_minus_awake_ns=[10, 20],
                               callback_minus_awake_ns=[0, 10], callback_to_dequeue_ns=10))
         self.assertEqual(row["microphone"]["delivery"]["state"], "no_wake")
@@ -38,7 +38,7 @@ class WakeTiming(unittest.TestCase):
         s = d["signals"]["returning"]
         for awake, state in ((99, "outside"), (100, "uncertain"), (110, "ordered"), (164, "uncertain"),
                              (170, "uncertain"), (190, "outside")):
-            s.update(observed=12, wake_ns=awake-70)
+            s.update(observed=12, wake_ns=awake-60)
             event, = summarize(t)["events"]
             self.assertEqual(event["system"]["delivery"]["state"], state)
         self.assertEqual(event["system"]["delivery"]["dequeue_minus_awake_ns"], [-20, -10])
