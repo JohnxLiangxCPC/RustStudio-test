@@ -52,11 +52,11 @@ def requests(lines, lower, upper):
     return result
 
 
-def inspect(lines, records, driver, lower, upper, pause=None):
-    """Export relative timings only. A log precedes timerfd_settime, not a wakeup."""
-    timers = requests(lines, lower, upper)
-    clocks = []
-    for row in records:
+def profile(records, driver, lower, upper):
+    """Read each driver block with its own clock, including recovery submissions."""
+    events = {}
+    previous = None
+    for i, row in enumerate(records):
         if row.get("type") != "clock":
             continue
         stamp = row["nsec"]
@@ -64,19 +64,55 @@ def inspect(lines, records, driver, lower, upper, pause=None):
             raise ValueError("invalid profiler time")
         if lower <= stamp <= upper:
             if (row["id"] != driver or row["rate"] != "1/48000" or type(row["duration"]) is not int
-                    or row["duration"] != 128 or clocks and stamp < clocks[-1]):
+                    or row["duration"] != 128 or previous is not None and stamp < previous):
                 raise ValueError("unexpected driver clock")
-            clocks.append(stamp)
-    if not clocks or clocks[0]-lower > 5333336 or upper-clocks[-1] > 5333336:
+            previous = stamp
+            if i+1 == len(records) or records[i+1].get("type") != "driver":
+                raise ValueError("missing driver block")
+            block = records[i+1]
+            flags, cycle, status = row["flags"], row["cycle"], block["status"]
+            if (block["id"] != driver or type(flags) is not int or not 0 <= flags < 2**32
+                    or type(cycle) is not int or not 0 <= cycle < 2**32
+                    or status not in ("not-triggered", "triggered", "awake", "finished", "inactive", "unknown")):
+                raise ValueError("invalid driver recovery observation")
+            # SPA_IO_CLOCK_FLAG_XRUN_RECOVER applies to the graph, not a follower.
+            events.setdefault(stamp, []).append((bool(flags & 2), status, cycle))
+    if not events or next(iter(events))-lower > 5333336 or upper-previous > 5333336:
         raise ValueError("incomplete profiler window")
-    counts = Counter(clocks)
+    return events
+
+
+def recovery(events):
+    """Preserve observed flags independently of status and follower counters."""
+    total = repeated = paired = 0
+    statuses = Counter()
+    for rows in events.values():
+        for i, (recovering, status, cycle) in enumerate(rows):
+            if recovering:
+                total += 1
+                statuses[status] += 1
+                repeated += len(rows) > 1
+                # Check the immediate predecessor within this exact timestamp.
+                if i and rows[i-1] == (False, "triggered", cycle) and status == "finished":
+                    paired += 1
+    return dict(flagged=total, on_repeated_time=repeated, triggered_then_recovered=paired,
+                flagged_status=dict(statuses))
+
+
+def inspect(lines, records, driver, lower, upper, pause=None):
+    """Export relative timings only. A log precedes timerfd_settime, not a wakeup."""
+    timers = requests(lines, lower, upper)
+    events = profile(records, driver, lower, upper)
+    counts = Counter({t: len(items) for t, items in events.items()})
+    clocks = sum(counts.values())
     targets = list(timers)
     delta = [timers[t]-t for t in targets]
     repeats = [t for t in counts if counts[t] > 1]
     missing = [t for t in timers if not counts[t]]
     unmatched = [t for t in counts if t not in timers]
-    report = dict(requests=len(timers), clocks=len(clocks), timer_only=len(missing),
-                  profiler_only=len(unmatched), duplicate_rows=len(clocks)-len(counts),
+    report = dict(requests=len(timers), clocks=clocks, timer_only=len(missing),
+                  profiler_only=len(unmatched), duplicate_rows=clocks-len(counts),
+                  recovery=recovery(events),
                   repeat_groups=len(repeats), overdue=sum(d >= 0 for d in delta),
                   uncertain=sum(-999 <= d < 0 for d in delta), max_log_minus_target_ns=max(delta))
     # The next set_timeout is logged after spa_node_call_ready for this
@@ -85,6 +121,10 @@ def inspect(lines, records, driver, lower, upper, pause=None):
 
     def detail(t):
         item = dict(offset_ns=t-lower, copies=counts[t])
+        if counts[t]:
+            rows = events[t]
+            item["events"] = [dict(recover=flag, status=status, cycle_delta=c-rows[0][2])
+                              for flag, status, c in rows[:12]]
         if t in timers:
             i = indices[t]
             item["log_minus_target_ns"] = delta[i]

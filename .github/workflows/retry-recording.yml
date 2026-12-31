@@ -1,7 +1,7 @@
-name: Check timer observations on the private PipeWire dummy driver
+name: Count graph recovery submissions on independent driver deadlines
 on:
   push:
-    branches: [probe/driver-recovery-20261231]
+    branches: [probe/driver-status-20261231]
 permissions:
   contents: read
 env:
@@ -44,7 +44,9 @@ jobs:
                   time.sleep(.5)
                   start=time.monotonic_ns()
                   time.sleep(1)
-                  pause=hold(proc,f,9)
+                  for duration in (3,6,9,14):
+                      pause=hold(proc,f,duration)
+                      time.sleep(.25)
                   time.sleep(1)
                   end=time.monotonic_ns()
                   time.sleep(.5)
@@ -57,15 +59,7 @@ jobs:
                   log.seek(0)
                   driver=next(r["id"] for r in rows if r.get("type")=="clock")
                   summary=inspect(log,rows,driver,start,end,dict(offset_ns=pause[1]-start,observed_ns=pause[2]-pause[1]))
-                  events=[]
-                  for row in rows:
-                      if row.get("type")=="clock":
-                          c=row
-                      if row.get("type")=="driver" and pause[1]-5_000_000 <= c["nsec"] <= pause[2]+5_000_000:
-                          if not events: base=c["cycle"]
-                          events.append([c["nsec"]-pause[1],c["flags"],c["cycle"]-base,row["status"],row["signal"]-pause[1],row["finish"]-pause[1],row["xrun_count"]])
-                  for event in events: print("::notice::event "+json.dumps(event))
-                  for k in ("repeats","absent","pause"):
-                      print("::notice::"+k+" "+json.dumps(summary.pop(k))[:1400])
-                  print("::notice::"+json.dumps(summary))
+                  print("::notice::recovery "+json.dumps(summary["recovery"]))
+                  print("::notice::timers "+json.dumps({k:summary[k] for k in ("requests","clocks","timer_only","duplicate_rows","overdue")}))
+                  print("::notice::orders "+json.dumps([[e["status"]+str(int(e["recover"])) for e in r["events"]] for r in summary["repeats"]])[:700])
           PY

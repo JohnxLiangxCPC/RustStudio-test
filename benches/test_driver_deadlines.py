@@ -10,7 +10,7 @@ class DriverTimers(unittest.TestCase):
 
     def fixture(self, length):
         self.times = [WRAP+(i-2)*8_000_000//3 for i in range(length)]
-        self.clocks = [dict(type="clock", nsec=t, id=42, duration=128, rate="1/48000") for t in self.times]
+        self.clocks = [dict(type="clock", nsec=t, id=42, duration=128, rate="1/48000", flags=0, cycle=8) for t in self.times]
         self.lines = [self.line(t, t-2_500_000) for t in self.times]
 
     @staticmethod
@@ -20,7 +20,10 @@ class DriverTimers(unittest.TestCase):
                 f"set timeout {target}\n")
 
     def report(self, **kw):
-        return inspect(self.lines, self.clocks, 42, self.times[0], self.times[-1], **kw)
+        records = []
+        for row in self.clocks:
+            records.extend((row, dict(type="driver", id=42, status=row.get("status", "finished"))))
+        return inspect(self.lines, records, 42, self.times[0], self.times[-1], **kw)
 
     def test_monotonic_wrap_and_truncation(self):
         self.lines.insert(0, self.line(0, 0))
@@ -40,6 +43,27 @@ class DriverTimers(unittest.TestCase):
         self.assertEqual((repeat["copies"], repeat["previous_copies"]), (2, 0))
         self.assertEqual(repeat["next_log_minus_target_ns"], 166334)
         self.assertNotIn(str(WRAP), str(r))
+
+    def test_recovery_is_independent_of_timestamp_and_status(self):
+        self.clocks[2] = dict(self.clocks[3], status="triggered")
+        self.clocks[3]["flags"] = 6
+        self.clocks[4]["flags"] = 2
+        self.clocks[5]["flags"] = 4
+        result = self.report()
+        self.assertEqual(result["recovery"], dict(flagged=2, on_repeated_time=1, triggered_then_recovered=1,
+                                                  flagged_status=dict(finished=2)))
+        self.assertEqual(result["repeats"][0]["events"],
+                         [dict(recover=False, status="triggered", cycle_delta=0),
+                          dict(recover=True, status="finished", cycle_delta=0)])
+        self.clocks[3]["cycle"] += 1
+        self.assertEqual(self.report()["recovery"]["triggered_then_recovered"], 0)
+
+    def test_invalid_driver_recovery_block(self):
+        self.clocks[4]["flags"] = True
+        with self.assertRaises(ValueError):
+            self.report()
+        with self.assertRaisesRegex(ValueError, "missing driver block"):
+            inspect(self.lines, self.clocks, 42, self.times[0], self.times[-1])
 
     def test_unknown_stamp_is_not_rounded_to_match(self):
         self.clocks[2]["nsec"] += 1
