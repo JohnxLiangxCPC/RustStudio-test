@@ -261,7 +261,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
     schedule = checkpoints(reference_pause, pause_advance_ms)
     if temporary_player is not None:
         from full_hd_player import SCHEDULE, join, leave
-        if (temporary_player not in (128, 512) or quantum is not None or player_frames is not None
+        if (temporary_player not in (128, 256, 512) or quantum is not None or player_frames is not None
                 or reference_pause or trace_encoder or not (trace_cycles and decode_audio_gaps and aac_edits)):
             raise ValueError("need negotiated recording with traced edited audio and a single temporary player")
         schedule = SCHEDULE
@@ -624,8 +624,10 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             report["aac_losses"], report["aac_cuts"] = decode_losses(
                 folder, report["files"], decoded, text, tracks, SECONDS * RATE, edited=aac_edits, gst=gst_aac)
             if "temporary" in report:
+                from full_hd_phase import compare
                 from full_hd_player import transition_audio
                 transition_audio(report["temporary"], decoded, tracks, SECONDS * RATE)
+                compare(report["temporary"], decoded, tracks, SECONDS * RATE)
         report["stage"] = stage
     report["stage"] = "complete"
 
@@ -641,7 +643,7 @@ if __name__ == "__main__":
     parser.set_defaults(quantum=256)
     parser.add_argument("--player-frames", type=int, choices=(128, 256, 512),
                         help="request playback latency in frames on the negotiated graph")
-    parser.add_argument("--temporary-player", type=int, choices=(128, 512),
+    parser.add_argument("--temporary-player", type=int, choices=(128, 256, 512),
                         help="join a second silent playback client from 15 to 45 seconds")
     load = parser.add_mutually_exclusive_group()
     load.add_argument("--extra-encoder", dest="encoder_fps", action="store_const", const=30,

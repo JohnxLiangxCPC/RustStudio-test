@@ -1,7 +1,7 @@
-name: Check both audio streams when low latency playback starts and stops
+name: Compare tone phase before and after latency changes
 on:
   push:
-    branches: [probe/linux-negotiated-period-reversal-20261231]
+    branches: [probe/linux-player-tone-phase-20261231]
 permissions:
   contents: read
 env:
@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_lite_mixer_onsets test_full_hd_audio test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_native_dispatch test_full_hd_pairs test_worker_trace_pair 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_native_dispatch test_full_hd_pairs test_worker_trace_pair 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -61,7 +61,7 @@ jobs:
               dpkg-query -W pipewire-bin
               python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --temporary-player 512 || failed=1
               python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --temporary-player 128 || failed=1
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --temporary-player 128 --extra-encoder --extra-encoder-nice 0 || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --temporary-player 256 || failed=1
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           python3 - "$RUNNER_TEMP/results" <<'PYTHON'
