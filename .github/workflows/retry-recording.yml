@@ -1,7 +1,7 @@
-name: Verify copied CLI and Lite picture cadence reports
+name: Compare PipeWire driver wait intervals against controls
 on:
   push:
-    branches: [probe/verify-copied-picture-reports-20261231]
+    branches: [probe/driver-wait-summary-20261231]
 permissions:
   contents: read
 env:
@@ -15,11 +15,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify capture ownership and playback analysis
+      - name: Verify driver intervals and counter bounds
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_pipewire_manual_recovery test_lite_pictures test_source_pictures 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_full_hd_one_packet test_full_hd_preceding test_full_hd_one_packet_report test_full_hd_empty_schedule test_recording_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }

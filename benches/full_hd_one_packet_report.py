@@ -27,6 +27,45 @@ def verify_counts(take, entry, gaps):
             raise ValueError("counter windows disagree")
 
 
+def driver_group(take, entry, gap):
+    """Use the system input consistently, preserving absent samples and controls."""
+    size = entry["frames"]
+    prior = take["preceding"]["system"][entry["indices"]["system"]]
+    prev = (prior["wait_ns"] if prior and not prior["offset"]
+            and prior["frames"] == prior["cycle"] == prior["driver"] == size else None)
+    back = gap["wait_ns"]
+    if prev is None or back is None:
+        waits = "unknown"
+    else:
+        waits = ("neither", "prior", "return", "both")[
+            (prev*48_000 >= size*10**9) + 2*(back*48_000 >= size*10**9)]
+    spacing = (gap["dispatch"].get("spacing") or {}).get("gap")
+    ns = spacing.get("input_ns") if spacing else None
+    short = "unknown" if ns is None else "short" if ns*96_000 < size*10**9 else "ordinary"
+    center, left, right = (entry["driver"][k] for k in ("gap", "before", "after"))
+    for row in (center, left, right):
+        if row is None:
+            continue
+        for key in ("through_signal", "until_next_tick"):
+            lo, hi = row[key]["wait_ns"]
+            if (any(type(n) is not int or n < 0 for n in (lo, hi) if n is not None)
+                    or None not in (lo, hi) and lo > hi):
+                raise ValueError("invalid server wait bounds")
+    if None in (center, left, right):
+        return waits, short, "unknown", "unknown", "unknown"
+
+    def higher(key):
+        lo = center[key]["wait_ns"][0]
+        maxima = [side[key]["wait_ns"][1] for side in (left, right)]
+        if lo is None or None in maxima:
+            return "unknown"
+        return "higher" if lo > max(maxima) else "not_proven"
+
+    later = center["offset_ns"] > max(left["offset_ns"], right["offset_ns"])
+    return (waits, short, "later" if later else "not_later",
+            higher("through_signal"), higher("until_next_tick"))
+
+
 def summarize(take):
     strict = take["stage"] == "complete"
     if (not strict and take["stage"] != "profile") or strict == ("discontinuity" in take):
@@ -48,6 +87,7 @@ def summarize(take):
             expected.append((loss["start"], size, indices, gaps))
     frames = Counter()
     groups = Counter()
+    drivers = Counter()
     for (start, size, indices, gaps), entry in zip(expected, take["one_packet"], strict=True):
         if (entry["start"], entry["frames"], entry["indices"]) != (start, size, indices):
             raise ValueError("decoded loss disagrees with single packet trace")
@@ -56,6 +96,8 @@ def summarize(take):
             frames["unmatched"] += size
             continue
         verify_counts(take, entry, gaps)
+        if "driver" in entry:
+            drivers[driver_group(take, entry, gaps["system"])] += 1
         if compare(entry["whole"], entry["before"], entry["after"]) != entry["change"]:
             raise ValueError("wrong scheduling comparison")
         frames["matched"] += size
@@ -79,10 +121,15 @@ def summarize(take):
         groups[recorder, edges, change["server"]["wait_ns"], change["capture"]["wait_ns"]] += size
     if frames["decoded"] > take["capture"]["both"]:
         raise ValueError("single packet frames exceed shared loss")
-    return dict(continuous_clock=strict, player_frames=take["player_frames"], shared=take["capture"]["both"],
-                decoded=frames["decoded"], matched=frames["matched"], unmatched=frames["unmatched"],
-                groups=[dict(recorder=r, xruns=x, server=s, capture=c, frames=n)
-                        for (r, x, s, c), n in sorted(groups.items())])
+    result = dict(continuous_clock=strict, player_frames=take["player_frames"], shared=take["capture"]["both"],
+                  decoded=frames["decoded"], matched=frames["matched"], unmatched=frames["unmatched"],
+                  groups=[dict(recorder=r, xruns=x, server=s, capture=c, frames=n)
+                          for (r, x, s, c), n in sorted(groups.items())])
+    if drivers:
+        result["driver_groups"] = [
+            dict(waits=w, spacing=s, signal=d, through_signal=a, until_next_tick=b, events=n)
+            for (w, s, d, a, b), n in sorted(drivers.items())]
+    return result
 
 
 if __name__ == "__main__":

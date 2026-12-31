@@ -46,6 +46,41 @@ class PacketSummary(TestCase):
         with self.assertRaisesRegex(ValueError, "counter"):
             summarize(t)
 
+    def test_driver_groups_use_two_control_bounds_and_preserve_unknowns(self):
+        t = trial()
+        row = t["one_packet"][0]
+        t["preceding"] = dict(system=[dict(wait_ns=2_666_666, offset=0, frames=128, cycle=128, driver=128)])
+        gap = t["cycles"]["system"]["gaps"][0]
+        gap["dispatch"]["spacing"] = dict(gap=dict(input_ns=1_333_333))
+        self.assertNotIn("driver_groups", summarize(t))
+
+        def signal(offset, lo, hi):
+            return dict(offset_ns=offset, through_signal=dict(wait_ns=[lo, hi]),
+                        until_next_tick=dict(wait_ns=[None, 5]))
+
+        row["driver"] = dict(gap=signal(30, 6, 8), before=signal(2, 0, 5), after=signal(3, 2, 4))
+        self.assertEqual(summarize(t)["driver_groups"], [
+            dict(waits="neither", spacing="short", signal="later", through_signal="higher",
+                 until_next_tick="unknown", events=1)])
+        gap["dispatch"]["spacing"]["gap"]["input_ns"] += 1
+        t["preceding"]["system"][0]["wait_ns"] += 1
+        row["driver"]["after"] = signal(30, 0, 6)
+        self.assertEqual(summarize(t)["driver_groups"], [
+            dict(waits="prior", spacing="ordinary", signal="not_later", through_signal="not_proven",
+                 until_next_tick="unknown", events=1)])
+        t["preceding"]["system"][0]["offset"] = 1
+        self.assertEqual(summarize(t)["driver_groups"][0]["waits"], "unknown")
+        t["preceding"]["system"][0] = None
+        row["driver"]["before"] = None
+        del gap["dispatch"]["spacing"]
+        self.assertEqual(summarize(t)["driver_groups"], [
+            dict(waits="unknown", spacing="unknown", signal="unknown", through_signal="unknown",
+                 until_next_tick="unknown", events=1)])
+        for lo, hi in ((-1, 2), (2, 1), (None, -1)):
+            row["driver"]["gap"] = signal(5, lo, hi)
+            with self.subTest(lo=lo, hi=hi), self.assertRaisesRegex(ValueError, "server wait"):
+                summarize(t)
+
     def test_reject_inconsistent_reports(self):
         for case in ("edge", "order", "threshold", "scheduler", "mix", "summary"):
             t = trial()
