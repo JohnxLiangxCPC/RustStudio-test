@@ -27,6 +27,11 @@ class RecoveryTimeline(unittest.TestCase):
                                    next_log_minus_finish_ns=129_000,
                                    before={"pw-play": dict(status="triggered", signal_ns=-2_651_000)}))
 
+    def test_profiler_empty_end_marker(self):
+        expected = self.read()
+        self.rows.append({})
+        self.assertEqual(self.read(), expected)
+
     def test_skip_unpaired_snapshot(self):
         for change in (dict(cycle=16), dict(nsec=self.target-1), dict(flags=2)):
             self.rows[0] = dict(self.clock, **change)

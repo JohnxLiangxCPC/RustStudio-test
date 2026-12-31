@@ -18,7 +18,7 @@ def snapshot(records, index, graph, target):
     result = {}
     for i in range(index+2, len(records)):
         row = records[i]
-        if row["type"] != "follower":
+        if row.get("type") != "follower":
             break
         name = row["name"]
         if name not in FOLLOWERS:
@@ -44,7 +44,8 @@ def timeline(records, graph, timers, lower, upper, limit):
     result = []
     prior = None
     for i, clock in enumerate(records):
-        if clock["type"] != "clock" or not lower <= clock["nsec"] <= upper:
+        # pw-profiler -J terminates its array with an empty object.
+        if clock.get("type") != "clock" or not lower <= clock["nsec"] <= upper:
             continue
         target, cycle = clock["nsec"], clock["cycle"]
         driver = records[i+1]
