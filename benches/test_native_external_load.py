@@ -3,8 +3,47 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from native_external_load import Competition, plans
+from native_external_load import Competition, plans, restart_report
 from pipewire_retry_recording import trial
+
+
+def recording():
+    history = {}
+    for n in range(4):
+        cuts = [dict(file=i, start=start, frames=frames, first_peak=1/(n+1), rest_peak=0)
+                for i, start, frames in ((2, 46528, 48128), (3, 94656, 1344))]
+        history[n] = dict(cuts=cuts, weak_positions=[])
+    return dict(segments=3, windows=200, weak_positions=[], history=history)
+
+
+class RestartEvidence(unittest.TestCase):
+    def test_merge_each_weak_position_without_dropping_late_changes(self):
+        take = recording()
+        window = dict(start=46560, restart_frames=480, shared_frames=0,
+                      independent=["system_left"], continuous=[])
+        take["weak_positions"].append(window)
+        take["history"][0]["weak_positions"].append(window)
+        take["history"][2]["weak_positions"].append(dict(window, start=47040, independent=["system_right"]))
+        report = restart_report(take)
+        self.assertEqual(report["cut_starts"], [46528, 94656])
+        self.assertEqual(report["peak_errors"][3][1], [.25, 0])
+        first, later = report["weak_windows"]
+        self.assertEqual(first["replay"], [["system_left"], [], [], []])
+        self.assertEqual(later["replay"], [[], [], ["system_right"], []])
+
+    def test_reject_misaligned_and_missing_replays(self):
+        take = recording()
+        take["history"][3]["cuts"][0]["start"] += 1
+        with self.assertRaisesRegex(ValueError, "shifted"):
+            restart_report(take)
+        del take["history"][3]
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            restart_report(take)
+        take = recording()
+        take["history"][2]["weak_positions"].append(dict(
+            start=480, restart_frames=0, shared_frames=5, continuous=["microphone_left"], independent=[]))
+        with self.assertRaisesRegex(ValueError, "missing continuous"):
+            restart_report(take)
 
 
 class NativeLoad(unittest.TestCase):

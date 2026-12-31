@@ -1,7 +1,7 @@
-name: Verify native Linux MP4 deadlines under unpinned external video load
+name: Compare AAC restart windows with native capture gaps under encoder load
 on:
   push:
-    branches: [probe/native-unshadow-schedule-20261231]
+    branches: [probe/native-aac-restarts-20261231]
 permissions:
   contents: read
 env:

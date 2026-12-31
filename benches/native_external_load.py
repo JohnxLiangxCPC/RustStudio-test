@@ -61,6 +61,50 @@ class Competition:
         return result
 
 
+def restart_report(take):
+    """Compare unedited MP4 cuts against the same AAC packets decoded continuously."""
+    from recording_content import SHORT
+
+    history = take["history"]
+    if set(history) != set(range(4)) or history[0]["weak_positions"] != take["weak_positions"]:
+        raise ValueError("incomplete or mismatched restart evidence")
+    length = take["windows"] * SHORT
+    cuts = history[0]["cuts"]
+    grid = [(c["file"], c["start"], c["frames"]) for c in cuts]
+    if not grid or len(grid) != take["segments"] - 1:
+        raise ValueError("missing MP4 cut")
+    end = length
+    for i in reversed(range(len(grid))):
+        file, start, frames = grid[i]
+        if file != i + 2 or start <= 0 or frames <= 0 or start + frames != end:
+            raise ValueError("invalid restart timeline")
+        end = start
+    peaks = []
+    windows = {}
+    for depth in range(4):
+        data = history[depth]
+        if [(c["file"], c["start"], c["frames"]) for c in data["cuts"]] != grid:
+            raise ValueError("history shifted presentation")
+        peaks.append([[c["first_peak"], c["rest_peak"]] for c in data["cuts"]])
+        for w in data["weak_positions"]:
+            start = w["start"]
+            fields = {k: w[k] for k in ("start", "restart_frames", "shared_frames", "continuous")}
+            if (not 0 <= start <= length - SHORT or start % SHORT
+                    or not 0 <= w["shared_frames"] <= SHORT or not 0 <= w["restart_frames"] <= SHORT):
+                raise ValueError("invalid tone window")
+            entry = windows.setdefault(start, dict(fields, replay=[None] * 4))
+            if (any(entry[k] != v for k, v in fields.items())
+                    or entry["replay"][depth] is not None):
+                raise ValueError("inconsistent tone window")
+            entry["replay"][depth] = w["independent"]
+    for w in windows.values():
+        if w["continuous"] and None in w["replay"]:
+            raise ValueError("missing continuous tone window")
+        w["replay"] = [labels or [] for labels in w["replay"]]
+    return dict(cut_starts=[g[1] for g in grid], peak_errors=peaks,
+                weak_windows=[windows[i] for i in sorted(windows)])
+
+
 def run(cli, portal, plan):
     row = dict(plan, stage="start")
     with ExitStack() as stack:
@@ -73,7 +117,7 @@ def run(cli, portal, plan):
         "residence", "p95_ms", "system", "microphone", "both", "any_missing", "xruns",
         "weak", "capture_wait_ns", "measured_ns", "encoder_wait_ns")}
     return dict(plan, **metrics, load=row["load"], pictures=row["standalone"]["pictures"],
-                segments=row["standalone"]["segments"])
+                segments=row["standalone"]["segments"], aac=restart_report(row["standalone"]))
 
 
 if __name__ == "__main__":
