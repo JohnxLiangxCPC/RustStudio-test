@@ -254,10 +254,18 @@ def checkpoints(reference_pause, advance_ms):
 
 def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False,
           reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None,
-          trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False):
+          trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False,
+          temporary_player=None):
     from cut_pressure import Load
     from native_priority import recorder_error
     schedule = checkpoints(reference_pause, pause_advance_ms)
+    if temporary_player is not None:
+        from full_hd_player import SCHEDULE, join, leave
+        if (temporary_player not in (128, 512) or quantum is not None or player_frames is not None
+                or reference_pause or trace_encoder or not (trace_cycles and decode_audio_gaps and aac_edits)):
+            raise ValueError("need negotiated recording with traced edited audio and a single temporary player")
+        schedule = SCHEDULE
+    phase_points = []
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         video_dir = root / "video"
@@ -314,6 +322,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         tone = root / "tone.wav"
         run(audio, "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
             "sine=frequency=660:sample_rate=48000:duration=100", "-ac", "2", tone)
+        if temporary_player is not None:
+            silence = root / "silence.wav"
+            run(audio, "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                "anullsrc=r=48000:cl=stereo:d=50", silence)
         client = audio.copy()
         client.pop("PIPEWIRE_LATENCY", None)
         client.pop("PIPEWIRE_QUANTUM", None)
@@ -384,6 +396,16 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                     try:
                         proc.wait(timeout=max(0, epoch+second-time.monotonic()))
                     except sp.TimeoutExpired:
+                        if temporary_player is not None:
+                            if second == 15:
+                                extra = join(start, run, nodes, link, client, audio, silence, temporary_player)
+                                continue
+                            if second == 45:
+                                leave(extra, proc, nodes, audio)
+                                continue
+                            if second not in (1, SECONDS-2):
+                                phase_points.append(sample(handle))
+                                continue
                         if reference_pause and index == 1:
                             from pipewire_retry_recording import pause_recorder
                             begin = time.monotonic_ns()
@@ -395,6 +417,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                             load.begin(recorder, task.parent)
                             quota_start = quota_sample(*members)
                         points.append(sample(handle))
+                        if temporary_player is not None:
+                            phase_points.append(points[-1])
                         if len(points) == 2:
                             report["cgroup"] = quota_report(quota_start, quota_sample(*members), points)
                             load.end(recorder, task.parent)
@@ -437,7 +461,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         logs = (root / "audio.log", diagnostics) if trace_wakeups else None
         try:
             finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause,
-                   logs=logs, decode_audio_gaps=decode_audio_gaps, aac_edits=aac_edits, gst_aac=gst_aac)
+                   logs=logs, decode_audio_gaps=decode_audio_gaps, aac_edits=aac_edits, gst_aac=gst_aac,
+                   temporary_player=temporary_player, phase_points=phase_points)
         except ProfileBreak:
             if activity_rows is not None and "packets" in report:
                 from encoder_activity import activity
@@ -500,7 +525,7 @@ def clock_context(records, lower, upper, error):
 
 
 def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause, *, logs=None,
-           decode_audio_gaps=False, aac_edits=False, gst_aac=False):
+           decode_audio_gaps=False, aac_edits=False, gst_aac=False, temporary_player=None, phase_points=None):
     """Check the files even when the profiler cannot prove cycle continuity."""
     report["stage"] = "profile"
     try:
@@ -511,6 +536,10 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         records = json.load(raw)
         worker = observe(records, graph, *points, quantum)
         report["worker"] = worker
+        if temporary_player is not None:
+            from full_hd_player import analyze
+            report["stage"] = "temporary player"
+            report["temporary"] = analyze(records, phase_points, temporary_player, report["input_sizes"], text)
         if trace_cycles:
             from full_hd_cycles import summarize
             from full_hd_dispatch import verify_recorder
@@ -594,6 +623,9 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             from full_hd_audio import decode_losses
             report["aac_losses"], report["aac_cuts"] = decode_losses(
                 folder, report["files"], decoded, text, tracks, SECONDS * RATE, edited=aac_edits, gst=gst_aac)
+            if "temporary" in report:
+                from full_hd_player import transition_audio
+                transition_audio(report["temporary"], decoded, tracks, SECONDS * RATE)
         report["stage"] = stage
     report["stage"] = "complete"
 
@@ -609,6 +641,8 @@ if __name__ == "__main__":
     parser.set_defaults(quantum=256)
     parser.add_argument("--player-frames", type=int, choices=(128, 256, 512),
                         help="request playback latency in frames on the negotiated graph")
+    parser.add_argument("--temporary-player", type=int, choices=(128, 512),
+                        help="join a second silent playback client from 15 to 45 seconds")
     load = parser.add_mutually_exclusive_group()
     load.add_argument("--extra-encoder", dest="encoder_fps", action="store_const", const=30,
                       help="run a second synthetic 1080p30 x264 workload without pinning CPUs")
@@ -653,7 +687,8 @@ if __name__ == "__main__":
         parser.error("--extra-encoder-nice requires an extra encoder")
     if args.trace_encoder and (not enabled or not args.trace_cycles or args.reference_pause):
         parser.error("--trace-encoder requires an extra encoder, --trace-cycles and no reference pause")
-    result = dict(quantum=args.quantum, extra_encoder=enabled, extra_encoder_fps=args.encoder_fps,
+    result = dict(quantum=args.quantum, temporary_player=args.temporary_player,
+                  extra_encoder=enabled, extra_encoder_fps=args.encoder_fps,
                   player_frames=args.player_frames)
     try:
         trial(*(p.resolve(strict=True) for p in (args.cli, args.portal, args.pattern)),
@@ -661,7 +696,7 @@ if __name__ == "__main__":
               reference_pause=args.reference_pause, player_frames=args.player_frames, trace_encoder=args.trace_encoder,
               encoder_nice=args.extra_encoder_nice, trace_wakeups=args.trace_wakeups,
               decode_audio_gaps=args.decode_audio_gaps, pause_advance_ms=args.pause_advance_ms,
-              aac_edits=args.aac_edits, gst_aac=args.gst_aac)
+              aac_edits=args.aac_edits, gst_aac=args.gst_aac, temporary_player=args.temporary_player)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

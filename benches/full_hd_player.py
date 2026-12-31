@@ -1,0 +1,76 @@
+"""Observe a silent second playback client joining and leaving a live Full HD recording."""
+import json
+import subprocess
+
+from probe_drivers import INPUTS, check_packet_order, size_clocks, switch_summary
+from recording_content import SHORT, stereo_windows
+from recording_xruns import profiles
+from worker_trace_pair import NODES, PORTS, stop, wait_for
+
+NAME = "studio-temporary-player"
+SCHEDULE = (1, 14, 15, 16, 44, 45, 46, 58)
+
+
+def join(start, run, nodes, link, client, audio, silence, frames):
+    proc = start(["pw-play", "--target", "0", "--latency", str(frames), "-P",
+                  "{ node.name=" + NAME + " }", silence], client, stderr=subprocess.DEVNULL)
+    node, serial = wait_for(proc, lambda: nodes(audio).get(NAME))
+    objects = json.loads(run(audio, "pw-dump"))
+    props, = [o["info"]["props"] for o in objects if o["id"] == node]
+    if props["object.serial"] != serial or props.get("node.latency") != f"{frames}/48000":
+        raise ValueError("temporary playback request changed")
+    run(audio, "pw-cli", "set-param", str(node), "PortConfig", PORTS.replace("Input", "Output"))
+    link(NAME+":output", "test-output:playback")
+    return proc
+
+
+def leave(player, recorder, nodes, audio):
+    if player.poll() is not None:
+        raise RuntimeError("temporary player exited before removal")
+    stop(player)
+    wait_for(recorder, lambda: NAME not in nodes(audio))
+
+
+def schedule_report(points):
+    from pipewire_retry_recording import worker_intervals
+    if len(points) != 6:
+        raise ValueError("expected three steady samples and two transitions")
+    rows = worker_intervals(points)
+    return [dict(phase=phase, span_ns=span, cpu_ns=cpu, wait_ns=wait, slices=slices)
+            for phase, (span, cpu, wait, slices) in zip(
+                ("before", "join", "during", "leave", "after"), rows, strict=True)]
+
+
+def analyze(records, points, frames, sizes, text):
+    """Check the counter at both sides of each change and retain relative times only."""
+    windows = [(a[1], b[0]) for a, b in zip(points[::2], points[1::2], strict=True)]
+    clocks = profiles(records)
+    result = dict(switch=[512, frames, 512], worker=schedule_report(points))
+    observed = {}
+    for source, node in zip(INPUTS, NODES, strict=True):
+        cycles = [c for c in clocks[node] if windows[0][0] <= c["stamp"] <= windows[-1][1]]
+        observed[source] = cycles
+        raw = sizes[source]
+        result[source] = dict(raw, rejected=raw["rejected_frames"],
+                              profile=switch_summary(cycles, node, windows, result["switch"]))
+    check_packet_order(text, result, observed)
+    size_clocks(text, result)
+    return result
+
+
+def transition_audio(report, pcm, tracks, frames):
+    """Use actual per-input packet positions, not the time a client was launched."""
+    for name in INPUTS:
+        for change in report[name]["boundaries"]:
+            if change.get("startup"):
+                continue
+            origin = change["start"]
+            start, end = origin - 10*SHORT, origin + 10*SHORT
+            if not 0 <= start < end <= frames:
+                raise ValueError("incomplete packet transition audio")
+            change["tones"] = stereo_windows(pcm, range(start, end, SHORT))
+            change["missing"] = {}
+            for source in INPUTS:
+                change["missing"][source] = sum(
+                    max(0, min(end, row["start"]+row["frames"])-max(start, row["start"]))
+                    for row in tracks[source]["losses"])
