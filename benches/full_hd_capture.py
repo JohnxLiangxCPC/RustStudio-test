@@ -274,12 +274,16 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False,
           temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
           recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False,
-          paired_delay_us=None, encoder_batch=False, capture_slice=None, no_profiler=False):
+          paired_delay_us=None, encoder_batch=False, capture_slice=None, no_profiler=False,
+          trace_driver_timers=False):
     from cut_pressure import Load
     from native_priority import recorder_error
     if no_gap_trace and (trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
                          or aac_edits or temporary_player is not None or recorder_lock or recorder_nice is not None):
         raise ValueError("ordinary recording cannot use tracing scenarios")
+    if trace_driver_timers and (not trace_cycles or temporary_player is not None
+                                or not (quantum == 128 or quantum is None and player_frames == 128)):
+        raise ValueError("driver timers require cycle tracing and a continuous 128-frame period")
     schedule = checkpoints(reference_pause, pause_advance_ms)
     if recorder_nice is not None and (type(recorder_nice) is not int or recorder_nice not in (0, 5)
                                      or not trace_cycles or temporary_player is not None
@@ -339,9 +343,13 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             env = dict(os.environ, XDG_RUNTIME_DIR=str(directory), XDG_CONFIG_HOME=str(directory),
                        PIPEWIRE_REMOTE=remote, PIPEWIRE_RUNTIME_DIR=str(directory), LC_ALL="C")
             daemon_env, sink = env, sp.DEVNULL
-            if trace_wakeups and remote == REMOTE:
-                from node_wakeups import logging_env
-                daemon_env = logging_env(env, 4)
+            if (trace_wakeups or trace_driver_timers) and remote == REMOTE:
+                if trace_driver_timers:
+                    import driver_deadlines
+                    daemon_env = driver_deadlines.logging_env(env, trace_nodes=trace_wakeups)
+                else:
+                    from node_wakeups import logging_env
+                    daemon_env = logging_env(env, 4)
                 sink = stack.enter_context((root / "audio.log").open("wb"))
             daemon = start(["pipewire", "-c", config], daemon_env, stdout=sp.DEVNULL, stderr=sink)
             wait_for(daemon, (directory / remote).is_socket)
@@ -586,7 +594,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause,
                    logs=logs, decode_audio_gaps=decode_audio_gaps, aac_edits=aac_edits, gst_aac=gst_aac,
                    temporary_player=temporary_player, phase_points=phase_points, release=release,
-                   initial=initial, paired=paired)
+                   initial=initial, paired=paired, driver_log=root / "audio.log" if trace_driver_timers else None)
         except ProfileBreak:
             if paired is not None and "packets" in report:
                 from full_hd_schedule import attach
@@ -673,7 +681,7 @@ def clock_context(records, lower, upper, error):
 
 def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause, *, logs=None,
            decode_audio_gaps=False, aac_edits=False, gst_aac=False, temporary_player=None, phase_points=None,
-           release=None, initial=None, paired=None):
+           release=None, initial=None, paired=None, driver_log=None):
     """Check the files even when the profiler cannot prove cycle continuity."""
     report["stage"] = "profile"
     try:
@@ -682,6 +690,15 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             from node_wakeups import collect
             report["node_logs"], signals = collect(logs[0].read_text(), logs[1], graph)
         records = json.load(raw)
+        if driver_log is not None:
+            from driver_deadlines import inspect
+            try:
+                with driver_log.open() as lines:
+                    report["driver_deadlines"] = inspect(lines, records, graph["Dummy-Driver"][0],
+                                                         points[0][1], points[1][0], report.get("audio_server_pause"))
+            except (OSError, ValueError, KeyError, TypeError, IndexError):
+                # Keep the profile failure and independent file checks even if the timer log is incomplete.
+                report["driver_timer_error"] = "invalid driver timer evidence"
         worker = observe(records, graph, *points, quantum)
         report["worker"] = worker
         if temporary_player is not None:
@@ -796,6 +813,9 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                 report["stage"] = "preceding packets"
                 report["preceding"] = preceding_packets(records, points[0][1], points[1][0], text, tracks)
         report["stage"] = stage
+    if "driver_timer_error" in report:
+        report["stage"] = "driver timers"
+        raise ValueError(report["driver_timer_error"])
     report["stage"] = "complete"
 
 
@@ -836,6 +856,8 @@ if __name__ == "__main__":
                         help="record without --trace-gaps and verify the ordinary summary")
     parser.add_argument("--trace-cycles", action="store_true",
                         help="match individual mixer gaps to packet dispatch and driver cycles")
+    parser.add_argument("--trace-driver-timers", action="store_true",
+                        help="audit private Dummy-Driver deadlines for continuous 128-frame cycle traces")
     parser.add_argument("--trace-wakeups", action="store_true",
                         help="compare private PipeWire node logs with profiler counter changes")
     parser.add_argument("--decode-audio-gaps", action="store_true",
@@ -891,7 +913,7 @@ if __name__ == "__main__":
               args.quantum, result, extra_encoder=enabled, encoder_fps=args.encoder_fps, trace_cycles=args.trace_cycles,
               reference_pause=args.reference_pause, player_frames=args.player_frames, trace_encoder=args.trace_encoder,
               encoder_nice=args.extra_encoder_nice, encoder_batch=args.extra_encoder_batch,
-              trace_wakeups=args.trace_wakeups,
+              trace_wakeups=args.trace_wakeups, trace_driver_timers=args.trace_driver_timers,
               decode_audio_gaps=args.decode_audio_gaps, pause_advance_ms=args.pause_advance_ms,
               aac_edits=args.aac_edits, gst_aac=args.gst_aac, temporary_player=args.temporary_player,
               lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first,

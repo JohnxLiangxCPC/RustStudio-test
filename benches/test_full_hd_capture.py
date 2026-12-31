@@ -9,6 +9,43 @@ import full_hd_capture as hd
 
 
 class MinuteTests(unittest.TestCase):
+    def test_driver_trace_requires_continuous_short_period(self):
+        for quantum, options in ((None, {}), (128, {}), (256, dict(trace_cycles=True)),
+                                 (None, dict(trace_cycles=True, temporary_player=128))):
+            with self.assertRaisesRegex(ValueError, "driver timers"):
+                hd.trial(None, None, None, quantum, {}, trace_driver_timers=True, **options)
+
+    @patch("full_hd_capture.verify_files", return_value=[{"video_packets": 1}])
+    @patch("full_hd_capture.observe")
+    def test_timer_failure_does_not_hide_broken_profile_or_skip_files(self, observe, decode):
+        points = [(1, 2, (1, 2, 3)), (10, 12, (2, 3, 4))]
+        graph = {"Dummy-Driver": [42]}
+        for broken in (False, True):
+            observe.side_effect = hd.ProfileBreak(4, 4, 1) if broken else None
+            report = {}
+            with self.assertRaises(hd.ProfileBreak if broken else ValueError):
+                hd.finish(report, "folder", io.StringIO("[]"), graph, points, 128, "", False, None,
+                          driver_log=hd.Path("missing") / "timer.log")
+            self.assertIn("driver_timer_error", report)
+            self.assertEqual(report["files"], decode.return_value)
+            self.assertEqual("discontinuity" in report, broken)
+            self.assertEqual(report["stage"], "profile" if broken else "driver timers")
+
+    @patch("full_hd_capture.verify_files", return_value=[])
+    @patch("full_hd_capture.observe", side_effect=hd.ProfileBreak(4, 4, 1))
+    @patch("driver_deadlines.inspect", return_value={"requests": 9})
+    def test_timer_evidence_survives_strict_rejection(self, audit, observe, decode):
+        points = [(1, 2, (1, 2, 3)), (10, 12, (2, 3, 4))]
+        report = {"audio_server_pause": {"offset_ns": 2}}
+        with patch.object(hd.Path, "open", return_value=io.StringIO("")) as log:
+            with self.assertRaises(hd.ProfileBreak):
+                hd.finish(report, "folder", io.StringIO("[]"), {"Dummy-Driver": [42]}, points, 128, "", False,
+                          None, driver_log=hd.Path("timer.log"))
+        audit.assert_called_once_with(log.return_value, [], 42, 2, 10, report["audio_server_pause"])
+        self.assertEqual(report["driver_deadlines"], audit.return_value)
+        decode.assert_called_once()
+
+
     def test_ordinary_summary_requires_both_trace_headers_absent(self):
         system = "system gap trace: 0 intervals, 0 omitted\n"
         both = system + system.replace("system", "microphone")
