@@ -140,6 +140,45 @@ class ServiceReport(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "split disagrees"):
                 analyze(t)
 
+    def test_unique_recovery_is_observed_even_without_a_repeated_clock(self):
+        import test_driver_deadlines
+        from driver_deadlines import inspect
+
+        example = test_driver_deadlines.DriverTimers()
+        example.fixture(9)
+        example.clocks[4]["flags"] = 2
+        rows = []
+        for clock in example.clocks:
+            t = clock["nsec"]
+            rows.extend((clock, dict(type="driver", id=42, status="finished", signal=t-100_000,
+                                     awake=t+50_000, finish=t+60_000)))
+        start, end = example.times[0], example.times[-1]
+        trace = inspect(example.lines, rows, 42, start, end, graph={})
+        target = example.times[4]
+        timeline = Timeline([(t, t+100, (0, 3000000 if t > target+50000 else 0, i), (0, 0, i))
+                             for i, t in enumerate(range(start, end, 20000))])
+        paired = dict(timer_charges=observe(trace, timeline, start, end))
+        take = dict(stage="complete", driver_deadlines=trace, paired_workers=paired)
+        r = analyze(take)
+        self.assertEqual(r["windows"], [])
+        self.assertEqual(r["entries"], [dict(offset_ns=target-start, ready_ns=50000,
+                                              charge_ns=dict(server=3000000, capture=0))])
+        self.assertEqual(r["singletons"][0]["target_charge_ns"]["server"], 0)
+        single, = trace["single_recoveries"]
+        for change in (dict(copies=2), dict(events=[]), dict(offset_ns=0)):
+            trace["single_recoveries"] = [single | change]
+            with self.assertRaises(ValueError):
+                analyze(take)
+        trace["single_recoveries"] = []
+        with self.assertRaisesRegex(ValueError, "missing singleton"):
+            analyze(take)
+        # Older archives still list the event but cannot recover its measurement.
+        del trace["single_recoveries"]
+        paired["timer_charges"] = []
+        older = analyze(take)
+        self.assertIsNone(older["entries"][0]["charge_ns"])
+        self.assertNotIn("singletons", older)
+
     def test_no_anomalies_on_continuous_clock(self):
         trace = dict(absent=[], repeats=[], repeat_groups=0, duplicate_rows=0, timer_only=0, profiler_only=0)
         report = dict(stage="complete", driver_deadlines=trace, paired_workers=dict(timer_charges=[]))

@@ -136,6 +136,10 @@ def inspect(lines, records, driver, lower, upper, pause=None, *, graph=None):
 
     report["repeats"] = [detail(t) for t in repeats[:LIMIT]]
     report["absent"] = [detail(t) for t in missing[:LIMIT]]
+    # Recovery may be the sole observation at a target, including the
+    # unique boundary shared by two rejected windows.
+    single = [t for t, rows in events.items() if len(rows) == 1 and rows[0][0]]
+    report["single_recoveries"] = [detail(t) for t in single[:LIMIT]]
     if graph is not None:
         from driver_recovery import timeline
         report["timeline"] = timeline(records, graph, timers, lower, upper, LIMIT)

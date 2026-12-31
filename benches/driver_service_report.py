@@ -123,9 +123,28 @@ def details(trace, paired):
     """Reject incomplete rows instead of treating an older report as measured zero."""
     if "timer_charges" not in paired:
         return None
-    expected = sorted(trace["absent"] + trace["repeats"], key=lambda x: x["offset_ns"])
-    if len(expected) != trace["timer_only"]+trace["repeat_groups"]:
+    expected = trace["absent"] + trace["repeats"]
+    if (len(trace["absent"]) != count(trace["timer_only"])
+            or len(trace["repeats"]) != count(trace["repeat_groups"])
+            or any(count(e["copies"]) for e in trace["absent"])
+            or any(count(e["copies"]) < 2 for e in trace["repeats"])):
         raise ValueError("truncated timer detail")
+    if "single_recoveries" in trace:
+        single = trace["single_recoveries"]
+        totals = trace["recovery"]
+        if len(single) != count(totals["flagged"])-count(totals["on_repeated_time"]):
+            raise ValueError("missing singleton recovery")
+        for entry in single:
+            event, = entry["events"]
+            if (count(entry["copies"]) != 1 or event["recover"] is not True or event["cycle_delta"] != 0
+                    or "log_minus_target_ns" not in entry):
+                raise ValueError("invalid singleton recovery")
+            if "timeline" in trace:
+                row, = [r for r in trace["timeline"] if r["offset_ns"] == entry["offset_ns"]]
+                if row["status"] != event["status"]:
+                    raise ValueError("inconsistent singleton status")
+        expected += single
+    expected.sort(key=lambda x: x["offset_ns"])
     output = {}
     for timer, data in zip(expected, paired["timer_charges"], strict=True):
         offset = count(timer["offset_ns"])
@@ -165,10 +184,23 @@ def analyze(take):
     trace = take["driver_deadlines"]
     paired = take["paired_workers"]
     detail = details(trace, paired)
+    recovery = {}
+    if "timeline" in trace and "recovery" in trace:
+        if len(trace["timeline"]) != count(trace["recovery"]["flagged"]):
+            raise ValueError("incomplete recovery timeline")
+        # Never borrow a counter from an adjacent or repeated timestamp.
+        recovery["entries"] = [
+            dict(offset_ns=e["offset_ns"], ready_ns=e.get("ready_ns"),
+                 charge_ns=(detail or {}).get(e["offset_ns"], {}).get("ready_charge_ns"))
+            for e in trace["timeline"]]
+    if detail is not None and "single_recoveries" in trace:
+        # Only strict interior targets belong to a repeat window. Keep
+        # singletons in one dedicated list even if two windows touch.
+        recovery["singletons"] = [detail.pop(row["offset_ns"]) for row in trace["single_recoveries"]]
     if take["stage"] == "complete" and "discontinuity" not in take:
         if any(count(trace[k]) for k in ("duplicate_rows", "repeat_groups", "timer_only", "profiler_only")):
             raise ValueError("conflicting continuous profile")
-        return dict(continuous_clock=True, windows=[], observed=detail is not None)
+        return dict(continuous_clock=True, windows=[], observed=detail is not None, **recovery)
     proof = audit(take)
     data = take["discontinuity"]["unaligned"]
     rows = []
@@ -185,7 +217,7 @@ def analyze(take):
         rows.append(row)
     if detail is not None and set(detail) != used:
         raise ValueError("timer outside repeated windows")
-    return dict(continuous_clock=False, windows=rows, observed=detail is not None)
+    return dict(continuous_clock=False, windows=rows, observed=detail is not None, **recovery)
 
 
 if __name__ == "__main__":

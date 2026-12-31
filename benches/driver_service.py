@@ -32,8 +32,8 @@ def bracket(samples, lower, upper, origin, start, end):
 def observe(trace, samples, lower, upper):
     """Separate repeated and missing profiler stamps. Export only relative times."""
     rows = []
-    for key in ("absent", "repeats"):
-        for entry in trace[key]:
+    for key in ("absent", "repeats", "single_recoveries"):
+        for entry in trace.get(key, ()):
             offset = entry["offset_ns"]
             target = lower+offset
             before = target+entry["log_minus_target_ns"]
