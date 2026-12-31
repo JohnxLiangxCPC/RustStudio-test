@@ -8,6 +8,22 @@ from probe_drivers import DRIVERS, configure
 
 
 class DualDriverLoad(unittest.TestCase):
+    def test_priority_pairs_only_change_external_encoder_nice(self):
+        from dual_driver_load import collect, priority_cases
+
+        rows = list(priority_cases())
+        self.assertEqual(len(rows), 16)
+        self.assertEqual(len({(r["slot"], r["shared_cpu"], r["separate"]) for r in rows}), 8)
+        for a, b in zip(rows[::2], rows[1::2], strict=True):
+            self.assertEqual((a["cut"], a["primary_quantum"], a["quantum"]), (None, 256, 256))
+            self.assertEqual({a["encoder_nice"], b["encoder_nice"]}, {0, 10})
+            self.assertEqual(dict(a, encoder_nice=b["encoder_nice"]), b)
+        for shared in (True, False):
+            first = [r["encoder_nice"] for r in rows[::2] if r["shared_cpu"] == shared]
+            self.assertEqual(sorted(first), [0, 0, 10, 10])
+        with self.assertRaisesRegex(ValueError, "one comparison"):
+            next(collect(None, priority=True, controls=True))
+
     def test_align_50_ms_onsets_repeated_clocks_and_unknown_edges(self):
         from dual_driver_bins import timeline
 

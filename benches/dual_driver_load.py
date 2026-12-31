@@ -48,6 +48,19 @@ def period_cases(secondary="microphone"):
             yield dict(case, cut=None, primary_quantum=primary, quantum=other)
 
 
+def priority_cases():
+    """Pair both driver assignments and encoder placements at the shorter period."""
+    for row in cases():
+        reverse = bool(row["slot"]) ^ row["shared_cpu"] ^ (row["separate"] == "system")
+        for nice in ((10, 0) if reverse else (0, 10)):
+            yield dict(row, cut=None, primary_quantum=256, encoder_nice=nice)
+
+
+def server_policy(server):
+    tid = int(server.name)
+    return os.sched_getscheduler(tid), os.getpriority(os.PRIO_PROCESS, tid)
+
+
 def packet_periods(row):
     """The profiler covers two windows. Preserve full-run packet evidence separately."""
     result = {}
@@ -92,6 +105,8 @@ def observe(cli, daemon, load, row, toggle):
         raise ValueError("unexpected initial server placement")
     os.sched_setaffinity(int(server.name), target)
     load.begin(cli, task)
+    if "encoder_nice" in row:
+        policy = server_policy(server)
     start = time.monotonic_ns()
     data = [[], []]
     with (task / "schedstat").open("rb") as a, (server / "schedstat").open("rb") as b:
@@ -116,6 +131,10 @@ def observe(cli, daemon, load, row, toggle):
     if (server_worker(daemon.pid) != (server, born) or os.sched_getaffinity(int(server.name)) != target
             or load.capture & target):
         raise ValueError("server task or placement changed")
+    if "encoder_nice" in row:
+        if server_policy(server) != policy or load.priority["encoder_nice"] != row["encoder_nice"]:
+            raise ValueError("server or encoder scheduling changed")
+        row["priority"] = dict(load.priority, server_policy=policy[0], server_nice=policy[1])
     row["load"] = load.summary
     return data, (begin, detached, restoring, end)
 
@@ -192,21 +211,25 @@ def match(output, epoch, row, observations, records, graph):
         row["windows"].append(window)
 
 
-def collect(binary, *, controls=False, driver_order=False, explicit_periods=None):
+def collect(binary, *, controls=False, driver_order=False, explicit_periods=None, priority=False):
     from probe_relink import trial
-    if sum((controls, driver_order, explicit_periods is not None)) > 1:
+    if sum((controls, driver_order, explicit_periods is not None, priority)) > 1:
         raise ValueError("select only one comparison")
     trials = order_cases() if driver_order else cases(controls=controls)
     if explicit_periods is not None:
         trials = period_cases(explicit_periods)
+    if priority:
+        trials = priority_cases()
     for case in trials:
         trial(binary, case)
         result = {k: case.get(k) for k in ("slot", "shared_cpu", "separate", "cut", "load", "change_frames",
                                           "mix", "windows", "interruptions")}
         if driver_order:
             result["first_period"] = case["first_period"]
-        if explicit_periods is not None:
+        if explicit_periods is not None or priority:
             result["packets"] = case["packets"]
+        if priority:
+            result["priority"] = case["priority"]
         yield result
 
 
@@ -217,7 +240,8 @@ if __name__ == "__main__":
     mode.add_argument("--controls", action="store_true", help="pair each cut with a continuously linked probe")
     mode.add_argument("--driver-order", action="store_true", help="reverse driver registration on continuous inputs")
     mode.add_argument("--explicit-periods", choices=INPUTS, help="route on the second of two forced drivers")
+    mode.add_argument("--priority", action="store_true", help="pair external encoder nice 0 and 10 at 256 frames")
     args = parser.parse_args()
     for result in collect(args.cli.resolve(), controls=args.controls, driver_order=args.driver_order,
-                          explicit_periods=args.explicit_periods):
+                          explicit_periods=args.explicit_periods, priority=args.priority):
         print(json.dumps(result), flush=True)

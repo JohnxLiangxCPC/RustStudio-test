@@ -1,7 +1,7 @@
-name: Match waits upstream and capture xruns to dual driver loss in 50 ms bins
+name: Pair external encoder nice values at two 256-frame driver periods
 on:
   push:
-    branches: [probe/dual-driver-50ms-20261231]
+    branches: [probe/dual-driver-priority-20261231]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
         shell: bash
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-pipewire,linux-codecs 2>&1 | tee "$RUNNER_TEMP/build" || { grep -A5 '^error' "$RUNNER_TEMP/build" | cut -c1-196 | sed 's/^/::error::/'; exit 1; }
-      - name: Compare two forced periods with fixed system driver assignment
+      - name: Compare external encoder priority at matched placements
         shell: bash
         run: |
           failed=0
@@ -48,14 +48,14 @@ jobs:
               python3 -B - <<PYTEST
           import json, traceback
           from pathlib import Path
-          from dual_driver_load import period_cases
+          from dual_driver_load import priority_cases
           from probe_relink import trial
           failures=0
-          for case in period_cases("system"):
+          for case in priority_cases():
               try:
                   trial(Path("/probe"),case)
-                  assert case["stage"]=="complete"
-                  data={k:case.get(k) for k in ("stage","slot","shared_cpu","separate","packets","cut","load","change_frames","mix","windows","interruptions")}
+                  assert case["stage"]=="complete" and case["priority"]["frames"] > 0
+                  data={k:case.get(k) for k in ("stage","slot","shared_cpu","separate","packets","cut","load","change_frames","mix","windows","interruptions","priority")}
                   if data["interruptions"] and data["interruptions"]["confirmed"]:
                       assert data["interruptions"]["verified_ranges"] and data["interruptions"]["wait_sources"]
                       assert data["interruptions"]["return_zeros"]

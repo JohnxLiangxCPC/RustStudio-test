@@ -807,7 +807,8 @@ def trial(binary, row):
         if row.get("stall") in ("series", "dual-load"):
             from cut_pressure import Load
             period = row["quantum"] if row["stall"] == "dual-load" else row["pressure_quantum"]
-            load = Load(stack, row["slot"], row["shared_cpu"], period)
+            nice = row.get("encoder_nice") if row["stall"] == "dual-load" else None
+            load = Load(stack, row["slot"], row["shared_cpu"], period, encoder_nice=nice)
             epoch = time.monotonic_ns()
             env["RUSTSTUDIO_MIX_EPOCH_NS"] = str(epoch)
         mic = "tone-mic:capture"
