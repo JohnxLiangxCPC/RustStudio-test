@@ -222,10 +222,12 @@ impl Comparison {
         let (previous, current) = (self.previous?, self.current?);
         let before = previous.distinct()?;
         let after = current.distinct()?;
-        // Compare a deliberate slice change even if neither take lost
-        // samples. Ordinary clean saves keep the compact view.
+        // A changed time slice or observed packet duration can affect
+        // scheduling even when neither recording lost samples.
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-        if previous.short_audio_slice != current.short_audio_slice {
+        if previous.short_audio_slice != current.short_audio_slice
+            || packet_change(previous, current).is_some()
+        {
             return Some((previous, current));
         }
         (before > 0 || after > 0).then_some((previous, current))
@@ -276,8 +278,31 @@ fn change(old_len: u64, new_len: u64, before: u64, after: u64, scale: u32, unit:
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn packet_change(previous: Saved, current: Saved) -> Option<(u64, u64)> {
+    if previous.mode != current.mode
+        || previous.request != current.request
+        || previous.steady_requested != current.steady_requested
+        || previous.short_audio_slice != current.short_audio_slice
+    {
+        return None;
+    }
+    // Use raw measurements only. A request need not match the graph period.
+    let fixed = |take: Saved| {
+        let [Some((lo, hi)), Some(mic)] = take.packets else {
+            return None;
+        };
+        (lo > 0 && lo == hi && mic == (lo, hi)).then_some(lo)
+    };
+    let before = fixed(previous)?;
+    let after = fixed(current)?;
+    (before != after).then_some((before, after))
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
 fn worker_change(previous: Saved, current: Saved) -> Option<String> {
-    if previous.short_audio_slice == current.short_audio_slice {
+    if previous.short_audio_slice == current.short_audio_slice
+        && packet_change(previous, current).is_none()
+    {
         return None;
     }
     // Never substitute lifetime counters when either post-preview sample is missing.
@@ -338,9 +363,20 @@ fn report(previous: Saved, current: Saved) -> String {
             slice(current.short_audio_slice),
         )
         .unwrap();
-        if let Some(delta) = worker_change(previous, current) {
-            write!(text, "\n{delta}").unwrap();
-        }
+    }
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    if let Some((a, b)) = packet_change(previous, current) {
+        write!(
+            text,
+            "\nPacket duration on both inputs  ·  {a} frames ({:.2} ms) → {b} frames ({:.2} ms)",
+            a as f64 / 48.0,
+            b as f64 / 48.0,
+        )
+        .unwrap();
+    }
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    if let Some(delta) = worker_change(previous, current) {
+        write!(text, "\n{delta}").unwrap();
     }
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     if previous.steady_requested || current.steady_requested {
@@ -605,6 +641,84 @@ mod tests {
         assert!(!text.contains("launcher"));
         lost.worker_cpus = Some(1);
         assert_eq!(report(clean, lost).matches("launcher").count(), 1);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn measured_packet_duration_compares_clean_saves_after_preview() {
+        use std::time::Duration;
+        use studio_platform::linux::audio::DispatchTiming;
+
+        let timing = DispatchTiming {
+            elapsed: Duration::from_secs(1),
+            runtime_ns: 10_000_000,
+            runnable_wait_ns: 3_000_000,
+            timeslices: 10,
+        };
+        let mut a = take(48000, [0, 0], 0);
+        a.packets = [Some((128, 128)); 2];
+        a.worker_timing = Some(timing);
+        let b = Saved {
+            packets: [Some((256, 256)); 2],
+            recording_timing: Some(DispatchTiming {
+                elapsed: Duration::from_secs(2),
+                runtime_ns: 20_000_000,
+                runnable_wait_ns: 2_000_000,
+                ..timing
+            }),
+            ..a
+        };
+        assert!(worker_change(a, b).is_none());
+        a.recording_timing = Some(timing);
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        app.recorder.gap_comparison.push(Some(a));
+        app.recorder.gap_comparison.push(Some(b));
+        let copied = copy_comparison(&mut app, egui::vec2(480.0, 900.0));
+        let line = "Packet duration on both inputs  ·  128 frames (2.67 ms) → 256 frames (5.33 ms)";
+        assert_eq!(copied.matches(line).count(), 1);
+        assert!(copied.contains("CPU unchanged  ·  Runnable wait down 2.00 ms/s"));
+        assert!(!copied.contains("Audio CPU time slice"));
+        assert!(report(b, a).contains("256 frames (5.33 ms) → 128 frames (2.67 ms)"));
+        assert!(report(b, a).contains("Runnable wait up 2.00 ms/s"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn measured_packet_duration_requires_matching_settings_and_fixed_inputs() {
+        let mut a = take(48000, [0, 0], 0);
+        a.packets = [Some((128, 128)); 2];
+        let mut b = a;
+        for packets in [
+            a.packets,
+            [Some((256, 256)), None],
+            [Some((256, 256)), Some((128, 128))],
+            [Some((128, 256)); 2],
+            [Some((0, 0)); 2],
+        ] {
+            b.packets = packets;
+            assert!(packet_change(a, b).is_none());
+            assert!(packet_change(b, a).is_none());
+        }
+        b.packets = [Some((256, 256)); 2];
+        assert_eq!(packet_change(a, b), Some((128, 256)));
+        for other in [
+            Saved {
+                mode: RecordingMode::FullHd30,
+                ..b
+            },
+            Saved { request: 480, ..b },
+            Saved {
+                steady_requested: true,
+                ..b
+            },
+            Saved {
+                short_audio_slice: true,
+                ..b
+            },
+        ] {
+            assert!(packet_change(a, other).is_none());
+        }
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
