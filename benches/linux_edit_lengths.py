@@ -17,7 +17,10 @@ def layout(directory, seconds):
     clock = Timeline("linux", seconds, 300, aac_edits=True)
     for index, path in enumerate(files, 1):
         part = inspect_packets(path, clock.interval, linux_edits=True)
-        if part.frames > clock.interval:
+        # This fixture prepends a black frame before the first 30-frame GOP.
+        # The first eligible IDR follows frame 9001, then every 9000 frames.
+        expected = min(clock.target-clock.frames, clock.interval + int(index == 1))
+        if part.frames != expected:
             raise ValueError("expected keyframe on five-minute cut")
         clock.append(part, index == len(files))
     if clock.frames != clock.target:

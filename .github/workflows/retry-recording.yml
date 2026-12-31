@@ -1,7 +1,7 @@
 name: Measure synchronized audio and video handoffs across Linux MP4 cuts
 on:
   push:
-    branches: [probe/synced-edit-clocks-20261231]
+    branches: [probe/first-linux-idr-20261231]
 permissions:
   contents: read
 env:
@@ -32,12 +32,13 @@ jobs:
           docker run --rm -v "$PWD/target/release/examples/segment_soak:/soak:ro" -v "$PWD/benches:/project/benches:ro" debian:trixie-slim sh -ec '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
-              apt-get install -yqq --no-install-recommends python3 python3-gi gir1.2-gstreamer-1.0 ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+              apt-get install -yqq --no-install-recommends python3 python3-gi gir1.2-gstreamer-1.0 ffmpeg mpv gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
               /soak /tmp/take 1212 300 --sync-linux-edited 0 0
+              python3 -B /project/benches/linux_edit_lengths.py /tmp/take 1212
               python3 -B /project/benches/linux_edit_clock.py /tmp/take 1212
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 1 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             tail -9 "$RUNNER_TEMP/errors" | cut -c1-175 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

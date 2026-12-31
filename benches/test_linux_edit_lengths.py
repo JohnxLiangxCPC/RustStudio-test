@@ -26,6 +26,16 @@ class Lengths(unittest.TestCase):
     @patch("linux_edit_lengths.inventory", return_value=([Path("a")], None))
     @patch("linux_edit_lengths.inspect_packets")
     def test_reject_late_cut(self, inspect, inventory):
-        inspect.return_value = SimpleNamespace(frames=9001)
+        inspect.return_value = SimpleNamespace(frames=9002)
         with self.assertRaisesRegex(ValueError, "keyframe"):
-            layout(Path("."), 300)
+            layout(Path("."), 600)
+
+    @patch("linux_edit_lengths.inventory", return_value=([Path("a"), Path("b")], None))
+    @patch("linux_edit_lengths.inspect_packets")
+    def test_first_idr_includes_linux_lead(self, inspect, inventory):
+        common = dict(profile="1080p30", suffix=(1, 2, 3), packets=14065)
+        inspect.side_effect = [
+            SimpleNamespace(**common, frames=9001, leading=0, padding=960),
+            SimpleNamespace(**common, frames=9000, leading=2112, padding=448, prefix=(1, 2, 3))]
+        _, edits = layout(Path("."), 600)
+        self.assertEqual([e["frames"] for e in edits], [14_401_600, 14_400_000])
