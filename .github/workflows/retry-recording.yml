@@ -1,7 +1,7 @@
 name: Check paired Linux slice results
 on:
   push:
-    branches: [probe/check-slice-comparison-20261231]
+    branches: [probe/balanced-slice-replay-20261231]
 permissions:
   contents: read
   checks: read

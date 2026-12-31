@@ -43,7 +43,7 @@ class SliceSummary(TestCase):
         self.rows = [take(False, True), take(True), take(True), take(False)]
 
     def test_orders_scope_wait_denominator_and_overlap(self):
-        for rows in (self.rows, self.rows[1:]+self.rows[:1]):
+        for rows in (self.rows, self.rows[2:]+self.rows[:2]):
             data = compare(rows)
             self.assertEqual(data["inherited"]["missing"], 128)
             self.assertEqual(data["inherited"]["return_outside"], 128)
