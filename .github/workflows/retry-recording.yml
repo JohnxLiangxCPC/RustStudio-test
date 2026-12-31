@@ -1,7 +1,7 @@
-name: Replay preview comparisons and check the locked recording workspace
+name: Verify baseline preview report against the original job log
 on:
   push:
-    branches: [probe/lite-preview-paired-counter-replay-20261231]
+    branches: [probe/lite-preview-replay-533-20261231]
 permissions:
   contents: read
   checks: read
@@ -24,80 +24,66 @@ jobs:
           set -o pipefail
           python3 -B -m unittest test_lite_preview_restart test_full_hd_lock test_preview_watch test_preview_pressure test_preview_compare 2>&1 | tee "$RUNNER_TEMP/result" || { tail -16 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Verify both original revisions before analyzing the two profiles
+      - name: Verify job, checksum and full set of raw counter intervals
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
           out="$RUNNER_TEMP"
-          touch "$out/log"
-          trap 'tail -12 "$out/log" | sed "s/^/::error::/"' ERR
-          replay() {
-            label="$1"
-            id="$2"
-            sha="$3"
-            shift 3
-            for n in $(seq 1 60);do
-              status=$(gh api repos/$GITHUB_REPOSITORY/actions/jobs/$id --jq '.status')
-              if test "$status" = completed; then break; fi
-              sleep 12
-            done
-            test "$(gh api repos/$GITHUB_REPOSITORY/actions/jobs/$id --jq '[.head_sha,.conclusion]|join(" ")')" = "$sha success"
-            gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations?per_page=100" > "$out/notes"
-            python3 - "$out" 2> "$out/log" <<'PY'
-          import json,base64,hashlib,gzip,sys
-          from pathlib import Path
-          root=Path(sys.argv[1])
-          messages=[n["message"] for n in json.loads((root/"notes").read_bytes())]
-          _,length,sha=next(m for m in messages if m.startswith("LINKED ")).split()
-          chunks=sorted([m.split(" ")[1:] for m in messages if m.startswith("BYTES ")],key=lambda x:int(x[0].split("/")[0]))
-          assert [p for p,b in chunks]==[f"{j}/{len(chunks)}" for j in range(1,len(chunks)+1)]
-          raw=gzip.decompress(base64.b64decode("".join(v for _,v in chunks),validate=True))
-          assert len(raw)==int(length) and hashlib.sha256(raw).hexdigest()==sha
-          (root/"report").write_bytes(raw)
-          PY
-            python3 -B benches/preview_compare.py "$out/report" "$@" > "$out/$label" 2> "$out/log"
-          }
-          replay baseline 163961008577 19da8d96b8a12be7ce91ff1abf06d59ef5e7480a
-          replay loaded 163961562889 07b5339d381d1edd9a3498a1fac7e60f9180a1e4 --loaded
+          id=163961008577
+          for n in $(seq 1 60); do
+            status=$(gh api repos/$GITHUB_REPOSITORY/actions/jobs/$id --jq '.status')
+            if test "$status" = completed;then break;fi
+            sleep 12
+          done
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/jobs/$id --jq '.head_sha')" = "19da8d96b8a12be7ce91ff1abf06d59ef5e7480a"
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" > "$out/original" 2>/dev/null || { echo "::error::Unable to read original job log"; exit 1; }
           python3 - "$out" <<'PY'
-          import json,base64,hashlib,gzip,sys
+          import re,json,base64,hashlib,gzip,sys
           from pathlib import Path
           root=Path(sys.argv[1])
-          report={k:json.loads((root/k).read_bytes()) for k in ("baseline","loaded")}
-          raw=(json.dumps(report,indent=2)+"\n").encode()
-          print("::notice::LINKED",len(raw),hashlib.sha256(raw).hexdigest())
-          data=base64.b64encode(gzip.compress(raw)).decode()
-          parts=[data[i:i+3600] for i in range(0,len(data),3600)]
-          for i,part in enumerate(parts,1):
-              print(f"::notice::BYTES {i}/{len(parts)} {part}")
+          log=(root/"original").read_text(errors="replace")
+          msg=set(re.findall(r"LINKED (\d+) ([a-f0-9]{64})",log))
+          chunks=sorted(set(re.findall(r"BYTES (\d+)/(\d+) ([a-zA-Z0-9+/=]+)",log)),key=lambda p:int(p[0]))
+          print("::notice::Recovered",len(msg),"digests and",len(chunks),"blocks")
+          assert chunks and [(int(a),int(b)) for a,b,v in chunks]==[(j,len(chunks)) for j in range(1,len(chunks)+1)]
+          raw=gzip.decompress(base64.b64decode("".join(v for _,_,v in chunks),validate=True))
+          assert msg=={(str(len(raw)),hashlib.sha256(raw).hexdigest())}
+          (root/"report").write_bytes(raw)
+          rows=json.loads(raw)
+          for row in rows:
+              if "failure" in row:print("::error::",row)
+          assert rows and all(x.get("stage")=="complete" for x in rows)
           PY
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux desktop lints
-        run: python3 .github/cargo-check.py clippy --locked -p desktop --features linux-recording --no-deps -- -D warnings
-
-      - name: Check Linux recorder lints
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/jobs/$id --jq '.conclusion')" = success
+          python3 -B benches/preview_compare.py "$out/report" > "$out/summary" 2> "$out/log" || { tail -12 "$out/log" | sed 's/^/::error::/';exit 1; }
+          python3 - "$out" <<'PY'
+          import base64,gzip,hashlib,sys,json
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          raw=(root/"report").read_bytes()
+          for prefix,content in (("",raw),("TOTAL",(root/"summary").read_bytes())):
+              print("::notice::"+prefix+"LINKED",len(content),hashlib.sha256(content).hexdigest())
+              data=base64.b64encode(gzip.compress(content)).decode()
+              blocks=[data[i:i+3500] for i in range(0,len(data),3500)]
+              assert len(blocks)<=64
+              for i,block in enumerate(blocks,1):
+                  with (root/("batch"+str((i-1)//8)+".txt")).open("a") as f:
+                      print(f"::notice::{prefix}BYTES {i}/{len(blocks)} {block}",file=f)
+          PY
+      - name: Publish checked counters 1
+        run: if test -f "$RUNNER_TEMP/batch0.txt"; then cat "$RUNNER_TEMP/batch0.txt"; fi
+      - name: Publish checked counters 2
+        run: if test -f "$RUNNER_TEMP/batch1.txt"; then cat "$RUNNER_TEMP/batch1.txt"; fi
+      - name: Publish checked counters 3
+        run: if test -f "$RUNNER_TEMP/batch2.txt"; then cat "$RUNNER_TEMP/batch2.txt"; fi
+      - name: Publish checked counters 4
+        run: if test -f "$RUNNER_TEMP/batch3.txt"; then cat "$RUNNER_TEMP/batch3.txt"; fi
+      - name: Publish checked counters 5
+        run: if test -f "$RUNNER_TEMP/batch4.txt"; then cat "$RUNNER_TEMP/batch4.txt"; fi
+      - name: Publish checked counters 6
+        run: if test -f "$RUNNER_TEMP/batch5.txt"; then cat "$RUNNER_TEMP/batch5.txt"; fi
+      - name: Publish checked counters 7
+        run: if test -f "$RUNNER_TEMP/batch6.txt"; then cat "$RUNNER_TEMP/batch6.txt"; fi
+      - name: Publish checked counters 8
+        run: if test -f "$RUNNER_TEMP/batch7.txt"; then cat "$RUNNER_TEMP/batch7.txt"; fi
