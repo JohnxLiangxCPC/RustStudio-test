@@ -16,6 +16,24 @@ MODES = ("continuous", "independent")
 SIDES = ("left", "right")
 
 
+def speaker_windows(tones, count):
+    if set(tones) != set(ROUTES):
+        raise ValueError("missing decoded tone")
+    result = {}
+    lengths = []
+    for route in ROUTES:
+        channels = tones[route]
+        if set(channels) != set(SIDES):
+            raise ValueError("missing speaker")
+        for side in SIDES:
+            indices = channels[side]
+            if indices != sorted(set(indices)) or any(natural(i) >= count for i in indices):
+                raise ValueError("invalid weak window indices")
+            result[route, side] = set(indices)
+        lengths.append([len(channels[side]) for side in SIDES])
+    return result, lengths
+
+
 def weak_sets(decoded, frames):
     """Rebuild exact positions instead of subtracting aggregate weak counts."""
     count = frames // SHORT
@@ -27,20 +45,7 @@ def weak_sets(decoded, frames):
         raise ValueError("missing decode mode")
     result = {}
     for mode in MODES:
-        if set(path[mode]) != set(ROUTES):
-            raise ValueError("missing decoded tone")
-        result[mode] = {}
-        lengths = []
-        for route in ROUTES:
-            channels = path[mode][route]
-            if set(channels) != set(SIDES):
-                raise ValueError("missing speaker")
-            for side in SIDES:
-                indices = channels[side]
-                if indices != sorted(set(indices)) or any(natural(i) >= count for i in indices):
-                    raise ValueError("invalid weak window indices")
-                result[mode][route, side] = set(indices)
-            lengths.append([len(channels[side]) for side in SIDES])
+        result[mode], lengths = speaker_windows(path[mode], count)
         if lengths != decoded["weak"][mode]:
             raise ValueError("weak totals disagree with positions")
     return result
