@@ -61,6 +61,24 @@ def worker_rates(raw, scope="incl. preview"):
     return dict(elapsed_ns=elapsed, runtime_ns=runtime, wait_ns=wait, line=line)
 
 
+def worker_readings(text, scope):
+    """Bind each comparison line to the matching take's original slice counter."""
+    label = "after preview" if scope == "recording" else "incl. preview"
+    rows = [worker_rates(s, label) for s in re.findall(rf"^Lite {scope} scheduling (.*)$", text, re.M)]
+    counts = re.findall(rf"^Lite {scope} slices (.*)$", text, re.M)
+    if counts:
+        for row, line in zip(rows, counts, strict=True):
+            if row is None and line == "unavailable":
+                continue
+            raw, _, _ = line.partition(" ")
+            if row is None or not re.fullmatch(r"[0-9]{1,20}", raw) or int(raw) >= 1 << 64:
+                raise ValueError("inconsistent scheduling slice counters")
+            row["slices"] = int(raw)
+            shown = rate(int(raw), row["elapsed_ns"], 10**9)
+            row["line"] += f"  ·  {shown} scheduling slices/s"
+    return rows
+
+
 def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin_first=False, hold_second=False, require_first_gap=True):
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
@@ -85,13 +103,12 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             raise ValueError("worker CPU count differs from the native mask")
     if any(values and (len(values) != 2 or min(values) < 1) for values in (opened, cpus)):
         raise ValueError("incomplete CPU comparison")
-    timings = [worker_rates(raw) for raw in re.findall(r"^Lite saved scheduling (.*)$", text, re.M)]
+    timings = worker_readings(text, "saved")
     if timings and len(timings) != 2:
         raise ValueError("incomplete worker scheduling comparison")
     if not timings:
         timings = [None, None]
-    recorded = [worker_rates(raw, "after preview") for raw in
-                re.findall(r"^Lite recording scheduling (.*)$", text, re.M)]
+    recorded = worker_readings(text, "recording")
     if recorded and len(recorded) != 2:
         raise ValueError("incomplete recording worker scheduling comparison")
     if not recorded:
@@ -277,7 +294,7 @@ def packet_report(text, packets):
 
 
 def scheduling_change(text):
-    readings = [worker_rates(raw) for raw in re.findall(r"^Lite recording scheduling (.*)$", text, re.M)]
+    readings = worker_readings(text, "recording")
     if readings and len(readings) != 2:
         raise ValueError("incomplete post-preview scheduling counters")
     expected = []
@@ -285,16 +302,19 @@ def scheduling_change(text):
         def change(key):
             if key == "wait_ns" and not all(t[key] for t in readings):
                 return "unavailable"
-            old, new = (Fraction(t[key]*1000, t["elapsed_ns"]) for t in readings)
+            scale, unit = (10**9, "slices/s") if key == "slices" else (1000, "ms/s")
+            old, new = (Fraction(t[key]*scale, t["elapsed_ns"]) for t in readings)
             if old == new:
                 return "unchanged"
             direction = "up" if new > old else "down"
             amount = abs(new-old)
             shown = "<0.01" if amount < Fraction(1, 100) else f"{float(amount):.2f}"
-            return f"{direction} {shown} ms/s"
+            return f"{direction} {shown} {unit}"
 
         expected.append(f"Lite comparison After preview  ·  Audio thread CPU {change('runtime_ns')}"
                         f"  ·  Runnable wait {change('wait_ns')}")
+        if "slices" in readings[0]:
+            expected[0] += f"  ·  Scheduling {change('slices')}"
     if re.findall(r"^Lite comparison After preview.*$", text, re.M) != expected:
         raise ValueError("wrong post-preview scheduling change")
     if expected:

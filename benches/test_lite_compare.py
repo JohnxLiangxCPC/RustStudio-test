@@ -23,6 +23,23 @@ class PacketDuration(unittest.TestCase):
 
 
 class SingleWorkerRates(unittest.TestCase):
+    def test_comparison_uses_each_post_preview_slice_count(self):
+        from lite_compare import scheduling_change, worker_readings
+        text = ("Lite recording scheduling 1000000000 1 0\n"
+                "Lite recording slices 12 CPU <0.01 ms/s  ·  Runnable wait unavailable  ·  12.00 scheduling slices/s\n"
+                "Lite recording scheduling 2000000000 2 0\n"
+                "Lite recording slices 12 CPU <0.01 ms/s  ·  Runnable wait unavailable  ·  6.00 scheduling slices/s\n")
+        delta = ("Lite comparison After preview  ·  Audio thread CPU unchanged  ·  Runnable wait unavailable"
+                 "  ·  Scheduling down 6.00 slices/s\n")
+        a, b = worker_readings(text, "recording")
+        self.assertTrue(a["line"].endswith("12.00 scheduling slices/s"))
+        self.assertTrue(b["line"].endswith("6.00 scheduling slices/s"))
+        self.assertEqual(scheduling_change(text+delta), text)
+        for bad in (text, text+delta.replace("down", "up"), text.replace("slices 12", "slices 4")+delta,
+                    text.replace("slices 12", "slices -1")+delta, text.replace("slices 12", "missing", 1)+delta):
+            with self.assertRaises(ValueError):
+                scheduling_change(bad)
+
     def test_each_snapshot_keeps_its_own_counters(self):
         text = ("Lite saved slices 10 CPU 1.00 ms/s  ·  Runnable wait unavailable  ·  5.00 scheduling slices/s\n"
                 "Lite recording slices unavailable\n"
