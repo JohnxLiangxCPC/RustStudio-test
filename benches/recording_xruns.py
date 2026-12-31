@@ -318,9 +318,13 @@ def gap_edges(text, name, counts, pairs):
 
 def adjacent_delta(cycles, node, i):
     """Only a consecutive pair of visible follower samples can isolate one increment."""
-    if not 0 < i < len(cycles):
+    if i <= 0:
         return None
-    old, new = cycles[i-1], cycles[i]
+    # The windowed reader retains a sparse mapping of return neighbourhoods.
+    try:
+        old, new = cycles[i-1], cycles[i]
+    except (IndexError, KeyError):
+        return None
     if (node not in old["inputs"] or node not in new["inputs"]
             or ticks(new["stamp"]) - ticks(old["stamp"]) != old["duration"]):
         return None

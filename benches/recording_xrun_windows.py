@@ -8,7 +8,7 @@ import re
 from full_hd_pairs import wait_buckets
 from mix_buckets import RATE, WINDOW_SECONDS
 from recording_xruns import (NODES, gap_edges, gap_history, mixer_report, observe_wake,
-                             profile_cycles, ticks, wake_stats)
+                             profile_cycles, return_cycles, ticks, wake_stats)
 
 
 WINDOW = WINDOW_SECONDS * RATE
@@ -597,6 +597,10 @@ class Track:
         self.pairs, self.omitted = gap_history(text, name, allow_prefix=True)
         self.endpoints = {int(t) for pair in self.pairs for t in pair}
         self.counts = {}
+        self.ordinal = -1
+        self.positions = {}
+        self.returns = {int(b) for _, b in self.pairs} if not self.omitted else set()
+        self.nearby = {}
         self.clock = None
         self.previous = None
         self.invalid = None
@@ -634,6 +638,16 @@ class Track:
             elif prior and frame <= ticks(prior["stamp"]):
                 delta = frame - ticks(prior["stamp"])
                 self.invalid = f"non-increasing driver clock ({delta} frames)"
+        self.ordinal += 1
+        if self.returns and not self.invalid:
+            if frame in self.endpoints:
+                self.positions[frame] = self.ordinal
+            # Keep at most three small observations per return, independent of
+            # recording length and five-minute boundaries. Never retain follower JSON.
+            if frame in self.returns or (prior and ticks(prior["stamp"]) in self.returns):
+                for idx, row in ((self.ordinal-1, prior), (self.ordinal, cycle)):
+                    if row is not None and idx not in self.nearby:
+                        self.nearby[idx] = {k: row[k] for k in ("stamp", "duration", "inputs")}
         # Ignore unrelated trailing observations after the last visible node.
         # A reappearance makes every intervening driver observation relevant.
         if value is None:
@@ -687,6 +701,12 @@ class Track:
         gaps = gap_edges(text, self.name, counts, self.pairs)
         result = dict(cycles=cycles, visible=visible, xruns=self.last-self.baseline,
                       omitted_gaps=self.omitted, gaps=gaps, windows=self.windows)
+        if self.omitted:
+            result["return_cycles"] = None
+        else:
+            spans = [(self.positions[int(a)], self.positions[int(b)]) if gap["window"] == "matched" else None
+                     for (a, b), gap in zip(self.pairs, gaps, strict=True)]
+            result["return_cycles"] = return_cycles(self.nearby, self.node, self.pairs, spans)
         if coverage := raw_wait_coverage(text, self.name, gaps, self.omitted):
             result["raw_gap_waits"] = coverage
         return result

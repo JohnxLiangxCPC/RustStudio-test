@@ -1,7 +1,7 @@
-name: Check offline recording return and following cycle reports
+name: Check bounded return observations across five-minute windows
 on:
   push:
-    branches: [probe/return-counters-short-recording-20261231]
+    branches: [probe/long-recording-return-counters-20261231]
 permissions:
   contents: read
 env:

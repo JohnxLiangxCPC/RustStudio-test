@@ -75,6 +75,8 @@ def verify(result):
                     raise ValueError("wrong wake counts")
             if stats["flat"]["peak_ns"] != 99 or (i and stats["rise"]["p50_ns"] != i*PER_WINDOW % 100):
                 raise ValueError("wrong wake delay")
+        if track["return_cycles"] != [dict(cycle=PER_WINDOW+1, returning=0, following=0)]:
+            raise ValueError("a rise before the packet return was charged to the wrong cycle")
         gap, = track["gaps"]
         if (gap["xrun_delta"], gap["wait_ns"], gap["window"]) != (1, 0 if not mic else None, "matched"):
             raise ValueError("wrong gap endpoint pairing")
@@ -114,6 +116,7 @@ def main():
         print(json.dumps(dict(profile_bytes=raw.stat().st_size, seconds=round(elapsed, 3),
                               pulse_seconds=result["mix_loss"]["pulse_loss"]["seconds"],
                               peak_kib=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+                              return_cycles=result["system"]["return_cycles"],
                               windows=WINDOWS, cycles=CYCLES, shared=[w["shared"] for w in result["mix_windows"]],
                               xruns=[result[n]["xruns"] for n in ("system", "microphone")])))
 

@@ -40,11 +40,31 @@ class WindowReports(unittest.TestCase):
         self.assertEqual(result["mix_loss"], detailed["mix_loss"])
         for name in ("system", "microphone"):
             track = result[name]
-            for key in ("cycles", "xruns", "gaps"):
+            for key in ("cycles", "xruns", "gaps", "return_cycles"):
                 self.assertEqual(track[key], detailed[name][key])
             self.assertEqual(track["windows"][0]["wake_stats"], detailed[name]["wake_stats"])
         for private in ("unrelated", "ruststudio-", "1000000000"):
             self.assertNotIn(private, json.dumps(result))
+
+    def test_return_and_following_are_independent_across_windows(self):
+        self.rows[-1:-1] = [dict(self.rows[26], nsec=1_030_000_000), self.rows[27],
+                            dict(self.rows[29], xrun_count=79)]
+        with patch.object(windows, "WINDOW", 480):
+            mic = windows.report(self.text, self.rows)["microphone"]
+        self.assertEqual(mic["return_cycles"], [dict(cycle=2, returning=1, following=2)])
+        self.assertEqual([w["xruns"] for w in mic["windows"]], [0, 1, 1, 2])
+        del self.rows[19]
+        mic = windows.report(self.text, self.rows)["microphone"]
+        self.assertEqual(mic["return_cycles"], [dict(cycle=2, returning=None, following=2)])
+
+    def test_only_return_neighbours_are_retained(self):
+        track = windows.Track("microphone", "ruststudio-mic", self.text)
+        for i in range(500):
+            track.add(2, dict(driver=2, stamp=10**9+i*10**7, duration=480, rate="1/48000",
+                              inputs={"ruststudio-mic": i}, followers={"ruststudio-mic": {}}))
+        self.assertEqual(set(track.nearby), {1, 2, 3})
+        self.assertTrue(all(set(row) == {"stamp", "duration", "inputs"} for row in track.nearby.values()))
+        self.assertEqual(len(track.positions), 2)
 
     def test_cross_window_pair_retains_previous_signal_and_counter(self):
         for i in range(3):
@@ -119,6 +139,8 @@ class WindowReports(unittest.TestCase):
             recording_xruns.report(text, self.rows)
         result = windows.report(text, self.rows)
         self.assertEqual(result["system"]["omitted_gaps"], 3)
+        self.assertIsNone(result["system"]["return_cycles"])
+        self.assertEqual(result["microphone"]["return_cycles"], [dict(cycle=2, returning=1, following=None)])
         self.assertEqual(len(result["system"]["gaps"]), 64)
         self.assertEqual(result["system"]["gaps"][0]["xrun_delta"], 0)
         self.assertEqual(result["microphone"]["omitted_gaps"], 0)
