@@ -20,6 +20,37 @@ def fixture():
 
 
 class EmptyPair(unittest.TestCase):
+    def test_keep_unknown_levels_and_validate_each_decoded_speaker(self):
+        take = fixture()
+        self.assertIsNone(summarize(take)["pairs"][0]["decoded"])
+        loss, = take["aac_losses"]
+
+        def window(level, restart, delta):
+            return dict(restart_frames=restart, max_difference=delta,
+                        independent=dict(rms=[level, .25]), continuous=dict(rms=[.25, level]))
+
+        loss["missing"] = window(2**-.5, 35, 1)
+        loss["empty_windows"] = [
+            dict(start=40, frames=128, marked="neither", **window(0, 0, .25)),
+            dict(start=168, frames=128, marked="both", **window(1, 35, 1))]
+        def read():
+            return summarize(take)["pairs"][0]["decoded"]
+
+        self.assertEqual(read()["marked"]["restart_frames"], 35)
+        a, b = loss["empty_windows"]
+        for field, value in (("marked", "system_only"), ("start", 167), ("restart_frames", 34),
+                             ("max_difference", .5), ("continuous", dict(rms=[.25, .75])),
+                             ("independent", dict(rms=[float("nan"), .25])), ("buffered_holes", 1)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                loss["empty_windows"][1] = dict(b, **{field: value})
+                read()
+        loss["empty_windows"][1] = b
+        a["buffered_holes"], b["buffered_holes"], loss["buffered_holes"] = 0, 128, 128
+        self.assertEqual(read()["unmarked"]["buffered_holes"], 0)
+        a["buffered_holes"] = 1
+        with self.assertRaisesRegex(ValueError, "inconsistent buffered"):
+            read()
+
     def test_preserve_failure_and_measured_zero(self):
         take = fixture()
         row = summarize(take)

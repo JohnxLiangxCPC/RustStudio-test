@@ -1,6 +1,7 @@
 """Match paired trailing EMPTY callbacks to decoded loss and local profiler bounds."""
 import argparse
 import json
+import math
 from pathlib import Path
 
 
@@ -42,6 +43,40 @@ def waits(gap):
     return result
 
 
+def decoded_halves(loss):
+    """Never reconstruct per-half levels from the RMS of the whole loss."""
+    if "empty_windows" not in loss:
+        return None
+    a, b = loss["empty_windows"]
+    whole = loss["missing"]
+    size = loss["frames"]//2
+    if (not size or 2*size != loss["frames"] or a["frames"] != size or b["frames"] != size
+            or a["start"] != loss["start"] or b["start"] != loss["start"]+size
+            or (a["marked"], b["marked"]) != ("neither", "both")):
+        raise ValueError("wrong trailing EMPTY split")
+    for part, n in ((a, size), (b, size), (whole, 2*size)):
+        if (not 0 <= part["restart_frames"] <= n or not math.isfinite(part["max_difference"])
+                or part["max_difference"] < 0):
+            raise ValueError("invalid decoder restart evidence")
+        for mode in ("independent", "continuous"):
+            levels = part[mode]["rms"]
+            if len(levels) != 2 or any(v < 0 or not math.isfinite(v) for v in levels):
+                raise ValueError("invalid stereo RMS")
+    if (a["restart_frames"] + b["restart_frames"] != whole["restart_frames"]
+            or max(a["max_difference"], b["max_difference"]) != whole["max_difference"]):
+        raise ValueError("inconsistent decoder restarts")
+    for mode in ("independent", "continuous"):
+        for left, right, total in zip(a[mode]["rms"], b[mode]["rms"], whole[mode]["rms"], strict=True):
+            if not math.isclose(math.hypot(left, right), math.sqrt(2)*total, rel_tol=1e-12):
+                raise ValueError("inconsistent EMPTY energy")
+    holes = [x.get("buffered_holes") for x in (a, b, loss)]
+    if any(v is not None for v in holes):
+        if (any(type(v) is not int for v in holes) or not 0 <= holes[0] <= size
+                or not 0 <= holes[1] <= size or holes[0]+holes[1] != holes[2]):
+            raise ValueError("inconsistent buffered holes")
+    return dict(unmarked=a, marked=b)
+
+
 def summarize(take):
     """Pair only identical mix ranges and retain rejected clocks as rejected."""
     strict = take["stage"] == "complete"
@@ -72,6 +107,7 @@ def summarize(take):
             raise ValueError("ambiguous repeated clock window")
         row = dict(start=start, frames=frames, indices=indices,
                    waits={name: waits(gap) for name, (_, gap) in rows.items()}, repeat=None)
+        row["decoded"] = decoded_halves(decoded[0])
         if matched:
             w, = matched
             if (not w["unique"] or w["span"] != w["position"] or w["omitted"]
