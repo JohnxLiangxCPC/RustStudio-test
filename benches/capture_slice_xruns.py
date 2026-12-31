@@ -111,6 +111,26 @@ def partition(track):
         "both", "incomplete", "one_packet", "one_packet_both")}
 
 
+def signal_evidence(take):
+    """Compare each runnable charge to the two notifications on its own route."""
+    from full_hd_wake import signal_windows
+
+    evidence = {}
+    for event in signal_windows(take)["events"]:
+        inputs = [event[n] for n in TRACKS]
+        intervals = [r.get("input_spacing_ns") for r in inputs]
+        inside = [r.get("inputs_inside") for r in inputs]
+        differences = [r["wait_minus_input_spacing_ns"] for r in inputs]
+        # A runnable charge spans the read, not just the final poll.
+        # Report temporal placement independently from its magnitude.
+        evidence[event["start"], event["frames"]] = dict(
+            driver_ns=inputs[0]["spacing_ns"], input_ns=intervals,
+            inside=inside, wait_minus_input_ns=differences,
+            both_reached=None if None in differences or None in inside
+            else all(inside) and min(differences) >= 0)
+    return evidence
+
+
 def joint_cycles(take):
     """Compare full shared mix gaps only when both clocks and driver edges agree."""
     from full_hd_empty_returns import double_events, waited_period
@@ -149,6 +169,7 @@ def joint_cycles(take):
         return selected
 
     left, right = map(windows, TRACKS)
+    signals = signal_evidence(take)
     singles = dict(matched=0, different=0, unverified=0)
     events = []
     for key in sorted(left.keys() & right.keys()):
@@ -180,6 +201,8 @@ def joint_cycles(take):
         events.append(dict(start=start, frames=size, cycle=spans[0][1], waited_period=wait,
                            gap=[g.get("xrun_delta") for g in pair],
                            returning=deltas("returning"), following=deltas("following")))
+        if size == 128:
+            events[-1]["signals"] = signals.get(key)
     if singles != take["packet_clocks"] or sum(singles.values())+sum(take["double_clocks"].values()) > take["capture"]["both"]:
         raise ValueError("inconsistent single clock totals")
     return events

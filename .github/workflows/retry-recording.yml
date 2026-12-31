@@ -1,7 +1,7 @@
 name: Check both PipeWire interval counters at single and double packet losses
 on:
   push:
-    branches: [probe/profile-control-replay-774-20261231]
+    branches: [probe/profile-control-replay-775-20261231]
 permissions:
   contents: read
   checks: read
@@ -67,6 +67,8 @@ jobs:
                       continue
                   pattern=Counter()
                   for event in result["events"]:
+                      if event["frames"] == 128:
+                          print("::notice::spacing "+str((i,event["start"],event["waited_period"],event["signals"])))
                       pattern[event["frames"],tuple(event["waited_period"]),tuple(event["gap"]),tuple(event["returning"]),tuple(event["following"])]+=1
                   assert result["other_shared"]+sum(e["frames"] for e in result["events"])==result["shared"]
                   print("::notice::cycles "+str((i,result["other_shared"],[tuple(c[k] for k in ("worker","profile","returning","following","other","unpaired")) for c in result["counters"].values()],list(pattern.items())))[:720])

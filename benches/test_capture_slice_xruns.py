@@ -48,7 +48,7 @@ class CycleControls(TestCase):
         self.assertTrue(row["continuous_clock"])
         self.assertEqual(row["other_shared"], 0)
         self.assertEqual(row["events"], [dict(start=500, frames=128, cycle=11, waited_period=[False, True],
-                                              gap=[2, 2], returning=[2, 2], following=[1, 1])])
+                                              gap=[2, 2], returning=[2, 2], following=[1, 1], signals=None)])
         self.assertEqual(row["counters"]["system"]["worker_following"], 0)
         gap = take["cycles"]["system"]["gaps"][0]
         gap["return_window"]["following"] = None
@@ -58,6 +58,44 @@ class CycleControls(TestCase):
         row, = cycle_controls([take])
         self.assertEqual(row["events"], [])
         self.assertEqual(row["other_shared"], 128)
+
+    def test_short_wait_can_cover_both_notification_intervals(self):
+        from test_full_hd_wake import example as wake
+        row = cycle_take()
+        for name, track in wake()["cycles"].items():
+            gap = row["cycles"][name]["gaps"][0]
+            dispatch = track["gaps"][0]["dispatch"]
+            gap.update(wait_ns=1250, dispatch=dispatch)
+            dispatch["signals"]["preceding"]["cycle"] = 10
+            dispatch["signals"]["returning"]["cycle"] = 11
+            dispatch["spacing"] = dict(gap=dict(driver_ns=1250, input_ns=1215))
+
+        def signals():
+            event, = cycle_controls([row])[0]["events"]
+            self.assertEqual(event["waited_period"], [False, False])
+            return event["signals"]
+
+        self.assertEqual(signals(), dict(driver_ns=1250, input_ns=[1215, 1215],
+                                         inside=[True, True], wait_minus_input_ns=[35, 35],
+                                         both_reached=True))
+        dispatch["poll_ns"]["wait"] = 1255
+        self.assertEqual(signals()["inside"], [True, None])
+        self.assertIsNone(signals()["both_reached"])
+        dispatch["poll_ns"]["wait"] = 1200
+        self.assertFalse(signals()["both_reached"])
+        dispatch["poll_ns"]["wait"] = 4000
+        gap["wait_ns"] = 1214
+        self.assertEqual(signals()["wait_minus_input_ns"], [35, -1])
+        self.assertFalse(signals()["both_reached"])
+        dispatch["spacing"]["gap"]["input_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "adjacent input"):
+            signals()
+        dispatch.pop("spacing")
+        self.assertEqual(signals()["input_ns"], [1215, None])
+        self.assertIsNone(signals()["both_reached"])
+        gap["driver_minus_raw_start"] = gap["driver_minus_raw_end"] = 1
+        row["packet_clocks"].update(matched=0, different=128)
+        self.assertEqual(cycle_controls([row])[0]["events"], [])
 
     def test_double_control_uses_three_periods_and_reconciles_both_halves(self):
         from test_full_hd_empty_returns import recorder_pair
