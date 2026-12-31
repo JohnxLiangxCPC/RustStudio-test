@@ -101,6 +101,41 @@ def delivery_order(cycles, end, pair, dispatch):
     return result
 
 
+def signal_spacing(cycles, samples, spans, index, frames):
+    """Compare one skipped packet with fixed same-period flat counter windows."""
+    from pipewire_cycles import ticks
+
+    left, right = spans[index]
+    if right != left + 2 or any(s is None for s in spans):
+        return None
+
+    def measure(end, control):
+        # Two notifications need a third clock to close the second interval.
+        if end < 1 or end + 1 >= len(cycles):
+            return None
+        low, high = min(left, end - 1), max(right, end + 1)
+        if any(s[0] <= high and low <= s[1] for k, s in enumerate(spans) if k != index):
+            return None
+        for i in range(low, high):
+            if (cycles[i]["duration"] != frames or samples[i+1][1] == "unpaired"
+                    or ticks(cycles[i+1]["stamp"]) - ticks(cycles[i]["stamp"]) != frames):
+                return None
+        if control and any(samples[i][1] != "flat" for i in range(end-1, end+2)):
+            return None
+        a, b, c = cycles[end-1:end+2]
+        first, last = a.get("driver_signal"), b.get("driver_signal")
+        if first is None or last is None or not a["stamp"] <= first < b["stamp"] <= last < c["stamp"]:
+            return None
+        pair, = adjacent(cycles, samples, [(end-1, end)], {0})
+        before, after = pair["preceding"], pair["returning"]
+        if before is None or after is None:
+            return None
+        return dict(driver_ns=last-first, input_ns=after["signal_ns"]-before["signal_ns"])
+
+    # Skip the returning and following counter rises in the later control.
+    return dict(before=measure(left-1, True), gap=measure(right, False), after=measure(right+3, True))
+
+
 def attach(text, tracks, clocks, intervals, shared):
     """Compare the last skipped and returning cycle signals with the final poll."""
     edges = {name: tracks[name]["gaps"] for name in ("system", "microphone")}
@@ -136,6 +171,9 @@ def attach(text, tracks, clocks, intervals, shared):
                 signals[label] = signal
             gap["dispatch"]["signals"] = signals
             gap["dispatch"]["order"] = delivery_order(cycles, end, pair, gap["dispatch"])
+            if gap["frames"] == gap["prior_frames"]:
+                gap["dispatch"]["spacing"] = signal_spacing(cycles, samples, intervals[name], index,
+                                                            gap["prior_frames"])
 
 
 def verify_recorder(text, tracks):

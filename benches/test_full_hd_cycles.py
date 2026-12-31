@@ -255,6 +255,34 @@ class CycleLoss(unittest.TestCase):
         times[0]["duration"] = 128
         self.assertIsNone(read())
 
+    def test_fixed_control_windows_require_flat_counters_and_unique_signals(self):
+        from full_hd_dispatch import signal_spacing
+        cycles, samples = [], []
+        for i in range(11):
+            stamp = 10**9 + i*10**7
+            delay = 4000000 if i == 5 else 0
+            cycles.append(dict(stamp=stamp, duration=480, driver_signal=stamp+100+delay))
+            sample = dict(signal_state="current", signal_ns=200+i+delay, wake_ns=None)
+            samples.append((sample, "rise" if i in (6, 7) else "flat"))
+
+        def read(spans=((4, 6),)):
+            return signal_spacing(cycles, samples, spans, 0, 480)
+
+        regular = dict(driver_ns=10000000, input_ns=10000001)
+        self.assertEqual(read(), dict(before=regular, gap=dict(driver_ns=6000000, input_ns=6000001), after=regular))
+        self.assertIsNone(read([(4, 6), None]))
+        self.assertIsNone(read([(4, 6), (9, 10)])["after"])
+        self.assertIsNone(read([(4, 7)]))
+        samples[3] = (samples[3][0], "rise")
+        self.assertIsNone(read()["before"])
+        self.assertEqual(read()["after"], regular)
+        samples[10][0].update(signal_state="previous", signal_ns=-20)
+        self.assertIsNone(read()["after"])
+        cycles[5]["driver_signal"] = cycles[6]["stamp"]
+        self.assertIsNone(read()["gap"])
+        cycles[5]["duration"] = 256
+        self.assertEqual(read(), dict(before=None, gap=None, after=None))
+
     def test_single_ready_wait_preserves_all_unallocated_time(self):
         from full_hd_dispatch import delivery_order
         cycles = [dict(stamp=10**9 + i*10**7, duration=480) for i in range(2)]
