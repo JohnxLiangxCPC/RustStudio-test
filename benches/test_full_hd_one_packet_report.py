@@ -1,4 +1,5 @@
 """Compare recorder wait thresholds, exact cycle counters and external scheduler evidence."""
+from copy import deepcopy
 from unittest import TestCase
 
 from full_hd_one_packet_report import summarize
@@ -14,7 +15,7 @@ def trial():
                change={w: dict.fromkeys(("wait_ns", "cpu_ns", "slices"), "unknown") for w in ("server", "capture")})
     gap = dict(start=500, frames=128, shared_frames=128, prior_frames=128, xrun_delta=1,
                return_window=dict(returning=dict(delta=1), following=dict(delta=1)))
-    tracks = {n: dict(gaps=[dict(gap, wait_ns=2_666_666+i, dispatch=dict(waited_period=bool(i)))])
+    tracks = {n: dict(gaps=[dict(deepcopy(gap), wait_ns=2_666_666+i, dispatch=dict(waited_period=bool(i)))])
               for i, n in enumerate(names)}
     return dict(stage="complete", player_frames=128, cycles=tracks, aac_losses=[loss],
                 capture=dict(both=128), one_packet=[row])
