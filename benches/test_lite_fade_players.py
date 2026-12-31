@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from lite_fade_players import compare
+from lite_fade_players import compare, locate_window
 from lite_overlay import fade_trial
 from retry_edits import segment
 
@@ -39,6 +39,25 @@ class StudioPlayers(unittest.TestCase):
             self.assertNotIn("fresh", result)
         with self.assertRaises(ValueError):
             assess([self.part, self.part[:-1]], 480, [1040]*2, [0, 768], self.ref, self.ref)
+
+    def test_locate_whole_edit_without_using_padding(self):
+        signal = array("f", [1., -1., 0.5, 0.25])
+        for shift in (0, 64, 128, 256, 384):
+            raw = array("f", [0., 0.])*shift+signal+self.part
+            self.assertEqual(locate_window(raw, signal),
+                             dict(status="unique", prefix=shift, tail=1040))
+            raw[2*shift+3] = 0.5
+            self.assertEqual(locate_window(raw, signal), dict(status="unmatched"))
+
+    def test_silence_right_channel_and_short_audio(self):
+        self.assertEqual(locate_window(self.ref, self.part), dict(status="ambiguous"))
+        self.assertEqual(locate_window(self.part, self.ref), dict(status="unmatched"))
+        signal = array("f", [1., -1.])
+        self.assertEqual(locate_window(array("f", [0., 1., -1., 0.]), signal),
+                         dict(status="unmatched"))
+        for bad in (self.part[:0], self.part[:-1], array("d", [0., 0.])):
+            with self.assertRaises(ValueError):
+                locate_window(bad, signal)
 
     def test_bad_stereo_alignment_and_missing_files_fail(self):
         for bad in (self.part[:-1], self.part[:-2], self.part+array("f", [0.])*4,

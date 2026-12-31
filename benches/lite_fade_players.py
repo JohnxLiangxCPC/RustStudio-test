@@ -68,23 +68,53 @@ def assess(parts, frames, lengths, allowances, separate, continuous):
     return compare(parts, frames, lengths, allowances, separate, continuous)
 
 
+def locate_window(actual, edited):
+    """Find a unique byte-exact stereo window, independently of the MP4 edit."""
+    if (not actual or not edited or len(actual) % 2 or len(edited) % 2
+            or actual.typecode != "f" or edited.typecode != "f"):
+        raise ValueError("invalid stereo window")
+    data, window = actual.tobytes(), edited.tobytes()
+    stride = 2 * edited.itemsize
+    start = 0
+    match = None
+    while (pos := data.find(window, start)) != -1:
+        # Skip byte matches inside a sample or on the right channel. Do
+        # not assign a delay to repeated content like a silent segment.
+        start = (pos//stride + 1)*stride
+        if pos % stride == 0:
+            if match is not None:
+                return dict(status="ambiguous")
+            match = pos//stride
+    if match is None:
+        return dict(status="unmatched")
+    return dict(status="unique", prefix=match, tail=(len(actual)-len(edited))//2-match)
+
+
 def playback(folder, frames, segments, lengths, separate, continuous):
     if len(lengths) != len(segments):
         raise ValueError("missing playback segment")
     outputs = {}
+    default_mpv = []
     for name, player in (("gst", play), ("mpv", mpv)):
         parts = (player(folder / f"{i:05d}.mp4") for i in range(1, len(lengths)+1))
         # qtdemux may round an edit up by one frame. mpv can expose every
         # remaining sample of the final packet. Neither may drop a sample.
         allowances = [max(int(name == "gst" and "padding" in s), s.get("padding", 0))
                       for s in segments]
+        if name == "mpv" and any("leading" in s for s in segments):
+            default_mpv = list(parts)
+            parts = default_mpv
         outputs[name] = assess(parts, frames, lengths, allowances, separate, continuous)
     if any("leading" in s for s in segments):
         # Control: decode every physical AAC packet before applying the edit.
         parts = (mpv(folder / f"{i:05d}.mp4", edit=(segment["leading"], length))
                  for i, (segment, length) in enumerate(zip(segments, lengths, strict=True), 1))
-        control = compare(parts, frames, lengths, [0]*len(lengths), separate, continuous)
+        edited = list(parts)
+        control = compare(edited, frames, lengths, [0]*len(lengths), separate, continuous)
         if max(control["first_peak"], control["rest_peak"]) > .001:
             raise ValueError("full track edit disagrees with continuous audio")
         outputs["mpv_edit"] = control
+        outputs["mpv_windows"] = [
+            dict(file=i, leading=s["leading"], padding=s["padding"], **locate_window(raw, reference))
+            for i, (s, raw, reference) in enumerate(zip(segments, default_mpv, edited, strict=True), 1)]
     return outputs
