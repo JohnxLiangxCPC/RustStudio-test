@@ -673,6 +673,13 @@ impl Desktop {
                             "Other apps may have more playback delay during preview and recording."
                         ).size(12.0).color(AMBER)).wrap());
                     }
+                    let help = "Try a 500 µs CPU time slice for the audio capture thread if audio cuts out under load. Requires Linux 6.12 or later with kernel support. If preview fails, turn this off and try again.";
+                    ui.add_enabled(
+                        editable,
+                        egui::Checkbox::new(&mut self.recorder.short_audio_slice, "Short audio time slice (experimental)"),
+                    )
+                    .on_hover_text(help)
+                    .on_disabled_hover_text(help);
                 }
                 if let Some(text) = self.shared_gap_notice() {
                     ui.add(egui::Label::new(RichText::new(text).color(CORAL).size(12.0)).wrap())
@@ -1300,6 +1307,37 @@ fn locked_microphone_can_only_be_released_after_the_worker_stops() {
     retry::click_text(&ctx, &mut app, label);
     assert!(app.recorder.fixed_microphone().is_none());
     assert!(app.preview_notice().contains("the default microphone"));
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+#[test]
+fn short_audio_slice_is_opt_in_and_locked_during_preview() {
+    let ctx = egui::Context::default();
+    let mut app = Desktop::new(false);
+    let label = "Short audio time slice (experimental)";
+    assert!(!app.recorder.short_audio_slice);
+    retry::click_text(&ctx, &mut app, label);
+    assert!(app.recorder.short_audio_slice);
+    assert!(!app.recorder.hold_period);
+    let (release, wait) = std::sync::mpsc::channel();
+    app.recorder.launch("preview".into(), [100; 2], move |_| {
+        wait.recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        Ok(studio_recorder::Outcome::Cancelled)
+    });
+    retry::click_text(&ctx, &mut app, label);
+    assert!(app.recorder.control().unwrap().short_audio_slice());
+    assert!(app.recorder.short_audio_slice);
+    release.send(()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while app.recorder.control().is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        app.recorder.poll();
+        std::thread::yield_now();
+    }
+    assert!(!Desktop::new(false).recorder.short_audio_slice);
+    retry::click_text(&ctx, &mut app, label);
+    assert!(!app.recorder.short_audio_slice);
 }
 
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]

@@ -72,7 +72,9 @@ pub(super) fn apply() -> io::Result<()> {
     configure().map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("cannot set audio worker slice ({error}), retry without --short-audio-slice"),
+            format!(
+                "Cannot set audio worker slice ({error}). Turn off Short audio time slice in Lite or retry without --short-audio-slice."
+            ),
         )
     })
 }

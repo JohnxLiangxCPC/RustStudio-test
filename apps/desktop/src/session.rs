@@ -98,6 +98,8 @@ pub struct Recorder {
     pub(super) aac_preroll: bool,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) hold_period: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) short_audio_slice: bool,
     #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
     pub(super) trace_preview: bool,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -158,6 +160,8 @@ pub struct Recorder {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_period_request: bool,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) saved_short_audio_slice: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_audio_cpus_at_open: Option<u32>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_audio_cpus: Option<u32>,
@@ -185,6 +189,7 @@ impl Recorder {
         {
             self.saved_aac_preroll = false;
             self.saved_period_request = false;
+            self.saved_short_audio_slice = false;
             self.saved_audio_cpus_at_open = None;
             self.saved_audio_cpus = None;
             self.saved_worker_timing = None;
@@ -484,6 +489,14 @@ impl Recorder {
             control
         };
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        let control = if self.short_audio_slice {
+            control
+                .with_short_audio_slice()
+                .expect("new preview control has not been shared")
+        } else {
+            control
+        };
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         let control = super::aac_preroll::configure(control, self.aac_preroll);
         self.take_mode = control.mode();
         control.set_volume(volume);
@@ -611,6 +624,7 @@ impl Recorder {
             {
                 self.saved_aac_preroll = job.control.linux_aac_edits();
                 self.saved_period_request = job.control.linux_quantum_lock();
+                self.saved_short_audio_slice = job.control.short_audio_slice();
                 self.saved_audio_cpus_at_open = job.control.audio_cpus_at_open();
                 self.saved_audio_cpus = job.control.audio_cpus_at_stop();
                 self.saved_worker_timing = job.control.audio_worker_timing();
@@ -924,6 +938,31 @@ mod tests {
             finish(&mut recorder);
             assert_eq!(cut_text(&recorder).is_empty(), !multiple);
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn short_audio_slice_report_uses_the_joined_control() {
+        let mut app = crate::Desktop::new(false);
+        app.recorder.hold_period = true;
+        for enabled in [true, false, true] {
+            app.recorder.short_audio_slice = enabled;
+            app.recorder
+                .launch("private-take".into(), [100; 2], move |control| {
+                    assert_eq!(control.short_audio_slice(), enabled);
+                    assert!(control.linux_quantum_lock());
+                    Ok(Outcome::Saved { segments: 2 })
+                });
+            finish(&mut app.recorder);
+            assert!(app.recorder.result.as_ref().unwrap().is_ok());
+            app.recorder.short_audio_slice = !enabled;
+            assert_eq!(app.audio_report().contains("500 µs CPU time slice"), enabled);
+        }
+        app.recorder
+            .launch("preview".into(), [100; 2], |_| Ok(Outcome::Cancelled));
+        finish(&mut app.recorder);
+        assert!(!app.recorder.saved_short_audio_slice);
+        assert!(!app.audio_report().contains("500 µs CPU time slice"));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

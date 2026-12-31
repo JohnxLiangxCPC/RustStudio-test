@@ -16,6 +16,8 @@ struct Saved {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     steady_requested: bool,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    short_audio_slice: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     worker_cpus_at_open: Option<u32>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     worker_cpus: Option<u32>,
@@ -99,6 +101,8 @@ impl Saved {
             request: control.audio_latency() as u32,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             steady_requested: control.linux_quantum_lock(),
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            short_audio_slice: control.short_audio_slice(),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             worker_cpus_at_open: control.audio_cpus_at_open(),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -282,6 +286,17 @@ fn report(previous: Saved, current: Saved) -> String {
     previous.append(&mut text, "Previous");
     current.append(&mut text, "Latest");
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    if previous.short_audio_slice || current.short_audio_slice {
+        let slice = |short: bool| if short { "500 µs" } else { "inherited" };
+        write!(
+            text,
+            "\nAudio CPU time slice  ·  Previous {}  ·  Latest {}",
+            slice(previous.short_audio_slice),
+            slice(current.short_audio_slice),
+        )
+        .unwrap();
+    }
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     if previous.steady_requested || current.steady_requested {
         let state = |requested: bool| if requested { "on" } else { "off" };
         write!(
@@ -387,6 +402,8 @@ mod tests {
             request: 960,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             steady_requested: false,
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            short_audio_slice: false,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             worker_cpus_at_open: None,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -542,6 +559,27 @@ mod tests {
         assert!(!text.contains("launcher"));
         lost.worker_cpus = Some(1);
         assert_eq!(report(clean, lost).matches("launcher").count(), 1);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn short_audio_slice_comparison_keeps_each_saved_request() {
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        let normal = take(48_000, [128, 0], 0);
+        let short = Saved {
+            short_audio_slice: true,
+            ..take(96_000, [0, 0], 0)
+        };
+        assert!(!report(normal, normal).contains("Audio CPU time slice"));
+        assert!(report(short, normal).contains("Previous 500 µs  ·  Latest inherited"));
+        assert!(report(short, short).contains("Previous 500 µs  ·  Latest 500 µs"));
+        app.recorder.gap_comparison.push(Some(normal));
+        app.recorder.gap_comparison.push(Some(short));
+        app.recorder.short_audio_slice = false;
+        let copied = copy_comparison(&mut app, egui::vec2(480.0, 900.0));
+        assert_eq!(copied, report(normal, short));
+        assert!(copied.contains("Previous inherited  ·  Latest 500 µs"));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

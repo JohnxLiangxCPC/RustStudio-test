@@ -1,5 +1,9 @@
 //! Copy audio measurements independently of paths and error messages.
 pub(super) mod comparison;
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+const SHORT_SLICE_REQUEST: &str = "\nRequested a 500 µs CPU time slice for the audio capture thread.";
+
 mod waiting;
 use super::{Desktop, Ui};
 use std::fmt::Write;
@@ -251,6 +255,10 @@ impl Desktop {
         #[cfg(windows)]
         if let Some(notice) = take.saved_playback_notice {
             write!(report, "\n{notice}").unwrap();
+        }
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        if take.saved_short_audio_slice {
+            report.push_str(SHORT_SLICE_REQUEST);
         }
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         if take.saved_period_request {
@@ -728,6 +736,10 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
         None,
         aac_tail.as_deref(),
     )?;
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    if control.short_audio_slice() {
+        report.push_str(SHORT_SLICE_REQUEST);
+    }
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     if control.linux_quantum_lock() {
         report.push_str("\nRequested a steady PipeWire period during preview and recording.");
