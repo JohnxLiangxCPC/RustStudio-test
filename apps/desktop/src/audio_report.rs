@@ -1,5 +1,6 @@
 //! Copy audio measurements independently of paths and error messages.
 pub(super) mod comparison;
+mod waiting;
 use super::{Desktop, Ui};
 use std::fmt::Write;
 use studio_core::audio::Clipping;
@@ -144,6 +145,9 @@ impl Desktop {
                 .on_hover_ui(|ui| {
                     ui.label("Time missing one or both inputs before volume changes. Overlapping gaps count once.");
                     if let Some(inputs) = &take.saved_inputs {
+                        if let Some(text) = waiting::summary(take.missing, inputs) {
+                            ui.label(text);
+                        }
                         pause_guidance(ui, take.missing, inputs);
                         if let Some(rates) = take.gap_comparison.saved_rates(take) {
                             ui.label(rates);
@@ -240,6 +244,11 @@ impl Desktop {
                 )
                 .unwrap();
             }
+        }
+        if let Some(inputs) = &take.saved_inputs
+            && let Some(text) = waiting::summary(take.missing, inputs)
+        {
+            write!(report, "\n{text}").unwrap();
         }
         for (i, name) in ["System audio", "Microphone"].iter().enumerate() {
             if let Some(inputs) = &take.saved_inputs {
@@ -543,6 +552,9 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
     };
     if let Some(returns) = control.mix_interruption_report() {
         write!(report, "\n{returns}").unwrap();
+    }
+    if let Some(text) = waiting::summary(control.missing_audio_frames(), &inputs) {
+        write!(report, "\n{text}").unwrap();
     }
     let positions = control.pre_gap_zero_publications();
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -1935,6 +1947,7 @@ mod tests {
         assert!(text.contains("Received after mixing  ·  Microphone  ·  31 of 42 waiting frames"));
         assert!(text.contains("Waiting frames by mix position  ·  Microphone  ·  30 within 10 ms, 0 over 10 to 50 ms, 1 over 50 to 200 ms, 11 unmatched"));
         assert_eq!(text.matches("Waiting frames by mix position").count(), 1);
+        assert!(text.contains("Microphone  ·  0.88 ms total  ·  0.65 ms arrived too late to use  ·  0.23 ms unmatched"));
         assert!(text.contains("Clock estimate  ·  Microphone  ·  -208.29 ppm  ·  48000 of 48992 accepted input frames measured (512 interrupted, 480 pending)"));
         app.recorder.missing[1] = 46;
         assert!(!app.audio_report().contains("Clock estimate  ·  Microphone"));
@@ -1942,6 +1955,7 @@ mod tests {
         mic.late.within_10ms = 42;
         app.recorder.saved_inputs = Some([Default::default(), mic]);
         assert!(!app.audio_report().contains("Received after mixing"));
+        assert!(!app.audio_report().contains("Waiting for input across"));
         app.recorder.select("", true, 1, 1, [100; 2]);
         assert!(app.recorder.saved_inputs.is_none());
     }
