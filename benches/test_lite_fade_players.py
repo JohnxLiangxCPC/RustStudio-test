@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from lite_fade_players import compare, locate_window
+from lite_fade_players import compare, locate_window, packet_window
 from lite_overlay import fade_trial
 from retry_edits import segment
 
@@ -48,6 +48,17 @@ class StudioPlayers(unittest.TestCase):
                              dict(status="unique", prefix=shift, tail=1040))
             raw[2*shift+3] = 0.5
             self.assertEqual(locate_window(raw, signal), dict(status="unmatched"))
+
+    def test_isolate_first_presented_packet_without_hiding_damage(self):
+        signal = array("f", [1., -1.])*1500
+        signal[-1] = .125
+        for leading, cut in [(0, 1024), (2944, 128), (3072, 1024)]:
+            raw = array("f", [.25, .25])*7+signal
+            raw[2*(7+cut)-1] = -.5
+            self.assertEqual(packet_window(raw, signal, leading), dict(
+                status="suffix", prefix=7, tail=0, first_frames=cut, peak=.5, changed=1))
+            raw[2*(7+cut)] = .5
+            self.assertEqual(packet_window(raw, signal, leading), dict(status="unmatched"))
 
     def test_silence_right_channel_and_short_audio(self):
         self.assertEqual(locate_window(self.ref, self.part), dict(status="ambiguous"))

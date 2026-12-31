@@ -1,7 +1,7 @@
-name: Verify the Lite edit notice and compare the last visible range with the MP4
+name: Check the edited audio window and the first AAC packet at every Full HD cut
 on:
   push:
-    branches: [probe/lite-edit-notice-20261231]
+    branches: [probe/full-hd-edit-first-packet-20261231]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_linux_edit_report test_lite_overlay test_lite_steady test_lite_steady_cuts test_lite_fade_players test_linux_cut_players test_full_hd_gst 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_overlay test_lite_steady test_lite_steady_cuts test_lite_fade_players test_linux_cut_players test_full_hd_gst 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -57,7 +57,7 @@ jobs:
             debian:trixie-slim sh -ec '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              apt-get install -y --no-install-recommends python3 mpv gstreamer1.0-libav gstreamer1.0-tools dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               /lite --exact lite_session --list | grep "^lite_session: test"
               cd /project/benches
@@ -67,15 +67,16 @@ jobs:
           import traceback
           from lite_overlay import fade_trial
           errors=0
+          period=512
           height=1080
-          edited=True
-          for fps,period in [(30,128),(60,512)]:
+          for fps,edited in [(60,True),(30,True)]:
               try:
-                  r=fade_trial(Path("/lite"),Path("/portal"),period,fps,height=height,replay=True,players=False,edited=edited)
+                  r=fade_trial(Path("/lite"),Path("/portal"),period,fps,height=height,replay=True,players=True,edited=edited)
                   assert r["stage"]=="complete" and len(r["overlay"]["fade"]["v"])==fps*3//10+1
                   assert r["presentation"]["last_window"][1]-r["presentation"]["last_window"][0]==r["presentation"]["last"]
+                  assert len(r["players"]["mpv_windows"])==r["decoded"]["segments"]
                   print(json.dumps(dict(height=height,fps=fps,period=period,stage=r["stage"],overlay=r["overlay"],
-                       edited=edited,schedule=r["schedule"],presentation=r.get("presentation"),frames=r["decoded"]["pictures"],segments=r["decoded"]["segments"],
+                       edited=edited,schedule=r["schedule"],players=r["players"],presentation=r.get("presentation"),frames=r["decoded"]["pictures"],segments=r["decoded"]["segments"],
                        boundary=r["decoded"]["boundary"],weak=r["decoded"]["weak"],missing={k:v["missing"] for k,v in r["inputs"].items()})),flush=True)
               except Exception as error:
                   errors+=1

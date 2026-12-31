@@ -90,6 +90,28 @@ def locate_window(actual, edited):
     return dict(status="unique", prefix=match, tail=(len(actual)-len(edited))//2-match)
 
 
+def packet_window(actual, edited, leading):
+    """Keep exact matches separate from a different first AAC packet."""
+    full = locate_window(actual, edited)
+    if full["status"] != "unmatched":
+        return full
+    # Compare the entire remainder after the first presented access unit.
+    # At an aligned cut this consumes exactly one full unit.
+    cut = 1024-leading % 1024
+    if min(len(actual), len(edited)) <= 2*cut:
+        return full
+    suffix = locate_window(actual[2*cut:], edited[2*cut:])
+    if suffix["status"] != "unique":
+        return full
+    start = 2*suffix["prefix"]
+    left = actual[start:start+2*cut]
+    right = edited[:2*cut]
+    diff = [abs(a-b) for a, b in zip(left, right, strict=True)]
+    return dict(status="suffix", prefix=suffix["prefix"], tail=suffix["tail"],
+                first_frames=cut, peak=max(diff), changed=sum(
+                    bool(x or y) for x, y in zip(diff[::2], diff[1::2], strict=True)))
+
+
 def playback(folder, frames, segments, lengths, separate, continuous):
     if len(lengths) != len(segments):
         raise ValueError("missing playback segment")
@@ -115,6 +137,6 @@ def playback(folder, frames, segments, lengths, separate, continuous):
             raise ValueError("full track edit disagrees with continuous audio")
         outputs["mpv_edit"] = control
         outputs["mpv_windows"] = [
-            dict(file=i, leading=s["leading"], padding=s["padding"], **locate_window(raw, reference))
+            dict(file=i, leading=s["leading"], padding=s["padding"], **packet_window(raw, reference, s["leading"]))
             for i, (s, raw, reference) in enumerate(zip(segments, default_mpv, edited, strict=True), 1)]
     return outputs
