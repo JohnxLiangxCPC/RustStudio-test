@@ -1,7 +1,7 @@
 name: Verify exact timer and follower evidence from a recorded pair
 on:
   push:
-    branches: [probe/replay-driver-logs-20261231]
+    branches: [probe/replay-driver-source-20261231]
 permissions:
   contents: read
   checks: read
@@ -30,9 +30,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164051204875" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'ee9a4f68f8544bad4d2dd777998e069c29cd45bb failure'
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164051204875/annotations?per_page=100" > "$RUNNER_TEMP/notes"
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/164051204875/logs" > "$RUNNER_TEMP/job.log"
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164051204875" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'ee9a4f68f8544bad4d2dd777998e069c29cd45bb failure' || { echo "::error::source check failed"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164051204875/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Read plain job log for the selected run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsL --retry 2 -H "Authorization: Bearer $GH_TOKEN" -w '::notice::log status %{http_code} bytes %{size_download}\n' -o "$RUNNER_TEMP/job.log" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/jobs/164051204875/logs"
       - name: Recover only numbered synthetic measurement chunks omitted from annotations
         run: |
           python3 - "$RUNNER_TEMP" <<'PY'
