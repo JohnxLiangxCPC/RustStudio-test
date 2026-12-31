@@ -862,8 +862,22 @@ fn append_input(
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
 struct ShortPackets {
+    minimum: u64,
     maximum: u64,
     compare_playback: bool,
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+impl ShortPackets {
+    fn duration(&self) -> String {
+        let lo = self.minimum as f64 / 48.0;
+        let hi = self.maximum as f64 / 48.0;
+        if self.minimum == self.maximum {
+            format!("{} frames ({hi:.2} ms)", self.maximum)
+        } else {
+            format!("{}–{} frames ({lo:.2}–{hi:.2} ms)", self.minimum, self.maximum)
+        }
+    }
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -872,18 +886,13 @@ fn short_packets(
     request: studio_platform::linux::audio::AudioLatency,
 ) -> Option<ShortPackets> {
     let timing = input.timing.as_ref()?;
-    let sizes = timing.packet_sizes?;
-    if input.gaps.holes == 0
-        || timing.gaps == 0
-        || timing.gaps >= sizes.packets
-        || sizes.minimum == 0
-        || sizes.minimum > sizes.maximum
-        || sizes.maximum >= request as u64
-    {
+    let (minimum, maximum) = comparison::packet_range(*timing)?;
+    if input.gaps.holes == 0 || timing.gaps == 0 || maximum >= request as u64 {
         return None;
     }
     Some(ShortPackets {
-        maximum: sizes.maximum,
+        minimum,
+        maximum,
         compare_playback: stream_pauses(timing) != Some(timing.gaps),
     })
 }
@@ -914,11 +923,7 @@ fn playback_guidance(
                     f64::from(request as u32) / 48.0
                 ));
             }
-            let mut line = format!(
-                "{name}  ·  Up to {} frames ({:.2} ms) per packet.",
-                packets.maximum,
-                packets.maximum as f64 / 48.0
-            );
+            let mut line = format!("{name}  ·  {} per packet.", packets.duration());
             if let Some(saved) = published_holes.map(|pair| pair[i])
                 && saved <= inputs[i].gaps.holes
                 && inputs[i].gaps.holes <= missing[i]
@@ -968,6 +973,13 @@ fn append_playback_hint(
         write!(report, "\nPipeWire stream pause  ·  {name}  ·  {action}").unwrap();
     }
     if let Some(packets) = short_packets(input, request) {
+        write!(
+            report,
+            "\nPacket duration  ·  {name}  ·  {}  ·  Requested {:.2} ms",
+            packets.duration(),
+            f64::from(request as u32) / 48.0
+        )
+        .unwrap();
         write!(
             report,
             "\nShort PipeWire packets  ·  {name}  ·  Longest {} frames, requested {}.",
@@ -1397,6 +1409,40 @@ mod tests {
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     #[test]
+    fn short_packet_durations_require_consistent_raw_totals() {
+        use studio_platform::linux::audio::AudioLatency::Frames960;
+        use studio_recorder::{DequeueTiming, InputDiagnostics, InputPacketSizes, InputTiming};
+        let render = |frames, changes, dequeued| {
+            let mut input = InputDiagnostics::default();
+            input.gaps.holes = 128;
+            input.timing = Some(InputTiming {
+                gaps: 1,
+                packet_sizes: Some(InputPacketSizes {
+                    packets: 3,
+                    minimum: 128,
+                    maximum: 256,
+                    changes,
+                    raw_frames: frames,
+                    rejected_frames: 0,
+                }),
+                dequeue: Some(DequeueTiming { packets: dequeued, ..Default::default() }),
+                ..Default::default()
+            });
+            let mut text = String::new();
+            append_playback_hint(&mut text, "System audio", &input, Frames960, Some(0), false);
+            text
+        };
+        let valid = render(512, 1, 3);
+        assert!(valid.contains("Packet duration  ·  System audio  ·  128–256 frames (2.67–5.33 ms)"));
+        assert!(valid.contains("outside saved video"));
+        assert!(!valid.contains("low-latency playback"));
+        for bad in [render(511, 1, 3), render(512, 0, 3), render(512, 1, 2)] {
+            assert!(bad.is_empty());
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
     fn playback_hint_requires_a_buffered_hole_and_valid_packet_range() {
         use studio_platform::linux::audio::AudioLatency::Frames960;
         use studio_recorder::{InputDiagnostics, InputPacketSizes, InputTiming};
@@ -1732,8 +1778,8 @@ mod tests {
                 .count(),
             1
         );
-        assert!(both.contains("System audio  ·  Up to 960 frames (20.00 ms) per packet."));
-        assert!(both.contains("Microphone  ·  Up to 512 frames (10.67 ms) per packet."));
+        assert!(both.contains("System audio  ·  960 frames (20.00 ms) per packet."));
+        assert!(both.contains("Microphone  ·  512 frames (10.67 ms) per packet."));
         assert!(!both.contains("Buffer gaps within saved video total"));
         assert_eq!(both.matches("low-latency playback").count(), 1);
         assert!(both.contains("Check the playback routing."));
@@ -1745,14 +1791,28 @@ mod tests {
         app.recorder.published_input_holes = Some([0, 1]);
         let one = hints(&mut app, 1.12);
         assert!(one.contains("Check the playback routing."));
-        assert!(!one.contains("System audio  ·  Up to"));
-        assert!(one.contains("Microphone  ·  Up to 512 frames (10.67 ms) per packet. Buffer gaps within saved video total 0.02 ms."));
+        assert!(!one.contains("System audio  ·  960 frames"));
+        assert!(one.contains("Microphone  ·  512 frames (10.67 ms) per packet. Buffer gaps within saved video total 0.02 ms."));
         app.recorder.published_input_holes = Some([0, 481]);
         assert!(!hints(&mut app, 1.13).contains("Buffer gaps within saved video total"));
         app.recorder.saved_inputs = Some([input(960, 1), input(128, 0)]);
         app.recorder.published_input_holes = Some([0, 480]);
-        assert!(hints(&mut app, 1.14).contains("Microphone  ·  Up to 128 frames (2.67 ms) per packet. Buffer gaps within saved video total 10.00 ms."));
+        assert!(hints(&mut app, 1.14).contains("Microphone  ·  128 frames (2.67 ms) per packet. Buffer gaps within saved video total 10.00 ms."));
         assert_eq!(one.matches("low-latency playback").count(), 1);
+        let mut variable = input(128, 0);
+        let sizes = variable.timing.as_mut().unwrap().packet_sizes.as_mut().unwrap();
+        sizes.maximum = 512;
+        sizes.changes = 1;
+        sizes.raw_frames = 9 * 128 + 512;
+        app.recorder.saved_inputs = Some([input(960, 1), variable]);
+        let range = "Microphone  ·  128–512 frames (2.67–10.67 ms)";
+        assert!(hints(&mut app, 1.141).contains(range));
+        assert!(app.audio_report().contains(range));
+        variable.timing.as_mut().unwrap().packet_sizes.as_mut().unwrap().changes = 0;
+        app.recorder.saved_inputs = Some([input(960, 1), variable]);
+        assert!(!hints(&mut app, 1.142).contains("Requested per input"));
+        assert!(!app.audio_report().contains(range));
+        app.recorder.saved_inputs = Some([input(960, 1), input(128, 0)]);
         app.recorder.published_input_holes = Some([0, 0]);
         let excluded = hints(&mut app, 1.15);
         assert!(!excluded.contains("Requested per input"));
