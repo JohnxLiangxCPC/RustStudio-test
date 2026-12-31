@@ -162,6 +162,28 @@ def sync_overlap(output, syncs, blocked, *, required=False):
     return dict(segment=segment, elapsed_us=elapsed, total_us=total, retry_overlap_us=overlap)
 
 
+def timeout_mix(output, fps, submitted, decoded):
+    """Keep the rejected interval and any mixer carry outside saved audio."""
+    from audio_gaps import interrupted_coverage
+    from segment_tools import published_mix_range
+    from video_modes import MODES
+
+    profile = f"720p{fps}"
+    mode = MODES[profile]
+    media = dict(profile=profile, frames=decoded + mode.linux_lead, captured_frames=decoded)
+    measured = interrupted_coverage(output)
+    interval = published_mix_range(output, media, "Linux", submitted=submitted,
+                                   coverage=measured.get("coverage") if measured else None)
+    if not interval or decoded != submitted:
+        raise ValueError("missing complete mix prefix at timeout")
+    rejected_end = interval["end"] + mode.step
+    carry = interval["mixed_frames"] - rejected_end
+    if not 0 <= carry < 480:
+        raise ValueError("queue timeout needs exactly one rejected interval")
+    return dict(interval, rejected_end=rejected_end, carry_frames=carry,
+                reported_missing=measured["missing"] if measured else None)
+
+
 def queue_timeout(output, folder, fps, *, controlled=True):
     """Verify the accepted prefix even if an ordinary pressure run failed."""
     from linux_encoder import finalization_report, retry_phases
@@ -207,10 +229,11 @@ def queue_timeout(output, folder, fps, *, controlled=True):
         raise ValueError("missing decoded audio at timeout")
     if decoded["segments"] != segments or decoded["pictures"] != saved:
         raise ValueError("incomplete queue timeout prefix")
+    mix = timeout_mix(output, fps, saved, decoded["pictures"])
     state = snapshot or {}
     return dict(timeout=blocked, recovered=phases.get("recovered"), pending=state.get("pending"),
                 active_frame=state.get("active_frame"), active_ms=state.get("active_ms"), syncs=syncs,
-                published_ms=duration, audio_end=audio, sync_overlap=overlap, **decoded)
+                published_ms=duration, audio_end=audio, sync_overlap=overlap, mix=mix, **decoded)
 
 
 def queue_recovery(output, frames):

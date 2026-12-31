@@ -1084,6 +1084,9 @@ fn report_interruption(control: &Control) {
     if let Some(report) = control.published_video_report() {
         eprintln!("{report}");
     }
+    if let Some(report) = control.published_mix_report() {
+        eprintln!("{report}");
+    }
     if let Some(report) = control.interrupted_mix() {
         eprintln!("{report}");
         if let Some(returns) = control.mix_interruption_report() {

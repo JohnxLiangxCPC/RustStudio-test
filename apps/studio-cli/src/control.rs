@@ -934,6 +934,19 @@ impl Control {
         Some(start..start.checked_add(frames)?)
     }
 
+    pub fn published_mix_report(&self) -> Option<String> {
+        let saved = self.published_mix_range()?;
+        let mixed = self.0.mixed_frames.load(Ordering::Relaxed);
+        if mixed <= saved.start {
+            return None;
+        }
+        let tail = mixed.checked_sub(saved.end)?;
+        Some(format!(
+            "Published mix (48000 Hz, end excluded): {}..{} of {mixed} stereo frames, {tail} after the published range",
+            saved.start, saved.end
+        ))
+    }
+
     pub fn published_video_report(&self) -> Option<String> {
         let segments = self.completed_segments();
         (segments > 0).then(|| {

@@ -376,6 +376,32 @@ def match_failure(output, result, *, platform=None):
     raise ValueError("Unfinished segment does not match the failure report")
 
 
+def published_mix_range(output, result, platform, *, coverage=None, submitted=None):
+    """Read one optional CLI range against captured pictures, excluding any codec lead."""
+    rows = [line for line in output.splitlines() if line.startswith("Published mix")]
+    if not rows:
+        return None
+    n = r"(0|[1-9][0-9]{0,19})"
+    pattern = (rf"Published mix \(48000 Hz, end excluded\): {n}\.\.{n} of {n} stereo frames, "
+               rf"{n} after the published range")
+    if len(rows) != 1 or not (match := re.fullmatch(pattern, rows[0])):
+        raise ValueError("Malformed or duplicate published mix range")
+    start, end, mixed, tail = map(int, match.groups())
+    mode = MODES[result["profile"]]
+    captured = result["frames"] - (mode.linux_lead if platform == "Linux" else 0)
+    if (not 0 <= start <= end <= mixed < 2**64 or mixed % 480 or mixed <= start
+            or (platform != "macOS" and start) or mixed - end != tail
+            or end - start != captured * mode.step or result.get("captured_frames", captured) != captured):
+        raise ValueError("Published mix disagrees with decoded video")
+    if coverage and (mixed != coverage["mixed_frames"] or start != coverage["preroll_frames"]):
+        raise ValueError("Published mix disagrees with interrupted input coverage")
+    if platform == "Linux" and submitted is not None:
+        prepared, carry = divmod(mixed, mode.step)
+        if not captured <= submitted <= prepared <= submitted+1 or carry >= 480:
+            raise ValueError("Published mix disagrees with playout submissions")
+    return dict(start=start, end=end, mixed_frames=mixed, tail_frames=tail)
+
+
 def stop_timing(output):
     """Only the recorder can time a stop. MP4 timestamps are media time."""
     rows = [line for line in output.splitlines() if line.startswith("Stop to final MP4")]

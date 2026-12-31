@@ -144,6 +144,26 @@ class RotationDelay(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sync_overlap(bad, phases, blocked, required=True)
 
+    def test_queue_timeout_mix_excludes_the_rejected_frame_and_rounding(self):
+        from rotation_timing import timeout_mix
+
+        def report(end, mixed):
+            return (f"Published mix (48000 Hz, end excluded): 0..{end} of {mixed} stereo frames, "
+                    f"{mixed-end} after the published range")
+
+        row = timeout_mix(report(68800, 70560), 30, 43, 43)
+        self.assertEqual((row["end"], row["rejected_end"], row["carry_frames"]), (68800, 70400, 160))
+        self.assertIsNone(row["reported_missing"])
+        row = timeout_mix(report(59200, 60000), 60, 74, 74)
+        self.assertEqual((row["tail_frames"], row["rejected_end"], row["carry_frames"]), (800, 60000, 0))
+        for text in ("", report(59200, 59520), report(59200, 60480),
+                     report(59200, 60000).replace("800 after", "799 after"),
+                     report(60800, 61920), report(59200, 60000) + "\n" + report(59200, 60000)):
+            with self.assertRaises(ValueError):
+                timeout_mix(text, 60, 74, 74)
+        with self.assertRaises(ValueError):
+            timeout_mix(report(59200, 60000), 60, 74, 73)
+
     def test_timeout_needs_the_exact_drained_prefix(self):
         from rotation_delay import timeout_plans
         from rotation_timing import queue_timeout
