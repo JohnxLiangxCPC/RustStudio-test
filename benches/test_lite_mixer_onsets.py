@@ -54,6 +54,40 @@ class MixerOnsets(TestCase):
         self.assertEqual(summarize([(0, 1)], None, self.ticks, self.nodes)["next"], {"unanchored": 1})
         self.assertEqual(summarize([], None, self.ticks, self.nodes)["current"], {})
 
+    def test_endpoint_roles_are_per_onset_but_deltas_are_disjoint(self):
+        ticks = readings([(1, 0, 0), (1, 1, 0), (2, 1, 2), (2, 4, 3),
+                          (3, 5, 3), (3, 5, 6), (4, 7, 7)])
+        # Two starts share the first interval. The repeated group at 2 ms
+        # is the right endpoint twice and the left endpoint once.
+        result = summarize([(0, 1), (9, 11), (48, 60)], 48, ticks, self.nodes)
+        self.assertEqual(result["regions"], {"LR/CR": 2, "LC/LR": 1})
+        self.assertEqual(result["current"], {"PR": 2, "RP": 1})
+        self.assertEqual(result["intervals"], 2)
+        self.assertEqual(result["deltas"], dict(left=[1, 0], right=[0, 3], shared=[3, 1],
+                                                between=[1, 2], other=[2, 1]))
+
+    def test_skips_and_absent_anchor_never_allocate_counter_changes(self):
+        ticks = readings([(1, 0, 0), (1, 2, 3), (2, 5, 7)])
+        ticks[-1]["sequence"] += 1
+        for origin, status in ((48, "skipped"), (None, "unanchored"), (96, "outside")):
+            result = summarize([(0, 2)], origin, ticks, self.nodes)
+            self.assertEqual(result["regions"], {status: 1})
+            self.assertEqual(result["intervals"], 0)
+            self.assertEqual(result["deltas"]["other"], [5, 7])
+
+    def test_all_endpoint_combinations_preserve_candidate_labels(self):
+        from itertools import product
+
+        for a, b, c in product((0, 1), repeat=3):
+            ticks = readings([(1, 0, 0), (1, a, 0), (2, a+b, 0), (2, a+b+c, 0)])
+            result = summarize([(0, 1)], 48, ticks, self.nodes)
+            regions = "".join(key for key, n in zip("LCR", (a, b, c)) if n) or "-"
+            self.assertEqual(result["regions"], {regions+"/-": 1})
+            label = "R" if b else "P" if a or c else "F"
+            self.assertEqual(result["current"], {label+"F": 1})
+            for name, n in zip(("left", "between", "right"), (a, b, c)):
+                self.assertEqual(result["deltas"][name], [n, 0])
+
     def test_inconsistent_counters_or_ranges_fail(self):
         for rows in ([(1, 1, 0), (2, 0, 0)], [(2, 0, 0), (1, 0, 1)], [(1, 0, None), (2, 0, 1)]):
             with self.assertRaisesRegex(ValueError, "observations"):
