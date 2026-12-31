@@ -176,6 +176,37 @@ class SignalWindows(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "xrun"):
             self.analyze(self.take)
 
+    def test_prior_lateness_uses_actual_offset_only_for_the_same_two_gaps(self):
+        result, = self.analyze(self.take)["events"]
+        self.assertEqual(result["driver_delay"]["return_ns"], 50)
+        self.assertEqual(result["driver_delay"]["prior_ns"], [2655049, 2675884])
+        sample = dict(start=480, frames=128, indices=dict(system=0, microphone=0),
+                      matched=True, driver=dict(gap=dict(offset_ns=2665466)))
+        self.take["one_packet"] = [sample]
+        result, = self.analyze(self.take)["events"]
+        self.assertEqual(result["driver_delay"]["prior_minus_return_ns"], [2665416, 2665416])
+        sample["indices"]["system"] = 1
+        with self.assertRaisesRegex(ValueError, "different input"):
+            self.analyze(self.take)
+        sample["indices"]["system"] = 0
+        sample["driver"]["gap"]["offset_ns"] = 2655048
+        with self.assertRaisesRegex(ValueError, "prior signal"):
+            self.analyze(self.take)
+        sample["matched"] = False
+        self.assertEqual(self.analyze(self.take)["events"][0]["driver_delay"]["prior_ns"], [2655049, 2675884])
+
+    def test_control_advantage_needs_two_independent_measurements(self):
+        d = self.take["cycles"]["system"]["gaps"][0]["dispatch"]
+        d["spacing"]["before"] = dict(driver_ns=1500, input_ns=1500)
+        def check():
+            return self.analyze(self.take)["events"][0]["system"]["shorter_than_controls_ns"]
+        self.assertIsNone(check())
+        d["spacing"]["after"] = dict(driver_ns=1400, input_ns=1214)
+        self.assertEqual(check(), dict(driver_ns=150, input_ns=-1))
+        d["spacing"]["after"]["input_ns"] = False
+        with self.assertRaisesRegex(ValueError, "control signal"):
+            check()
+
     def test_require_two_strictly_inside_notification_pairs(self):
         g, = self.take["cycles"]["system"]["gaps"]
         d = g["dispatch"]

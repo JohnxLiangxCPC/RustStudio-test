@@ -245,6 +245,39 @@ def summarize(take, *, include_reads=False, require_pair=True):
     return result
 
 
+def driver_delay(order, frames, measured=None):
+    """Bound driver signal lateness against each cycle's own scheduled timestamp."""
+    prior, current = order["prior_driver_ns"], order["return_driver_ns"]
+    scheduled = order["scheduled_ns"]
+    # The prior clock rounded to exactly one packet before the returned
+    # tick. Allow half a tick plus half a nanosecond for its reference.
+    tolerance = NS//2 + RATE//2
+    if (type(scheduled) is not int or abs(scheduled)*RATE > tolerance
+            or not prior < scheduled <= current):
+        raise ValueError("invalid driver schedule")
+    lo = prior + (frames*NS-tolerance)//RATE
+    hi = prior + (frames*NS+tolerance+RATE-1)//RATE
+    if measured is not None:
+        if type(measured) is not int or not 0 <= measured or not lo <= measured <= hi:
+            raise ValueError("prior signal outside scheduled bounds")
+        lo = hi = measured
+    delay = current-scheduled
+    return dict(prior_ns=[lo, hi], return_ns=delay, prior_minus_return_ns=[lo-delay, hi-delay])
+
+
+def control_spacing(spacing):
+    """Only a complete pair of flat controls can establish a local minimum."""
+    if not spacing or any(spacing.get(k) is None for k in ("before", "gap", "after")):
+        return None
+    result = {}
+    for key in ("driver_ns", "input_ns"):
+        left, center, right = (spacing[k][key] for k in ("before", "gap", "after"))
+        if any(type(x) is not int or x <= 0 for x in (left, center, right)):
+            raise ValueError("invalid control signal spacing")
+        result[key] = min(left, right)-center
+    return result
+
+
 def signal_windows(take):
     """Compare local worker timing with actual notifications even without external counters."""
     from full_hd_dispatch import wait_cycle
@@ -254,7 +287,19 @@ def signal_windows(take):
     result = summarize(take, require_pair=False)
     result.update(continuous_clock="discontinuity" not in take, paired_frames=0,
                   shorter_than_period_frames=0, reaches_signal_spacing_frames=0)
+    measured = {}
+    for sample in take.get("one_packet", []):
+        center = (sample.get("driver") or {}).get("gap")
+        if sample["matched"] and center is not None:
+            key = sample["start"], sample["frames"]
+            if key in measured:
+                raise ValueError("duplicate driver interval")
+            measured[key] = sample
     for event in result["events"]:
+        sample = measured.get((event["start"], event["frames"]))
+        if sample and sample["indices"] != {n: event[n]["index"] for n in INPUTS}:
+            raise ValueError("driver interval has different input gaps")
+        observed = sample["driver"]["gap"]["offset_ns"] if sample else None
         rows = []
         for name in INPUTS:
             row = event[name]
@@ -269,6 +314,10 @@ def signal_windows(take):
             spacing = row.get("input_spacing_ns")
             row.update(xrun_delta=delta, cycle_position=cycle["position"],
                        wait_minus_input_spacing_ns=None if spacing is None else row["wait_ns"]-spacing)
+            row["shorter_than_controls_ns"] = control_spacing(dispatch.get("spacing"))
+            delay = driver_delay(dispatch["order"], event["frames"], observed)
+            if event.setdefault("driver_delay", delay) != delay:
+                raise ValueError("driver schedules disagree")
             rows.append(row)
         # A shared loss occupies one mix interval. Neither timing nor xrun
         # counters are summed across the two views of the capture thread.
