@@ -1,7 +1,7 @@
 name: Verify exact timer and follower evidence from a recorded pair
 on:
   push:
-    branches: [probe/replay-driver-source-20261231]
+    branches: [probe/driver-replay-seams-20261231]
 permissions:
   contents: read
   checks: read
@@ -86,7 +86,7 @@ jobs:
               assert tr["profiler_only"]==0
               assert tr["clocks"]-tr["duplicate_rows"]==tr["requests"]-tr["timer_only"]
               assert [f["video_packets"] for f in r["files"]]==[300]*6+[1]
-              assert len(r["aac_cuts"])==6 and r["capture"]["frames"]==1800
+              assert len(r["aac_cuts"]["cuts"])==6 and r["capture"]["frames"]==1800
               if i==2:
                   p=tr["pause"]
                   assert p["targets"]==p["logged_before"]+p["logged_after"] and p["logged_during"]==0
