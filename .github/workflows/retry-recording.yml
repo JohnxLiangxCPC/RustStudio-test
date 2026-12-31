@@ -1,126 +1,73 @@
-name: Bound earlier ready poll exits despite intervening audio callbacks
+name: Verify Lite normal Cargo graphs and CycloneDX documents
 on:
   push:
-    branches: [probe/linux-prior-ready-check-20261231]
+    branches: [probe/lite-cargo-sbom-20261231]
 permissions:
   contents: read
-  checks: read
 jobs:
   lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check ambiguous signals and closed time bounds
-        working-directory: benches
-        run: |
-          set -o pipefail
-          python3 -B -m unittest test_full_hd_wake test_full_hd_return_order test_full_hd_schedule test_steady_wait test_full_hd_cycles 2>&1 | tee "$RUNNER_TEMP/result" || { tail -12 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Check synthetic capture summaries from job 163938034672
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Check tree and evidence cases
         run: |
           set -eo pipefail
-          for job in 163938034672; do
-            gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/parts"
-            python3 - "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/takes" <<'PY'
-          import base64, gzip, json, sys
-          with open(sys.argv[1]) as f:
-              notes = [x["message"] for x in json.load(f)]
-          rows = []
-          for index in range(1, 5):
-              parts = [s.split(" ", 3)[2:] for s in notes if s.startswith(f"GZIP {index} ")]
-              parts.sort(key=lambda p: int(p[0].split("/")[0]))
-              assert parts and [k for k, _ in parts] == [f"{j}/{len(parts)}" for j in range(len(parts))]
-              data = base64.b64decode("".join(b for _, b in parts), validate=True)
-              rows.append(json.loads(gzip.decompress(data)))
-          print(json.dumps(dict(takes=rows)))
-          PY
-            python3 -B benches/full_hd_wake.py "$RUNNER_TEMP/takes" > "$RUNNER_TEMP/summary" 2> "$RUNNER_TEMP/errors" || { tail -8 "$RUNNER_TEMP/errors" | sed 's/^/::error::/'; exit 1; }
-            python3 - "$job" "$RUNNER_TEMP/summary" <<'PY'
-          import json, sys
-          with open(sys.argv[2]) as f:
-              rows = json.load(f)
-              assert len(rows) == 4
-              for i, row in enumerate(rows, 1):
-                  import gzip, base64
-                  row["events"] = [e for e in row["events"] if any("earlier_ready" in e[n] for n in ("system","microphone"))]
-                  text = json.dumps(row,separators=(",",":")).encode()
-                  data = base64.b64encode(gzip.compress(text)).decode()
-                  assert len(data)<3900
-                  print(f"::notice::WAKE {sys.argv[1]} {i} "+data)
-          PY
-          done
-      - name: Check synthetic capture summaries from job 163939179191
-        env:
-          GH_TOKEN: ${{ github.token }}
+          python3 -B -m unittest discover -s packaging -p test_cargo_sbom.py 2>&1 | tee "$RUNNER_TEMP/tests" || { tail -12 "$RUNNER_TEMP/tests" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Prepare lockfile archives and independent schema checker
         run: |
           set -eo pipefail
-          for job in 163939179191; do
-            gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/parts"
-            python3 - "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/takes" <<'PY'
-          import base64, gzip, json, sys
-          with open(sys.argv[1]) as f:
-              notes = [x["message"] for x in json.load(f)]
-          rows = []
-          for index in range(1, 5):
-              parts = [s.split(" ", 3)[2:] for s in notes if s.startswith(f"GZIP {index} ")]
-              parts.sort(key=lambda p: int(p[0].split("/")[0]))
-              assert parts and [k for k, _ in parts] == [f"{j}/{len(parts)}" for j in range(len(parts))]
-              data = base64.b64decode("".join(b for _, b in parts), validate=True)
-              rows.append(json.loads(gzip.decompress(data)))
-          print(json.dumps(dict(takes=rows)))
-          PY
-            python3 -B benches/full_hd_wake.py "$RUNNER_TEMP/takes" > "$RUNNER_TEMP/summary" 2> "$RUNNER_TEMP/errors" || { tail -8 "$RUNNER_TEMP/errors" | sed 's/^/::error::/'; exit 1; }
-            python3 - "$job" "$RUNNER_TEMP/summary" <<'PY'
-          import json, sys
-          with open(sys.argv[2]) as f:
-              rows = json.load(f)
-              assert len(rows) == 4
-              for i, row in enumerate(rows, 1):
-                  import gzip, base64
-                  row["events"] = [e for e in row["events"] if any("earlier_ready" in e[n] for n in ("system","microphone"))]
-                  text = json.dumps(row,separators=(",",":")).encode()
-                  data = base64.b64encode(gzip.compress(text)).decode()
-                  assert len(data)<3900
-                  print(f"::notice::WAKE {sys.argv[1]} {i} "+data)
-          PY
-          done
-      - name: Check synthetic capture summaries from job 163939912046
-        env:
-          GH_TOKEN: ${{ github.token }}
+          cargo fetch --locked > "$RUNNER_TEMP/log" 2>&1 || { tail -8 "$RUNNER_TEMP/log" | sed 's/^/::error::/'; exit 1; }
+          python3 -m venv "$RUNNER_TEMP/checker"
+          "$RUNNER_TEMP/checker/bin/pip" install 'cyclonedx-python-lib[validation]==9.1.0' > "$RUNNER_TEMP/log" 2>&1 || { tail -8 "$RUNNER_TEMP/log" | sed 's/^/::error::/'; exit 1; }
+      - name: Regenerate license evidence and check every profile twice
         run: |
           set -eo pipefail
-          for job in 163939912046; do
-            gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/parts"
-            python3 - "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/takes" <<'PY'
-          import base64, gzip, json, sys
-          with open(sys.argv[1]) as f:
-              notes = [x["message"] for x in json.load(f)]
-          rows = []
-          for index in range(1, 5):
-              parts = [s.split(" ", 3)[2:] for s in notes if s.startswith(f"GZIP {index} ")]
-              parts.sort(key=lambda p: int(p[0].split("/")[0]))
-              assert parts and [k for k, _ in parts] == [f"{j}/{len(parts)}" for j in range(len(parts))]
-              data = base64.b64decode("".join(b for _, b in parts), validate=True)
-              rows.append(json.loads(gzip.decompress(data)))
-          print(json.dumps(dict(takes=rows)))
-          PY
-            python3 -B benches/full_hd_wake.py "$RUNNER_TEMP/takes" > "$RUNNER_TEMP/summary" 2> "$RUNNER_TEMP/errors" || { tail -8 "$RUNNER_TEMP/errors" | sed 's/^/::error::/'; exit 1; }
-            python3 - "$job" "$RUNNER_TEMP/summary" <<'PY'
-          import json, sys
-          with open(sys.argv[2]) as f:
-              rows = json.load(f)
-              assert len(rows) == 4
-              for i, row in enumerate(rows, 1):
-                  import gzip, base64
-                  row["events"] = [e for e in row["events"] if any("earlier_ready" in e[n] for n in ("system","microphone"))]
-                  text = json.dumps(row,separators=(",",":")).encode()
-                  data = base64.b64encode(gzip.compress(text)).decode()
-                  assert len(data)<3900
-                  print(f"::notice::WAKE {sys.argv[1]} {i} "+data)
+          cd packaging
+          export PYTHONDONTWRITEBYTECODE=1
+          out="$RUNNER_TEMP"
+          trap 'tail -10 "$out/log" | sed "s/^/::error::/"' ERR
+          python3 cargo_notices.py > "$out/evidence" 2> "$out/log"
+          sha256sum "$out/evidence" | sed 's/^/::notice::/'
+          echo "792cdbeabe9f3bc384dc1db0418252c1af4a6454fb33856b2b4b0a3d95e56bea  $out/evidence" | sha256sum -c
+          for profile in Debian Windows macOS; do
+            python3 cargo_sbom.py "$profile" --evidence "$out/evidence" > "$out/$profile" 2> "$out/log"
+            python3 cargo_sbom.py "$profile" --evidence "$out/evidence" --check "$out/$profile" 2> "$out/log"
+            "$out/checker/bin/python" - "$profile" "$out/$profile" 2> "$out/log" <<'PY'
+          import base64, gzip, hashlib, json, sys
+          from pathlib import Path
+          from cyclonedx.schema import SchemaVersion
+          from cyclonedx.validation.json import JsonStrictValidator
+          name = sys.argv[1]
+          raw = Path(sys.argv[2]).read_bytes()
+          err = JsonStrictValidator(SchemaVersion.V1_6).validate_str(raw.decode())
+          if err:
+              print("::error::"+str(err)[:380])
+              sys.exit(1)
+          data = json.loads(raw)
+          components = data["components"]
+          root = data["metadata"]["component"]["bom-ref"]
+          mapping = {r["ref"]: set(r["dependsOn"]) for r in data["dependencies"]}
+          known = {root} | {c["bom-ref"] for c in components}
+          assert len(known) == len(components)+1 == len(mapping)
+          assert known == mapping.keys()
+          todo, seen = [root], set()
+          while todo:
+              key = todo.pop()
+              if key not in seen:
+                  seen.add(key)
+                  todo.extend(mapping[key])
+          assert known == seen
+          externals = [c for c in components if "purl" in c]
+          assert len(externals)=={"Debian":178,"Windows":127,"macOS":138}[name]
+          assert b"/home/" not in raw
+          print("::notice::BOM",name,len(externals),len(known),sum(map(len,mapping.values())),len(raw),hashlib.sha256(raw).hexdigest())
+          data = base64.b64encode(gzip.compress(raw)).decode()
+          parts = [data[i:i+3700] for i in range(0,len(data),3700)]
+          for i,b in enumerate(parts,1):
+              print(f"::notice::CYCLONE {name} {i}/{len(parts)} {b}")
           PY
           done

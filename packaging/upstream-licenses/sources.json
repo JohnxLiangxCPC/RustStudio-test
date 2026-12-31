@@ -196,6 +196,19 @@
     "repo": "madsmtm/objc2",
     "status": "guidance"
   },
+  "d36b805dbd7dd65f2df947235c5bcc573afe2c76": {
+    "files": {
+      "LICENSES/MIT.txt": "d9e66dc90589bbf32cdf66d1431c03434d65bdf3"
+    },
+    "packages": [
+      [
+        "cookie-factory",
+        "0.3.3"
+      ]
+    ],
+    "repo": "rust-bakery/cookie-factory",
+    "status": "text"
+  },
   "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df": {
     "files": {
       "LICENSE.md": "540ae4c81adb5f64a9f61e222b688880da24300e"
@@ -224,6 +237,32 @@
       ]
     ],
     "repo": "madsmtm/objc2",
+    "status": "text"
+  },
+  "ea503e8d5fb6d73c6030e6191ce738cd3bf3433e": {
+    "files": {
+      "LICENSE": "d645695673349e3947e8e5ae42332d0ac3164cd7"
+    },
+    "packages": [
+      [
+        "gl_generator",
+        "0.14.0"
+      ]
+    ],
+    "repo": "brendanzab/gl-rs",
+    "status": "text"
+  },
+  "f150967b1c44ae888e6676f93f639ebc82771bdc": {
+    "files": {
+      "LICENSE": "d645695673349e3947e8e5ae42332d0ac3164cd7"
+    },
+    "packages": [
+      [
+        "khronos_api",
+        "3.1.0"
+      ]
+    ],
+    "repo": "brendanzab/gl-rs",
     "status": "text"
   },
   "f3026222559c7f5f46d8f25cb7404de68eb149f0": {

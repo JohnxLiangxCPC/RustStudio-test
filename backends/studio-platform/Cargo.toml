@@ -41,6 +41,7 @@ macos-codecs = [
     "dep:block2", "dep:objc2-video-toolbox", "dep:objc2-core-foundation",
     "dep:objc2-core-media", "objc2-core-media/CMBlockBuffer",
     "dep:objc2-core-video", "objc2-core-video/CVReturn", "objc2-core-video/CVBase",
+    "objc2-core-video/CVPixelBufferPool",
 ]
 macos-capture = [
     "objc2-core-foundation/CFString",
