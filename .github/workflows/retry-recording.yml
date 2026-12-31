@@ -1,160 +1,47 @@
-name: Identify shared missing packets from three adjacent xrun transitions
+name: Compare gap timestamps and verify locked workspace builds
 on:
   push:
-    branches: [probe/check-shared-packet-identities-20261231]
+    branches: [probe/compare-capture-clock-edges-20261231]
 permissions:
   contents: read
-  checks: read
-  actions: read
 env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  retry:
+  linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check strict recording and scheduling evidence
-        shell: bash
+      - name: Identify locked workspace
         run: |
-          cd benches
-          python3 -B -m unittest test_worker_trace_pair test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_one_packet test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
-            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read synthetic measurements 164156918426
-        id: source164156918426
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164156918426" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '0dcffecc236972640ff9ab2fd13c95a8279cc089 success' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164156918426/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164156918426
-        if: always() && steps.source164156918426.outcome == 'success'
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Run the opt-in worker isolation check
         run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          sys.path.insert(0,"benches")
-          from full_hd_one_packet_report import summarize
-          from collections import Counter
-          import traceback
-          try:
-              for i,t in enumerate(rows):
-                  result=summarize(t)
-                  events=result.get("packet_edges",[])
-                  if result["continuous_clock"]:
-                      assert sum(x["frames"] for x in events)+result["unverified_frames"]==result["decoded"]
-                  groups=Counter((tuple(e["system"]),tuple(e["microphone"]),e["returning"],e["following"]) for e in events)
-                  print("::notice::evidence "+str((i,t["stage"],result["decoded"],result["matched"],result.get("unverified_frames"),groups))[:810])
-                  print("::notice::different "+str([(e["start"],e["cycle"],e["system"],e["microphone"]) for e in events if e["system"]!=e["microphone"]])[:415])
-                  if 164156918426==164156918426 and i==1:
-                      assert len(events)==6 and result["unverified_frames"]==0
-                      event,=[e for e in events if e["start"]==1642913]
-                      assert event["cycle"]==12855 and event["system"]==[0,1,1] and event["microphone"]==[0,2,0]
-                      assert event["frames"]==128 and t["capture"]["both"]==768
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-8:]:
-                  print("::error::"+line[:220])
-              raise
-          PY
-      - name: Read synthetic measurements 164152831363
-        id: source164152831363
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- short_audio_slice_is_thread_local --ignored --test-threads=1
+      - name: Verify default workspace
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164152831363" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '2ff61a1d2091e8f80467423531e7c52cd0d92d1b success' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164152831363/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164152831363
-        if: always() && steps.source164152831363.outcome == 'success'
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
         run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          sys.path.insert(0,"benches")
-          from full_hd_one_packet_report import summarize
-          from collections import Counter
-          import traceback
-          try:
-              for i,t in enumerate(rows):
-                  result=summarize(t)
-                  events=result.get("packet_edges",[])
-                  if result["continuous_clock"]:
-                      assert sum(x["frames"] for x in events)+result["unverified_frames"]==result["decoded"]
-                  groups=Counter((tuple(e["system"]),tuple(e["microphone"]),e["returning"],e["following"]) for e in events)
-                  print("::notice::evidence "+str((i,t["stage"],result["decoded"],result["matched"],result.get("unverified_frames"),groups))[:810])
-                  print("::notice::different "+str([(e["start"],e["cycle"],e["system"],e["microphone"]) for e in events if e["system"]!=e["microphone"]])[:415])
-                  if 164152831363==164156918426 and i==1:
-                      assert len(events)==6 and result["unverified_frames"]==0
-                      event,=[e for e in events if e["start"]==1642913]
-                      assert event["cycle"]==12855 and event["system"]==[0,1,1] and event["microphone"]==[0,2,0]
-                      assert event["frames"]==128 and t["capture"]["both"]==768
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-8:]:
-                  print("::error::"+line[:220])
-              raise
-          PY
-      - name: Read synthetic measurements 164147320245
-        id: source164147320245
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Verify shared packet cycle matching
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164147320245" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'aac97a90e18aa69c0d9db0e27c6b304dde67fe59 success' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164147320245/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164147320245
-        if: always() && steps.source164147320245.outcome == 'success'
+          python3 .github/cargo-check.py test --locked -p studio-cli --all-features -- shared_packet_
+          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-wait-trace,linux-codecs -- shared_packet_
+      - name: Check example portal and recording code
         run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          sys.path.insert(0,"benches")
-          from full_hd_one_packet_report import summarize
-          from collections import Counter
-          import traceback
-          try:
-              for i,t in enumerate(rows):
-                  result=summarize(t)
-                  events=result.get("packet_edges",[])
-                  if result["continuous_clock"]:
-                      assert sum(x["frames"] for x in events)+result["unverified_frames"]==result["decoded"]
-                  groups=Counter((tuple(e["system"]),tuple(e["microphone"]),e["returning"],e["following"]) for e in events)
-                  print("::notice::evidence "+str((i,t["stage"],result["decoded"],result["matched"],result.get("unverified_frames"),groups))[:810])
-                  print("::notice::different "+str([(e["start"],e["cycle"],e["system"],e["microphone"]) for e in events if e["system"]!=e["microphone"]])[:415])
-                  if 164147320245==164156918426 and i==1:
-                      assert len(events)==6 and result["unverified_frames"]==0
-                      event,=[e for e in events if e["start"]==1642913]
-                      assert event["cycle"]==12855 and event["system"]==[0,1,1] and event["microphone"]==[0,2,0]
-                      assert event["frames"]==128 and t["capture"]["both"]==768
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-8:]:
-                  print("::error::"+line[:220])
-              raise
-          PY
+          python3 .github/cargo-check.py clippy --locked -p studio-platform --example test_portal --features linux-pipewire,linux-codecs --no-deps -- -D warnings
+          python3 .github/cargo-check.py clippy --locked -p studio-cli --bin studio-cli --features linux-wait-trace,linux-codecs -- -D warnings

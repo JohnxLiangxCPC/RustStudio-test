@@ -81,7 +81,16 @@ fn single_ready_wait(poll: &NativePollTiming) -> Option<u32> {
     (u64::from(wait) <= work.ready_ns).then_some(wait)
 }
 
+// Cycle timestamps are rounded to 48 kHz frames. Only compare a full
+// one-packet skip when both the driver and monotonic clock agree on its span.
+// Equal-length windows can then be compared by their return timestamp alone.
+fn packet_return(before: u64, after: u64, driver: Option<u64>, frames: u64) -> Option<u64> {
+    let span = frames.checked_mul(2)?;
+    (span > 0 && after.checked_sub(before)? == span && driver? == span).then_some(after)
+}
+
 struct Jump {
+    packet_return: Option<u64>,
     stream_paused: bool,
     empty: EmptySpan,
     intervening: Option<Duration>,
@@ -141,6 +150,7 @@ fn write_poll(
 // fully covered packet ranges. Both measurements refer to the same worker.
 #[derive(Debug, PartialEq)]
 struct PacketLoss {
+    packet_return: Option<u64>,
     covered: u64,
     long: Option<bool>,
 }
@@ -159,12 +169,17 @@ impl PacketLosses {
         });
         self.0
             .entry((jump.range.start, jump.prior))
-            .or_insert(PacketLoss { covered: 0, long })
+            .or_insert(PacketLoss {
+                packet_return: jump.packet_return,
+                covered: 0,
+                long,
+            })
             .covered += frames;
     }
 
     fn write_pairs(&self, out: &mut impl Write, peer: &Self) -> io::Result<()> {
         let mut totals = [0u64; 4];
+        let mut clocks = [0u64; 3];
         for (&key, left) in &self.0 {
             let Some(right) = peer.0.get(&key) else {
                 continue;
@@ -180,6 +195,12 @@ impl PacketLosses {
                 _ => 3,
             };
             totals[group] += frames;
+            let clock = match (left.packet_return, right.packet_return) {
+                (Some(a), Some(b)) if a == b => 0,
+                (Some(_), Some(_)) => 1,
+                _ => 2,
+            };
+            clocks[clock] += frames;
         }
         let total: u64 = totals.iter().sum();
         if total > 0 {
@@ -187,6 +208,11 @@ impl PacketLosses {
             writeln!(
                 out,
                 "Both inputs lost one full packet at the same mix position for {total} shared frames in total. Capture runnable wait reached one packet period on both traces for {both} frames, on one for {one}, on neither for {neither}. Incomplete timing for {unknown} frames."
+            )?;
+            let [same, different, unverified] = clocks;
+            writeln!(
+                out,
+                "Graph timestamps matched for {same} shared frames, differed for {different} and could not be verified for {unverified}."
             )?;
         }
         Ok(())
@@ -625,6 +651,7 @@ fn input(
     let mut jumps = Vec::with_capacity(trace.len());
     for gap in trace {
         jumps.push(Jump {
+            packet_return: packet_return(gap.before, gap.after, gap.driver, gap.prior_frames),
             stream_paused: gap.native[1].reasons.stream_paused(),
             empty: gap.native[1].empty_span,
             range: gap.first_missing..gap.first_missing.checked_add(gap.missing)?,
@@ -915,6 +942,7 @@ mod tests {
     fn jump(range: Range<u64>, wait: Option<u64>) -> Jump {
         Jump {
             range,
+            packet_return: None,
             stream_paused: false,
             empty: EmptySpan::Untraced,
             prior: 512,
@@ -930,6 +958,41 @@ mod tests {
                 timeslices: 1,
             }),
         }
+    }
+
+    #[test]
+    fn shared_packet_clock_requires_driver_and_monotonic_advance() {
+        assert_eq!(packet_return(512, 768, Some(256), 128), Some(768));
+        assert_eq!(packet_return(512, 767, Some(256), 128), None);
+        assert_eq!(packet_return(512, 768, Some(255), 128), None);
+        assert_eq!(packet_return(512, 768, None, 128), None);
+        assert_eq!(packet_return(768, 512, Some(256), 128), None);
+        assert_eq!(packet_return(0, 0, Some(0), 0), None);
+        assert_eq!(packet_return(0, u64::MAX, Some(u64::MAX), u64::MAX), None);
+    }
+
+    #[test]
+    fn shared_packet_clock_is_independent_of_scheduler_coverage() {
+        let mut a = PacketLosses::default();
+        let mut b = PacketLosses::default();
+        for (start, other) in [(0, Some(768)), (128, Some(1025)), (256, None)] {
+            let mut gap = Jump {
+                prior: 128,
+                packet_return: Some(768 + start * 2),
+                ..jump(start..start + 128, None)
+            };
+            a.add(&gap, 32);
+            a.add(&gap, 96);
+            gap.packet_return = other;
+            b.add(&gap, 128);
+        }
+        let mut out = Vec::new();
+        a.write_pairs(&mut out, &b).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Incomplete timing for 384 frames."));
+        assert!(text.ends_with(
+            "Graph timestamps matched for 128 shared frames, differed for 128 and could not be verified for 128.\n"
+        ));
     }
 
     #[test]
@@ -961,7 +1024,7 @@ mod tests {
         let b = [make(0, long), make(128, long), make(256, short), make(384, short)];
         assert_eq!(
             report(&a, &b, 512),
-            "Both inputs lost one full packet at the same mix position for 512 shared frames in total. Capture runnable wait reached one packet period on both traces for 128 frames, on one for 128, on neither for 128. Incomplete timing for 128 frames.\n"
+            "Both inputs lost one full packet at the same mix position for 512 shared frames in total. Capture runnable wait reached one packet period on both traces for 128 frames, on one for 128, on neither for 128. Incomplete timing for 128 frames.\nGraph timestamps matched for 0 shared frames, differed for 0 and could not be verified for 512.\n"
         );
         assert!(report(&a, &b, 127).is_empty());
         assert!(report(&a, &[make(1, long)], 256).is_empty());
