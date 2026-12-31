@@ -186,6 +186,36 @@ def repeat_charges(event, packet, span, step, initial, whole):
     return result
 
 
+def shared_charges(events, charges):
+    """Compare two callback entries referenced to the very same driver tick."""
+    system, mic = (events[n] for n in ("system", "microphone"))
+    if not system or not mic:
+        return None
+    # The common tick conversion cancels. Keep both independent brackets.
+    a, b = system["offset_ns"]
+    c, d = mic["offset_ns"]
+    first = "system" if b < c else "microphone" if d < a else None
+    out = dict(first=first, microphone_minus_system_ns=[c-b, d-a], workers={})
+    for worker in WORKERS:
+        out["workers"][worker] = None
+        left, right = ((charges[n] or {}).get(worker) for n in ("system", "microphone"))
+        if left is None or right is None:
+            continue
+        # Both deltas start at the first duplicate. A counter is monotonic,
+        # so the smaller delta is common and their difference falls between
+        # callbacks, even when the time brackets overlap.
+        if first == "microphone":
+            left, right = right, left
+        x, y = left
+        u, v = right
+        if first and x > v:
+            raise ValueError("regressing wait between callbacks")
+        common = [x if first else min(x, u), min(y, v)]
+        gap = [max(0, u-y), v-x] if first else [max(0, u-y, x-v), max(v-x, y-u)]
+        out["workers"][worker] = dict(through_first_ns=common, between_ns=gap)
+    return out
+
+
 def analyze(take):
     data = summarize(take)
     windows = take.get("discontinuity", {}).get("unaligned", {}).get("repeat_details", [])
@@ -225,10 +255,12 @@ def analyze(take):
                 name: read_boundaries(reads[name][i], w["span_ns"], pair["waits"][name]["runnable_ns"], whole)
                 for name, i in pair["indices"].items()}
             pair["repeat_to_empty_ns"] = {}
+            events = {}
             for name, index in pair["indices"].items():
-                event = next((z for z in callbacks[name] if z["gap"] == index), None)
+                events[name] = next((z for z in callbacks[name] if z["gap"] == index), None)
                 pair["repeat_to_empty_ns"][name] = repeat_charges(
-                    event, reads[name][index], w["span_ns"], w["steps"][0].get("elapsed_ns"), first, whole)
+                    events[name], reads[name][index], w["span_ns"], w["steps"][0].get("elapsed_ns"), first, whole)
+            pair["callback_order"] = shared_charges(events, pair["repeat_to_empty_ns"])
         if first and whole:
             for worker in WORKERS:
                 for key in METRICS:

@@ -99,6 +99,33 @@ class RepeatSchedule(unittest.TestCase):
         event["offset_ns"][1] = -10418
         self.assertIsNone(check())
 
+    def test_compare_callback_charges_once_against_a_shared_tick(self):
+        from full_hd_empty_schedule import shared_charges
+
+        events = dict(system=dict(offset_ns=[-100, -50]), microphone=dict(offset_ns=[-45, -5]))
+        charges = dict(system=dict(server=[4, 8], capture=None), microphone=dict(server=[7, 11], capture=[0, 4]))
+        result = shared_charges(events, charges)
+        self.assertEqual(result["first"], "system")
+        self.assertEqual(result["microphone_minus_system_ns"], [5, 95])
+        self.assertEqual(result["workers"]["server"], dict(through_first_ns=[4, 8], between_ns=[0, 7]))
+        self.assertIsNone(result["workers"]["capture"])
+        events["microphone"]["offset_ns"] = [-180, -150]
+        charges["microphone"]["server"] = [1, 2]
+        result = shared_charges(events, charges)
+        self.assertEqual(result["first"], "microphone")
+        self.assertEqual(result["workers"]["server"], dict(through_first_ns=[1, 2], between_ns=[2, 7]))
+        charges["microphone"]["server"] = [9, 12]
+        with self.assertRaisesRegex(ValueError, "regressing wait"):
+            shared_charges(events, charges)
+        events["microphone"]["offset_ns"] = [-150, -100]
+        result = shared_charges(events, charges)
+        self.assertIsNone(result["first"])
+        self.assertEqual(result["workers"]["server"], dict(through_first_ns=[4, 8], between_ns=[1, 8]))
+        charges.update(microphone=None)
+        self.assertIsNone(shared_charges(events, charges)["workers"]["server"])
+        events.update(microphone=None)
+        self.assertIsNone(shared_charges(events, charges))
+
     def test_charge_before_first_read_excludes_the_shared_window(self):
         packet = dict(samples_ns=[[-4_566_242, -4_556_955], [84_479, 90_961]],
                       read=dict(capture=[373_644, 3_769_972]))
