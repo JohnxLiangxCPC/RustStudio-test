@@ -1,0 +1,62 @@
+"""Keep EMPTY samples, callback types and rejected clock timelines separate."""
+from copy import deepcopy
+import unittest
+
+from full_hd_empty_returns import summarize
+
+
+def fixture():
+    cb = dict(count=1, routes=["empty_sized"], wait_ns=5_000_000)
+    gap = dict(start=40, frames=256, prior_frames=128, shared_frames=256, driver_step=384,
+               empty="positioned", wait_ns=100, empty_span=dict(
+                   chunks=1, offset=128, frames=128, overlap=128, uncovered=128, trailing=0),
+               dispatch=dict(intervening=1, earlier=dict(callback=cb), poll_ns=dict(wait=0)))
+    window = dict(exact=dict(system=0, microphone=0), unique=True, span=384, position=384, omitted=0,
+                  partial=dict(system=[], microphone=[]), xruns=dict(system=0, microphone=0),
+                  offset_ns=10, span_ns=8_000_000)
+    return dict(stage="profile", packets=dict(system=dict(gaps=[gap]), microphone=dict(gaps=[deepcopy(gap)])),
+                discontinuity=dict(unaligned=dict(repeat_details=[window])),
+                aac_losses=[dict(start=40, frames=256, inputs=dict(system=[0], microphone=[0]))])
+
+
+class EmptyPair(unittest.TestCase):
+    def test_preserve_failure_and_measured_zero(self):
+        take = fixture()
+        row = summarize(take)
+        self.assertFalse(row["continuous_clock"])
+        pair, = row["pairs"]
+        self.assertEqual(pair["repeat"]["xruns"]["system"], 0)
+        self.assertEqual(pair["waits"]["microphone"], dict(earlier_ns=5_000_000, runnable_ns=100, final_ns=0))
+        take["discontinuity"]["unaligned"]["repeat_details"][0]["exact"]["system"] = None
+        self.assertIsNone(summarize(take)["pairs"][0]["repeat"])
+        take["stage"] = "complete"
+        with self.assertRaises(ValueError):
+            summarize(take)
+        del take["discontinuity"]
+        take["cycles"] = take.pop("packets")
+        self.assertTrue(summarize(take)["continuous_clock"])
+
+    def test_multiple_polls_or_only_one_route(self):
+        take = fixture()
+        gap = take["packets"]["system"]["gaps"][0]
+        gap["dispatch"]["intervening"] = 2
+        self.assertIsNone(summarize(take)["pairs"][0]["waits"]["system"]["earlier_ns"])
+        gap["empty_span"]["offset"] = 0
+        report = summarize(take)
+        self.assertEqual(report["pairs"], [])
+        self.assertEqual(report["candidates"], dict(system=0, microphone=1))
+
+    def test_stale_indices_or_ambiguous_clock(self):
+        for mode in ("decoded", "repeat", "position", "gap"):
+            take = fixture()
+            details = take["discontinuity"]["unaligned"]["repeat_details"]
+            if mode == "decoded":
+                take["aac_losses"][0]["inputs"]["microphone"] = [1]
+            elif mode == "repeat":
+                details *= 2
+            elif mode == "position":
+                details[0]["position"] -= 1
+            else:
+                take["packets"]["system"]["gaps"] *= 2
+            with self.assertRaises(ValueError):
+                summarize(take)

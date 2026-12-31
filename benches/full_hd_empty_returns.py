@@ -1,0 +1,85 @@
+"""Match paired trailing EMPTY callbacks to decoded loss and local profiler bounds."""
+import argparse
+import json
+from pathlib import Path
+
+
+INPUTS = ("system", "microphone")
+
+
+def trailing(gap):
+    size = gap["prior_frames"]
+    if (size <= 0 or gap["frames"] != 2*size or gap["shared_frames"] != gap["frames"]
+            or gap["empty"] != "positioned"):
+        return False
+    span = gap["empty_span"]
+    return (span["chunks"] == 1 and span["offset"] == span["frames"] == size
+            and span["overlap"] == span["uncovered"] == size and span["trailing"] == 0)
+
+
+def waits(gap):
+    """Never interpret aggregated callback waits as a single observation."""
+    data = gap["dispatch"]
+    cb = (data.get("earlier") or {}).get("callback") or {}
+    earlier = None
+    if (data.get("intervening") == 1 and cb.get("count") == 1
+            and cb.get("routes") == ["empty_sized"]):
+        earlier = cb.get("wait_ns")
+    final = (data.get("poll_ns") or {}).get("wait")
+    runnable = gap.get("wait_ns")
+    for value in (earlier, final, runnable):
+        if value is not None and (type(value) is not int or value < 0):
+            raise ValueError("invalid EMPTY wait")
+    return dict(earlier_ns=earlier, final_ns=final, runnable_ns=runnable)
+
+
+def summarize(take):
+    """Pair only identical mix ranges and retain rejected clocks as rejected."""
+    strict = take["stage"] == "complete"
+    if (not strict and take["stage"] != "profile") or strict == ("discontinuity" in take):
+        raise ValueError("inconsistent capture status")
+    tracks = take["cycles" if strict else "packets"]
+    details = take.get("discontinuity", {}).get("unaligned", {}).get("repeat_details", [])
+    selected = {}
+    for name in INPUTS:
+        by_span = {}
+        for index, gap in enumerate(tracks[name]["gaps"]):
+            if not trailing(gap):
+                continue
+            key = gap["start"], gap["frames"]
+            if key in by_span:
+                raise ValueError("ambiguous double loss")
+            by_span[key] = index, gap
+        selected[name] = by_span
+    pairs = []
+    for start, frames in sorted(selected["system"].keys() & selected["microphone"].keys()):
+        rows = {name: selected[name][start, frames] for name in INPUTS}
+        indices = {name: i for name, (i, _) in rows.items()}
+        decoded = [loss for loss in take["aac_losses"] if (loss["start"], loss["frames"]) == (start, frames)]
+        if len(decoded) != 1 or decoded[0]["inputs"] != {k: [i] for k, i in indices.items()}:
+            raise ValueError("no unique decoded loss at EMPTY pair")
+        matched = [w for w in details if w["exact"] == indices]
+        if len(matched) > 1:
+            raise ValueError("ambiguous repeated clock window")
+        row = dict(start=start, frames=frames, indices=indices,
+                   waits={name: waits(gap) for name, (_, gap) in rows.items()}, repeat=None)
+        if matched:
+            w, = matched
+            if (not w["unique"] or w["span"] != w["position"] or w["omitted"]
+                    or any(w["partial"][n] or g["driver_step"] != w["span"]
+                           or g["prior_frames"]+frames != w["span"] for n, (_, g) in rows.items())):
+                raise ValueError("inconsistent local repeat bounds")
+            row["repeat"] = dict(offset_ns=w["offset_ns"], span_ns=w["span_ns"], xruns=w["xruns"])
+        pairs.append(row)
+    return dict(continuous_clock=strict, candidates={k: len(v) for k, v in selected.items()}, pairs=pairs)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path)
+    args = parser.parse_args()
+    try:
+        data = json.loads(args.report.read_bytes())
+        print(json.dumps([summarize(t) for t in data["takes"]], indent=2))
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        parser.error(str(error))
