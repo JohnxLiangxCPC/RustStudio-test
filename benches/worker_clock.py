@@ -1,8 +1,9 @@
-"""Optional shared PipeWire worker lifetime for a completed dual-input probe."""
+"""Optional shared PipeWire worker lifetime for completed and interrupted dual-input probes."""
 import re
 
 FIELDS = ("elapsed_ns", "runtime_ns", "runnable_wait_ns", "timeslices")
 PREFIX = "PipeWire probe worker"
+INTERRUPTED = "Interrupted " + PREFIX
 
 
 def checked(values):
@@ -13,15 +14,33 @@ def checked(values):
     return values
 
 
-def attach(report, text, *, host=False, replay=False):
-    rows = [line for line in text.splitlines() if line.startswith(PREFIX)]
-    if not rows:
-        return
-    pattern = (PREFIX + r": elapsed ([0-9]{1,20}) ns, CPU ([0-9]{1,20}) ns, "
+def _read(lines, *, interrupted=False):
+    expected = INTERRUPTED if interrupted else PREFIX
+    indexes = [i for i, line in enumerate(lines) if line.startswith((PREFIX, INTERRUPTED))]
+    if not indexes:
+        return None
+    pattern = (expected + r": elapsed ([0-9]{1,20}) ns, CPU ([0-9]{1,20}) ns, "
                r"runnable wait ([0-9]{1,20}) ns, timeslices ([0-9]{1,20})")
-    if host or replay or len(rows) != 1 or not (match := re.fullmatch(pattern, rows[0])):
+    if (len(indexes) != 1 or (interrupted and indexes[0] != len(lines)-1)
+            or not (match := re.fullmatch(pattern, lines[indexes[0]]))):
         raise ValueError("unexpected or malformed PipeWire worker line")
-    report["worker"] = checked(dict(zip(FIELDS, map(int, match.groups()), strict=True)))
+    return checked(dict(zip(FIELDS, map(int, match.groups()), strict=True)))
+
+
+def attach(report, text, *, host=False, replay=False):
+    values = _read(text.splitlines())
+    if values is not None:
+        if host or replay:
+            raise ValueError("unexpected PipeWire worker line")
+        report["worker"] = values
+
+
+def take_interrupted(lines):
+    """Remove only the optional footer before parsing the existing measured prefix."""
+    values = _read(lines, interrupted=True)
+    if values is not None:
+        lines.pop()
+    return values
 
 
 def rates(values):

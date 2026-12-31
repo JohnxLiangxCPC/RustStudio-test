@@ -138,6 +138,26 @@ pub fn trace_pulses(seconds: u32) -> std::io::Result<()> {
     )
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+fn write_probe_worker(
+    control: &crate::Control,
+    interrupted: bool,
+    mut out: impl std::io::Write,
+) -> std::io::Result<()> {
+    if let Some(timing) = control.audio_worker_timing() {
+        let prefix = if interrupted { "Interrupted " } else { "" };
+        writeln!(
+            out,
+            "{prefix}PipeWire probe worker: elapsed {} ns, CPU {} ns, runnable wait {} ns, timeslices {}",
+            timing.elapsed.as_nanos(),
+            timing.runtime_ns,
+            timing.runnable_wait_ns,
+            timing.timeslices,
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(any(windows, all(target_os = "linux", feature = "linux-pipewire")))]
 fn run_with(
     seconds: u32,
@@ -175,7 +195,24 @@ fn run_with(
     let mut blocks = 0;
     let mut epoch = None;
     while blocks < total {
-        if let Some(start) = inputs.poll()? {
+        let sample = match inputs.poll() {
+            Ok(sample) => sample,
+            Err(error) => {
+                if let Some(pulses) = pulses.as_ref().filter(|p| p.is_traced()) {
+                    let ending = inputs.buffers.each_ref().map(|b| b.gaps().current_frames);
+                    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                    let _ = inputs.shutdown();
+                    drop(inputs);
+                    let mut out = std::io::stdout().lock();
+                    if let Ok(true) = pulses.write_interrupted(blocks * FRAMES as u64, ending, &mut out) {
+                        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                        let _ = write_probe_worker(control, true, &mut out);
+                    }
+                }
+                return Err(error);
+            }
+        };
+        if let Some(start) = sample {
             let (clock, first) = *epoch.get_or_insert_with(|| (Instant::now(), start));
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             if blocks >= 100
@@ -238,15 +275,7 @@ fn run_with(
     let report = inputs.finish(frames)?;
     report.print();
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
-    if let Some(timing) = control.audio_worker_timing() {
-        println!(
-            "PipeWire probe worker: elapsed {} ns, CPU {} ns, runnable wait {} ns, timeslices {}",
-            timing.elapsed.as_nanos(),
-            timing.runtime_ns,
-            timing.runnable_wait_ns,
-            timing.timeslices,
-        );
-    }
+    write_probe_worker(control, false, std::io::stdout().lock())?;
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     if let (Some(series), Some((_, first))) = (series, epoch) {
         series.write(first, std::io::stdout().lock())?;

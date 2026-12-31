@@ -157,6 +157,45 @@ def prefix():
 
 
 class RecoveryReview(unittest.TestCase):
+    def test_interrupted_worker_and_restart_have_independent_clocks(self):
+        from worker_clock import attach, take_interrupted
+
+        partial, restart = prefix(), fixture(6)
+        lines = ["header", "Interrupted " + WorkerClock.line]
+        partial["interrupted_worker"] = take_interrupted(lines)
+        self.assertEqual(lines, ["header"])
+        self.assertIsNone(take_interrupted(lines))
+        attach(restart, WorkerClock.line.replace("4000000000", "8000000000"))
+        result = review(fixture(), "synthetic", permission=(partial, restart))
+        pair = result["recovery"]["permission"]
+        self.assertEqual(pair["interrupted"]["worker"]["wait_ms_per_second"], 3)
+        self.assertEqual(pair["restarted"]["worker"]["wait_ms_per_second"], 1.5)
+        self.assertEqual(pair["interrupted"]["mixed_frames"], RATE+480)
+        self.assertNotIn("worker", result["baseline"])
+        self.assertFalse(result["physical_recovery_for_review"])
+
+    def test_interrupted_worker_requires_one_terminal_row_and_measured_tail(self):
+        from worker_clock import attach, take_interrupted
+
+        row = "Interrupted " + WorkerClock.line
+        for lines in ([row, row], [row, "extra"], [WorkerClock.line], [row + " extra"]):
+            with self.assertRaisesRegex(ValueError, "worker"):
+                take_interrupted(lines)
+        with self.assertRaisesRegex(ValueError, "worker"):
+            attach({}, row)
+        data = prefix()
+        data["interrupted_worker"] = take_interrupted([row])
+        for field in ("ending_frames", "both_missing"):
+            broken = dict(data)
+            del broken[field]
+            if field == "both_missing":
+                broken["seconds"] = [dict(r, missing={k: v for k, v in r["missing"].items() if k != "both"})
+                                     for r in data["seconds"]]
+            with self.assertRaisesRegex(ValueError, "worker"):
+                review(fixture(), "unknown", hotplug=(broken, fixture(6)))
+        with self.assertRaisesRegex(ValueError, "completed"):
+            review(dict(fixture(), interrupted_worker=data["interrupted_worker"]), "unknown")
+
     def test_late_group_coverage_can_change_across_restarts(self):
         from copy import deepcopy
 

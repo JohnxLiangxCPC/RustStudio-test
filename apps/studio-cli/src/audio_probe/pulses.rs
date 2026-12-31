@@ -137,6 +137,50 @@ fn offset([system, mic]: [u64; 2]) -> i64 {
 mod mix_age;
 
 impl Comparison {
+    #[cfg(any(test, windows, all(target_os = "linux", feature = "linux-pipewire")))]
+    pub(super) fn is_traced(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    /// On input loss, include the measured part of the last second without
+    /// counting unobserved time as silence or validating a shortened train.
+    /// Return true only when a prefix was written so callers can append
+    /// the matching device counts without emitting an orphaned report.
+    #[cfg(any(test, windows, all(target_os = "linux", feature = "linux-pipewire")))]
+    pub(super) fn write_interrupted(
+        &self,
+        frames: u64,
+        [system_tail, mic_tail]: [u64; 2],
+        mut out: impl io::Write,
+    ) -> io::Result<bool> {
+        let Some(trace) = &self.trace else {
+            return Ok(false);
+        };
+        let requested = trace.missing.len() as u64 * SECOND;
+        if frames == 0 || frames >= requested || !frames.is_multiple_of(FRAMES as u64) {
+            return Ok(false);
+        }
+        writeln!(
+            out,
+            "Interrupted pulse probe: {frames} of {requested} frames at {SECOND} Hz"
+        )?;
+        for i in 0..frames.div_ceil(SECOND) as usize {
+            let [left, right, both] = trace.missing[i];
+            let [system, mic] = trace.markers[i];
+            writeln!(
+                out,
+                "Interrupted pulse second {i}: system missing {left}, markers {system}, microphone missing {right}, markers {mic}, both missing {both}"
+            )?;
+        }
+        // Both runs end on the last mixed frame. Any shared suffix is
+        // their intersection, independent of when either device timed out.
+        writeln!(
+            out,
+            "Interrupted pulse ending: system missing {system_tail}, microphone missing {mic_tail} frames"
+        )?;
+        Ok(true)
+    }
+
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub(super) fn interruptions(&self, index: usize) -> [Option<u64>; 2] {
         let detector = &self.detectors[index];

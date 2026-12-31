@@ -154,7 +154,7 @@ def comparison(pulses, seconds, frames):
 
 
 def capture(report, *, baseline):
-    if report.get("interrupted", False) is not False:
+    if report.get("interrupted", False) is not False or "interrupted_worker" in report:
         raise ValueError("expected a completed probe")
     seconds, frames = bounds(report)
     if report.get("report_type") not in (None, "offline_clock_replay"):
@@ -245,8 +245,13 @@ def stopped(report):
             both += overlap
     if shared and both != integer(report, "both_missing"):
         raise ValueError("shared interruption totals disagree")
-    return dict(requested_seconds=seconds, mixed_frames=frames, missing=missing, markers=markers,
-                both_missing=both if shared else None, ending_frames=ending)
+    result = dict(requested_seconds=seconds, mixed_frames=frames, missing=missing, markers=markers,
+                  both_missing=both if shared else None, ending_frames=ending)
+    if "interrupted_worker" in report:
+        if ending is None or not shared:
+            raise ValueError("interrupted worker needs a measured ending and shared loss")
+        result["worker"] = worker_rates(report["interrupted_worker"])
+    return result
 
 
 def review(baseline, origin, *, permission=None, hotplug=None):
