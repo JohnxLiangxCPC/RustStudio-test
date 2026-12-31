@@ -1,7 +1,7 @@
-name: Compare paired schedstat reads against deliberate private audio server stops
+name: Verify partial EMPTY reports and Linux workspace
 on:
   push:
-    branches: [probe/linux-paired-daemon-control-20261231]
+    branches: [probe/linux-half-empty-mix-20261231]
 permissions:
   contents: read
 env:
@@ -61,8 +61,8 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for delay in 6 14 14 6; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --negotiated-quantum --player-frames 128 --expect-first system --audio-server-pause-ms "$delay" || failed=1
+              for delay in 14 14 14 14; do
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --negotiated-quantum --player-frames 512 --expect-first system --audio-server-pause-ms "$delay" --decode-audio-gaps --aac-edits || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -187,3 +187,33 @@ jobs:
                   for i, part in enumerate(parts):
                       print(f"::notice::GZIP {index} {i}/{len(parts)} {part}")
           PYTHON
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check Linux desktop lints
+        run: python3 .github/cargo-check.py clippy --locked -p desktop --features linux-recording --no-deps -- -D warnings
+
+      - name: Check Linux recorder lints
+        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-wait-trace,linux-codecs -- -D warnings

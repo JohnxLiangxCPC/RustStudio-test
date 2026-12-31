@@ -186,7 +186,7 @@ def attach(text, tracks, clocks, intervals, shared):
 
 def verify_recorder(text, tracks):
     """Check recorder-only summaries on both sides of a profile failure."""
-    expected = []
+    expected, trailing = [], []
     for name, label in (("system", "System audio"), ("microphone", "Microphone")):
         track = tracks[name]
         # Archived traces can predate the extra line. A live run must
@@ -195,6 +195,14 @@ def verify_recorder(text, tracks):
             other = (gap["dispatch"]["earlier"] or {}).get("other")
             if other and other["interrupted"] != other["count"] and "ready" not in other:
                 raise ValueError("missing ready poll observation")
+        for index, gap in enumerate(track["gaps"]):
+            if gap["empty"] != "positioned" or gap["dispatch"]["waited_period"] is not False:
+                continue
+            span, prior, frames = gap["empty_span"], gap["prior_frames"], gap["frames"]
+            mixed = sum(loss["frames"] for loss in track["losses"] if loss.get("gap") == index)
+            if mixed == frames == 2 * prior and span["offset"] == span["frames"] == prior:
+                trailing.append(f"{label} gap {index} lost {frames} mix frames with runnable wait below one prior packet duration. "
+                                f"EMPTY marks only the last {prior} frames.")
         values = track["empty_mix"]
         total = sum(loss["frames"] for loss in track["losses"])
         if sum(values.values()) != total:
@@ -204,6 +212,8 @@ def verify_recorder(text, tracks):
                             f"Covered {values['covered']}, outside {values['outside']}, unknown {values['unknown']}.")
     if [s for s in text.splitlines() if " EMPTY declarations for " in s] != expected:
         raise ValueError("EMPTY report disagrees with mixed frames")
+    if [s for s in text.splitlines() if " EMPTY marks only the last " in s] != trailing:
+        raise ValueError("trailing EMPTY report disagrees with mixed frames")
     verify_short_waits(text, tracks)
     for name in ("system", "microphone"):
         tracks[name]["ready_pairs"] = ready_pairs(text, name, tracks[name]["gaps"])

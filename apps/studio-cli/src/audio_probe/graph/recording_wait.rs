@@ -132,6 +132,8 @@ struct Counts {
     // positioned EMPTY declaration for a missing mixer interval.
     empty_known: u64,
     empty_covered: u64,
+    // Unique missing positions by (trace index, prior packet length).
+    trailing_empty: BTreeMap<(usize, u64), u64>,
     // Marker on the returning packet, independent of scheduler measurements.
     paused: BTreeMap<usize, u64>,
     // Independent of schedstat coverage. Only count unique mixer positions.
@@ -219,6 +221,17 @@ impl Counts {
                 self.long += frames;
             } else {
                 self.shorter += frames;
+                if let EmptySpan::Positioned {
+                    first,
+                    frames: length,
+                    ..
+                } = jump.empty
+                    && length == jump.prior
+                    && jump.range.start.checked_add(length) == Some(first)
+                    && first.checked_add(length) == Some(jump.range.end)
+                {
+                    *self.trailing_empty.entry((index, length)).or_default() += frames;
+                }
                 if let Some(elapsed) = jump.intervening {
                     self.intervening_frames += frames;
                     if elapsed.as_nanos() * rate >= period {
@@ -464,7 +477,24 @@ fn write_empty(out: &mut impl Write, name: &str, counts: &[Counts; 2]) -> io::Re
         "{name} EMPTY declarations for {total} missing mix frames. Covered {covered}, outside {}, unknown {}.",
         known - covered,
         total - known
-    )
+    )?;
+    // A gap can cross the boundary between single-input and shared loss.
+    // Require both halves to be absent and uniquely attributable in the mix.
+    let mut totals = BTreeMap::<(usize, u64), u64>::new();
+    for count in counts {
+        for (&key, &frames) in &count.trailing_empty {
+            *totals.entry(key).or_default() += frames;
+        }
+    }
+    for ((index, prior), frames) in totals {
+        if prior.checked_mul(2) == Some(frames) {
+            writeln!(
+                out,
+                "{name} gap {index} lost {frames} mix frames with runnable wait below one prior packet duration. EMPTY marks only the last {prior} frames."
+            )?;
+        }
+    }
+    Ok(())
 }
 
 pub(in crate::audio_probe) fn recording_waits(
@@ -530,6 +560,54 @@ mod tests {
                 timeslices: 1,
             }),
         }
+    }
+
+    #[test]
+    fn trailing_empty_requires_the_entire_double_loss_and_a_short_wait() {
+        let example = || Jump {
+            prior: 128,
+            empty: EmptySpan::Positioned {
+                first: 138,
+                frames: 128,
+                chunks: 1,
+            },
+            ..jump(10..266, Some(2_666_666))
+        };
+        let gap = example();
+        let report = |jumps: &[Jump], start| {
+            let counts = classify(
+                from_ref(&(start..266)),
+                from_ref(&(40..180)),
+                jumps,
+                0..266,
+                [126 - start, 140],
+            )
+            .unwrap();
+            let mut out = Vec::new();
+            write_empty(&mut out, "System audio", &counts).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let one = |gap: &Jump| report(from_ref(gap), 10);
+        assert_eq!(
+            one(&gap).lines().nth(1),
+            Some("System audio gap 0 lost 256 mix frames with runnable wait below one prior packet duration. EMPTY marks only the last 128 frames.")
+        );
+        assert_eq!(report(from_ref(&gap), 11).lines().count(), 1);
+        let overlap = jump(11..12, None);
+        assert_eq!(report(&[overlap, gap], 10).lines().count(), 1);
+
+        let mut gap = example();
+        gap.timing.as_mut().unwrap().runnable_wait_ns += 1;
+        assert_eq!(one(&gap).lines().count(), 1);
+        gap.timing = None;
+        assert_eq!(one(&gap).lines().count(), 1);
+        gap.timing = jump(0..1, Some(0)).timing;
+        gap.empty = EmptySpan::Positioned {
+            first: 10,
+            frames: 128,
+            chunks: 1,
+        };
+        assert_eq!(one(&gap).lines().count(), 1);
     }
 
     #[test]
