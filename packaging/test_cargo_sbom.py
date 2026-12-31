@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from cargo_sbom import build, edges
+from cargo_sbom import build, edges, review_paths
 
 
 TREE = """0|desktop v1 (/private/project)
@@ -31,6 +31,23 @@ class CargoSbom(unittest.TestCase):
                     TREE + "2|desktop v1 (/path)", TREE + "1|build v1"):
             with self.subTest(tree=bad), self.assertRaises(ValueError):
                 edges(bad, LOCAL, NORMAL)
+
+    def test_review_follows_shortest_route_and_retains_other_parents(self):
+        packages = [dict(crate=k[0], version=k[1], license="ISC", status="missing" if k[1] == "2+3" else "text",
+                         roles={"Debian": "normal"}, sha256="a"*64) for k in NORMAL]
+        evidence = dict(packages=packages, platforms=dict(Debian=dict(target="linux", feature="record",
+                                                                      notices_sha256="b"*64)))
+        bom = build("Debian", TREE, LOCAL, evidence, "c"*64)
+        item, = review_paths(bom)
+        self.assertEqual(item["via"], ["workspace:desktop@1", "pkg:cargo/shared@2%2B3"])
+        self.assertEqual(item["parents"], ["workspace:desktop@1", "workspace:studio-core@1"])
+        for edge in bom["dependencies"]:
+            if edge["ref"] == "workspace:desktop@1":
+                edge["dependsOn"].remove(item["package"])
+        self.assertEqual(review_paths(bom)[0]["via"][1], "workspace:studio-core@1")
+        bom["dependencies"].append({"ref": "unexpected", "dependsOn": []})
+        with self.assertRaisesRegex(ValueError, "unreachable"):
+            review_paths(bom)
 
     def test_licenses_and_graph_are_target_specific(self):
         def row(version, role):

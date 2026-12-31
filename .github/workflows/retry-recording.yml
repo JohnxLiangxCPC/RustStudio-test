@@ -1,7 +1,7 @@
-name: Measure shared and package-specific Cargo notice bytes
+name: Trace Lite package paths to outstanding license evidence
 on:
   push:
-    branches: [probe/lite-notice-size-20261231]
+    branches: [probe/lite-review-paths-20261231]
 permissions:
   actions: read
   contents: read
@@ -26,33 +26,33 @@ jobs:
           cargo fetch --locked > "$out/log" 2>&1
           python3 -B packaging/cargo_notices.py > "$out/evidence" 2> "$out/log"
           echo '792cdbeabe9f3bc384dc1db0418252c1af4a6454fb33856b2b4b0a3d95e56bea  '"$out/evidence" | sha256sum -c
-      - name: Reconcile package and shared bytes for all three notices
+      - name: Check review routes and retain confirmed parents
         run: |
           set -eo pipefail
           out="$RUNNER_TEMP"
-          trap 'tail -10 "$out/log" | sed "s/^/::error::/"' ERR
-          for profile in Debian Windows macOS; do
-            python3 -B packaging/cargo_notices.py --check "$out/evidence" --sizes "$profile" > "$out/$profile.json" 2> "$out/log"
-            python3 -B packaging/cargo_notices.py --check "$out/evidence" --notices "$profile" > "$out/$profile.txt" 2> "$out/log"
+          trap 'tail -12 "$out/log" | sed "s/^/::error::/"' ERR
+          for p in Debian Windows macOS; do
+            python3 -B packaging/cargo_sbom.py "$p" --evidence "$out/evidence" > "$out/$p.json" 2> "$out/log"
+            python3 -B packaging/cargo_sbom.py "$p" --evidence "$out/evidence" --review --check "$out/$p.json" > "$out/$p.review" 2> "$out/log"
           done
-          if python3 -B packaging/cargo_notices.py --notices Debian --sizes Windows > /dev/null 2> "$out/log"; then exit 1; fi
-          grep 'not allowed' "$out/log"
           python3 - "$out" 2> "$out/log" <<'PY'
-          import json, hashlib, sys, base64, gzip
+          import json, sys, gzip, hashlib, base64
           from pathlib import Path
+          from collections import Counter
           out=Path(sys.argv[1])
-          rows=[]
-          for profile in ("Debian","Windows","macOS"):
-              data=json.loads((out/(profile+".json")).read_bytes())
-              payload=(out/(profile+".txt")).read_bytes()
-              assert data["platform"]==profile
-              assert data["notices_sha256"]==hashlib.sha256(payload).hexdigest()
-              packages=data["packages"]
-              assert len(packages)=={"Debian":178,"Windows":127,"macOS":138}[profile]
-              assert all(k["index"]>0 and k["documents"]>=0 for k in packages.values())
-              assert all(len(set(x["packages"]))==len(x["packages"])>1 and set(x["packages"])<=packages.keys() for x in data["shared"])
-              assert len(payload)==data["notice_bytes"]==data["header"]+sum(sum(p.values()) for p in packages.values())+sum(x["bytes"] for x in data["shared"])
-              rows.append(data)
+          rows={}
+          for p, digest in zip(("Debian","Windows","macOS"),("d6038a1c23147df1cd8b68d69cdfd128be981cda9b33cab98df2fe2c0597d552","e4d5d345317c184a43426fe0047708d7f350527418f525edbbbfc6446b333875","e14703c86e73383b563788c2e8ab051fc6dc56a06eed992ee2270bddc6b798a1")):
+              data=(out/(p+".json")).read_bytes()
+              assert hashlib.sha256(data).hexdigest()==digest
+              bom=json.loads(data)
+              deps={x["ref"]:x["dependsOn"] for x in bom["dependencies"]}
+              rows[p]=json.loads((out/(p+".review")).read_bytes())
+              assert Counter(x["status"] for x in rows[p])==({"missing":1,"guidance":16} if p=="macOS" else {})
+              for item in rows[p]:
+                  path=item["via"]
+                  assert path[0]==bom["metadata"]["component"]["bom-ref"] and path[-1]==item["package"]
+                  assert all(b in deps[a] for a,b in zip(path,path[1:]))
+                  assert sorted(k for k,v in deps.items() if item["package"] in v)==item["parents"]
           raw=(json.dumps(rows,indent=2)+"\n").encode()
           print("::notice::LINKED",len(raw),hashlib.sha256(raw).hexdigest())
           data=base64.b64encode(gzip.compress(raw)).decode()

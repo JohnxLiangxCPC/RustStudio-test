@@ -1,6 +1,7 @@
 """Emit a reproducible CycloneDX 1.6 inventory of Lite's normal Cargo graph."""
 
 import argparse
+from collections import deque
 import hashlib
 import json
 from pathlib import Path
@@ -90,6 +91,36 @@ def build(profile, text, workspace, evidence, lock_digest):
             "compositions": [{"aggregate": "incomplete", "assemblies": [refs[root]]}]}
 
 
+def review_paths(bom):
+    """Find one shortest path and every immediate parent for each unresolved crate."""
+    root = bom["metadata"]["component"]["bom-ref"]
+    children = {r["ref"]: r["dependsOn"] for r in bom["dependencies"]}
+    parents = {ref: [] for ref in children}
+    paths = {root: [root]}
+    queue = deque([root])
+    while queue:
+        current = queue.popleft()
+        for child in sorted(children[current]):
+            parents[child].append(current)
+            if child not in paths:
+                paths[child] = paths[current] + [child]
+                queue.append(child)
+    if paths.keys() != children.keys():
+        raise ValueError("unreachable Cargo components")
+    pending = []
+    for c in bom["components"]:
+        if "purl" not in c:
+            continue
+        props = {p["name"]: p["value"] for p in c["properties"]}
+        status = props["ruststudio:license-evidence"]
+        if status in ("archive", "text"):
+            continue
+        ref = c["bom-ref"]
+        pending.append(dict(package=ref, status=status, license=props["ruststudio:cargo-license"],
+                            via=paths[ref], parents=sorted(parents[ref])))
+    return pending
+
+
 def generate(profile, saved):
     graphs, checksums, _ = locked_graphs(profile=profile)
     items = load_evidence(graphs, checksums, archives())
@@ -110,7 +141,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=PROFILES)
     parser.add_argument("--evidence", type=Path, default=ROOT / "docs/measurements/lite-cargo-evidence.json")
-    parser.add_argument("--check", type=Path, help="check a previously exported JSON file byte for byte")
+    parser.add_argument("--check", type=Path, help="check a previously exported SBOM byte for byte")
+    parser.add_argument("--review", action="store_true", help="list paths to packages with unresolved license text")
     args = parser.parse_args()
     try:
         bom = generate(args.profile, json.loads(args.evidence.read_bytes()))
@@ -118,7 +150,10 @@ def main():
         if args.check:
             if args.check.read_bytes() != data:
                 raise ValueError("saved Cargo SBOM differs")
-        else:
+        if args.review:
+            paths = review_paths(bom)
+            sys.stdout.buffer.write((json.dumps(paths, indent=2) + "\n").encode())
+        elif not args.check:
             sys.stdout.buffer.write(data)
     except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
         parser.error(str(error))
