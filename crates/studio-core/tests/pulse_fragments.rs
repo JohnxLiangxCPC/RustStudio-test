@@ -563,4 +563,128 @@ mod pulses {
             }
         }
     }
+    mod delivery {
+        //! Exercise the calibration detector after clock correction and delayed delivery.
+        use super::{Comparison, FRAMES, Rejection, SECOND};
+        use studio_core::audio::{ClockedInput, LateFrames, ResampleStats};
+
+        const SCALE: u64 = 1_000_000;
+        const MARKER: u64 = 2 * SECOND + SECOND / 2;
+        const BLOCK: u64 = FRAMES as u64;
+
+        struct Input {
+            rate: u64,
+            period: u64,
+            next: u64,
+            clock: ClockedInput,
+        }
+
+        impl Input {
+            fn enqueue(&mut self, until: u64) {
+                // Generate the signal in physical time at the device rate. Only
+                // the packet timestamp is quantized to a whole 48 kHz frame.
+                let mut packet = [[0.; 2]; 512];
+                while self.next * SCALE / self.rate < until {
+                    let first = self.next * SCALE / self.rate;
+                    for frame in &mut packet[..self.period as usize] {
+                        let phase = (self.next * SCALE) as f64 / self.rate as f64 % SECOND as f64
+                            - (SECOND / 2) as f64;
+                        let value = if (0.0..BLOCK as f64).contains(&phase) {
+                            (std::f64::consts::TAU * phase / 48.).sin() as f32 * 0.5
+                        } else {
+                            0.
+                        };
+                        *frame = [value, -value];
+                        self.next += 1;
+                    }
+                    self.clock
+                        .push(first, &packet[..self.period as usize], false)
+                        .unwrap();
+                }
+            }
+        }
+
+        fn replay(period: u64, delay: u64) -> (Comparison, ResampleStats) {
+            let mut cmp = Comparison::traced(4).unwrap();
+            let mut inputs = [(1_000_125, 512), (999_825, period)].map(|(rate, period)| Input {
+                rate,
+                period,
+                next: 0,
+                clock: ClockedInput::default(),
+            });
+            let release = MARKER + delay * BLOCK;
+            for start in (0..4 * SECOND).step_by(FRAMES) {
+                for (index, input) in inputs.iter_mut().enumerate() {
+                    let mut until = start + 2 * BLOCK;
+                    if index == 1 && delay != 0 && start < release {
+                        // End on a packet boundary and retain every packet. The
+                        // producer catches up in order once this read deadline passes.
+                        until = until.min(MARKER - 720);
+                    }
+                    input.enqueue(until);
+                    let mut pcm = [[0.; 2]; FRAMES];
+                    let coverage = input.clock.read_coverage(start, &mut pcm);
+                    cmp.observe(index, start, &pcm, &coverage, 0);
+                }
+            }
+            let [system, mic] = inputs.map(|input| input.clock);
+            for clock in [&system, &mic] {
+                assert_eq!(clock.first_skip(), None);
+                assert_eq!(clock.rate_stats().resets.total(), 0);
+                assert!(clock.rate_stats().windows >= 3);
+            }
+            assert!(system.resample_stats().removed_frames > 0);
+            assert!(mic.resample_stats().added_frames > 0);
+            assert_eq!(system.gaps().runs, 0);
+            let gap = mic.gaps();
+            if delay == 0 {
+                assert_eq!(gap.runs, 0);
+                assert_eq!(mic.late_frames().total(), 0);
+                assert!(
+                    cmp.report(4 * SECOND)
+                        .unwrap()
+                        .contains("4 pairs at 48000 Hz")
+                );
+            } else {
+                let start = gap.first_start.unwrap();
+                assert!((MARKER - 740..MARKER - 180).contains(&start));
+                let missed = release - start;
+                assert_eq!(gap.latest_run, Some((start, missed)));
+                assert_eq!(
+                    (gap.runs, gap.underrun, gap.holes, gap.expired),
+                    (1, missed, 0, 0)
+                );
+                let late = LateFrames {
+                    within_10ms: missed.min(BLOCK),
+                    through_50ms: missed.min(5 * BLOCK) - missed.min(BLOCK),
+                    through_200ms: missed.min(20 * BLOCK) - missed.min(5 * BLOCK),
+                };
+                assert_eq!(mic.late_frames(), late);
+                let trace = cmp.trace.as_ref().unwrap();
+                assert_eq!(trace.missing[2], [0, missed as u16, 0]);
+                assert_eq!(trace.markers, [[1, 1], [1, 1], [1, 0], [1, 1]]);
+                assert_eq!(cmp.rejection(4 * SECOND), Some(Rejection::Repeated(0)));
+                assert!(cmp.report(4 * SECOND).is_err());
+                println!(
+                    "period={period} delay_blocks={delay} missed={missed} matched={}",
+                    late.total()
+                );
+            }
+            (cmp, mic.resample_stats())
+        }
+
+        #[test]
+        fn resampled_packets_received_after_the_deadline_do_not_repair_a_missing_marker() {
+            for period in [128, 256, 512] {
+                let (control, stats) = replay(period, 0);
+                // Include the 50 and 200 ms tracking boundaries and a longer hold.
+                for delay in [1, 4, 5, 19, 20, 21] {
+                    let (cmp, delayed_stats) = replay(period, delay);
+                    assert_eq!(stats, delayed_stats);
+                    assert_eq!(cmp.first, control.first);
+                    assert_eq!(cmp.last, control.last);
+                }
+            }
+        }
+    }
 }

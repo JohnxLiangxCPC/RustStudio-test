@@ -1,7 +1,7 @@
-name: Check calibration losses and recovery
+name: Check drifting clocks and delayed calibration packets
 on:
   push:
-    branches: [probe/calibration-fragments-20261231]
+    branches: [probe/calibration-delivery-20261231]
 permissions:
   contents: read
 env:
@@ -21,9 +21,9 @@ jobs:
         shell: bash
         run: |
           set -eo pipefail
-          cargo test --locked -p studio-core --test pulse_fragments 2>&1 | tee "$RUNNER_TEMP/result" || { grep -A6 -E '^error|panicked at' "$RUNNER_TEMP/result" | cut -c1-260 | sed 's/^/::error::/'; exit 1; }
-          grep -E '^(test pulses::|test result: ok. 2 passed)' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-          grep -q '^test result: ok. 2 passed' "$RUNNER_TEMP/result"
+          cargo test --locked -p studio-core --test pulse_fragments -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/result" || { grep -A6 -E '^error|panicked at' "$RUNNER_TEMP/result" | cut -c1-260 | sed 's/^/::error::/'; exit 1; }
+          grep -E '^(test pulses::|period=|test result: ok. 3 passed)' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
+          grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/result"
       - name: Check the detector test target
         shell: bash
         run: |
