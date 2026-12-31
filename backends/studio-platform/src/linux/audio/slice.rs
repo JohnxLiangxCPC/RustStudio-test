@@ -117,6 +117,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "run with nice -n 5 on a Linux worker"]
+    fn decline_nonzero_nice_without_adjusting_the_worker() {
+        let before = current().unwrap();
+        assert!(before.sched_nice > 0);
+        let error = apply().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("retry without --short-audio-slice"));
+        let after = current().unwrap();
+        assert_eq!(after.sched_runtime, before.sched_runtime);
+        assert_eq!(after.sched_nice, before.sched_nice);
+        assert_eq!(after.sched_policy, before.sched_policy);
+    }
+
+    #[test]
     #[ignore = "requires Linux 6.12+ with a normal nice 0 slice above 500 us"]
     fn short_audio_slice_is_thread_local() {
         let before = current().unwrap().sched_runtime;

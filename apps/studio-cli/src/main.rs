@@ -1362,7 +1362,7 @@ fn recording_options(options: &[std::ffi::OsString]) -> Option<RecordingOptions<
     }
     let mode = profile.unwrap_or_default();
     if (encoder_nice.is_some() && (!trace_gaps || slices.is_some() || retry.is_some()))
-        || (encoder_nice.is_some() && lock_quantum)
+        || (encoder_nice.is_some() && (lock_quantum || short_audio_slice))
         || (same_microphone && retry.is_none())
         || (matches!(retry, Some(Retry::At30Fps(_))) && mode.fps() != 60)
     {
@@ -1489,6 +1489,15 @@ fn short_audio_slice_is_explicit_and_linux_only() {
     let flags = ["--software", "--system-and-mic", "--short-audio-slice"];
     assert!(request("record-windows", &flags).is_none());
     assert!(request("record-linux", &[&flags[..], &["--short-audio-slice"]].concat()).is_none());
+    let retry = [&flags[..], &["--retry-output", "next"]].concat();
+    assert_eq!(
+        request("record-linux", &retry).is_some(),
+        cfg!(all(
+            target_os = "linux",
+            feature = "linux-codecs",
+            feature = "linux-pipewire"
+        ))
+    );
     for args in [
         &flags[..],
         &["--require", "vah264enc", "--system-and-mic", "--short-audio-slice"],
@@ -1620,6 +1629,7 @@ fn encoder_nice_requires_an_isolated_software_trace() {
         );
         assert!(request("record-windows", &flags).is_none());
         assert!(request(linux, &[flags.as_slice(), &["--lock-quantum"]].concat()).is_none());
+        assert!(request(linux, &[flags.as_slice(), &["--short-audio-slice"]].concat()).is_none());
         for extra in [
             ["--encoder-nice", value],
             ["--slices", "2"],
