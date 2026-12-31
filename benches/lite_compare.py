@@ -10,8 +10,8 @@ from lite_pause_retry import first_partial
 from worker_trace_pair import NODES
 
 
-def worker_rates(raw):
-    """Compare against the full worker lifetime, independently of decoded video."""
+def worker_rates(raw, scope="incl. preview"):
+    """Use the elapsed time of this counter interval, independently of decoded video."""
     if raw == "unavailable":
         return None
     match = re.fullmatch(r"(\d+) (\d+) (\d+)", raw)
@@ -29,7 +29,7 @@ def worker_rates(raw):
         return f"{rounded//100}.{rounded%100:02d}"
 
     ms = (elapsed+500_000)//1_000_000
-    line = (f"Audio worker incl. preview  ·  {ms//1000}.{ms%1000:03d} s  ·  CPU {rate(runtime)} ms/s"
+    line = (f"Audio worker {scope}  ·  {ms//1000}.{ms%1000:03d} s  ·  CPU {rate(runtime)} ms/s"
             f"  ·  Runnable wait {rate(wait)} ms/s")
     if not wait:
         line += " (kernel wait accounting may be off)"
@@ -56,7 +56,13 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
         raise ValueError("incomplete worker scheduling comparison")
     if not timings:
         timings = [None, None]
-    rows = len(cpus) + len(opened) + sum(t is not None for t in timings)
+    recorded = [worker_rates(raw, "after preview") for raw in
+                re.findall(r"^Lite recording scheduling (.*)$", text, re.M)]
+    if recorded and len(recorded) != 2:
+        raise ValueError("incomplete recording worker scheduling comparison")
+    if not recorded:
+        recorded = [None, None]
+    rows = len(cpus) + len(opened) + sum(t is not None for t in timings + recorded)
     if len(counts) != 2 or len(inputs) != 2 or not 14+rows <= len(lines) <= 16+rows or len(packets) != 4:
         raise ValueError("incomplete saved comparison")
     if "Buffer gaps per minute" not in lines[0] or "Shared frames" not in lines[-1]:
@@ -67,7 +73,8 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     for index, label in enumerate(("Previous", "Latest")):
         decoded = inspect(folders[index], 30, counts[index])
         frames = decoded["pictures"] * 1600
-        offset = 3 + (5 + bool(cpus) + bool(opened) + (timings[0] is not None)) * index
+        offset = 3 + (5 + bool(cpus) + bool(opened) + (timings[0] is not None)
+                      + (recorded[0] is not None)) * index
         request = second_request if index else 960
         if lines[offset] != f"{label}  ·  720p30  ·  {frames/48000:.3f} s  ·  {request} frames requested":
             raise ValueError("wrong saved duration, mode or latency request")
@@ -83,10 +90,11 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
                 message += ". If your launcher restricts CPUs, compare a take with normal desktop settings."
             if lines[offset] != message:
                 raise ValueError("wrong worker CPU count or advice")
-        if timings[index] is not None:
-            offset += 1
-            if lines[offset] != timings[index]["line"]:
-                raise ValueError("wrong worker scheduling rate or coverage")
+        for timing in (timings[index], recorded[index]):
+            if timing is not None:
+                offset += 1
+                if lines[offset] != timing["line"]:
+                    raise ValueError("wrong worker scheduling rate or coverage")
         sizes = []
         for lo, hi in packets[index*2:index*2+2]:
             if not 0 < int(lo) <= int(hi):
@@ -118,6 +126,8 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
         outputs.append(dict(holes=holes, packets=sizes, decoded=decoded))
         if any(timings):
             outputs[-1]["worker"] = timings[index]
+        if any(recorded):
+            outputs[-1]["recording_worker"] = recorded[index]
         if single:
             outputs[-1]["rates"] = single[index]
         if opened:
@@ -130,8 +140,19 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             a, b = packets[i], packets[i+2]
             if a == b and a[0] == a[1] and any(take["holes"][i] for take in outputs):
                 notes.append(f"{name} used {a[0]}-frame packets in both takes despite the change in requested latency.")
+    else:
+        for i, name in enumerate(("System audio", "Microphone")):
+            if not any(take["holes"][i] for take in outputs):
+                continue
+            old_min, old_max = map(int, packets[i])
+            new_min, new_max = map(int, packets[i+2])
+            if old_max < new_min or new_max < old_min:
+                direction = "longer" if old_max < new_min else "shorter"
+                notes.append(f"{name} packets were {direction} in the latest take with the same 960-frame request. "
+                             "Check which playback apps were active.")
+        outputs[1]["shift_notes"] = notes
     if lines[13+rows:-1] != notes:
-        raise ValueError("comparison disagrees with fixed packet lengths")
+        raise ValueError("comparison disagrees with measured packet lengths")
     if second_request != 960:
         outputs[1].update(request=second_request, fixed_notes=notes)
     previous, latest = combined
@@ -194,7 +215,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli):
                          second_request=row.get("second_request", 960), pin_first=row.get("pin_first", False))
 
 
-def run(lite, portal, period, *, second_request=960, pin_first=False):
+def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None):
     from pipewire_retry_recording import trial
 
     if period not in (128, 512):
@@ -202,6 +223,10 @@ def run(lite, portal, period, *, second_request=960, pin_first=False):
     if second_request not in (960, 1024, 2048):
         raise ValueError("unsupported PipeWire request")
     row = dict(lite_compare=period, second_request=second_request)
+    if repeat_period is not None:
+        if repeat_period not in (128, 512) or second_request != 960:
+            raise ValueError("expected a second private period at the original request")
+        row["repeat_period"] = repeat_period
     if pin_first:
         row["pin_first"] = True
     trial(Path(lite).resolve(strict=True), Path(portal).resolve(strict=True), 30, row, profile=True)

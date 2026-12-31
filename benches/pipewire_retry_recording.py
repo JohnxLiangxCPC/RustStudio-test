@@ -1659,6 +1659,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 preserved = snapshot(folder)
             if graph["tone-mic"] != mic:
                 raise ValueError("synthetic microphone changed")
+            if previous is not None and "lite_compare" in row and "repeat_period" in row:
+                # Both new streams exist but neither has been linked yet.
+                run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum",
+                    str(row["repeat_period"]))
             for name in NODES:
                 run(audio, "pw-cli", "set-param", str(graph[name][0]), "PortConfig", PORTS)
             link("test-output:monitor", "ruststudio-system:input")

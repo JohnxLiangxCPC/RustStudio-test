@@ -24,6 +24,7 @@ Lite comparison Raw packet sizes (frames)  ·  System 1024  ·  Mic 256–512
 Lite comparison System audio  ·  0 frames  ·  0.00 ms/min
 Lite comparison Microphone  ·  0 frames  ·  0.00 ms/min
 Lite comparison Both at once  ·  0 frames  ·  0.00 ms/min
+Lite comparison System audio packets were longer in the latest take with the same 960-frame request. Check which playback apps were active.
 Lite comparison Shared frames count toward both inputs. Expired frames and waits for input are excluded. Check that the sources and load were similar.
 Lite saved 60 frames
 """
@@ -94,7 +95,8 @@ class CompareSaved(unittest.TestCase):
         return dict(pictures=submitted)
 
     def test_changed_request_only_reports_equal_fixed_lengths_for_affected_inputs(self):
-        text = REPORT.replace("2.000 s  ·  960", "2.000 s  ·  1024")
+        text = "".join(s for s in REPORT.splitlines(True) if "packets were" not in s)
+        text = text.replace("2.000 s  ·  960", "2.000 s  ·  1024")
         text = text.replace("packets 256 512", "packets 512 512").replace("Mic 256–512", "Mic 512")
         note = "Microphone used 512-frame packets in both takes despite the change in requested latency."
         line = "Lite comparison "+note+"\n"
@@ -104,6 +106,27 @@ class CompareSaved(unittest.TestCase):
         for replacement in ("", line+line, line.replace("Microphone", "System audio"), line.replace("512", "256")):
             with self.assertRaises(ValueError):
                 check(text.replace(line, replacement), ["a", "b"], self.inspect, second_request=1024)
+
+    def test_changed_period_note_requires_disjoint_ranges_and_correct_direction(self):
+        note, = check(REPORT, ["a", "b"], self.inspect)[1]["shift_notes"]
+        self.assertIn("System audio packets were longer", note)
+        for bad in (REPORT.replace("longer", "shorter"), REPORT.replace("System audio packets", "Microphone packets"),
+                    REPORT.replace("1024", "512"), REPORT.replace(note, "")):
+            with self.assertRaises(ValueError):
+                check(bad, ["a", "b"], self.inspect)
+
+    def test_recording_worker_uses_its_own_elapsed_time(self):
+        label = "Raw packet sizes (frames)  ·  System 1024"
+        line = "Audio worker after preview  ·  0.500 s  ·  CPU 2.00 ms/s  ·  Runnable wait 0.10 ms/s"
+        text = ("Lite recording scheduling unavailable\nLite recording scheduling 500000000 1000000 50000\n"
+                + REPORT.replace(label, line+"\nLite comparison "+label))
+        a, b = check(text, ["a", "b"], self.inspect)
+        self.assertIsNone(a["recording_worker"])
+        self.assertEqual(b["recording_worker"]["wait_ns"], 50000)
+        for bad in (text.replace("after preview", "incl. preview"), text.replace("0.10 ms/s", "0.11 ms/s"),
+                    text.replace("Lite recording scheduling unavailable\n", "")):
+            with self.assertRaises(ValueError):
+                check(bad, ["a", "b"], self.inspect)
 
     def test_overlap_is_in_both_and_the_second_take_can_be_clear(self):
         result = check(REPORT, ["a", "b"], self.inspect)

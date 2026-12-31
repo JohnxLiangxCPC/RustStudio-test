@@ -111,15 +111,20 @@ pub(super) fn check(
         assert_eq!(app.audio_report().lines().filter(|s| *s == line).count(), 1);
         println!("Lite opened worker CPUs {start}");
         println!("Lite saved worker CPUs {cpus}");
-        if let Some(t) = app.recorder.saved_worker_timing {
-            println!(
-                "Lite saved scheduling {} {} {}",
-                t.elapsed.as_nanos(),
-                t.runtime_ns,
-                t.runnable_wait_ns
-            );
-        } else {
-            println!("Lite saved scheduling unavailable");
+        for (scope, timing) in [
+            ("saved", app.recorder.saved_worker_timing),
+            ("recording", app.recorder.recording_worker_timing),
+        ] {
+            if let Some(t) = timing {
+                println!(
+                    "Lite {scope} scheduling {} {} {}",
+                    t.elapsed.as_nanos(),
+                    t.runtime_ns,
+                    t.runnable_wait_ns
+                );
+            } else {
+                println!("Lite {scope} scheduling unavailable");
+            }
         }
         let report = app.audio_report();
         let mut rates = report.lines().filter(|s| s.starts_with("Saved buffer gaps  ·"));
