@@ -4,27 +4,46 @@ import re
 from pipewire_cycles import cycle_reference_ns, native_poll_timing, ticks as frame
 
 
-def packet_return(text, source, index, end, ticks, *, paused=True):
-    """All reported bounds share the same bracket and unrounded cycle origin."""
+def return_bounds(text, source, index, *, paused=None):
+    """Bracket two dequeues and the worker's own schedstat reads from one CLI anchor."""
     def read(label, pattern):
         prefix = f"{source} {label}: {index} "
         lines = [s for s in text.splitlines() if s.startswith(prefix)]
         if len(lines) != 1 or not (m := re.fullmatch(pattern, lines[0][len(prefix):])):
             raise ValueError(f"invalid {source} {label} for packet return")
-        return m
+        return tuple(int(x) if x is not None else None for x in m.groups())
 
-    row = read("pause return" if paused else "input return", r"dequeue (-?\d+) to (-?\d+) ns, delivery (-?\d+) to (-?\d+) ns from cycle")
+    kinds = [kind for kind in ("input", "pause")
+             for s in text.splitlines() if s.startswith(f"{source} {kind} return: {index} ")]
+    if len(kinds) != 1 or paused is not None and paused != (kinds[0] == "pause"):
+        raise ValueError("missing or conflicting packet return")
+    a, b, c, d = read(kinds[0]+" return", r"dequeue (-?\d+) to (-?\d+) ns, delivery (-?\d+) to (-?\d+) ns from cycle")
+    prior, held, after = read("gap buffer", r"prior (\d+) frames held (\d+) ns, next dequeue (\d+) ns after return")
+    producer, hold, send, receive = read("gap handoff", r"prior producer (\d+) ns consumer \d+ ns, "
+                                         r"next held (\d+) ns producer (\d+) ns consumer (\d+) ns")
+    delay = hold+send+receive
+    if a > b or c-a != delay or d-b != delay or not prior:
+        raise ValueError("inconsistent packet handoff bounds")
+    elapsed = after-producer
+    worker = read("gap dispatch", r"unavailable|elapsed (\d+) ns, CPU (\d+) ns, "
+                  r"runnable wait (\d+) ns, timeslices (\d+)")
+    keys = ("elapsed_ns", "cpu_ns", "wait_ns", "slices")
+    stats = dict(zip(keys, worker, strict=True)) if worker[0] is not None else None
+    # The worker reads after returning the batch's leases and before dispatch.
+    return dict(worker=stats, prior_frames=prior, elapsed=elapsed, dequeue_ns=[a, b], delivery_ns=[c, d],
+                prior_dequeue_ns=[a-after-held, b-after-held],
+                dispatch_ns=[[a-elapsed, b-elapsed], [c-receive, d-receive]],
+                samples_ns=[[a-after, b-elapsed], [a+hold, d-receive]])
+
+
+def packet_return(text, source, index, end, ticks, *, paused=True):
+    """All reported bounds share the same bracket and unrounded cycle origin."""
+    bounds = return_bounds(text, source, index, paused=paused)
     stamp, = [t["stamp"] for t in ticks if frame(t["stamp"]) == end]
     offset = cycle_reference_ns(end) - stamp
-    a, b, c, d = [int(x)+offset for x in row.groups()]
-    buffer = read("gap buffer", r"prior \d+ frames held \d+ ns, next dequeue (\d+) ns after return")
-    handoff = read("gap handoff", r"prior producer (\d+) ns consumer \d+ ns, "
-                   r"next held (\d+) ns producer (\d+) ns consumer (\d+) ns")
-    producer, hold, send, receive = map(int, handoff.groups())
-    delay = hold+send+receive
-    elapsed = int(buffer[1])-producer
-    if a > b or c-a != delay or d-b != delay:
-        raise ValueError("inconsistent packet handoff bounds")
+    a, b = [x+offset for x in bounds["dequeue_ns"]]
+    c, d = [x+offset for x in bounds["delivery_ns"]]
+    elapsed = bounds["elapsed"]
     poll, = [s for s in text.splitlines() if s.startswith(f"{source} gap poll: {index} ")]
     timing = native_poll_timing(poll, source, index, elapsed)
     callback = None
@@ -35,10 +54,7 @@ def packet_return(text, source, index, end, ticks, *, paused=True):
             raise ValueError("callback and return clocks disagree")
         if (delta := timing.get("input_to_dequeue_ns")) is not None:
             callback = [a-delta, b-delta]
-    worker = read("gap dispatch", r"unavailable|elapsed (\d+) ns, CPU (\d+) ns, "
-                  r"runnable wait (\d+) ns, timeslices (\d+)")
-    keys = ("elapsed_ns", "cpu_ns", "wait_ns", "slices")
-    stats = dict(zip(keys, map(int, worker.groups()), strict=True)) if worker[1] else None
+    stats = bounds["worker"]
     result = dict(callback_ns=callback, dequeue_ns=[a, b], delivery_ns=[c, d], worker=stats)
     if not paused:
         if timing:
@@ -48,7 +64,7 @@ def packet_return(text, source, index, end, ticks, *, paused=True):
                 "until_dequeue_ns", "spa_phases", "intervening_polls", "intervening_ns",
                 "before_final_poll_ns", "intervening_work", "route_callbacks") if key in timing}
         # Delivery includes consumer time. Both dispatches precede that step.
-        result["dispatch_ns"] = [[a-elapsed, b-elapsed], [c-receive, d-receive]]
+        result["dispatch_ns"] = [[x+offset for x in pair] for pair in bounds["dispatch_ns"]]
     return result
 
 

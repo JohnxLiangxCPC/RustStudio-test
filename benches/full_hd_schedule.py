@@ -1,5 +1,6 @@
 """Bracket private server and capture schedstat charges on the same monotonic clock."""
 from lite_paired_schedule import wait_pair
+from lite_pause_return import return_bounds
 from pipewire_cycles import cycle_reference_ns
 from recording_xruns import gap_history
 
@@ -12,6 +13,52 @@ def interval(timeline, lower, upper, start, end, period, error=0):
         return None
     bounds = timeline.bounds(start-error, start+error, end-error, end+error)
     return dict(pair=wait_pair(bounds, period), **bounds)
+
+
+def packet_window(timeline, lower, upper, reference, packet, gap):
+    """Use the CLI's rounded reference exactly once, even if the driver repeated a stamp."""
+    period = gap["prior_frames"]
+    worker = packet["worker"]
+    if packet["prior_frames"] != period or (worker and worker["wait_ns"]) != gap["wait_ns"]:
+        raise ValueError("packet and recorder trace disagree")
+    a, b = packet["dequeue_ns"]
+    dispatch = gap.get("dispatch", {})
+    clock = dispatch.get("callback_cycle_ns")
+    if clock is not None:
+        parts = dispatch["poll_ns"]
+        delay = parts.get("callback_to_dequeue")
+        if delay is None:
+            delay = parts["first_to_input"] + parts["input_to_dequeue"]
+        if [t+delay for t in clock] != [a, b]:
+            raise ValueError("callback disagrees with dequeue")
+    prior = packet["prior_dequeue_ns"]
+    out = dict(prior_ns=prior, returning_ns=[a, b], samples_ns=packet["samples_ns"])
+
+    def compare(left, right):
+        x, y, u, v = (reference+t for t in (*left, *right))
+        if not lower <= x <= y < u <= v <= upper:
+            return None
+        bounds = timeline.bounds(x, y, u, v)
+        # Retain both workers' wait bounds without duplicating the full series.
+        limits = {name: [s[name][1] if s else None for s in (bounds["inner"], bounds["outer"])]
+                  for name in ("server", "capture")}
+        return dict(pair=wait_pair(bounds, period), **limits)
+
+    out["dequeue"] = compare(prior, [a, b])
+    start, finish = packet["samples_ns"]
+    actual = out["read"] = compare(start, finish)
+    if actual and worker:
+        wait = worker["wait_ns"]
+        lo, hi = actual["capture"]
+        if (lo is not None and wait < lo) or (hi is not None and wait > hi):
+            raise ValueError("worker wait outside paired sample bounds")
+        # Upper bound on charges up to the latest possible returning driver
+        # timestamp. Only the excess must have posted later, through dispatch.
+        head = compare(start, [-ROUNDING_NS, ROUNDING_NS])
+        if head and (limit := head["capture"][1]) is not None:
+            out["through_driver_max_ns"] = limit
+            out["after_driver_min_ns"] = max(0, wait-limit)
+    return out
 
 
 def attach(report, timeline, points, text):
@@ -32,16 +79,19 @@ def attach(report, timeline, points, text):
     if not tracks:
         raise ValueError("missing packet evidence")
     blocked = []
-    raw = {}
+    raw, windows = {}, {}
     for name in ("system", "microphone"):
         pairs, _ = gap_history(text, name)
-        raw[name] = []
-        for (a, b), gap in zip(pairs, tracks[name]["gaps"], strict=True):
+        raw[name], windows[name] = [], []
+        for index, ((a, b), gap) in enumerate(zip(pairs, tracks[name]["gaps"], strict=True)):
             left, right = cycle_reference_ns(int(a)), cycle_reference_ns(int(b))
             raw[name].append(interval(timeline, lower, upper, left, right,
                                       gap["prior_frames"], ROUNDING_NS))
+            packet = return_bounds(text, name, index)
+            windows[name].append(packet_window(timeline, lower, upper, right, packet, gap))
             blocked.append((min(left, right)-ROUNDING_NS, max(left, right)+ROUNDING_NS))
     data["gaps"] = raw
+    data["packets"] = windows
     broken = report.get("discontinuity", {}).get("unaligned")
     if broken is not None:
         repeats = broken["repeat_details"]
