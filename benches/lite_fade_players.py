@@ -51,6 +51,23 @@ def compare(parts, frames, lengths, allowances, separate, continuous):
                 fresh=len(actual-reference), examples=sorted(actual-reference)[:16])
 
 
+def assess(parts, frames, lengths, allowances, separate, continuous):
+    """Report incompatible durations separately, never hide them by trimming."""
+    parts = list(parts)
+    rejected = []
+    extras = []
+    for i, (part, n, limit) in enumerate(zip(parts, lengths, allowances, strict=True), 1):
+        if len(part) % 2 or not part or not all(map(math.isfinite, part)):
+            raise ValueError(f"invalid player PCM at {i}")
+        extra = len(part)//2 - n
+        extras.append(extra)
+        if not 0 <= extra <= limit:
+            rejected.append(dict(file=i, extra=extra, limit=limit))
+    if rejected:
+        return dict(extra=extras, rejected=rejected, final_offset=sum(extras[:-1]))
+    return compare(parts, frames, lengths, allowances, separate, continuous)
+
+
 def playback(folder, frames, segments, lengths, separate, continuous):
     if len(lengths) != len(segments):
         raise ValueError("missing playback segment")
@@ -61,5 +78,13 @@ def playback(folder, frames, segments, lengths, separate, continuous):
         # remaining sample of the final packet. Neither may drop a sample.
         allowances = [max(int(name == "gst" and "padding" in s), s.get("padding", 0))
                       for s in segments]
-        outputs[name] = compare(parts, frames, lengths, allowances, separate, continuous)
+        outputs[name] = assess(parts, frames, lengths, allowances, separate, continuous)
+    if any("leading" in s for s in segments):
+        # Control: decode every physical AAC packet before applying the edit.
+        parts = (mpv(folder / f"{i:05d}.mp4", edit=(segment["leading"], length))
+                 for i, (segment, length) in enumerate(zip(segments, lengths, strict=True), 1))
+        control = compare(parts, frames, lengths, [0]*len(lengths), separate, continuous)
+        if max(control["first_peak"], control["rest_peak"]) > .001:
+            raise ValueError("full track edit disagrees with continuous audio")
+        outputs["mpv_edit"] = control
     return outputs

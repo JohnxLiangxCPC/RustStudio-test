@@ -29,6 +29,17 @@ class StudioPlayers(unittest.TestCase):
         self.assertEqual((row["first_peak"], row["rest_peak"]), (.25, .5))
         self.assertEqual(row["vs_independent_peak"], .5)
 
+    def test_incompatible_playback_retains_lengths_without_a_weak_window_score(self):
+        from lite_fade_players import assess
+        for extra in (-1, 1152):
+            part = array("f", [0., 0.])*(1040+extra)
+            result = assess([self.part, part], 480, [1040]*2, [0, 768], self.ref, self.ref)
+            self.assertEqual(result["rejected"], [dict(file=2, extra=extra, limit=768)])
+            self.assertNotIn("presented", result)
+            self.assertNotIn("fresh", result)
+        with self.assertRaises(ValueError):
+            assess([self.part, self.part[:-1]], 480, [1040]*2, [0, 768], self.ref, self.ref)
+
     def test_bad_stereo_alignment_and_missing_files_fail(self):
         for bad in (self.part[:-1], self.part[:-2], self.part+array("f", [0.])*4,
                     self.part+array("f", [0., float("nan")])):
