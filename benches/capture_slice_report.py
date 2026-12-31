@@ -11,16 +11,106 @@ from full_hd_one_packet_report import summarize
 
 def ordinary_schedule(take):
     """No profiler means no graph counters, even if no samples were missing."""
-    if (take.get("profiler") is not False or take.get("gap_trace") is not False
-            or {"worker", "paired_workers", "cycles", "packets", "one_packet", "packet_summary",
+    return counter_schedule(take, packet_clocks=False)
+
+
+def counter_schedule(take, *, packet_clocks):
+    if (take.get("profiler") is not False or take.get("gap_trace") is not packet_clocks
+            or ("packets" in take) != packet_clocks
+            or {"worker", "paired_workers", "cycles", "one_packet", "packet_summary",
                 "aac_cuts", "aac_losses", "node_logs", "encoder_activity"}.intersection(take)):
-        raise ValueError("expected ordinary recording without profiler evidence")
+        mode = "packet clock" if packet_clocks else "ordinary"
+        raise ValueError(f"expected {mode} recording without profiler evidence")
     schedule = take["capture_schedule"]
     start, stop = schedule["inner_ns"], schedule["outer_ns"]
     if (not 56_000_000_000 <= start <= stop <= 58_000_000_000 or schedule["slices"] <= 0
             or schedule["cpu_ns"] > stop):
         raise ValueError("inconsistent capture counter interval")
     return {k: schedule[k] for k in ("inner_ns", "outer_ns", "wait_ns", "cpu_ns", "slices")}
+
+
+def packet_schedule(take):
+    """Charge a shared interval once and retain gaps outside either clock test."""
+    from full_hd_empty_returns import recorder_clocks, waited_period
+    from full_hd_wake import recorder_peer_returns
+
+    if take["capture_slice"]["mode"] not in ("native", "inherited"):
+        raise ValueError("packet clocks need a stable startup slice")
+    schedule = counter_schedule(take, packet_clocks=True)
+    pairs = recorder_clocks(take)
+    double = pairs["double_clocks"]
+    if take["double_clocks"] != double:
+        raise ValueError("inconsistent double packet clocks")
+    single = dict(matched=0, different=0, unverified=0)
+    waits = dict(both=0, one=0, neither=0, unknown=0)
+    tracks = take["packets"]
+    inputs = ("system", "microphone")
+    capture = take["capture"]
+
+    def windows(name):
+        track = tracks[name]
+        spans = {}
+        end = count = 0
+        for loss in track["losses"]:
+            start, size = loss["start"], loss["frames"]
+            if not 0 <= end <= start < start+size <= 60*48000:
+                raise ValueError("invalid mixer intervals")
+            end = start+size
+            count += size
+        if count != capture[name]:
+            raise ValueError("mixer loss total disagrees")
+        for gap in track["gaps"]:
+            if gap.get("xrun_delta") is not None:
+                raise ValueError("unexpected recorder-only xrun")
+            if not gap["shared_frames"] == gap["frames"] == gap["prior_frames"] == 128:
+                continue
+            start = gap["start"]
+            if start in spans:
+                raise ValueError("duplicate shared packet")
+            left = gap.get("driver_minus_raw_start")
+            if type(left) is not int or left != gap.get("driver_minus_raw_end") or gap["driver_step"] != 256:
+                left = None
+            reached = waited_period(gap)
+            if gap["dispatch"]["waited_period"] is not reached:
+                raise ValueError("inconsistent packet wait")
+            spans[start] = left, reached
+        return spans
+
+    a, b = map(windows, inputs)
+    ranges = [(e["start"], e["frames"]) for e in pairs["events"]]
+    for start in a.keys() & b.keys():
+        ranges.append((start, 128))
+        (left, one), (right, two) = a[start], b[start]
+        if None in (left, right):
+            single["unverified"] += 128
+        elif left != right:
+            single["different"] += 128
+        else:
+            single["matched"] += 128
+            group = "unknown" if None in (one, two) else ("neither", "one", "both")[one+two]
+            waits[group] += 128
+    if single != take["packet_clocks"]:
+        raise ValueError("inconsistent single packet clocks")
+    end = 0
+    for start, size in sorted(ranges):
+        if start < end or any(sum(max(0, min(start+size, r["start"]+r["frames"])-max(start, r["start"]))
+                                  for r in tracks[name]["losses"]) != size for name in inputs):
+            raise ValueError("shared packet outside unique mix coverage")
+        end = start+size
+    remaining = capture["both"] - sum(double.values()) - sum(single.values())
+    if remaining < 0:
+        raise ValueError("shared intervals exceed available coverage")
+    peers = recorder_peer_returns(take)
+    for name in inputs:
+        total = sum(e["frames"] for e in peers if e["input"] == name)
+        if total > capture[name]-capture["both"]:
+            raise ValueError("peer PCM outside isolated loss")
+        schedule[name+"_peer_pcm"] = total
+    schedule.update({"single_"+k: v for k, v in single.items()})
+    schedule.update({"single_wait_"+k: v for k, v in waits.items()})
+    schedule.update({"double_"+k: v for k, v in double.items()})
+    schedule["other_shared"] = remaining
+    return schedule
 
 
 def profiled_schedule(take):
@@ -110,20 +200,23 @@ def check_counts(values):
         raise ValueError("invalid observation counters")
 
 
-def measure(take, *, ordinary=False):
+def measure(take, *, ordinary=False, packet_clocks=False):
+    if ordinary and packet_clocks:
+        raise ValueError("choose one recording mode")
     if take["stage"] != "complete" or "discontinuity" in take:
         raise ValueError("incomplete capture or broken clock")
     mode, settings, totals = recording_conditions(take)
-    observations = ordinary_schedule(take) if ordinary else profiled_schedule(take)
+    read = packet_schedule if packet_clocks else ordinary_schedule if ordinary else profiled_schedule
+    observations = read(take)
     check_counts(observations)
     totals.update(observations)
     return mode, settings, totals
 
 
-def compare(takes, *, ordinary=False):
+def compare(takes, *, ordinary=False, packet_clocks=False):
     if len(takes) != 4:
         raise ValueError("expected four captures")
-    modes, settings, rows = zip(*(measure(t, ordinary=ordinary) for t in takes))
+    modes, settings, rows = zip(*(measure(t, ordinary=ordinary, packet_clocks=packet_clocks) for t in takes))
     if modes != modes[::-1] or modes[0] == modes[1] or "inherited" not in modes:
         raise ValueError("expected a balanced four-take order")
     if len(set(settings)) != 1:
@@ -137,7 +230,7 @@ def compare(takes, *, ordinary=False):
         result[mode] = dict(totals)
         for metric in ("wait", "cpu"):
             key = metric+"_ms_per_second"
-            if ordinary:
+            if ordinary or packet_clocks:
                 # Round outwards to keep even sub-microsecond differences inside the bounds.
                 scaled = totals[metric+"_ns"]*1_000_000
                 low = scaled//totals["outer_ns"]
@@ -151,10 +244,13 @@ def compare(takes, *, ordinary=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--ordinary", action="store_true", help="require two counter reads without graph tracing")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--ordinary", action="store_true", help="require two counter reads without graph tracing")
+    modes.add_argument("--packet-clocks-only", action="store_true", help="compare recorder clocks without profiling")
     args = parser.parse_args()
     try:
         data = json.loads(args.report.read_bytes())
-        print(json.dumps(compare(data["takes"], ordinary=args.ordinary), indent=2))
+        print(json.dumps(compare(data["takes"], ordinary=args.ordinary, packet_clocks=args.packet_clocks_only),
+                         indent=2))
     except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
         parser.error(str(exc))

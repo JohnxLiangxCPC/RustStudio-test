@@ -111,6 +111,59 @@ class SliceSummary(TestCase):
         with self.assertRaisesRegex(ValueError, "balanced"):
             compare(rows, ordinary=True)
 
+    def packet_rows(self):
+        rows = self.ordinary_rows()
+        for i, row in enumerate(rows):
+            if i in (1, 2):
+                row["capture_slice"] = dict(mode="native", active_ns=500000, leader_ns=2100000)
+            tracks = {n: dict(gaps=[], losses=[]) for n in ("system", "microphone")}
+            for j, track in enumerate(tracks.values()):
+                if i == 0:
+                    track["gaps"].append(dict(start=500, frames=128, prior_frames=128, shared_frames=128,
+                        driver_minus_raw_start=0, driver_minus_raw_end=0, driver_step=256, wait_ns=2_666_666+j,
+                        dispatch=dict(waited_period=bool(j)), empty="none"))
+                    track["losses"].append(dict(start=500, frames=128, gap=0))
+            row.update(packets=tracks, gap_trace=True, double_clocks=dict(matched=0, different=0, unverified=0),
+                       packet_clocks=dict(matched=128 if i == 0 else 0, different=0, unverified=0))
+        return rows
+
+    def test_packet_slice_counts_shared_wait_once_without_profiler(self):
+        rows = self.packet_rows()
+        for order in (rows, rows[2:]+rows[:2]):
+            result = compare(order, packet_clocks=True)
+            self.assertEqual(result["inherited"]["single_matched"], 128)
+            self.assertEqual(result["inherited"]["single_wait_one"], 128)
+            self.assertEqual(result["inherited"]["other_shared"], 0)
+            self.assertEqual(result["native"]["cpu_ms_per_second"], [9.999, 10])
+            self.assertNotIn("system_xruns", result["inherited"])
+        row = rows[0]
+        gap = row["packets"]["system"]["gaps"][0]
+        for step, group in ((256, "different"), (255, "unverified")):
+            gap.update(driver_minus_raw_start=1, driver_minus_raw_end=1, driver_step=step)
+            row["packet_clocks"] = dict.fromkeys(row["packet_clocks"], 0)
+            row["packet_clocks"][group] = 128
+            result = compare(rows, packet_clocks=True)["inherited"]
+            self.assertEqual(result["single_"+group], 128)
+            self.assertEqual(result["single_wait_one"], 0)
+
+    def test_packet_slice_rejects_stale_mixer_and_scheduler_evidence(self):
+        rows = self.packet_rows()
+        row = rows[0]
+        track = row["packets"]["system"]
+        for obj, key, value in ((row, "gap_trace", False), (row["packet_clocks"], "matched", 0),
+                                (track["losses"][0], "start", 501), (track["losses"][0], "frames", 127),
+                                (track["gaps"][0]["dispatch"], "waited_period", True)):
+            old = obj[key]
+            obj[key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                compare(rows, packet_clocks=True)
+            obj[key] = old
+        with self.assertRaises(ValueError):
+            compare(rows, ordinary=True, packet_clocks=True)
+        row["capture_slice"] = dict(mode="short", active_ns=500000, baseline_ns=2100000)
+        with self.assertRaisesRegex(ValueError, "stable startup"):
+            compare(rows, packet_clocks=True)
+
     def test_no_mixing_profile_modes_or_missing_proof(self):
         rows = self.ordinary_rows()
         with self.assertRaisesRegex(ValueError, "profiled"):
