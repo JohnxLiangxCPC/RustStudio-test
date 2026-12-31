@@ -50,6 +50,35 @@ class WakeTiming(unittest.TestCase):
         take["discontinuity"] = {}
         self.assertEqual(summarize(take)["events"], [])
 
+    def test_only_ready_poll_can_have_callbacks_on_either_side(self):
+        from full_hd_wake import earlier_ready
+        ready = dict(count=1, wall_ns=100, wait_ns=90)
+        other = dict(count=1, interrupted=0, before_ns=4, after_ns=6, ready=ready,
+                     wait_ns=90, wall_ns=100)
+        parts = dict(intervening=120, between_polls=3, before=2, wait=5)
+        d = dict(order={}, earlier=dict(other=other), poll_ns=parts)
+
+        def read(b):
+            return earlier_ready(d, [100, 101], -1, b)
+
+        self.assertEqual(read(63), dict(wait_ns=90, both_inside=True, exit_minus_return_ns=[1, 25]))
+        self.assertIsNone(read(64)["both_inside"])
+        self.assertFalse(read(89)["both_inside"])
+        parts["intervening"] = 100
+        d["order"]["ready_exit_ns"] = [84, 88]
+        self.assertTrue(read(83)["both_inside"])
+        parts["intervening"] = 101
+        with self.assertRaisesRegex(ValueError, "exit"):
+            read(63)
+        parts["intervening"] = 99
+        with self.assertRaisesRegex(ValueError, "duration"):
+            read(63)
+        other["count"] = 2
+        self.assertIsNone(read(63))
+        other["count"] = 1
+        ready["wait_ns"] = None
+        self.assertIsNone(read(63))
+
     def test_reject_inconsistent_records(self):
         for key, value in (("prior_driver_ns", -2000), ("prior_input_ns", -1000), ("exit_ns", [101, 111])):
             take = example()

@@ -1,7 +1,7 @@
-name: Compare packet scheduler waits with driver spacing and SPA wait exit
+name: Bound earlier ready poll exits despite intervening audio callbacks
 on:
   push:
-    branches: [probe/linux-loaded-wake-check-20261231]
+    branches: [probe/linux-prior-ready-check-20261231]
 permissions:
   contents: read
   checks: read
@@ -47,6 +47,7 @@ jobs:
               assert len(rows) == 4
               for i, row in enumerate(rows, 1):
                   import gzip, base64
+                  row["events"] = [e for e in row["events"] if any("earlier_ready" in e[n] for n in ("system","microphone"))]
                   text = json.dumps(row,separators=(",",":")).encode()
                   data = base64.b64encode(gzip.compress(text)).decode()
                   assert len(data)<3900
@@ -81,6 +82,7 @@ jobs:
               assert len(rows) == 4
               for i, row in enumerate(rows, 1):
                   import gzip, base64
+                  row["events"] = [e for e in row["events"] if any("earlier_ready" in e[n] for n in ("system","microphone"))]
                   text = json.dumps(row,separators=(",",":")).encode()
                   data = base64.b64encode(gzip.compress(text)).decode()
                   assert len(data)<3900
@@ -115,6 +117,7 @@ jobs:
               assert len(rows) == 4
               for i, row in enumerate(rows, 1):
                   import gzip, base64
+                  row["events"] = [e for e in row["events"] if any("earlier_ready" in e[n] for n in ("system","microphone"))]
                   text = json.dumps(row,separators=(",",":")).encode()
                   data = base64.b64encode(gzip.compress(text)).decode()
                   assert len(data)<3900

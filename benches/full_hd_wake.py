@@ -13,6 +13,43 @@ def offsets(values, reference):
     return [x-reference for x in values]
 
 
+def both_inside(exit_time, duration, a, b):
+    """Use strict boundaries for both signals and retain uncertain endpoints."""
+    if a < exit_time[0]-duration or b > exit_time[1]:
+        return False
+    if exit_time[1]-duration < a and b < exit_time[0]:
+        return True
+    return None
+
+
+def earlier_ready(dispatch, exit_time, a, b):
+    """Bound the only callback-free ready poll, allowing callbacks on either side."""
+    other = (dispatch.get("earlier") or {}).get("other") or {}
+    ready = other.get("ready") or {}
+    if other.get("count") != 1 or ready.get("count") != 1 or other.get("interrupted") != 0:
+        return None
+    parts = dispatch["poll_ns"]
+    times = [other.get(key) for key in ("before_ns", "wait_ns", "after_ns", "wall_ns")]
+    times += [parts.get(key) for key in ("intervening", "between_polls", "before", "wait")]
+    if None in times or ready.get("wait_ns") is None:
+        return None
+    before, wait, after, wall, total, between, setup, final = times
+    if (any(type(t) is not int or t < 0 for t in times)
+            or before+wait+after != wall or ready["wall_ns"] != wall
+            or wait != ready["wait_ns"] or total < wall):
+        raise ValueError("inconsistent earlier ready duration")
+    # Do not assume the order of accumulated callback and ready polls.
+    # All remaining poll and loop time could precede or follow this wait.
+    tail = after+setup+final
+    slack = total-wall+between
+    end = [exit_time[0]-tail-slack, exit_time[1]-tail]
+    known = bounds(dispatch["order"], "ready_exit_ns")
+    if known is not None and known != end:
+        raise ValueError("inconsistent earlier ready exit")
+    return dict(wait_ns=wait, exit_minus_return_ns=offsets(end, b),
+                both_inside=both_inside(end, wait, a, b))
+
+
 def timing(gap, packet):
     """All times are relative to the rounded clock of the returning packet."""
     dispatch = gap["dispatch"]
@@ -51,21 +88,15 @@ def timing(gap, packet):
             limit < 0 or after != max(0, wait-limit)):
         raise ValueError("inconsistent later charge")
 
-    def inside(signal):
-        # Preserve uncertainty if the signal touches either endpoint.
-        if signal < exit_time[0]-parts["wait"] or signal > exit_time[1]:
-            return False
-        if exit_time[1]-parts["wait"] < signal < exit_time[0]:
-            return True
-        return None
-
-    phases = [inside(t) for t in (a, b)]
     span = b-a
     row = dict(spacing_ns=span, return_driver_ns=b, compressed=2*span*RATE < size*NS,
                wait_ns=wait, long=dispatch["waited_period"], after_driver_min_ns=after,
-               both_inside=False if False in phases else None if None in phases else True,
+               both_inside=both_inside(exit_time, parts["wait"], a, b),
                exit_minus_return_ns=offsets(exit_time, b), dequeue_minus_exit_ns=delay+parts["after"],
                driver_residual_ns=offsets(exit_time, a+wait))
+    ready = earlier_ready(dispatch, exit_time, a, b)
+    if ready is not None:
+        row["earlier_ready"] = ready
     # These signed differences describe durations, not the start of a
     # kernel scheduling interval. Do not assign an absent signal to a peer.
     signal = order.get("prior_input_ns")
