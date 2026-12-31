@@ -2201,8 +2201,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["stage"] = "schedule"
             records = json.load(raw)
             schedules = pair_schedules(records, observations)
-            for result, schedule in zip(row["attempts"], schedules, strict=True):
-                result["schedule"] = schedule
+            for result, observation in zip(row["attempts"], schedules, strict=True):
+                result["schedule"] = observation
             from lite_connected import attach_windows
             attach_windows(row["attempts"], text, records, observations, readings)
             row["stage"] = "complete"
