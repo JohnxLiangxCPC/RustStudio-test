@@ -126,6 +126,9 @@ class Watch:
         self.trials = []
         (markers / "watch").touch(exist_ok=False)
 
+    def checkpoint(self, task):
+        """Optional workload checks just outside each continuous observation."""
+
     def measure(self, attempt, graph, task, proc):
         service, born = worker(self.daemon.pid)
         deadline = time.monotonic() + 7
@@ -144,9 +147,11 @@ class Watch:
                         points["capture"].append(sample(capture))
                         points["server"].append(sample(server))
                         if ready is not None and time.monotonic() >= ready:
+                            self.checkpoint(task)
                             (self.markers / f"resumed-{attempt}").touch(exist_ok=False)
                             ready = None
                         time.sleep(.002)
+                self.checkpoint(task)
                 if worker(self.daemon.pid) != (service, born):
                     raise ValueError("preview server worker changed")
                 time.sleep(.18)

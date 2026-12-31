@@ -1,7 +1,7 @@
-name: Observe paired previews without stopping the audio worker
+name: Match Lite preview counters under contention at two encoder priorities
 on:
   push:
-    branches: [probe/lite-preview-continuous-20261231]
+    branches: [probe/lite-preview-encoder-waits-20261231]
 permissions:
   contents: read
 env:
@@ -26,9 +26,9 @@ jobs:
         working-directory: benches
         run: |
           set -o pipefail
-          python3 -B -m unittest test_lite_preview_restart test_full_hd_lock test_preview_watch 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_preview_restart test_full_hd_lock test_preview_watch test_preview_pressure 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Build Lite with preview hint checks
+      - name: Build Lite with release optimizations
         run: |
           rustfmt --edition 2024 --check apps/desktop/src/preview_restart.rs > "$RUNNER_TEMP/fmt" || sed 's/^/::warning::/' "$RUNNER_TEMP/fmt"
           cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
@@ -39,20 +39,20 @@ jobs:
           RUNNER
           chmod +x "$RUNNER_TEMP/keep-test"
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
-          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording
 
           "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
           test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
       - name: Build test portal
         run: |
-          python3 .github/cargo-check.py build --locked -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Watch four unforced preview pairs and verify profile coverage
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Observe eight loaded pairs across both logical CPU slots
         shell: bash
         run: |
           failed=0
           docker run --rm \
             -v "$RUNNER_TEMP/lite:/lite:ro" \
-            -v "$PWD/target/debug/examples/test_portal:/portal:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
             -v "$PWD/benches:/project/benches:ro" \
             -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
             debian:trixie-slim sh -ec '
@@ -66,14 +66,14 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from lite_preview_restart import run
+          from preview_pressure import run
           errors=0
-          for remove in (False, True, True, False):
+          for case in range(1,9):
               try:
-                  print(json.dumps(run(Path("/lite"), Path("/portal"), remove, observe=True)),flush=True)
+                  print(json.dumps(run(Path("/lite"), Path("/portal"), case)),flush=True)
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,remove=remove,
+                  print(json.dumps(dict(failure=type(error).__name__,case=case,
                       where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
                       reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError,RuntimeError)) else "")),flush=True)
           raise SystemExit(int(errors>0))
@@ -94,7 +94,7 @@ jobs:
           for i,part in enumerate(parts,1):
               print(f"::notice::BYTES {i}/{len(parts)} {part}")
           PY
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
