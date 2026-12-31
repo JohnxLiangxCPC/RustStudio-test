@@ -499,6 +499,7 @@ pub(super) struct Stats {
     size_trace: sizes::Trace,
     prior_late: Option<(u64, LatePacket)>,
     rejections: rejections::Trace,
+    first_delivery: Option<Instant>,
     previous: Option<Boundary>,
     pending_video: VideoWindow,
     total_hold: Duration,
@@ -820,6 +821,10 @@ impl Stats {
         }
     }
 
+    pub(super) fn deliveries(&self) -> Option<[Instant; 2]> {
+        Some([self.first_delivery?, self.previous.as_ref()?.delivered])
+    }
+
     pub(super) fn delivery_to_stop_ns(&self, stop: Instant) -> Option<i128> {
         let packet = self.previous.as_ref()?;
         (packet.dispatch <= stop && packet.dispatch <= packet.delivered)
@@ -1028,6 +1033,7 @@ impl Stats {
             ..
         } = current;
         let Some(prior) = self.previous.replace(current) else {
+            self.first_delivery = Some(current.delivered);
             return;
         };
         if self.trace.is_some() && prior.frames != current.frames {

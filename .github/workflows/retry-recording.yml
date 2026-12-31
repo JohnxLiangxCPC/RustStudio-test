@@ -1,7 +1,7 @@
-name: Check packet loss and calibrated recovery on the same private monitor
+name: Measure last to first delivery across two independently calibrated probes
 on:
   push:
-    branches: [probe/reopen-calibrated-monitor-20261231]
+    branches: [probe/restart-delivery-gap-20261231]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_audio_device_review test_interrupted_worker 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_delivery_clock test_audio_device_review test_interrupted_worker 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -57,7 +57,7 @@ jobs:
           from pipewire_audio import verify_private
           from pipewire_access import readable_graph, permissions
           from pulse_pairs import pulse_report
-          import struct, wave, math
+          import struct, wave, math, delivery_clock
           burst = [round(16384*math.sin(math.tau*i/48)) for i in range(480)]
           def trial(offset, step):
               with ExitStack() as stack:
@@ -86,6 +86,7 @@ jobs:
                   wait_for(daemon, (root / REMOTE).is_socket)
                   verify_private(env,root)
                   sink = serial(nodes()["test-output"])
+                  env["RUSTSTUDIO_DELIVERY_EPOCH_NS"]=str(time.monotonic_ns())
                   for attempt in range(2):
                       seconds = 6
                       source = stack.enter_context(tempfile.TemporaryFile())
@@ -101,8 +102,12 @@ jobs:
                       log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
                       err = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
                       player = spawn("pw-play","--target","0","-",inp=source)
-                      child = spawn("/probe","probe-audio","--system-and-mic","--seconds",str(seconds),"--trace-pulses","--trace-gaps",out=log,err=err)
-                      graph = wait_for(child,streams)
+                      child = spawn("/probe","probe-audio","--system-and-mic","--seconds",str(seconds),"--same-microphone","--trace-pulses","--trace-gaps",out=log,err=err)
+                      try:
+                          graph = wait_for(child,streams)
+                      except RuntimeError:
+                          err.seek(0)
+                          raise RuntimeError((child.poll(),player.poll(),list(nodes()),err.read()[:140]))
                       assert serial(graph["test-output"])==sink
                       identities = {serial(graph[key]) for key in NODES}
                       assert len(identities)==2
@@ -117,8 +122,7 @@ jobs:
                               run("pw-link","test-output:monitor_"+channel,key+":input_"+side)
                       for side in ("FL","FR"):
                           run("pw-link","pw-play:output_"+side,"test-output:playback_"+side)
-                      if not attempt:
-                          time.sleep(1.85)
+                      time.sleep(1.85 if not attempt else 0.12)
                       verify_private(env,root)
                       objects = json.loads(run("pw-dump"))
                       client, = [v for v in objects if v["type"]=="PipeWire:Interface:Client" and v["info"]["props"].get("pipewire.sec.pid")==child.pid]
@@ -149,6 +153,8 @@ jobs:
                       if not attempt:
                           assert code==1 and "stopped delivering audio" in error,(code,error[-250:])
                           row=stopped(interrupted_pulses(text,seconds))
+                          old=delivery_clock.read(error)
+                          assert old is not None
                           assert row["ending_frames"]["both"]>40000 and row["worker"]["timeslices"]>0
                           for name in ("system","microphone"):
                               assert row["dispatch_stop"][name]["delivery_to_error_ns"]>=990000000
@@ -157,6 +163,9 @@ jobs:
                           stall=dict(elapsed_ns=elapsed,closed_ns=closed,prefix=row)
                           continue
                       assert code==0,(text[-180:],error[-220:])
+                      new=delivery_clock.read(error)
+                      gaps=delivery_clock.gap(old,new,row["dispatch_stop"])
+                      assert gaps["neither"]["lower_ns"]>990000000, gaps
                       assert daemon.poll() is None and serial(nodes()["test-output"])==sink
                       data={}
                       attach(data,text)
@@ -174,7 +183,7 @@ jobs:
                           assert aligned+loss==total==seconds*48000
                           missing[name]=loss
                       stall.update(routes_verified_ns=ready,peak_error_frames=peak,fresh_readable=True,new_streams=True,recreated=False,permissions_revoked=True)
-                      print(json.dumps(dict(stage="complete",offset=offset,step=step,stall=stall,pairs=pairs,pulses=pulses,missing=missing,worker=fresh)),flush=True)
+                      print(json.dumps(dict(stage="complete",offset=offset,step=step,stall=stall,before=old,after=new,gaps=gaps,pairs=pairs,pulses=pulses,missing=missing,worker=fresh)),flush=True)
           for offset,step in ((96,2),(-96,-2)):
               trial(offset,step)
           PYTEST
@@ -185,3 +194,30 @@ jobs:
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 7
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check Linux recorder lints
+        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings

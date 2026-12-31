@@ -5,6 +5,8 @@ mod advice;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub(crate) mod delays;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+mod delivery_clock;
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod graph;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod mix_seconds;
@@ -199,6 +201,12 @@ fn run_with(
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     let refresh = inputs.levels.test_clock.is_some()
         && (stall.is_none() || std::env::var_os("RUSTSTUDIO_TEST_DRAIN").is_some());
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    let delivery_clock = if pulses.as_ref().is_some_and(pulses::Comparison::is_traced) {
+        delivery_clock::Clock::requested()?
+    } else {
+        None
+    };
     let launched = Instant::now();
     let total = u64::from(seconds) * 100;
     let mut blocks = 0;
@@ -215,6 +223,10 @@ fn run_with(
                     let _ = inputs.shutdown();
                     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
                     let dispatch_stop = interrupted_stop(&inputs, noticed);
+                    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+                    if let Some(clock) = delivery_clock {
+                        clock.report(&inputs);
+                    }
                     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
                     let waits = inputs.stats.each_ref().map(|s| {
                         s.dispatch.graph.interrupted_waits(s.stamps.gaps)
@@ -301,6 +313,10 @@ fn run_with(
     // Stop dispatch before reporting, even on long or untraced probes.
     // This also makes the optional lifetime counters available on Linux.
     inputs.shutdown()?;
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    if let Some(clock) = delivery_clock {
+        clock.report(&inputs);
+    }
     let frames = total * FRAMES as u64;
     let report = inputs.finish(frames)?;
     report.print();
