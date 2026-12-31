@@ -1,0 +1,149 @@
+import unittest
+
+from full_hd_wake import summarize
+from test_full_hd_return_order import gap
+
+
+def example():
+    tracks, pairs = {}, {}
+    for name in ("system", "microphone"):
+        g = gap(60, 100, 70)
+        g["wait_ns"] = 1250
+        d = g["dispatch"]
+        d.update(callback_cycle_ns=[130, 140], waited_period=False,
+                 poll_ns=dict(wait=4000, after=30, first_to_input=30, input_to_dequeue=10))
+        d["order"].update(prior_driver_ns=-1200, return_driver_ns=50, prior_input_ns=-1155)
+        d["signals"]["preceding"] = dict(cycle=11, exit_minus_signal_ns=[1255, 1265])
+        tracks[name] = dict(gaps=[g])
+        pairs[name] = [dict(returning_ns=[170, 180], read=dict(capture=[0, 1250]),
+                            through_driver_max_ns=1000, after_driver_min_ns=250)]
+    return dict(stage="complete", capture=dict(both=128), cycles=tracks, paired_workers=dict(packets=pairs))
+
+
+class WakeTiming(unittest.TestCase):
+    def test_return_uses_own_callback_and_signed_calibration_bounds(self):
+        take = example()
+        d = take["cycles"]["system"]["gaps"][0]["dispatch"]
+        d["signals"]["returning"].update(observed=13, wake_ns=90)
+        row, = summarize(take)["events"]
+        self.assertEqual(row["system"]["delivery"],
+                         dict(state="ordered", signal_to_awake_ns=90, exit_minus_signal_ns=[30, 40],
+                              awake_minus_exit_ns=[50, 60], dequeue_minus_awake_ns=[10, 20],
+                              callback_minus_awake_ns=[0, 10], callback_to_dequeue_ns=10))
+        self.assertEqual(row["microphone"]["delivery"]["state"], "no_wake")
+
+    def test_inconsistent_or_uncertain_order_is_not_a_fast_return(self):
+        t = example()
+        d = t["cycles"]["system"]["gaps"][0]["dispatch"]
+        s = d["signals"]["returning"]
+        for awake, state in ((99, "outside"), (100, "uncertain"), (110, "ordered"), (164, "uncertain"),
+                             (170, "uncertain"), (190, "outside")):
+            s.update(observed=12, wake_ns=awake-70)
+            event, = summarize(t)["events"]
+            self.assertEqual(event["system"]["delivery"]["state"], state)
+        self.assertEqual(event["system"]["delivery"]["dequeue_minus_awake_ns"], [-20, -10])
+        d["poll_ns"] = dict(wait=4000, after=30, callback_to_dequeue=40)
+        self.assertEqual(summarize(t)["events"][0]["system"]["delivery"]["state"], "unsplit")
+        del d["order"]["return_input_ns"]
+        d["signals"]["returning"] = None
+        self.assertEqual(summarize(t)["events"][0]["system"]["delivery"], dict(state="no_signal"))
+
+    def test_invalid_return_measurements(self):
+        for change in (dict(wake_ns=-1), dict(wake_ns=True), dict(observed=14), dict(observed=False)):
+            t = example()
+            s = t["cycles"]["microphone"]["gaps"][0]["dispatch"]["signals"]["returning"]
+            s.update(observed=13, wake_ns=89)
+            s.update(change)
+            with self.assertRaisesRegex(ValueError, "returning wake"):
+                summarize(t)
+        t = example()
+        d = t["cycles"]["system"]["gaps"][0]["dispatch"]
+        d["signals"]["returning"].update(observed=12, wake_ns=60)
+        d["poll_ns"].update(callback_to_dequeue=40, first_to_input=42)
+        with self.assertRaisesRegex(ValueError, "callback timing"):
+            summarize(t)
+
+    def test_driver_and_input_clocks_are_distinct(self):
+        take = example()
+        d = take["cycles"]["system"]["gaps"][0]["dispatch"]
+        d["order"].pop("prior_input_ns")
+        row, = summarize(take)["events"]
+        self.assertNotIn("input_residual_ns", row["system"])
+        mic = row["microphone"]
+        self.assertEqual(mic["driver_residual_ns"], [50, 60])
+        self.assertEqual(mic["input_residual_ns"], [5, 15])
+        self.assertEqual(mic["exit_minus_return_ns"], [50, 60])
+        self.assertEqual(mic["dequeue_minus_exit_ns"], 70)
+        self.assertTrue(mic["both_inside"])
+        self.assertTrue(mic["compressed"])
+
+    def test_no_guess_at_touching_or_unobserved_boundaries(self):
+        take = example()
+        d = take["cycles"]["system"]["gaps"][0]["dispatch"]
+        d["poll_ns"]["wait"] = 1300
+        self.assertIsNone(summarize(take)["events"][0]["system"]["both_inside"])
+        d["poll_ns"]["wait"] = 1299
+        self.assertFalse(summarize(take)["events"][0]["system"]["both_inside"])
+        d["order"]["prior_driver_ns"] = -2_666_665
+        self.assertEqual(summarize(take)["unmatched"], 128)
+        take = example()
+        take["paired_workers"]["packets"]["microphone"][0]["read"] = None
+        self.assertEqual(summarize(take)["unmatched"], 128)
+        take["discontinuity"] = {}
+        self.assertEqual(summarize(take)["events"], [])
+
+    def test_only_ready_poll_can_have_callbacks_on_either_side(self):
+        from full_hd_wake import earlier_ready
+        ready = dict(count=1, wall_ns=100, wait_ns=90)
+        other = dict(count=1, interrupted=0, before_ns=4, after_ns=6, ready=ready,
+                     wait_ns=90, wall_ns=100)
+        parts = dict(intervening=120, between_polls=3, before=2, wait=5)
+        d = dict(order={}, earlier=dict(other=other), poll_ns=parts)
+
+        def read(b):
+            return earlier_ready(d, [100, 101], -1, b)
+
+        self.assertEqual(read(63), dict(wait_ns=90, both_inside=True, exit_minus_return_ns=[1, 25]))
+        self.assertIsNone(read(64)["both_inside"])
+        self.assertFalse(read(89)["both_inside"])
+        parts["intervening"] = 100
+        d["order"]["ready_exit_ns"] = [84, 88]
+        self.assertTrue(read(83)["both_inside"])
+        parts["intervening"] = 101
+        with self.assertRaisesRegex(ValueError, "exit"):
+            read(63)
+        parts["intervening"] = 99
+        with self.assertRaisesRegex(ValueError, "duration"):
+            read(63)
+        other["count"] = 2
+        self.assertIsNone(read(63))
+        other["count"] = 1
+        ready["wait_ns"] = None
+        self.assertIsNone(read(63))
+
+    def test_reject_inconsistent_records(self):
+        for key, value in (("prior_driver_ns", -2000), ("prior_input_ns", -1000), ("exit_ns", [101, 111])):
+            take = example()
+            take["cycles"]["system"]["gaps"][0]["dispatch"]["order"][key] = value
+            with self.assertRaises(ValueError):
+                summarize(take)
+        for key, value in (("read", dict(capture=[0, 1249])), ("returning_ns", [171, 181]),
+                           ("after_driver_min_ns", 251)):
+            take = example()
+            take["paired_workers"]["packets"]["system"][0][key] = value
+            with self.assertRaises(ValueError):
+                summarize(take)
+
+    def test_exact_half_is_not_compressed_and_negative_differences_survive(self):
+        take = example()
+        take["capture"]["both"] = 480
+        for name in ("system", "microphone"):
+            g = take["cycles"][name]["gaps"][0]
+            g.update(prior_frames=480, frames=480, shared_frames=480, driver_step=960, wait_ns=5_000_100)
+            g["dispatch"]["order"]["prior_driver_ns"] = -4_999_950
+            p = take["paired_workers"]["packets"][name][0]
+            p["read"]["capture"] = [0, None]
+            p["after_driver_min_ns"] = 4_999_100
+        row, = summarize(take)["events"]
+        self.assertFalse(row["system"]["compressed"])
+        self.assertEqual(row["system"]["driver_residual_ns"], [-50, -40])
