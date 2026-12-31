@@ -443,6 +443,7 @@ fn play(
     #[cfg(feature = "linux-codecs")]
     let outcome = outcome.map_err(crate::encoder_queue::capture_failure);
     let outcome = studio_platform::after_capture_cleanup(outcome, [devices.shutdown()]);
+    timing.publish_wake(control);
     devices.report_private_tones();
     if outcome.is_err() && control.trace_recording_gaps() && !control.waiting() {
         *interrupted = devices.report_interrupted_deliveries();

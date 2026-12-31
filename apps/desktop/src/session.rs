@@ -146,6 +146,8 @@ pub struct Recorder {
     pub saved_inputs: Option<[studio_recorder::InputDiagnostics; 2]>,
     pub(super) saved_mix_returns: Option<String>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) saved_playout: Option<String>,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_aac_preroll: bool,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_audio_cpus_at_open: Option<u32>,
@@ -174,6 +176,7 @@ impl Recorder {
             self.saved_audio_cpus = None;
             self.saved_worker_timing = None;
             self.recording_worker_timing = None;
+            self.saved_playout = None;
         }
         self.saved_dropouts = Default::default();
         self.saved_gaps = Default::default();
@@ -584,6 +587,7 @@ impl Recorder {
                 self.saved_audio_cpus = job.control.audio_cpus_at_stop();
                 self.saved_worker_timing = job.control.audio_worker_timing();
                 self.recording_worker_timing = job.control.recording_worker_timing();
+                self.saved_playout = job.control.playout_report().map(str::to_owned);
             }
             self.saved_dropouts = job.control.peak_audio_dropouts();
             self.saved_gaps = job.control.longest_audio_gaps();

@@ -69,6 +69,20 @@ class LitePauseRetry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timed interruption"):
             run(None, None, "system", replay_return=True)
 
+    def test_playout_checks_due_slot_counts_and_peak_breakdown(self):
+        from lite_pause_retry import playout_delay
+
+        lines = ("Lite Playout after preview  ·  61 slots checked, 1 more than 1/30 s late, 60 submitted\n"
+                 "Lite Peak playout delay  ·  34.000 ms at slot 60 (before final poll 31.001 ms, "
+                 "audio poll 1.900 ms, video drain 1.100 ms)")
+        self.assertEqual(playout_delay(lines, 60, True)["audio_us"], 1900)
+        for text, frames, failed in ((lines, 60, False), (lines, 59, True), (lines*2, 60, True),
+                                     (lines.replace("slot 60", "slot 61"), 60, True),
+                                     (lines.replace("31.001", "31.010"), 60, True),
+                                     (lines.replace("1 more", "0 more"), 60, True)):
+            with self.assertRaisesRegex(ValueError, "playout delay"):
+                playout_delay(text, frames, failed)
+
     def test_return_zeros_require_exact_pcm_and_channel_order(self):
         from lite_pause_retry import return_zeros
 

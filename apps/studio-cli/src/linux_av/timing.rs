@@ -265,6 +265,36 @@ impl Timing {
     }
 }
 
+impl Timing {
+    pub(super) fn publish_wake(&self, control: &crate::Control) {
+        let submitted = control.frames();
+        if control.waiting()
+            || submitted == 0
+            || self.mode != control.mode()
+            || !matches!(self.count.checked_sub(submitted), Some(0 | 1))
+        {
+            return;
+        }
+        // Only the final pass for each slot reaches the wake statistics.
+        // Clip the measured phases to the portion after the due time.
+        let peak = self.peak;
+        let video = peak.video.min(peak.late);
+        let audio = peak.late - video - peak.before;
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        control.finish_playout(format!(
+            "Playout after preview  ·  {} slots checked, {} more than 1/{} s late, {submitted} submitted\nPeak playout delay  ·  {:.3} ms at slot {} (before final poll {:.3} ms, audio poll {:.3} ms, video drain {:.3} ms)",
+            self.count,
+            self.over,
+            self.mode.fps(),
+            ms(peak.late),
+            peak.slot,
+            ms(peak.before),
+            ms(audio),
+            ms(video)
+        ));
+    }
+}
+
 impl fmt::Display for Timing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let peak = self.peak;
@@ -577,6 +607,33 @@ fn thumbnail_timing_keeps_the_prior_cost_separate_from_the_maximum() {
     );
     assert!(!timing.to_string().contains("Preview thread: prior"));
     assert!(!Timing::default().to_string().contains("Preview conversion"));
+}
+
+#[test]
+fn report_due_phases_after_preview_even_when_the_last_slot_is_rejected() {
+    let control = crate::Control::timed_preview(RecordingMode::Hd60, false);
+    let mut timing = Timing::new(control.mode());
+    let due = Instant::now() + Duration::from_secs(1);
+    let ms = Duration::from_millis;
+    let poll = PollTiming::default();
+    timing.observe(due, due, due, due + ms(50), poll, None);
+    timing.publish_wake(&control);
+    assert_eq!(control.playout_report(), None);
+    control.start();
+    timing = Timing::new(control.mode());
+    timing.observe(due, due - ms(4), due - ms(2), due - ms(1), poll, None);
+    timing.observe(due, due - ms(2), due - ms(1), due + ms(4), poll, None);
+    timing.publish_wake(&control);
+    assert_eq!(control.playout_report(), None);
+    control.submitted(1);
+    timing.observe(due, due - ms(3), due + ms(15), due + ms(17), poll, None);
+    timing.publish_wake(&control);
+    let report = control.playout_report().unwrap();
+    assert!(report.contains("2 slots checked, 1 more than 1/60 s late, 1 submitted"));
+    assert!(report.ends_with(
+        "17.000 ms at slot 1 (before final poll 0.000 ms, audio poll 15.000 ms, video drain 2.000 ms)"
+    ));
+    assert_eq!(control.next_attempt().playout_report(), None);
 }
 
 #[test]

@@ -207,6 +207,10 @@ impl Desktop {
                 take.recording_worker_timing,
             );
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            if let Some(playout) = &take.saved_playout {
+                write!(report, "\n{playout}").unwrap();
+            }
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             if let Some(files) = take.saved_files() {
                 super::aac_preroll::append_notice(
                     &mut report,
@@ -549,6 +553,13 @@ pub(super) fn check_worker_timing(report: &str, signal: &studio_recorder::Contro
     let timing = signal.audio_worker_timing();
     let recording = signal.recording_worker_timing();
     if std::env::var_os("RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING").is_some() {
+        if signal.frames() > 0 {
+            let playout = signal.playout_report().expect("recording wake summary");
+            assert_eq!(report.matches(playout).count(), 1);
+            for line in playout.lines() {
+                println!("Lite {line}");
+            }
+        }
         let summary = signal.mix_interruption_report().unwrap_or_default();
         for prefix in [
             "Longest recovered wait in full mix at 48 kHz:",
@@ -672,6 +683,10 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
         control.audio_worker_timing(),
         control.recording_worker_timing(),
     );
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    if let Some(playout) = control.playout_report() {
+        write!(report, "\n{playout}").unwrap();
+    }
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     append_last_packets(&mut report, control.last_delivery_to_stop_ns());
     let Some(inputs) = inputs else {
@@ -2268,6 +2283,20 @@ mod tests {
         assert!(take.master_clipping().is_some());
         take.select("", true, 1, 1, [100; 2]);
         assert_eq!(take.saved_clipping, None);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn saved_playout_is_cleared_before_a_new_preview() {
+        let mut app = Desktop::new(false);
+        finish_take(&mut app.recorder, 1);
+        app.recorder.frames = 30;
+        let line = "Playout after preview  ·  30 slots checked, 0 more than 1/30 s late, 30 submitted";
+        app.recorder.saved_playout = Some(line.to_owned());
+        assert_eq!(app.audio_report().matches(line).count(), 1);
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert!(app.recorder.saved_playout.is_none());
+        assert!(!app.audio_report().contains(line));
     }
 
     #[test]

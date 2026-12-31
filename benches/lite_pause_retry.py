@@ -280,6 +280,25 @@ def return_audio(window, sizes, separate, continuous):
     return result
 
 
+def playout_delay(text, submitted, interrupted):
+    """Check the final recording clock, including at most one rejected pass."""
+    rows = [s for s in text.splitlines() if s.startswith(("Lite Playout after", "Lite Peak playout"))]
+    match = re.fullmatch(
+        r"Lite Playout after preview  ·  (\d+) slots checked, (\d+) more than 1/30 s late, (\d+) submitted\n"
+        r"Lite Peak playout delay  ·  (\d+\.\d{3}) ms at slot (\d+) \(before final poll (\d+\.\d{3}) ms, "
+        r"audio poll (\d+\.\d{3}) ms, video drain (\d+\.\d{3}) ms\)", "\n".join(rows))
+    if not match:
+        raise ValueError("missing playout delay")
+    checked, over, actual = map(int, match.groups()[:3])
+    peak, slot, before, audio, video = (int(v.replace(".", "")) for v in match.groups()[3:])
+    if (actual != submitted or not actual or not 0 <= checked-actual <= int(interrupted)
+            or over > checked or slot >= checked or abs(peak-before-audio-video) > 2
+            or (over and peak < 33333) or (not over and peak > 33333)):
+        raise ValueError("inconsistent playout delay")
+    return dict(checked=checked, over=over, peak_us=peak, slot=slot,
+                before_us=before, audio_us=audio, video_us=video)
+
+
 def return_zeros(text, first):
     """Compare the finalized stereo report with independently retained fixture samples."""
     def counts(prefix, pattern):
@@ -496,6 +515,8 @@ def review(row, text, first, saved, inspect):
         row["archived"]["last_delivery_to_stop_ns"] = dict(zip(LABELS, map(int, offsets[0]), strict=True))
     if "Lite worker timing ns" in text:
         for key, part in (("archived", first_report), ("saved", retry_report)):
+            if "Lite Playout after" in text or "Lite Peak playout" in text:
+                row[key]["playout"] = playout_delay(part, row[key]["submitted"], key == "archived")
             locations = [s for s in part.splitlines() if s.startswith("Lite Longest recovered wait")]
             if locations:
                 match = re.fullmatch(

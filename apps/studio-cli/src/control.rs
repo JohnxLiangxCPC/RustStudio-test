@@ -312,6 +312,8 @@ struct Shared {
     last_delivery_to_stop_ns: OnceLock<[i128; 2]>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     recording_worker_timing: OnceLock<DispatchTiming>,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    playout_report: OnceLock<String>,
     mode: crate::RecordingMode,
     #[cfg(all(
         target_os = "linux",
@@ -491,6 +493,18 @@ impl Control {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub fn recording_worker_timing(&self) -> Option<DispatchTiming> {
         self.0.recording_worker_timing.get().copied()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn finish_playout(&self, report: String) {
+        let _ = self.0.playout_report.set(report);
+    }
+
+    /// Timing at the end of each due poll, including a possible rejected
+    /// final slot. Read after the worker exits. Excludes preview.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn playout_report(&self) -> Option<&str> {
+        self.0.playout_report.get().map(String::as_str)
     }
 
     /// Scheduling counters across this worker's dispatch lifetime, including preview.
