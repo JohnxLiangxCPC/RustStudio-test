@@ -583,7 +583,7 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             outer, middle = capture_periods(temporary_player, initial is not None, bool(report["locks"]),
                                             worker["periods"])
             report["temporary"] = analyze(records, phase_points, middle, report["input_sizes"], text,
-                                          baseline=outer)
+                                          baseline=outer, player_first=initial is not None)
         if trace_cycles:
             from full_hd_cycles import summarize
             from full_hd_dispatch import verify_recorder

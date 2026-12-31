@@ -12,6 +12,9 @@ class TemporaryPlayback(TestCase):
         self.assertEqual([r["phase"] for r in rows], ["before", "join", "during", "leave", "after"])
         self.assertEqual([r["wait_ns"] for r in rows], [20, 20, 80, 20, 40])
         self.assertEqual(sum(r["slices"] for r in rows), 270)
+        early = schedule_report(points, player_first=True)
+        self.assertEqual([r["phase"] for r in early], ["before", "leave", "during", "join", "after"])
+        self.assertEqual([r["wait_ns"] for r in early], [20, 20, 80, 20, 40])
         for bad in (points[:-1], list(reversed(points))):
             with self.assertRaises(ValueError):
                 schedule_report(bad)

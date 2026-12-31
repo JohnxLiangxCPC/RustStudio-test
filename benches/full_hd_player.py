@@ -31,21 +31,22 @@ def leave(player, recorder, nodes, audio):
     wait_for(recorder, lambda: NAME not in nodes(audio))
 
 
-def schedule_report(points):
+def schedule_report(points, *, player_first=False):
     from pipewire_retry_recording import worker_intervals
     if len(points) != 6:
         raise ValueError("expected three steady samples and two transitions")
     rows = worker_intervals(points)
+    first, second = ("leave", "join") if player_first else ("join", "leave")
     return [dict(phase=phase, span_ns=span, cpu_ns=cpu, wait_ns=wait, slices=slices)
             for phase, (span, cpu, wait, slices) in zip(
-                ("before", "join", "during", "leave", "after"), rows, strict=True)]
+                ("before", first, "during", second, "after"), rows, strict=True)]
 
 
-def analyze(records, points, frames, sizes, text, *, baseline=512):
+def analyze(records, points, frames, sizes, text, *, baseline=512, player_first=False):
     """Check the counter at both sides of each change and retain relative times only."""
     windows = [(a[1], b[0]) for a, b in zip(points[::2], points[1::2], strict=True)]
     clocks = profiles(records)
-    result = dict(switch=[baseline, frames, baseline], worker=schedule_report(points))
+    result = dict(switch=[baseline, frames, baseline], worker=schedule_report(points, player_first=player_first))
     observed = {}
     for source, node in zip(INPUTS, NODES, strict=True):
         cycles = [c for c in clocks[node] if windows[0][0] <= c["stamp"] <= windows[-1][1]]
