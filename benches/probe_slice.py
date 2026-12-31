@@ -1,0 +1,111 @@
+"""Check the probe's scheduling request on generated stereo inputs, without a portal."""
+import argparse
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+import tempfile
+import time
+
+from capture_slice import read_slice, SHORT_NS
+from pipewire_audio import verify_private
+from worker_trace_pair import NODES, PORTS, REMOTE, stop, wait_for
+
+
+def observe(proc):
+    leader = Path("/proc") / str(proc.pid)
+    workers = [t for t in (leader/"task").iterdir() if (t/"comm").read_text().strip() == "pipewire-audio"]
+    if len(workers) != 1:
+        raise ValueError("expected a single capture thread")
+    worker, = workers
+    for task in (worker, leader):
+        tid = int(task.name)
+        if os.sched_getscheduler(tid) != os.SCHED_OTHER or os.getpriority(os.PRIO_PROCESS, tid) != 0:
+            raise ValueError("expected ordinary nice 0 scheduling")
+    return [read_slice((t/"sched").read_text()) for t in (worker, leader)]
+
+
+def trial(cli, *, short, fixed, frames, trace):
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+        root = Path(directory)
+        env = dict(PATH=os.environ["PATH"], LC_ALL="C", HOME=directory, XDG_RUNTIME_DIR=directory,
+                   XDG_CONFIG_HOME=directory, PIPEWIRE_RUNTIME_DIR=directory, PIPEWIRE_REMOTE=REMOTE)
+
+        def start(*command, output=sp.DEVNULL):
+            child = sp.Popen(command, cwd=root, env=env, stdout=output, stderr=sp.DEVNULL)
+            stack.callback(stop, child)
+            return child
+
+        def run(*command):
+            verify_private(env, directory)
+            return sp.check_output(command, cwd=root, env=env, timeout=4, stderr=sp.DEVNULL)
+
+        def nodes():
+            found = {}
+            for obj in json.loads(run("pw-dump")):
+                if obj["type"] != "PipeWire:Interface:Node":
+                    continue
+                props = obj["info"]["props"]
+                name = props.get("node.name")
+                if name in NODES:
+                    if name in found or props.get("node.latency") != f"{frames}/48000":
+                        raise ValueError("unexpected probe latency request")
+                    found[name] = obj["id"]
+            return found if len(found) == len(NODES) else None
+
+        def connect(source, target):
+            for side in ("_FL", "_FR"):
+                run("pw-link", source+side, target+side)
+
+        daemon = start("pipewire", "-c", Path(__file__).resolve().with_name("pipewire-audio.conf"))
+        wait_for(daemon, (root/REMOTE).is_socket)
+        connect("tone-player:capture", "test-output:playback")
+        run("pw-metadata", "-n", "settings", "0", "clock.force-quantum", "128")
+        flags = ["--short-audio-slice"] if short else []
+        if fixed:
+            flags.append("--same-microphone")
+        if frames != 960:
+            flags.extend(["--audio-frames", str(frames)])
+        if trace:
+            flags.append("--trace-gaps")
+        log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+        proc = start(cli, "probe-audio", "--system-and-mic", "--seconds", "3", *flags, output=log)
+        graph = wait_for(proc, nodes)
+        for node in graph.values():
+            run("pw-cli", "set-param", str(node), "PortConfig", PORTS)
+        connect("test-output:monitor", "ruststudio-system:input")
+        connect("tone-mic:capture", "ruststudio-mic:input")
+        time.sleep(.35)
+        worker, leader = observe(proc)
+        if worker != (SHORT_NS if short else leader):
+            raise ValueError("unexpected worker time slice")
+        time.sleep(.3)
+        if observe(proc) != [worker, leader]:
+            raise ValueError("changed scheduling configuration")
+        if proc.wait(timeout=10):
+            raise ValueError("private dual-input probe failed")
+        log.seek(0)
+        text = log.read()
+        labels = re.findall(r"^PipeWire audio worker CPU time slice: (.*)$", text, re.M)
+        if labels != (["500 us"] if short else []):
+            raise ValueError("incorrect scheduling disclosure")
+        missing, = re.findall(r"^Both inputs missing: (\d+) stereo frames$", text, re.M)
+        peak, = re.findall(r"^limited mix peak (\d+\.\d+)$", text, re.M)
+        if not 0 < float(peak) <= 1 or int(missing) >= 3*48000:
+            raise ValueError("no usable generated audio")
+        return dict(short=short, fixed=fixed, frames=frames, trace=trace, worker_ns=worker, leader_ns=leader,
+                    shared_missing=int(missing))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cli", type=Path)
+    cli = parser.parse_args().cli.resolve(strict=True)
+    rows = [trial(cli, short=short, fixed=fixed, frames=size, trace=trace)
+            for short, fixed, size, trace in [(False, False, 960, False), (True, False, 960, False),
+                                               (True, True, 1024, True), (False, False, 960, False)]]
+    if len({r["leader_ns"] for r in rows}) != 1 or rows[0]["leader_ns"] <= SHORT_NS:
+        raise ValueError("need a stable inherited time slice above 500 us")
+    print(json.dumps(rows))
