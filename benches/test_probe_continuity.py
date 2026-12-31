@@ -105,6 +105,31 @@ class InterruptionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             summarize(report(0, 0)+where, 5)
 
+    def test_recovered_sources_only_count_the_selected_wait(self):
+        base = report(4, 1)
+        base = base.replace("microphone: 239996/240000 aligned frames, missing 4, missing runs 1, longest 4",
+                            "microphone: 239996/240000 aligned frames, missing 4, missing runs 2, longest 2")
+        text = (base + "\n" + counters(2, 0, 7, 5) + "\nMix brief returns in confirmed waits: 0 frames"
+                "\nLongest recovered wait in full mix at 48 kHz: start frame 5, "
+                "stable from frame 10, 5 missing, 0 briefly complete")
+        sources = "\nRecovered wait loss at 48 kHz: 3 system only, 1 microphone only, 1 both missing"
+        ranges = ("\nsystem mix losses: unavailable\nsystem mix ranges: 1 spans\nsystem mix range: 5 for 4 frames"
+                  "\nmicrophone mix losses: unavailable\nmicrophone mix ranges: 2 spans"
+                  "\nmicrophone mix range: 8 for 2 frames\nmicrophone mix range: 490 for 2 frames")
+        values = summarize(text+sources+ranges, 5)["interruptions"]
+        self.assertEqual(values["wait_sources"], dict(system=3, microphone=1, both=1))
+        self.assertTrue(values["verified_ranges"])
+        swapped = sources.replace("3 system", "1 system").replace("1 microphone", "3 microphone")
+        self.assertFalse(summarize(text+swapped, 5)["interruptions"]["verified_ranges"])
+        with self.assertRaisesRegex(ValueError, "source intervals"):
+            summarize(text+swapped+ranges, 5)
+        for invalid in (sources+sources, sources[:-1], sources.replace("3 system", "2 system"),
+                        sources.replace("3 system", "2 system").replace("1 both", "2 both")):
+            with self.assertRaises(ValueError):
+                summarize(text+invalid, 5)
+        with self.assertRaises(ValueError):
+            summarize(base+sources, 5)
+
     def test_short_complete_run_belongs_to_the_peak(self):
         text = (counters(1, 0, 481, 481)+"\nMix brief returns in confirmed waits: 479 frames"
                 "\nLongest recovered wait in full mix at 48 kHz: start frame 3, "

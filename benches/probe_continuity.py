@@ -7,6 +7,9 @@ def interruptions(output, frames, either, spans=None):
     rows = [line for line in output.splitlines() if line.startswith("Mix interruptions")]
     short = [line for line in output.splitlines() if line.startswith("Mix brief returns")]
     locations = [line for line in output.splitlines() if line.startswith("Longest recovered wait")]
+    sources = [line for line in output.splitlines() if line.startswith("Recovered wait loss")]
+    if sources and not locations:
+        raise ValueError("orphan recovered wait sources")
     if not rows and not short and not locations:  # Clean run or a report saved before these counters existed.
         return None
     if len(rows) != 1:
@@ -50,6 +53,12 @@ def interruptions(output, frames, either, spans=None):
                 or (closed == 1 and (other_loss or brief != quick))):
             raise ValueError("inconsistent recovered wait location")
         result["longest_wait"] = dict(start=first, end=stable, missing=loss, brief=quick)
+    if sources:
+        pattern = r"Recovered wait loss at 48 kHz: (\d+) system only, (\d+) microphone only, (\d+) both missing"
+        match = re.fullmatch(pattern, sources[0]) if len(sources) == 1 else None
+        if not match or sum(map(int, match.groups())) != loss:
+            raise ValueError("invalid recovered wait sources")
+        result["wait_sources"] = dict(zip(("system", "microphone", "both"), map(int, match.groups()), strict=True))
     if spans is not None:
         # Independently group the ordered union of per-input losses.
         waits = []
@@ -78,7 +87,7 @@ def interruptions(output, frames, either, spans=None):
     return result
 
 
-def loss_union(output, data):
+def loss_ranges(output, data):
     """Use corrected frame ranges only, including ranges without packet classification."""
     from audio_gaps import mix_losses
 
@@ -86,7 +95,7 @@ def loss_union(output, data):
                       longest_gap=data[k]["longest"]) for k in ("system", "microphone")}
     traces = mix_losses(output, tracks, data["shared"], data["expected"], allow_unclassified=True)
     if traces is None or not all(track["complete"] for track in traces.values()):
-        return None
+        return None, None
     merged = []
     for start, end in sorted((s["start"], s["start"] + s["frames"])
                              for track in traces.values() for s in track["spans"]):
@@ -94,7 +103,7 @@ def loss_union(output, data):
             merged[-1] = merged[-1][0], max(end, merged[-1][1])
         else:
             merged.append((start, end))
-    return merged
+    return merged, traces
 
 
 def summarize(output, seconds):
@@ -140,10 +149,24 @@ def summarize(output, seconds):
     if either > expected:
         raise ValueError("inconsistent intersection")
     checked = "Longest recovered wait" in output
-    spans = loss_union(output, data) if checked else None
+    spans, traces = loss_ranges(output, data) if checked else (None, None)
     if returns := interruptions(output, expected, either, spans):
         if "longest_wait" in returns:
             returns["verified_ranges"] = spans is not None
+        if sources := returns.get("wait_sources"):
+            peak = returns["longest_wait"]
+            if sources["both"] > shared:
+                raise ValueError("recovered wait exceeds shared loss")
+            for name in ("system", "microphone"):
+                if sources[name] > data[name]["missing"] - shared:
+                    raise ValueError("recovered wait exceeds input loss")
+                if traces is not None:
+                    # Clip each disjoint input range independently to the first
+                    # longest wait. Brief complete returns contribute to neither.
+                    covered = sum(max(0, min(peak["end"], s["start"] + s["frames"])
+                                      - max(peak["start"], s["start"])) for s in traces[name]["spans"])
+                    if covered != sources[name] + sources["both"]:
+                        raise ValueError("recovered wait sources differ from source intervals")
         data["interruptions"] = returns
     data.update(either=either, continuous=either == 0)
     return data
