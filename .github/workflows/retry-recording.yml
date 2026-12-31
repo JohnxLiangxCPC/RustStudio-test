@@ -1,7 +1,7 @@
-name: Decode interrupted Linux audio on both sides of the first MP4 cut
+name: Preserve evidence for repeated PipeWire timestamps during capture
 on:
   push:
-    branches: [probe/linux-timeout-loss-decode-20261231]
+    branches: [probe/linux-ambiguous-capture-clock-20261231]
 permissions:
   contents: read
 env:
@@ -23,65 +23,3 @@ jobs:
         run: |
           python3 -B -m unittest test_rotation_delay test_native_external_load 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Build release probe
-        shell: bash
-        run: |
-          mkdir "$RUNNER_TEMP/calibration"
-          git archive HEAD | tar -x -C "$RUNNER_TEMP/calibration"
-          cd "$RUNNER_TEMP/calibration"
-          git apply --no-index benches/rotation_delay.patch
-          python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-pipewire,linux-codecs 2>&1 | tee "$RUNNER_TEMP/build" || { grep -A5 '^error' "$RUNNER_TEMP/build" | cut -c1-196 | sed 's/^/::error::/'; exit 1; }
-      - name: Build test portal
-        run: |
-          cd "$RUNNER_TEMP/calibration"
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check private capture and every MP4
-        shell: bash
-        run: |
-          failed=0
-          docker run --rm \
-            -v "$RUNNER_TEMP/calibration/target/release/studio-cli:/probe:ro" \
-            -v "$RUNNER_TEMP/calibration/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
-              failed=0
-              cd /project/benches
-              python3 -B - <<PYTEST
-          from pathlib import Path
-          import json
-          import traceback
-          from rotation_delay import timeout_plans, run, UnexpectedQueueTimeout
-          errors=0
-          for plan in timeout_plans(interrupt=True):
-              try:
-                  result=run(Path("/probe"),Path("/portal"),plan)
-                  observed=result["profile"]["retry_worker"]
-                  assert observed["observations"]>=2 and observed["sample"]["span_ns"]>0
-                  print(json.dumps(result,separators=(",",":"), allow_nan=False), flush=True)
-              except UnexpectedQueueTimeout as error:
-                  errors+=1
-                  print(json.dumps(dict(plan,stage="failed",error="queue_timeout",prefix=error.prefix),separators=(",",":"),allow_nan=False),flush=True)
-              except Exception as error:
-                  errors+=1
-                  print(json.dumps(dict(plan,stage="failed",error=type(error).__name__,
-                      where=[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]],
-                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,RuntimeError,TypeError,NameError)) else "")),flush=True)
-          raise SystemExit(int(errors>0))
-          PYTEST
-            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          grep '^{' "$RUNNER_TEMP/results" > "$RUNNER_TEMP/summary" || true
-          sed -n '1,8s/^/::notice::/p' "$RUNNER_TEMP/summary"
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
-          if test "$failed" -ne 0; then
-            tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
-            exit 1
-          fi

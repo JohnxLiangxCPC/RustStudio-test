@@ -28,6 +28,7 @@ def attach_profile(prefix, profiler, raw, graph, start, output, points, extra):
     import json
     import signal
     import subprocess
+    from native_external_load import AmbiguousDriverRepeat
     from rotation_timing import UnexpectedQueueTimeout
 
     try:
@@ -39,9 +40,11 @@ def attach_profile(prefix, profiler, raw, graph, start, output, points, extra):
                                               points, extra=extra)
     except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError) as error:
         # Never copy raw profiler JSON, absolute times, or process arguments.
-        prefix["profile_error"] = ("ambiguous_driver_repeat"
-                                   if str(error).startswith("ambiguous driver repeat")
-                                   else type(error).__name__)
+        if isinstance(error, AmbiguousDriverRepeat):
+            prefix["profile_error"] = "ambiguous_driver_repeat"
+            prefix["driver_repeat"] = error.detail
+        else:
+            prefix["profile_error"] = type(error).__name__
         raise UnexpectedQueueTimeout(prefix) from error
     return prefix
 

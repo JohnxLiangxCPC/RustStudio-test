@@ -12,6 +12,25 @@ from pipewire_retry_recording import trial
 from worker_trace_pair import check_encoder_nice, frame_count, group_delta, group_sample, stop
 
 
+class AmbiguousDriverRepeat(ValueError):
+    """Retain only relative positions and measured input changes on the rejected edge."""
+
+    def __init__(self, ticks, index, first):
+        from probe_drivers import NODES
+
+        super().__init__("ambiguous driver repeat at or beyond capture or across a sequence gap")
+        left, right = ticks[index-1:index+1]
+        boundary = min(first)
+        phase = "startup" if index < boundary else "join" if index == boundary else "capture"
+        followers = {}
+        for key, name in zip(("system", "microphone"), NODES, strict=True):
+            a, b = left["inputs"].get(name), right["inputs"].get(name)
+            followers[key] = dict(previous=a is not None, current=b is not None,
+                                  xruns=b-a if a is not None and b is not None else None)
+        self.detail = dict(phase=phase, cycle=index, first_input_cycles=first,
+                           sequence_delta=right["sequence"]-left["sequence"], followers=followers)
+
+
 def plans():
     for fps in (30, 60):
         order = (None, 0, 10) if fps == 30 else (10, 0, None)
@@ -63,7 +82,7 @@ class Competition:
             left, right = ticks[i-1], ticks[i]
             if left["stamp"] == right["stamp"]:
                 if i >= boundary or right["sequence"] != left["sequence"] + 1:
-                    raise ValueError("ambiguous driver repeat at or beyond capture or across a sequence gap")
+                    raise AmbiguousDriverRepeat(ticks, i, first)
                 repeats.append(i)
         # The existing strict recording analysis starts with the *earlier*
         # input. Do not discard a single-input interval at a staggered start.

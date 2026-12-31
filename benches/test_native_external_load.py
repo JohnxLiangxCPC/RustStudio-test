@@ -154,6 +154,38 @@ class StartupVisibility(unittest.TestCase):
                                           first_input_cycles=list(first)))
         self.assertEqual(self.profile([1, 2, 3], (0, 1))[1]["cycles"], 0)
 
+    def test_repeat_preserves_rejection_phase_and_both_counter_endpoints(self):
+        import io
+        from unittest.mock import Mock, patch
+        from native_external_load import AmbiguousDriverRepeat
+        from rotation_timing import UnexpectedQueueTimeout
+        from timeout_profile import attach_profile
+
+        profiler = Mock()
+        profiler.wait.return_value = 0
+        cases = [
+            ([1, 2, 2, 3, 4, 5, 6], (4, 5), (), 2, "startup", 2, None),
+            ([1, 2, 3, 4, 4, 5, 6], (4, 5), (), None, "join", 1, None),
+            ([1, 2, 3, 4, 4, 5, 6], (0, 1), (3, 4), None, "capture", 1, None),
+            ([1, 2, 3, 4, 4, 5, 6], (0, 1), (), None, "capture", 1, 1),
+        ]
+        for stamps, first, hide, skip, phase, delta, rise in cases:
+            with self.assertRaises(AmbiguousDriverRepeat) as repeated:
+                self.profile(stamps, first, skip=skip, hide=hide)
+            with patch("timeout_profile.deadline_profile", side_effect=repeated.exception), \
+                    self.assertRaises(UnexpectedQueueTimeout) as failed:
+                attach_profile(dict(pictures=74, timeout={}), profiler, io.StringIO("[]"), {}, 0, "", [], [])
+            prefix = failed.exception.prefix
+            self.assertEqual(prefix["profile_error"], "ambiguous_driver_repeat")
+            self.assertNotIn("profile", prefix)
+            detail = prefix["driver_repeat"]
+            self.assertEqual((detail["phase"], detail["sequence_delta"]), (phase, delta))
+            self.assertEqual(detail["first_input_cycles"], list(first))
+            for state in detail["followers"].values():
+                self.assertEqual(state["xruns"], rise)
+            if phase == "join":
+                self.assertEqual(detail["followers"]["system"], dict(previous=False, current=True, xruns=None))
+
     def test_reject_repeats_on_join_later_holes_and_invalid_prefixes(self):
         with self.assertRaisesRegex(ValueError, "ambiguous driver repeat"):
             self.profile([1, 2, 3, 4, 4, 5, 6])

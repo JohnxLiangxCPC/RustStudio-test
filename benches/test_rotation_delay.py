@@ -248,7 +248,7 @@ class RotationDelay(unittest.TestCase):
 
         profiler = Mock()
         profiler.wait.return_value = 0
-        for data, code in (("[]", "ambiguous_driver_repeat"), ("?", "JSONDecodeError")):
+        for data, code in (("[]", "ValueError"), ("?", "JSONDecodeError")):
             prefix = dict(timeout={}, pictures=74)
             with patch("timeout_profile.deadline_profile", side_effect=ValueError("ambiguous driver repeat at 99")), \
                     self.assertRaises(UnexpectedQueueTimeout) as error:
