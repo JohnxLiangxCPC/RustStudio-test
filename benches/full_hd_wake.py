@@ -278,6 +278,81 @@ def control_spacing(spacing):
     return result
 
 
+def peer_poll(dispatch):
+    """Locate a sole intervening poll that delivered PCM only on the other route."""
+    cb = (dispatch.get("earlier") or {}).get("callback") or {}
+    if (dispatch.get("intervening") != 1 or cb.get("count") != 1
+            or cb.get("routes") != ["peer_pcm"]):
+        return None
+    parts, order = dispatch["poll_ns"], dispatch["order"]
+    times = [cb.get(k) for k in ("before_ns", "wait_ns", "after_ns", "wall_ns", "before_first_ns")]
+    times += [parts.get(k) for k in ("intervening", "between_polls", "before", "wait")]
+    if None in times:
+        return None
+    setup, wait, after, wall, prefix, total, slack, before, final = times
+    if (any(type(t) is not int or t < 0 for t in times) or "last_route" in cb
+            or wall != total or setup+wait+after != wall or not setup+wait <= prefix <= wall):
+        raise ValueError("inconsistent peer poll")
+    # Loop work may occur on either side of the earlier iteration.
+    lo, hi = bounds(order, "exit_ns")
+    tail = before + final + after
+    end = [lo-tail-slack, hi-tail]
+    first = [t+(prefix-setup-wait) for t in end]
+
+    def contains(key):
+        signal = order.get(key)
+        return None if signal is None else both_inside(end, wait, signal, signal)
+
+    return dict(wait_ns=wait, exit_ns=end, first_callback_ns=first,
+                prior_input_inside=contains("prior_input_ns"), return_input_inside=contains("return_input_ns"),
+                return_tick_inside=contains("scheduled_ns"), return_driver_inside=contains("return_driver_ns"))
+
+
+def single_peer_returns(take):
+    """Require a full decoded single-input loss and an unambiguous returning cycle."""
+    events = []
+    if "discontinuity" in take:
+        return events
+    from full_hd_dispatch import wait_cycle
+    packets = take.get("paired_workers", {}).get("packets")
+    seen = set()
+    for loss in take.get("aac_losses", []):
+        if len(loss["inputs"]) != 1:
+            continue
+        name, indices = next(iter(loss["inputs"].items()))
+        if len(indices) != 1 or name not in INPUTS:
+            continue
+        index, = indices
+        track = take["cycles"][name]
+        if type(index) is not int or not 0 <= index < len(track["gaps"]):
+            raise ValueError("invalid single input gap index")
+        gap = track["gaps"][index]
+        size = loss["frames"]
+        if (not gap.get("aligned") or gap["shared_frames"] or size <= 0 or gap["start"] != loss["start"]
+                or gap["frames"] != size or gap["prior_frames"] != size or gap["driver_step"] != 2*size
+                or gap["returning"] != gap["before"]+2 or not gap["dispatch"].get("order")):
+            continue
+        if (name, index) in seen:
+            raise ValueError("duplicate single input loss")
+        seen.add((name, index))
+        dispatch = gap["dispatch"]
+        packet = packets[name][index] if packets is not None else None
+        row = timing(gap, packet, require_pair=False)
+        if row is None or (prior := peer_poll(dispatch)) is None:
+            continue
+        cycle = wait_cycle(dispatch)
+        if "wait_cycle" in dispatch and cycle != dispatch["wait_cycle"]:
+            raise ValueError("stored wait cycle disagrees")
+        delta = gap.get("xrun_delta")
+        if delta is not None and (type(delta) is not int or delta < 0):
+            raise ValueError("invalid xrun increment")
+        events.append(dict(input=name, index=index, start=loss["start"], frames=size,
+                           xrun_delta=delta, peer_poll=prior, wait_cycle=cycle,
+                           driver_delay=driver_delay(dispatch["order"], size),
+                           shorter_than_controls_ns=control_spacing(dispatch.get("spacing")), **row))
+    return events
+
+
 def signal_windows(take):
     """Compare local worker timing with actual notifications even without external counters."""
     from full_hd_dispatch import wait_cycle
@@ -285,7 +360,8 @@ def signal_windows(take):
     if "discontinuity" in take and (take["stage"] != "profile" or "cycles" in take):
         raise ValueError("inconsistent rejected capture")
     result = summarize(take, require_pair=False)
-    result.update(continuous_clock="discontinuity" not in take, paired_frames=0,
+    result.update(continuous_clock="discontinuity" not in take, single_peer_returns=single_peer_returns(take),
+                  paired_frames=0,
                   shorter_than_period_frames=0, reaches_signal_spacing_frames=0)
     measured = {}
     for sample in take.get("one_packet", []):

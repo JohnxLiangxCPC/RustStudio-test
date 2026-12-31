@@ -176,6 +176,42 @@ class SignalWindows(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "xrun"):
             self.analyze(self.take)
 
+    def test_single_route_peer_poll_keeps_slack_and_separates_tick_from_signal(self):
+        gap, = self.take["cycles"]["system"]["gaps"]
+        gap["shared_frames"] = 0
+        d = gap["dispatch"]
+        cb = dict(count=1, routes=["peer_pcm"], wait_ns=1300, before_ns=10, after_ns=20,
+                  wall_ns=1330, before_first_ns=1325)
+        d.update(earlier=dict(callback=cb), intervening=1)
+        d["poll_ns"].update(wait=40, before=10, intervening=1330, between_polls=3)
+        loss = dict(inputs=dict(system=[0]), start=480, frames=128)
+        self.take.update(aac_losses=[loss], capture=dict(both=0))
+
+        def events():
+            return self.analyze(self.take)["single_peer_returns"]
+
+        event, = events()
+        self.assertEqual(event["peer_poll"], dict(wait_ns=1300, exit_ns=[27, 40], first_callback_ns=[42, 55],
+                                                   prior_input_inside=True, return_input_inside=False,
+                                                   return_tick_inside=True, return_driver_inside=False))
+        self.assertEqual(event["dequeue_minus_exit_ns"], 70)
+        self.take["aac_losses"].append(loss)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            events()
+        self.take["aac_losses"].pop()
+        cb["routes"] = ["empty_sized+peer_pcm"]
+        self.assertEqual(events(), [])
+        cb["routes"] = ["peer_pcm"]
+        cb["before_first_ns"] = 1309
+        with self.assertRaisesRegex(ValueError, "peer poll"):
+            events()
+        cb["before_first_ns"] = 1325
+        d["intervening"] = 2
+        self.assertEqual(events(), [])
+        d["intervening"] = 1
+        loss["frames"] = 127
+        self.assertEqual(events(), [])
+
     def test_prior_lateness_uses_actual_offset_only_for_the_same_two_gaps(self):
         result, = self.analyze(self.take)["events"]
         self.assertEqual(result["driver_delay"]["return_ns"], 50)
