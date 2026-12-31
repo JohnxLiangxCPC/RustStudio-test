@@ -97,6 +97,25 @@ class RotationDelay(unittest.TestCase):
             with self.assertRaises(ValueError):
                 queue_recovery(invalid, 120)
 
+    def test_timeout_needs_the_exact_drained_prefix(self):
+        from rotation_delay import timeout_plans
+        from rotation_timing import queue_timeout
+        cases = list(timeout_plans())
+        self.assertEqual([row["external_nice"] for row in cases], [None, 0, 0, None])
+        with self.assertRaisesRegex(ValueError, "controlled queue"):
+            check(cases[0])
+        check(dict(cases[0], timeout=dict(slot=74)))
+        text = ("encoder queue full at playout deadline\n"
+                "Encoder retry timeout: slot 74 waited 100.012 ms, 12/12 frames pending, frame 61 active for 318.000 ms\n"
+                "Recording stopped early. Saved all 74 submitted frames.\n"
+                "Published video 720p60 segments=2 duration_ms=1266\n")
+        for old, new in (("74 waited", "75 waited"), ("61 active", "62 active"),
+                         ("74 submitted", "73 submitted"), ("1266", "1233"), ("segments=2", "segments=1")):
+            with self.assertRaisesRegex(ValueError, "published video"):
+                queue_timeout(text.replace(old, new), None, 60)
+        with self.assertRaisesRegex(ValueError, "isolated timeout"):
+            queue_timeout(text, None, 60)
+
     def test_capture_failure_restores_control_environment(self):
         with patch.dict(os.environ, {}, clear=True), patch("rotation_delay.capture") as capture:
             def fail(*args):

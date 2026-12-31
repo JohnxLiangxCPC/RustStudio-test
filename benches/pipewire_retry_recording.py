@@ -2347,6 +2347,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 proc.stdin.flush()
             row["stage"] = "finish"
             status = proc.wait(timeout=20)
+            if external is not None and row.get("sync_timeout"):
+                if not standalone or status != 1:
+                    raise ValueError("expected a controlled queue failure")
+                from rotation_timing import queue_timeout
+                row["load"] = external.finish()
+                log.seek(0)
+                row["prefix"] = queue_timeout(log.read(), folder, fps)
+                row["stage"] = "complete"
+                return
             if status != int(collision):
                 if native_priority is not None:
                     from native_priority import recorder_error

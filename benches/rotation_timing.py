@@ -87,6 +87,43 @@ def file_sync_timings(output, segments, finalization, *, rotation=None, complete
     return phases
 
 
+def queue_timeout(output, folder, fps):
+    """A deliberate 400 ms stall during frame 61 must preserve all 74 accepted pictures."""
+    from linux_encoder import finalization_report, retry_phases
+    from pipewire_retry_recording import inspect
+
+    def one(pattern):
+        matches = re.findall(pattern, output, re.M)
+        if len(matches) != 1:
+            raise ValueError("missing or repeated queue timeout evidence")
+        return matches[0]
+
+    if fps != 60 or output.count("encoder queue full at playout deadline") != 1:
+        raise ValueError("unexpected recording failure")
+    slot, wait, active, elapsed = one(
+        r"^Encoder retry timeout: slot (\d+) waited (\d+\.\d{3}) ms, 12/12 frames pending, "
+        r"frame (\d+) active for (\d+\.\d{3}) ms$")
+    saved = one(r"^Recording stopped early\. Saved all (\d+) submitted frames\.$")
+    segments, duration = one(r"^Published video 720p60 segments=(\d+) duration_ms=(\d+)$")
+    if (slot, active, saved, segments, duration) != ("74", "61", "74", "2", "1266"):
+        raise ValueError("queue timeout disagrees with submitted or published video")
+    failure = dict(reason="encoder_queue", encoder_retry=dict(slot=int(slot), waited_ms=float(wait)))
+    phases = retry_phases(output, 2 * fps, interrupted=failure)
+    if not phases or set(phases) != {"timeout"}:
+        raise ValueError("missing isolated timeout")
+    blocked = phases["timeout"]
+    if not blocked["polls"] or "thread" not in blocked or "unread" not in blocked:
+        raise ValueError("missing timeout audio polls")
+    syncs = file_sync_timings(output, 2, finalization_report(output))
+    if syncs["encoding"]["thread"]["sync_ns"] < 400_000_000 or syncs["encoding"]["segment"] != 1:
+        raise ValueError("missing extended sync at timeout")
+    decoded = inspect(folder, fps, int(saved))
+    if decoded["segments"] != 2 or decoded["pictures"] != int(saved):
+        raise ValueError("incomplete queue timeout prefix")
+    return dict(timeout=blocked, active_frame=int(active), active_ms=float(elapsed), syncs=syncs,
+                published_ms=int(duration), **decoded)
+
+
 def queue_recovery(output, frames):
     """Preserve the longest producer wait, including audio polls and coverage."""
     from linux_encoder import retry_phases

@@ -137,6 +137,8 @@ def run(cli, portal, plan):
         external = Competition(stack, row["external_nice"])
         trial(cli, portal, row["fps"], row, profile=True, standalone=True,
               native_priority=(row["nice"], row["period"]), external=external)
+    if plan.get("sync_timeout"):
+        return dict(plan, stage=row["stage"], load=row["load"], **row["prefix"])
     if any("thread" not in phase for phase in row["syncs"].values()):
         raise ValueError("missing MP4 sync thread trace")
     verified = compact(row)

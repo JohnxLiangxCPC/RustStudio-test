@@ -25,6 +25,12 @@ def plans(*, sync_phases=False, sync_thread=False):
                    **(dict(sync_thread=True) if sync_thread else {}))
 
 
+def timeout_plans():
+    for number, load in enumerate((None, 0, 0, None), 1):
+        yield dict(number=number, fps=60, nice=0, external_nice=load, worker_nice=0, period=256,
+                   pause="timeout", sync_timeout=True)
+
+
 def pressure_plans():
     # At 60 fps, 13 frame intervals cover about 217 ms. The producer has
     # 100 ms of lateness allowance while it waits for an open queue slot.
@@ -35,6 +41,10 @@ def pressure_plans():
 
 
 def check(row):
+    if row.get("sync_timeout"):
+        if row.get("pause") != "timeout" or row.get("timeout", {}).get("slot") != 74:
+            raise ValueError("missing controlled queue timeout")
+        return
     rotation = row["rotation"]
     if rotation["segment"] != 1 or rotation["next_queue_ns"] is None:
         raise ValueError("expected first cut and its successor")
@@ -86,6 +96,8 @@ def run(cli, portal, plan):
         allowed = THREAD_CASES if plan.get("sync_thread") else STAGES + SYNC_PAUSES
         if plan.get("sync_pressure"):
             allowed = ("sync1", "pressure")
+        if plan.get("sync_timeout"):
+            allowed = ("timeout",)
         if pause not in allowed:
             raise ValueError("unknown pause")
         os.environ[VARIABLE] = pause
@@ -102,10 +114,13 @@ if __name__ == "__main__":
     parser.add_argument("cli", type=Path)
     parser.add_argument("portal", type=Path)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--sync-timeout", action="store_true", help="verify the accepted prefix at a queue timeout")
     group.add_argument("--sync-pressure", action="store_true", help="compare producer retries at 30 and 60 fps")
     group.add_argument("--sync-thread", action="store_true", help="compare sleep and CPU time in encoding and drain")
     group.add_argument("--sync-phases", action="store_true", help="delay sync in each of the three MP4 files")
     args = parser.parse_args()
     cases = pressure_plans() if args.sync_pressure else plans(sync_phases=args.sync_phases, sync_thread=args.sync_thread)
+    if args.sync_timeout:
+        cases = timeout_plans()
     for plan in cases:
         print(json.dumps(run(args.cli.resolve(), args.portal.resolve(), plan), allow_nan=False), flush=True)
