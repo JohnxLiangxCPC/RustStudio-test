@@ -9,6 +9,16 @@ from threading import Event
 from worker_trace_pair import sample
 
 
+def placement(mode, encoder, allowed):
+    """Return the private server CPU and relative slots, never expose the CPU IDs."""
+    pair = sorted(allowed)[:2]
+    if len(pair) != 2 or encoder not in pair or mode not in ("inherited", "shared", "separate"):
+        raise ValueError("invalid server and encoder placement")
+    slot = pair.index(encoder)
+    server = {"inherited": None, "shared": slot, "separate": 1-slot}[mode]
+    return (None if server is None else pair[server]), dict(encoder=slot, server=server)
+
+
 def _observe(server, capture, stop, ready):
     rows = []
     with server.open("rb", buffering=0) as a, capture.open("rb", buffering=0) as b:
@@ -100,10 +110,19 @@ class Timeline:
                     peak_step_ns=max(y[0]-x[0] for x, y in zip(rows, rows[1:])),
                     total=self.delta(0, len(rows)-1), control=self.bounds(a, a, b, b))
 
-    def gaps(self, source, window, period):
+    def load_sample(self, interval):
+        """Only whole paired readings inside the existing 18 s window."""
+        a, b = interval
+        result = self.bounds(a, a, b, b)["inner"]
+        if result is None:
+            raise ValueError("missing paired load sample")
+        return result
+
+    def gaps(self, source, window, period, interval=None):
         """Classify counter increases per raw clock gap, without selecting a return."""
         rows = source["rows"] + source.get("tone_tail", {}).get("rows", [])
         counts = Counter()
+        during = Counter()
         examples = []
         for i, row in enumerate(rows):
             clock = row.get("driver_clock")
@@ -123,7 +142,13 @@ class Timeline:
                 return "unknown"
             pair = label("server")+"_"+label("capture")
             counts[phase+"_"+pair] += 1
+            if interval is not None and interval[0] <= a+start and b+end <= interval[1]:
+                # Every candidate pair is contained, including repeated ticks.
+                during[pair] += 1
             if len(examples) < 6:
                 examples.append(dict(index=i, frames=row["frames"], phase=phase, pair=pair,
                                      clock=clock, **bounds))
-        return dict(counts=dict(counts), examples=examples, omitted=sum(counts.values())-len(examples))
+        result = dict(counts=dict(counts), examples=examples, omitted=sum(counts.values())-len(examples))
+        if interval is not None:
+            result["during"] = dict(during)
+        return result

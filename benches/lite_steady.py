@@ -106,8 +106,9 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None, audio
                 until_saved.enter_context(observe_encoder(load, row))
     monitor = nullcontext()
     if pressure is not None and "paired" in row:
-        from lite_paired_schedule import observe
-        cpu = load[0][1] if row["paired"] == "shared" else None
+        import os
+        from lite_paired_schedule import observe, placement
+        cpu, row["slots"] = placement(row["paired"], load[0][1], os.sched_getaffinity(0))
         monitor = observe(audio_server, task, cpu)
     with window, monitor as readings:
         if pressure is not None:
@@ -472,10 +473,12 @@ def review_steady(row, take, text, records, graph, points):
         row["returns"] = track_returns(row["inputs"], text, clocks, records, load_bounds=bounds,
                                        server_window=window)
         if (timeline := row.pop("_timeline", None)) is not None:
+            interval = points[0][1], points[-1][0]
             row["paired_schedule"] = timeline.summary(window)
+            row["paired_schedule"]["load"] = timeline.load_sample(interval)
             for name, source in row["returns"].items():
                 period = row["second_period"] if name == row["second_driver"] else row["lite_steady"]
-                source["paired_gaps"] = timeline.gaps(source, window, period)
+                source["paired_gaps"] = timeline.gaps(source, window, period, interval)
         verify_runnable_comparison(text, row["inputs"], row["returns"])
         if row.get("wide"):
             for name, node in zip(INPUTS, NODES, strict=True):
@@ -574,7 +577,7 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
     if sustained:
         row["sustained"] = True
     if paired is not None:
-        if paired not in ("inherited", "shared") or server_hold is None:
+        if paired not in ("inherited", "shared", "separate") or server_hold is None:
             raise ValueError("paired scheduling requires a server control")
         row["paired"] = paired
     if server_hold is not None:

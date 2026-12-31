@@ -11,6 +11,32 @@ def readings():
 
 
 class PairedSchedule(unittest.TestCase):
+    def test_reverse_sparse_cpus_without_publishing_ids(self):
+        from lite_paired_schedule import placement
+
+        allowed = {43, 17, 81}
+        for i, cpu in enumerate((17, 43)):
+            self.assertEqual(placement("inherited", cpu, allowed), (None, dict(encoder=i, server=None)))
+            self.assertEqual(placement("shared", cpu, allowed), (cpu, dict(encoder=i, server=i)))
+            self.assertEqual(placement("separate", cpu, allowed),
+                             ((43, 17)[i], dict(encoder=i, server=1-i)))
+        for cpu, mask in [(17, {17}), (81, allowed), (1, allowed)]:
+            with self.assertRaises(ValueError):
+                placement("separate", cpu, mask)
+
+    def test_load_counts_require_all_repeated_candidates_inside(self):
+        timeline = Timeline(readings())
+        self.assertEqual(timeline.load_sample((11, 63))["span_ns"], [38, 42])
+        with self.assertRaises(ValueError):
+            timeline.load_sample((21, 30))
+        clock = dict(relative_ns=[-14, 29], core_ns=[-13, 28])
+        source = dict(rows=[dict(frames=256, driver_clock=clock)])
+        for interval in ((12, 63), (11, 62)):
+            result = timeline.gaps(source, (25, 34), 128, interval)
+            self.assertEqual(result["during"], {})
+            self.assertEqual(result["counts"], {"overlap_long_unknown": 1})
+        self.assertEqual(timeline.gaps(source, (25, 34), 128, (11, 63))["during"], {"long_unknown": 1})
+
     def test_brackets_exclude_crossing_reads_and_do_not_clip_charges(self):
         result = Timeline(readings()).bounds(11, 14, 62, 63)
         self.assertEqual(result["inner"], dict(span_ns=[38, 42], intervals=4,
