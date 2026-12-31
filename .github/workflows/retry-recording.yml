@@ -1,7 +1,7 @@
-name: Compare driver and dequeue wait accounting with loaded 128 frame recordings
+name: Check packet dequeue brackets against stopped audio service controls
 on:
   push:
-    branches: [probe/linux-paired-dequeue-20261231]
+    branches: [probe/linux-paired-dequeue-controls-20261231]
 permissions:
   contents: read
 env:
@@ -61,8 +61,8 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for frames in 128 128 128 128; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --negotiated-quantum --player-frames "$frames" --decode-audio-gaps --aac-edits --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
+              for delay in 6 14 14 6; do
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --negotiated-quantum --player-frames 128 --decode-audio-gaps --aac-edits --expect-first system --audio-server-pause-ms "$delay" || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
