@@ -285,19 +285,17 @@ def peer_poll(dispatch):
             or cb.get("routes") != ["peer_pcm"]):
         return None
     parts, order = dispatch["poll_ns"], dispatch["order"]
-    times = [cb.get(k) for k in ("before_ns", "wait_ns", "after_ns", "wall_ns", "before_first_ns")]
-    times += [parts.get(k) for k in ("intervening", "between_polls", "before", "wait")]
+    times = [parts.get(k) for k in ("intervening", "between_polls", "before", "wait")]
     if None in times:
         return None
-    setup, wait, after, wall, prefix, total, slack, before, final = times
-    if (any(type(t) is not int or t < 0 for t in times) or "last_route" in cb
-            or wall != total or setup+wait+after != wall or not setup+wait <= prefix <= wall):
+    if any(type(t) is not int or t < 0 for t in times):
         raise ValueError("inconsistent peer poll")
-    # Loop work may occur on either side of the earlier iteration.
-    lo, hi = bounds(order, "exit_ns")
-    tail = before + final + after
-    end = [lo-tail-slack, hi-tail]
-    first = [t+(prefix-setup-wait) for t in end]
+    total, slack, before, final = times
+    peer = peer_window(cb, total, slack, offsets(bounds(order, "exit_ns"), before+final))
+    if peer is None:
+        return None
+    end, first = peer
+    wait = cb["wait_ns"]
 
     def contains(key):
         signal = order.get(key)
@@ -306,6 +304,120 @@ def peer_poll(dispatch):
     return dict(wait_ns=wait, exit_ns=end, first_callback_ns=first,
                 prior_input_inside=contains("prior_input_ns"), return_input_inside=contains("return_input_ns"),
                 return_tick_inside=contains("scheduled_ns"), return_driver_inside=contains("return_driver_ns"))
+
+
+def peer_window(cb, total, slack, poll_end):
+    times = [cb.get(k) for k in ("before_ns", "wait_ns", "after_ns", "wall_ns", "before_first_ns")]
+    if None in times:
+        return None
+    setup, wait, after, wall, prefix = times
+    if (any(type(t) is not int or t < 0 for t in times) or "last_route" in cb
+            or wall != total or setup+wait+after != wall or not setup+wait <= prefix <= wall):
+        raise ValueError("inconsistent peer poll")
+    # Loop work may occur on either side of the earlier iteration.
+    end = [poll_end[0]-after-slack, poll_end[1]-after]
+    return end, [t+(prefix-setup-wait) for t in end]
+
+
+def recorder_peer_polls(dispatch, frames):
+    """Locate a peer-only PCM iteration without assuming the order of a ready poll."""
+    from full_hd_dispatch import wait_cycle
+    from full_hd_schedule import ROUNDING_NS
+    from pipewire_cycles import cycle_reference_ns
+
+    earlier = dispatch.get("earlier") or {}
+    cb = earlier.get("callback") or {}
+    parts = dispatch.get("poll_ns") or {}
+    if (cb.get("routes") != ["peer_pcm"] or cb.get("count") != 1
+            or set(earlier) not in ({"callback"}, {"callback", "other"})
+            or len(earlier) != dispatch.get("intervening")
+            or parts.get("first_to_input") is None or parts.get("input_to_dequeue") is None
+            or bounds(dispatch, "callback_cycle_ns") is None):
+        return None
+    for key in ("before", "wait", "after", "first_to_input", "input_to_dequeue",
+                "between_polls", "intervening"):
+        if parts.get(key) is None:
+            return None
+        if type(parts[key]) is not int or parts[key] < 0:
+            raise ValueError("invalid final poll")
+    final = wait_cycle(dispatch)
+    if final != dispatch.get("wait_cycle", final):
+        raise ValueError("stored wait cycle disagrees")
+    other = earlier.get("other")
+    if other is not None:
+        ready = other.get("ready") or {}
+        if other.get("count") != 1 or other.get("interrupted") != 0 or ready.get("count") != 1:
+            return None
+        times = [other.get(k) for k in ("before_ns", "wait_ns", "after_ns", "wall_ns")]
+        if None in times:
+            return None
+        if (any(type(t) is not int or t < 0 for t in times) or sum(times[:3]) != times[3]
+                or any(ready.get(k) != other[k] for k in ("wall_ns", "wait_ns"))):
+            raise ValueError("inconsistent intervening ready poll")
+    extra = other["wall_ns"] if other else 0
+    # Both loop slack and the extra iteration have to fit exactly once.
+    total = parts["intervening"]-extra
+    origin = final["exit_ns"]
+    delay = parts["wait"] + parts["before"]
+    end = offsets(origin, delay)
+    missing = -cycle_reference_ns(frames)
+
+    def window(exit_ns, wait):
+        def inside(t):
+            error = ROUNDING_NS + int(t != 0)
+            return both_inside(exit_ns, wait, t-error, t+error)
+        return dict(exit_ns=exit_ns, wait_ns=wait, missing_inside=inside(missing), return_inside=inside(0))
+
+    cases = []
+    for ready_first in ([False, True] if other else [None]):
+        following = 0 if ready_first else extra
+        peer = peer_window(cb, total, parts["between_polls"], offsets(end, following))
+        if peer is None:
+            return None
+        exit_ns, callback = peer
+        # The shared timestamp uncertainty cancels when subtracting callback times.
+        delta = following + total - cb["before_first_ns"] + delay + parts["after"] + parts["first_to_input"]
+        row = dict(peer=window(exit_ns, cb["wait_ns"]), peer_callback_ns=callback,
+                   callback_delay_ns=[delta, delta+parts["between_polls"]])
+        if other:
+            tail = other["after_ns"] + (total if ready_first else 0)
+            ready_exit = [end[0]-tail-parts["between_polls"], end[1]-tail]
+            row.update(ready_first=ready_first, ready=window(ready_exit, other["wait_ns"]))
+        cases.append(row)
+    return dict(final=window(origin, parts["wait"]), cases=cases)
+
+
+def recorder_peer_returns(take):
+    """Require an exact, isolated mixer loss and a two-period graph advance."""
+    if (take["stage"] != "complete" or take.get("profiler") is not False
+            or take.get("gap_trace") is not True or "cycles" in take or "discontinuity" in take):
+        raise ValueError("need a complete recorder-only trace")
+    events = []
+    for name, peer in zip(INPUTS, reversed(INPUTS)):
+        track = take["packets"][name]
+        seen = set()
+        for loss in track["losses"]:
+            if "gap" not in loss:
+                continue
+            index = loss["gap"]
+            if type(index) is not int or not 0 <= index < len(track["gaps"]):
+                raise ValueError("invalid mixer gap index")
+            gap = track["gaps"][index]
+            start, size = loss["start"], loss["frames"]
+            offset = gap.get("driver_minus_raw_start")
+            if (size <= 0 or start != gap["start"] or size != gap["frames"] or size != gap["prior_frames"]
+                    or gap["shared_frames"] or gap["empty"] != "none" or gap["driver_step"] != 2*size
+                    or type(offset) is not int or gap.get("driver_minus_raw_end") != offset):
+                continue
+            if index in seen or any(p["start"] < start+size and start < p["start"]+p["frames"]
+                                    for p in take["packets"][peer]["losses"]):
+                raise ValueError("duplicate or shared single-input loss")
+            seen.add(index)
+            result = recorder_peer_polls(gap["dispatch"], size)
+            if result:
+                events.append(dict(input=name, index=index, start=start, frames=size,
+                                   runnable_ns=gap["wait_ns"], **result))
+    return events
 
 
 def single_peer_returns(take):
@@ -512,10 +624,13 @@ if __name__ == "__main__":
                          help="group each input by wait length and keep unmatched observations separate")
     options.add_argument("--worker-waits", action="store_true",
                          help="bound the worker wait difference over each recorder read interval")
+    options.add_argument("--recorder-peers", action="store_true",
+                         help="locate single-input losses and peer PCM using only the recorder clock")
     options.add_argument("--signal-windows", action="store_true",
                          help="compare notifications even where the external counter reader missed the interval")
     args = parser.parse_args()
     data = json.loads(args.report.read_text(encoding="utf-8"))
-    analyze = (signal_windows if args.signal_windows else worker_waits if args.worker_waits
+    analyze = (recorder_peer_returns if args.recorder_peers else
+               signal_windows if args.signal_windows else worker_waits if args.worker_waits
                else delivery_summary if args.summary else summarize)
     print(json.dumps([analyze(take) for take in data["takes"]], separators=(",", ":")))

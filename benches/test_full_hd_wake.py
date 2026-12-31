@@ -20,6 +20,69 @@ def example():
     return dict(stage="complete", capture=dict(both=128), cycles=tracks, paired_workers=dict(packets=pairs))
 
 
+class RecorderPeerWaits(unittest.TestCase):
+    def setUp(self):
+        from full_hd_wake import recorder_peer_returns
+        self.parse = recorder_peer_returns
+        self.cb = dict(count=1, routes=["peer_pcm"], before_ns=1000, wait_ns=4_500_000,
+                       after_ns=9000, wall_ns=4_510_000, before_first_ns=4_507_000)
+        self.parts = dict(before=1000, wait=2000, after=5000, first_to_input=70, input_to_dequeue=150,
+                          between_polls=10000, intervening=4_510_000)
+        self.data = dict(intervening=1, earlier=dict(callback=self.cb), poll_ns=self.parts,
+                         callback_cycle_ns=[350_000, 350_100])
+        self.gap = dict(start=256, frames=128, prior_frames=128, shared_frames=0, empty="none", driver_step=256,
+                        driver_minus_raw_start=-1, driver_minus_raw_end=-1, wait_ns=1300, dispatch=self.data)
+        self.loss = dict(gap=0, start=256, frames=128)
+        self.take = dict(stage="complete", profiler=False, gap_trace=True, packets=dict(
+            microphone=dict(losses=[self.loss], gaps=[self.gap]), system=dict(losses=[], gaps=[])))
+
+    def test_known_order(self):
+        row, = self.parse(self.take)
+        case, = row["cases"]
+        self.assertEqual(row["input"], "microphone")
+        self.assertEqual(case["peer_callback_ns"], [329000, 339100])
+        self.assertEqual(case["callback_delay_ns"], [11070, 21070])
+        self.assertTrue(case["peer"]["missing_inside"])
+        self.assertTrue(case["peer"]["return_inside"])
+        self.assertFalse(row["final"]["return_inside"])
+        self.data["callback_cycle_ns"] = [17000, 17100]
+        case, = self.parse(self.take)[0]["cases"]
+        self.assertIsNone(case["peer"]["return_inside"])
+
+    def test_ready_order_is_unobserved(self):
+        self.data["intervening"] = 2
+        self.parts["intervening"] += 1_000_000
+        self.data["earlier"]["other"] = dict(count=1, interrupted=0, wall_ns=1_000_000,
+            before_ns=2000, wait_ns=990000, after_ns=8000, ready=dict(count=1, wait_ns=990000, wall_ns=1_000_000))
+        a, b = self.parse(self.take)[0]["cases"]
+        self.assertEqual([a["ready_first"], b["ready_first"]], [False, True])
+        self.assertEqual(a["callback_delay_ns"], [1011070, 1021070])
+        self.assertEqual(b["callback_delay_ns"], [11070, 21070])
+        for case in (a, b):
+            self.assertTrue(case["peer"]["missing_inside"])
+            self.assertEqual(case["peer"]["return_inside"], case["ready_first"])
+            self.assertNotEqual(case["ready"]["return_inside"], case["ready_first"])
+        self.data["earlier"]["other"]["ready"]["wait_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "ready poll"):
+            self.parse(self.take)
+
+    def test_only_unique_and_complete_coverage(self):
+        for obj, key, bad in ((self.loss, "frames", 100), (self.gap, "driver_step", 255),
+                              (self.gap, "driver_minus_raw_end", 0), (self.gap, "shared_frames", 10),
+                              (self.gap, "empty", "unknown"), (self.cb, "routes", ["peer_empty"]),
+                              (self.data, "intervening", 2), (self.parts, "first_to_input", None)):
+            original = obj[key]
+            obj[key] = bad
+            self.assertEqual(self.parse(self.take), [])
+            obj[key] = original
+        self.take["packets"]["system"]["losses"].append(dict(start=255, frames=2))
+        with self.assertRaisesRegex(ValueError, "shared"):
+            self.parse(self.take)
+        self.take["profiler"] = True
+        with self.assertRaisesRegex(ValueError, "recorder-only"):
+            self.parse(self.take)
+
+
 class PairedReads(unittest.TestCase):
     def setUp(self):
         from full_hd_wake import worker_waits
