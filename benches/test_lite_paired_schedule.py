@@ -11,6 +11,29 @@ def readings():
 
 
 class PairedSchedule(unittest.TestCase):
+    def test_short_wait_is_opt_in_and_sampler_cpu_is_separate(self):
+        from pathlib import Path
+        daemon = Mock(pid=99)
+        daemon.poll.return_value = None
+        for invalid in (None, True, 100., 0, 99, 101, 1001):
+            with self.assertRaisesRegex(ValueError, "sample delay"):
+                with observe(daemon, None, None, delay_us=invalid):
+                    self.fail("invalid delay accepted")
+
+        def collect(server, capture, stop, ready, delay_us):
+            self.assertEqual(delay_us, 100)
+            ready.set()
+            stop.wait(1)
+            return readings(), 1234
+
+        with patch("daemon_schedule.worker", return_value=(Path("/proc/99/task/100"), 7)), \
+                patch("lite_paired_schedule.os.sched_getaffinity", return_value={1, 2}), \
+                patch("lite_paired_schedule._observe", side_effect=collect):
+            with observe(daemon, None, None, delay_us=100) as result:
+                self.assertNotIn("timeline", result)
+            self.assertEqual(result["sampler"], dict(delay_us=100, cpu_ns=1234))
+            self.assertEqual(result["timeline"].rows, readings())
+
     def test_fixed_wait_bands_include_only_complete_load_pairs(self):
         # One nanosecond on either side of each fractional period.
         waits = [90_000_000, 0, 2_666_666, 2_666_667, 5_333_333, 5_333_334,
@@ -107,7 +130,8 @@ class PairedSchedule(unittest.TestCase):
         from pathlib import Path
         daemon = Mock(pid=99)
         daemon.poll.return_value = None
-        def observe_until_stop(server, capture, stop, ready):
+        def observe_until_stop(server, capture, stop, ready, delay_us):
+            self.assertEqual(delay_us, 1000)
             ready.set()
             stop.wait(1)
         with patch("daemon_schedule.worker", return_value=(Path("/proc/99/task/100"), 7)), \

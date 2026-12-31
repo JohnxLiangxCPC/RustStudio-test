@@ -273,7 +273,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None,
           trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False,
           temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
-          recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False):
+          recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False,
+          paired_delay_us=None):
     from cut_pressure import Load
     from native_priority import recorder_error
     if no_gap_trace and (trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
@@ -294,6 +295,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         raise ValueError("choose the recorder or the private client rule")
     if (lock_period or recorder_lock or player_first) and temporary_player not in (128, 256):
         raise ValueError("period lock or early playback needs a temporary short-period player")
+    if paired_delay_us is not None and not paired_workers:
+        raise ValueError("sampling delay requires paired workers")
     if paired_workers and not trace_cycles:
         raise ValueError("paired workers require cycle tracing")
     server_stop = None
@@ -449,7 +452,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             observation = nullcontext()
             if paired_workers:
                 from lite_paired_schedule import observe as observe_pair
-                observation = observe_pair(audio_daemon, task, None)
+                observation = observe_pair(audio_daemon, task, None,
+                                           delay_us=1000 if paired_delay_us is None else paired_delay_us)
             with task.open("rb", buffering=0) as handle, observation as paired:
                 points = []
                 epoch = time.monotonic()
@@ -563,6 +567,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 from full_hd_schedule import attach
                 try:
                     attach(report, paired["timeline"], points, text)
+                    report["paired_workers"]["sampler"] = paired["sampler"]
                 except (ValueError, KeyError):
                     report["paired_error"] = "inconsistent worker timing"
             if activity_rows is not None and "packets" in report:
@@ -576,6 +581,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             from full_hd_schedule import attach
             report["stage"] = "paired workers"
             attach(report, paired["timeline"], points, text)
+            report["paired_workers"]["sampler"] = paired["sampler"]
             report["stage"] = "complete"
         if activity_rows is not None:
             from encoder_activity import activity
@@ -793,6 +799,8 @@ if __name__ == "__main__":
                         help="also compare per-file GStreamer avdec_aac playback with both FFmpeg decodes")
     parser.add_argument("--trace-encoder", action="store_true",
                         help="sample the auxiliary FFmpeg CPU clock around final SPA waits")
+    parser.add_argument("--paired-delay-us", type=int, choices=(100, 1000),
+                        help="pause after each paired read in microseconds (default 1000)")
     parser.add_argument("--paired-workers", action="store_true",
                         help="sample both private PipeWire server and capture workers during --trace-cycles")
     parser.add_argument("--audio-server-pause-ms", type=int,
@@ -809,6 +817,8 @@ if __name__ == "__main__":
         parser.error(str(error))
     if args.player_frames is not None and args.quantum is not None:
         parser.error("--player-frames requires --negotiated-quantum")
+    if args.paired_delay_us is not None and not args.paired_workers:
+        parser.error("--paired-delay-us requires --paired-workers")
     enabled = args.encoder_fps is not None
     if args.trace_wakeups and not args.trace_cycles:
         parser.error("--trace-wakeups requires --trace-cycles")
@@ -834,7 +844,8 @@ if __name__ == "__main__":
               aac_edits=args.aac_edits, gst_aac=args.gst_aac, temporary_player=args.temporary_player,
               lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first,
               recorder_nice=args.recorder_nice, no_gap_trace=args.no_gap_trace, expect_first=args.expect_first,
-              server_pause_ms=args.audio_server_pause_ms, paired_workers=args.paired_workers)
+              server_pause_ms=args.audio_server_pause_ms, paired_workers=args.paired_workers,
+              paired_delay_us=args.paired_delay_us)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

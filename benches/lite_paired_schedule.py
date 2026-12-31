@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import os
 from threading import Event
+from time import thread_time_ns
 
 from worker_trace_pair import sample
 
@@ -19,7 +20,8 @@ def placement(mode, encoder, allowed):
     return (None if server is None else pair[server]), dict(encoder=slot, server=server)
 
 
-def _observe(server, capture, stop, ready):
+def _observe(server, capture, stop, ready, delay_us):
+    started = thread_time_ns()
     rows = []
     with server.open("rb", buffering=0) as a, capture.open("rb", buffering=0) as b:
         while True:
@@ -28,16 +30,18 @@ def _observe(server, capture, stop, ready):
             rows.append((start, end, left, right))
             if len(rows) == 12:
                 ready.set()
-            if stop.wait(.001):
+            if stop.wait(delay_us/1_000_000):
                 break
-    return rows
+    return rows, thread_time_ns()-started
 
 
 @contextmanager
-def observe(daemon, capture, cpu):
+def observe(daemon, capture, cpu, *, delay_us=1000):
     """Watch only the single non-main thread of this trial's private child."""
     from daemon_schedule import worker
 
+    if type(delay_us) is not int or delay_us not in (100, 1000):
+        raise ValueError("invalid paired sample delay")
     if daemon.poll() is not None:
         raise ValueError("private audio server has exited")
     task, born = worker(daemon.pid)
@@ -51,7 +55,7 @@ def observe(daemon, capture, cpu):
         os.sched_setaffinity(tid, {cpu})
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(_observe, task/"schedstat", capture, stop, ready)
+            future = pool.submit(_observe, task/"schedstat", capture, stop, ready, delay_us)
             try:
                 if not ready.wait(1):
                     if future.done():
@@ -60,7 +64,9 @@ def observe(daemon, capture, cpu):
                 yield output
             finally:
                 stop.set()
-            output["timeline"] = Timeline(future.result())
+            rows, cost = future.result()
+            output["timeline"] = Timeline(rows)
+            output["sampler"] = dict(delay_us=delay_us, cpu_ns=cost)
         if worker(daemon.pid) != (task, born) or os.sched_getaffinity(tid) != (
                 original if cpu is None else {cpu}):
             raise ValueError("audio server worker or placement changed")

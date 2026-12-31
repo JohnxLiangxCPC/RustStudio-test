@@ -1,7 +1,7 @@
-name: Compare driver and dequeue wait accounting with loaded 128 frame recordings
+name: Bound sampler overhead and late charges with two resolutions
 on:
   push:
-    branches: [probe/linux-paired-dequeue-20261231]
+    branches: [probe/linux-paired-resolution-20261231]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_full_hd_schedule 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -31,6 +31,8 @@ jobs:
           grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
           if python3 -B full_hd_capture.py cli portal pattern --extra-encoder-nice 0 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
           grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 100 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 7
@@ -61,8 +63,8 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for frames in 128 128 128 128; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --negotiated-quantum --player-frames "$frames" --decode-audio-gaps --aac-edits --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
+              for delay in 1000 100 100 1000; do
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --negotiated-quantum --player-frames 128 --paired-delay-us "$delay" --decode-audio-gaps --aac-edits --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -94,6 +96,7 @@ jobs:
                       assert "repeat_details" in row["discontinuity"]["unaligned"]
                   if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
                       assert "packets" in row["paired_workers"]
+                      assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
                   parts = [body[i:i+3600] for i in range(0,len(body),3600)]
@@ -123,6 +126,7 @@ jobs:
                       assert "repeat_details" in row["discontinuity"]["unaligned"]
                   if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
                       assert "packets" in row["paired_workers"]
+                      assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
                   parts = [body[i:i+3600] for i in range(0,len(body),3600)]
@@ -152,6 +156,7 @@ jobs:
                       assert "repeat_details" in row["discontinuity"]["unaligned"]
                   if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
                       assert "packets" in row["paired_workers"]
+                      assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
                   parts = [body[i:i+3600] for i in range(0,len(body),3600)]
@@ -181,6 +186,7 @@ jobs:
                       assert "repeat_details" in row["discontinuity"]["unaligned"]
                   if row.get("stage") in ("profile", "complete") and ("packets" in row or "cycles" in row):
                       assert "packets" in row["paired_workers"]
+                      assert row["paired_workers"]["sampler"]["cpu_ns"] > 0
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
                   parts = [body[i:i+3600] for i in range(0,len(body),3600)]
