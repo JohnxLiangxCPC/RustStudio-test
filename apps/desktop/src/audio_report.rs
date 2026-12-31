@@ -1954,9 +1954,10 @@ mod tests {
         };
         let ctx = eframe::egui::Context::default();
         for (missing, expected) in [([0, 0], 0), ([0, 48], 1), ([48, 48], 2)] {
-            let output = ctx.run_ui(Default::default(), |ui| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
                 pause_guidance(ui, missing, &[input, input]);
             });
+            output.textures_delta.clear();
             let hints = output.shapes.iter().filter(|s| {
                 matches!(&s.shape, eframe::egui::Shape::Text(t) if t.galley.text().contains("256 of 3584"))
             });
