@@ -33,6 +33,39 @@ def phases(window, sample):
     return result
 
 
+def crossing(sample, split_ns, span_ns):
+    """Bound counter charges between the reads enclosing the first step's end."""
+    initial, whole = sample.get("initial"), sample["whole"]
+    if not initial or not whole or any(row[side] is None for row in (initial, whole)
+                                       for side in ("inner", "outer")):
+        return None
+    # Inner and outer use the same two starting reads for both intervals.
+    # The outer-minus-inner width is a sum of the charges at the start
+    # and at the respective endpoint. The shared start contributes no more
+    # than the entire width of the longer measurement.
+    if not 0 < count(split_ns) < count(span_ns):
+        raise ValueError("invalid interior timestamp")
+    for reading, duration in ((initial, split_ns), (whole, span_ns)):
+        inside, outside = (reading[k] for k in ("inner", "outer"))
+        a, b = map(count, inside["span_ns"])
+        c, d = map(count, outside["span_ns"])
+        if not (a <= b <= duration <= c <= d and
+                0 < count(inside["intervals"]) <= count(outside["intervals"])):
+            raise ValueError("inconsistent sample bracket")
+    for side in ("inner", "outer"):
+        if (initial[side]["intervals"] > whole[side]["intervals"]
+                or any(x > y for x, y in zip(initial[side]["span_ns"], whole[side]["span_ns"], strict=True))):
+            raise ValueError("sample prefix longer than whole")
+    earliest = initial["inner"]["span_ns"][0]-split_ns
+    latest = initial["outer"]["span_ns"][1]-split_ns
+    result = dict(relative_ns=[earliest, latest])
+    for name in WORKERS:
+        delta = initial["outer"][name][1]-initial["inner"][name][1]
+        limit = whole["outer"][name][1]-whole["inner"][name][1]
+        result[name] = [max(0, delta-limit), delta]
+    return result
+
+
 def read_interval(row, start, end):
     if row is None:
         return None
@@ -125,6 +158,7 @@ def analyze(take):
         row = dict(offset_ns=start, span_ns=w["span_ns"], copies=checked["copies"],
                    initial_ns=w["steps"][0]["elapsed_ns"], waits=phases(w, sample), xruns=w["xruns"],
                    overlap={n: overlap(take, w, n) for n in ("system", "microphone")})
+        row["crossing"] = crossing(sample, row["initial_ns"], row["span_ns"])
         if detail is not None:
             row["requests"] = [v for k, v in detail.items() if start < k < start+w["span_ns"]]
             used.update(x["offset_ns"] for x in row["requests"])

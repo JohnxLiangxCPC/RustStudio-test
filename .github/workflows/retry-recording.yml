@@ -1,7 +1,7 @@
 name: Verify paired timer and recovery evidence from private driver trials
 on:
   push:
-    branches: [probe/validate-driver-service-20261231]
+    branches: [probe/service-counter-crossings-20261231]
 permissions:
   contents: read
   checks: read
@@ -56,7 +56,7 @@ jobs:
                   sampler=t["paired_workers"]["sampler"]
                   print("::notice::take 651 "+str((i,r["continuous_clock"],r["observed"],len(r["windows"]),sampler,t["capture"]["both"],t["driver_deadlines"]["recovery"]["flagged"])))
                   for w in r["windows"]:
-                      output=[i,w["offset_ns"],w["copies"],w["waits"]["server"],w["waits"]["capture"],list(w["xruns"].values())]
+                      output=[i,w["offset_ns"],w["copies"],w["crossing"],list(w["xruns"].values())]
                       print("::notice::win 651 "+str(output))
               except Exception as e:
                   for line in traceback.format_exc().splitlines()[-5:]:
@@ -93,7 +93,7 @@ jobs:
                   sampler=t["paired_workers"]["sampler"]
                   print("::notice::take 621 "+str((i,r["continuous_clock"],r["observed"],len(r["windows"]),sampler,t["capture"]["both"],t["driver_deadlines"]["recovery"]["flagged"])))
                   for w in r["windows"]:
-                      output=[i,w["offset_ns"],w["copies"],w["waits"]["server"],w["waits"]["capture"],list(w["xruns"].values())]
+                      output=[i,w["offset_ns"],w["copies"],w["crossing"],list(w["xruns"].values())]
                       print("::notice::win 621 "+str(output))
               except Exception as e:
                   for line in traceback.format_exc().splitlines()[-5:]:
@@ -130,7 +130,7 @@ jobs:
                   sampler=t["paired_workers"]["sampler"]
                   print("::notice::take 636 "+str((i,r["continuous_clock"],r["observed"],len(r["windows"]),sampler,t["capture"]["both"],t["driver_deadlines"]["recovery"]["flagged"])))
                   for w in r["windows"]:
-                      output=[i,w["offset_ns"],w["copies"],w["waits"]["server"],w["waits"]["capture"],list(w["xruns"].values())]
+                      output=[i,w["offset_ns"],w["copies"],w["crossing"],list(w["xruns"].values())]
                       print("::notice::win 636 "+str(output))
               except Exception as e:
                   for line in traceback.format_exc().splitlines()[-5:]:

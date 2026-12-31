@@ -1,7 +1,7 @@
 import unittest
 
 from driver_service import observe
-from driver_service_report import analyze, details, difference, read_interval
+from driver_service_report import analyze, crossing, details, difference, read_interval
 from lite_paired_schedule import Timeline
 from test_full_hd_repeat_report import with_timers
 
@@ -24,6 +24,41 @@ class ServiceReport(unittest.TestCase):
         for first in ([410, 450], [400, 510]):
             with self.assertRaisesRegex(ValueError, "prefix"):
                 difference([400, 500], first)
+
+    def test_crossing_encloses_actual_counter_and_read_times(self):
+        from full_hd_schedule import interval
+        # Exercise endpoints between, on and inside reads. The wait can
+        # grow by more than the elapsed time between adjacent samples.
+        rows = [(j*100, j*100+11, (0, (j//3)*8000, j), (0, j*10, j)) for j in range(30)]
+        timeline = Timeline(rows)
+        for start in (100, 105, 111, 151):
+            for target in range(500, 1800, 7):
+                end = 2607
+                samples = dict(initial=interval(timeline, 0, 3000, start, target, 128),
+                               whole=interval(timeline, 0, 3000, start, end, 128))
+                r = crossing(samples, target-start, end-start)
+                before = max(i for i, item in enumerate(rows) if item[1] <= target)
+                after = min(i for i, item in enumerate(rows) if item[0] >= target)
+                self.assertLessEqual(r["relative_ns"][0], rows[before][0]-target)
+                self.assertGreaterEqual(r["relative_ns"][1], rows[after][1]-target)
+                for index, key in enumerate(("server", "capture"), 2):
+                    actual = rows[after][index][1]-rows[before][index][1]
+                    self.assertLessEqual(r[key][0], actual)
+                    self.assertGreaterEqual(r[key][1], actual)
+
+    def test_incomplete_crossing_is_unknown_and_invalid_span_rejected(self):
+        t = measured()
+        row, = analyze(t)["windows"]
+        self.assertIsNone(row["crossing"])
+        data = t["paired_workers"]["repeats"][0]
+        from full_hd_schedule import interval
+        timeline = Timeline([(i*100000, i*100000+100, (i, 0, i), (i, 0, i)) for i in range(100)])
+        for key, end in (("initial", 5333433), ("whole", 8000100)):
+            data[key] = interval(timeline, 0, 9000000, 100, end, 128)
+        self.assertEqual(analyze(t)["windows"][0]["crossing"]["server"], [0, 0])
+        data["initial"]["inner"]["span_ns"][1] = 5333334
+        with self.assertRaisesRegex(ValueError, "bracket"):
+            analyze(t)
 
     def test_older_report_has_no_per_request_claim(self):
         result = analyze(with_timers())
