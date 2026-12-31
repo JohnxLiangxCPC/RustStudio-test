@@ -27,7 +27,22 @@ def observe(proc):
     return [read_slice((t/"sched").read_text()) for t in (worker, leader)]
 
 
-def trial(cli, *, short, fixed, frames, trace):
+def calibration(path):
+    """One private stereo reference, microphone lagging system by 2 ms."""
+    from audio_pulses import BURST, RATE
+    import struct
+    import wave
+
+    block = bytearray(4*RATE)
+    for i, sample in enumerate(BURST):
+        struct.pack_into("<h", block, 4*(RATE//2+i), sample)
+        struct.pack_into("<h", block, 4*(RATE//2+i+96)+2, sample)
+    with wave.open(str(path), "wb") as f:
+        f.setparams((2, 2, RATE, 0, "NONE", "not compressed"))
+        f.writeframes(block*5)
+
+
+def trial(cli, *, short, fixed, frames, trace, pulses=False):
     with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
         root = Path(directory)
         env = dict(PATH=os.environ["PATH"], LC_ALL="C", HOME=directory, XDG_RUNTIME_DIR=directory,
@@ -61,13 +76,27 @@ def trial(cli, *, short, fixed, frames, trace):
 
         daemon = start("pipewire", "-c", Path(__file__).resolve().with_name("pipewire-audio.conf"))
         wait_for(daemon, (root/REMOTE).is_socket)
-        connect("tone-player:capture", "test-output:playback")
-        run("pw-metadata", "-n", "settings", "0", "clock.force-quantum", "128")
+        run("pw-metadata", "-n", "settings", "0", "clock.force-quantum", "512" if pulses else "128")
+        if pulses:
+            source = root/"calibration.wav"
+            calibration(source)
+            player = start("pw-play", "--target", "0", source)
+
+            def playback():
+                return next((v["id"] for v in json.loads(run("pw-dump"))
+                             if v["type"] == "PipeWire:Interface:Node"
+                             and v["info"]["props"].get("node.name") == "pw-play"), None)
+
+            run("pw-cli", "set-param", str(wait_for(player, playback)), "PortConfig", PORTS.replace("Input", "Output"))
+        else:
+            connect("tone-player:capture", "test-output:playback")
         flags = ["--short-audio-slice"] if short else []
         if fixed:
             flags.append("--same-microphone")
         if frames != 960:
             flags.extend(["--audio-frames", str(frames)])
+        if pulses:
+            flags.append("--trace-pulses")
         if trace:
             flags.append("--trace-gaps")
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
@@ -75,8 +104,14 @@ def trial(cli, *, short, fixed, frames, trace):
         graph = wait_for(proc, nodes)
         for node in graph.values():
             run("pw-cli", "set-param", str(node), "PortConfig", PORTS)
-        connect("test-output:monitor", "ruststudio-system:input")
-        connect("tone-mic:capture", "ruststudio-mic:input")
+        if pulses:
+            for node, side in zip(NODES, ("FL", "FR"), strict=True):
+                for port in ("FL", "FR"):
+                    run("pw-link", "test-output:monitor_"+side, node+":input_"+port)
+            connect("pw-play:output", "test-output:playback")
+        else:
+            connect("test-output:monitor", "ruststudio-system:input")
+            connect("tone-mic:capture", "ruststudio-mic:input")
         time.sleep(.35)
         worker, leader = observe(proc)
         if worker != (SHORT_NS if short else leader):
@@ -95,8 +130,14 @@ def trial(cli, *, short, fixed, frames, trace):
         peak, = re.findall(r"^limited mix peak (\d+\.\d+)$", text, re.M)
         if not 0 < float(peak) <= 1 or int(missing) >= 3*48000:
             raise ValueError("no usable generated audio")
-        return dict(short=short, fixed=fixed, frames=frames, trace=trace, worker_ns=worker, leader_ns=leader,
-                    shared_missing=int(missing))
+        result = dict(short=short, fixed=fixed, frames=frames, trace=trace, worker_ns=worker, leader_ns=leader,
+                      shared_missing=int(missing))
+        if pulses:
+            pairs = re.findall(r"^Pulse pair (\d+): system (\d+), microphone (\d+)$", text, re.M)
+            if [int(i) for i, _, _ in pairs] != [0, 1, 2] or any(int(b)-int(a) != 96 for _, a, b in pairs):
+                raise ValueError("calibration pulse lag or coverage changed")
+            result["lag_frames"] = [int(b)-int(a) for _, a, b in pairs]
+        return result
 
 
 if __name__ == "__main__":
@@ -106,6 +147,7 @@ if __name__ == "__main__":
     rows = [trial(cli, short=short, fixed=fixed, frames=size, trace=trace)
             for short, fixed, size, trace in [(False, False, 960, False), (True, False, 960, False),
                                                (True, True, 1024, True), (False, False, 960, False)]]
+    rows.append(trial(cli, short=True, fixed=True, frames=2048, trace=True, pulses=True))
     if len({r["leader_ns"] for r in rows}) != 1 or rows[0]["leader_ns"] <= SHORT_NS:
         raise ValueError("need a stable inherited time slice above 500 us")
     print(json.dumps(rows))
