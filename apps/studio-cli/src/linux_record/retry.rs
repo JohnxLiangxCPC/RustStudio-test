@@ -191,6 +191,7 @@ struct Sample {
 
 #[derive(Default)]
 pub(super) struct Activity {
+    timeout_clock: Option<(u64, u64)>,
     unread: Option<[Unread; 2]>,
     next_mix: Option<[Unread; 2]>,
     costs: Costs,
@@ -230,6 +231,23 @@ impl Activity {
             self.crossing.get_or_insert("audio");
         }
     }
+}
+
+// Map the original failed send check to the PipeWire monotonic clock.
+// The two reads bound the conversion error, including any descheduling.
+fn timeout_clock(
+    last: Instant,
+    mut read: impl FnMut() -> u64,
+    now: impl FnOnce() -> Instant,
+) -> Option<(u64, u64)> {
+    let before = read();
+    let since = now().checked_duration_since(last)?;
+    let after = read();
+    let delta = u64::try_from(since.as_nanos()).ok()?;
+    if after < before {
+        return None;
+    }
+    Some((before.checked_sub(delta)?, after.checked_sub(delta)?))
 }
 
 impl Trace {
@@ -286,6 +304,9 @@ impl Trace {
             (first, counts, pressure.control)
             && (result.is_ok() || last > deadline)
         {
+            if last > deadline {
+                activity.timeout_clock = timeout_clock(last, super::trace::now, Instant::now);
+            }
             let released = devices.unread_coverage();
             if let (Some(before), Some(after)) = (before, &released) {
                 activity.unread = Unread::pair(&before, after);
@@ -349,6 +370,13 @@ impl Trace {
         for (kind, sample) in [("recovered", &self.recovered), ("timeout", &self.timeout)] {
             let Some(sample) = sample else { continue };
             let a = &sample.activity;
+            if let Some((lower, upper)) = a.timeout_clock {
+                writeln!(
+                    out,
+                    "Encoder timeout clock: slot {}, rejected between {lower} and {upper} ns",
+                    sample.slot
+                )?;
+            }
             if let Some([system, mic]) = &a.unread {
                 writeln!(
                     out,
@@ -404,6 +432,21 @@ impl Trace {
 mod tests {
     use super::*;
     use std::{cell::Cell, sync::mpsc::sync_channel};
+
+    #[test]
+    fn rejection_clock_uses_the_failed_check_even_after_error_formatting() {
+        let last = Instant::now();
+        let later = last + Duration::from_nanos(50);
+        let map = |bounds: [u64; 2], now| {
+            let mut values = bounds.into_iter();
+            timeout_clock(last, || values.next().unwrap(), || now)
+        };
+        assert_eq!(map([550, 558], later), Some((500, 508)));
+        assert_eq!(map([550, 550], later), Some((500, 500)));
+        assert_eq!(map([549, 548], later), None);
+        assert_eq!(map([49, 51], later), None);
+        assert_eq!(map([550, 551], last - Duration::from_nanos(1)), None);
+    }
 
     #[test]
     fn retry_counters_distinguish_skipped_missing_and_zero() {

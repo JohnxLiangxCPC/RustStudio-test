@@ -164,6 +164,17 @@ class RotationDelay(unittest.TestCase):
         with self.assertRaises(ValueError):
             timeout_mix(report(59200, 60000), 60, 74, 73)
 
+    def test_rejection_clock_must_match_slot_and_cover_the_retry(self):
+        from rotation_timing import retry_clock
+        blocked = dict(slot=74, elapsed_ns=101)
+        line = "Encoder timeout clock: slot 74, rejected between 200 and 205 ns"
+        self.assertEqual(retry_clock(line, blocked), (200, 205))
+        self.assertEqual(retry_clock(line.replace("205", "200"), blocked), (200, 200))
+        for wrong in ("", line + "\n" + line, line.replace("74", "73"), line.replace("200", "100"),
+                      line.replace("205", "199"), line.replace("205", str(2**64)), line + " BAD"):
+            with self.assertRaises(ValueError):
+                retry_clock(wrong, blocked)
+
     def test_timeout_needs_the_exact_drained_prefix(self):
         from rotation_delay import timeout_plans
         from rotation_timing import queue_timeout

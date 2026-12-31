@@ -184,6 +184,21 @@ def timeout_mix(output, fps, submitted, decoded):
                 reported_missing=measured["missing"] if measured else None)
 
 
+def retry_clock(output, blocked):
+    """Keep absolute monotonic bounds local to the profiler join."""
+    rows = [line for line in output.splitlines() if line.startswith("Encoder timeout clock")]
+    if len(rows) != 1:
+        raise ValueError("missing or repeated queue timeout clock")
+    match = re.fullmatch(r"Encoder timeout clock: slot (\d{1,10}), rejected between (\d{1,20}) and (\d{1,20}) ns",
+                         rows[0])
+    if not match:
+        raise ValueError("invalid queue timeout clock")
+    slot, lower, upper = map(int, match.groups())
+    if slot != blocked["slot"] or not 0 < blocked["elapsed_ns"] <= lower <= upper < 2**64:
+        raise ValueError("inconsistent queue timeout clock")
+    return lower, upper
+
+
 def queue_timeout(output, folder, fps, *, controlled=True):
     """Verify the accepted prefix even if an ordinary pressure run failed."""
     from linux_encoder import finalization_report, retry_phases
@@ -213,6 +228,8 @@ def queue_timeout(output, folder, fps, *, controlled=True):
         raise ValueError("queue timeout disagrees with published video")
     if controlled and (not blocked["polls"] or "thread" not in blocked or "unread" not in blocked):
         raise ValueError("missing timeout audio polls")
+    lower, upper = retry_clock(output, blocked)
+    blocked["clock_uncertainty_ns"] = upper - lower
     syncs = file_sync_timings(output, segments, finalization_report(output))
     if controlled and (syncs["encoding"]["thread"]["sync_ns"] < 400_000_000
                        or syncs["encoding"]["segment"] != 1):
