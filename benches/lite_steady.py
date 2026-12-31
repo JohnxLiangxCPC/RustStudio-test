@@ -1,4 +1,4 @@
-"""Continuous Lite recordings on the private graph, without deliberate interruptions."""
+"""Continuous Lite recordings on the private graph with optional isolated controls."""
 from contextlib import nullcontext
 import re
 import subprocess
@@ -38,7 +38,38 @@ def capture_failure(proc, log, error):
     return None
 
 
-def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):
+def server_window(daemon, hold):
+    """An isolated audio child only. The video server and Lite keep running."""
+    import signal
+    from pathlib import Path
+    from lite_steady_encoder import stopped
+
+    if daemon.poll() is not None or type(hold) is not bool:
+        raise ValueError("invalid private audio server trial")
+    tasks = Path("/proc") / str(daemon.pid) / "task"
+    start = time.monotonic_ns()
+    if hold:
+        daemon.send_signal(signal.SIGSTOP)
+    try:
+        if hold:
+            while not stopped(tasks):
+                if daemon.poll() is not None or time.monotonic_ns()-start >= 25_000_000:
+                    raise RuntimeError("private server did not stop")
+                time.sleep(.0005)
+        ready = time.monotonic_ns()
+        time.sleep(.012)
+        end = time.monotonic_ns()
+        if hold and not stopped(tasks):
+            raise RuntimeError("private server resumed early")
+    finally:
+        if hold:
+            daemon.send_signal(signal.SIGCONT)
+    if not 12_000_000 <= end-ready <= end-start < 50_000_000:
+        raise ValueError("unexpected server observation duration")
+    return ready, end
+
+
+def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None, audio_server=None):
     from lite_pause_retry import first_partial
     from pipewire_retry_recording import capture_links, capture_task
 
@@ -84,6 +115,13 @@ def measure(folder, wait, graph, dump, *, pressure=None, until_saved=None):
                 # prepare() chooses a CPU for FFmpeg only. The audio worker
                 # keeps the recorder's full mask for the entire take.
                 row.update(capture_cpu=None, capture_cpus=sorted(allowed), mode="inherited")
+            if "server_hold" in row:
+                if not wide or pin or not row.get("sustained") or audio_server is None:
+                    raise ValueError("server trial requires an isolated dual driver graph")
+                ready, end = server_window(audio_server, row["server_hold"])
+                row["_server_window"] = ready, end
+                row["server_ns"] = end-ready
+                time.sleep(.1)
             first = frame_count(progress) if encoder is not None else None
         with task.open("rb", buffering=0) as handle:
             window_ms = 22_000
@@ -422,7 +460,8 @@ def review_steady(row, take, text, records, graph, points):
         if bounds:
             from lite_steady_load import windows
             row["phase_ns"] = {key: b-a for key, (a, b) in windows(bounds).items()}
-        row["returns"] = track_returns(row["inputs"], text, clocks, records, load_bounds=bounds)
+        row["returns"] = track_returns(row["inputs"], text, clocks, records, load_bounds=bounds,
+                                       server_window=row.pop("_server_window", None))
         verify_runnable_comparison(text, row["inputs"], row["returns"])
         if row.get("wide"):
             for name, node in zip(INPUTS, NODES, strict=True):
@@ -509,7 +548,7 @@ def pressure_case(attempt):
 def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False,
         separate_encoder=False, pause_encoder=None, phases=False, defer_exit=False,
         second_driver=None, second_period=None, encoder_nice=None, wide=False, inherited_load=None,
-        sustained=False):
+        sustained=False, server_hold=None):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
     if type(sustained) is not bool or sustained and (
@@ -518,6 +557,10 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
         raise ValueError("sustained load requires a wide dual-driver encoder comparison with tones")
     if sustained:
         row["sustained"] = True
+    if server_hold is not None:
+        if type(server_hold) is not bool or not sustained or inherited_load != "active":
+            raise ValueError("server control requires sustained inherited load")
+        row["server_hold"] = server_hold
     if inherited_load is not None:
         # The sustained pair verifies nice 0 on every external encoder
         # thread in both takes. No encoder exists in the idle control.

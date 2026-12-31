@@ -192,6 +192,18 @@ class TailOverlap(unittest.TestCase):
         self.assertEqual(short["windows"], dict(short=5, long=1, unknown=1))
         self.assertEqual(peers, dict(none=1, short=1, other=1, unknown=1, long=1))
 
+    def test_driver_bins_omit_confirmed_rises_and_count_shared_bins_once(self):
+        from lite_steady_tones import _driver_windows
+
+        a = dict(start=-1, frames=1441, driver_clock=dict(location="ambiguous", xruns=[0, 2]))
+        b = dict(start=900, frames=1200, driver_clock=dict(location="following", xruns=[1, 1]))
+        report = _driver_windows([a]*7+[b], [1, 1, 1, 0, 1], {1: {"S"}})
+        self.assertEqual(report["windows"], dict(ambiguous_some=1, mixed=1, following_all=1))
+        self.assertEqual(report["omitted"], 2)
+        self.assertEqual(report["examples"][0]["bins"], 2)
+        self.assertEqual(report["examples"][0]["first"], 0)
+        self.assertEqual(report["examples"][0]["last"], 2)
+
     def test_direct_bins_preserve_uncertainty_across_overlapping_rises(self):
         from lite_steady_tones import _gap_windows, _short_events
 

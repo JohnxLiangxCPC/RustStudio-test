@@ -143,19 +143,31 @@ def late_by_wait(source, rows, edges, spans, omitted):
     return dict(groups=groups, omitted=missing)
 
 
-def _unpaired(row, reason, ticks, node, by_frame, before, after):
+def _unpaired(row, reason, ticks, node, by_frame, before, after, server_window):
     row["scope"] = reason
+    if reason in ("skipped", "irregular", "ambiguous"):
+        from lite_driver_steps import discontinuity
+
+        starts, ends = by_frame[before], by_frame[after]
+        clock = discontinuity(ticks, node, starts, ends)
+        if server_window is not None:
+            low, high = server_window
+            # Signed offsets on the scheduled clock, never absolute times.
+            clock["relative_ns"] = [ticks[starts[0]]["stamp"]-low, ticks[ends[-1]]["stamp"]-high]
+        row["driver_clock"] = clock
     if reason == "ambiguous":
         from lite_driver_steps import candidate_bounds
 
         # Bracket capture changes for all possible endpoints, even beyond
         # the detailed trace. Never turn a bound into a matched callback.
         bounds = candidate_bounds(ticks, (node,), by_frame[before], by_frame[after])
+        if row["driver_clock"]["xruns"] != bounds["xruns"][node]:
+            raise ValueError("inconsistent repeated counter range")
         row["capture_bounds"] = bounds["xruns"][node]
         row["skip_bounds"] = bounds["skipped"]
 
 
-def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame):
+def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame, server_window=None):
     """Match compact overflow edges only for the opt-in private tone analysis."""
     if not any(tag in text for tag in ("Private gap tail ", "Private edge ", "Private direct ")):
         return None
@@ -187,7 +199,7 @@ def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame):
             edge["peer_class"] = m[9]
         match = scope(ticks, by_frame, before, after)
         if isinstance(match, str):
-            _unpaired(edge, match, ticks, node, by_frame, before, after)
+            _unpaired(edge, match, ticks, node, by_frame, before, after, server_window)
         else:
             a, b = match
             left, right, following = (ticks[i]["inputs"][node] for i in (a, b, b+1))
@@ -211,7 +223,7 @@ def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame):
     return dict(rows=edges, omitted=remaining)
 
 
-def track_returns(inputs, text, clocks, records, *, load_bounds=None):
+def track_returns(inputs, text, clocks, records, *, load_bounds=None, server_window=None):
     both, = re.findall(r"^Lite both missing (\d+) frames$", text, re.M)
     lengths = re.findall(r"^(?:system|microphone): \d+/(\d+) aligned frames,", text, re.M)
     if len(lengths) != 2 or lengths[0] != lengths[1]:
@@ -244,7 +256,7 @@ def track_returns(inputs, text, clocks, records, *, load_bounds=None):
             row = dict(index=i, packet_index=int(ids[i][1]), start=start, frames=width)
             rows.append(row)
             if isinstance(match, str):
-                _unpaired(row, match, ticks, node, by_frame, before, end)
+                _unpaired(row, match, ticks, node, by_frame, before, end, server_window)
                 continue
             left, right = match
             packet = packet_return(text, name, i, end, ticks, paused=False)
@@ -264,7 +276,7 @@ def track_returns(inputs, text, clocks, records, *, load_bounds=None):
         result[name] = dict(omitted=omitted, summary=summarize(rows), adjacency=adjacency, rows=rows,
                             coverage=coverage, dispatch_rises=dispatch_rises(rows, ticks))
         result[name]["short_waits"] = short_waits(rows, ticks)
-        tail = tone_tail(text, name, inputs[name], rows, omitted, ticks, node, by_frame)
+        tail = tone_tail(text, name, inputs[name], rows, omitted, ticks, node, by_frame, server_window)
         if tail is not None:
             result[name]["tone_tail"] = tail
         if load_bounds is not None:

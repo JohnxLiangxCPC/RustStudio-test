@@ -19,6 +19,33 @@ def trial(scopes, times, skipped=None, route="microphone", counter=None):
 
 
 class DriverSteps(unittest.TestCase):
+    def test_discontinuity_does_not_include_the_following_rise(self):
+        from lite_driver_steps import discontinuity
+
+        ticks = [dict(sequence=i, stamp=x*10**6, duration=48, inputs={"mic": n})
+                 for i, (x, n) in enumerate([(0, 0), (1, 0), (2, 1), (4, 5), (5, 5)])]
+        result = discontinuity(ticks, "mic", [0], [2])
+        self.assertEqual(result["location"], "following")
+        self.assertEqual(result["xruns"], [1, 1])
+        self.assertEqual(result["following"], ("late", 4))
+        self.assertEqual(discontinuity(ticks, "mic", [0], [3])["location"], "between")
+        ticks[0]["duration"] = 96
+        self.assertEqual(discontinuity(ticks, "mic", [0], [2])["location"], "both")
+        ticks[1]["inputs"]["mic"] = 3
+        with self.assertRaises(ValueError):
+            discontinuity(ticks, "mic", [0], [2])
+
+    def test_repeated_endpoints_bound_a_core_with_skipped_and_duplicate_steps(self):
+        from lite_driver_steps import discontinuity
+
+        ticks = [dict(sequence=i+int(i > 1), stamp=x*10**6, duration=48, inputs={"mic": n})
+                 for i, (x, n) in enumerate([(0, 0), (0, 1), (2, 2), (2, 4), (3, 4), (3, 8)])]
+        result = discontinuity(ticks, "mic", [0, 1], [4, 5])
+        self.assertEqual(result["xruns"], [3, 8])
+        self.assertEqual(result["changes"], dict(skipped=1, repeat=2, regular=0))
+        self.assertIsNone(result["following"])
+        self.assertEqual(result["location"], "ambiguous")
+
     def test_both_repeated_endpoints_include_the_last_tick_and_skip_bounds(self):
         report = trial([("ambiguous", 1, 2)], [0, 1, 1, 2, 2], skipped=1, counter=[0, 0, 1, 1, 4])
         self.assertEqual(report["ambiguous"], dict(capture={"all": 1}, omitted=0, examples=[

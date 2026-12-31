@@ -216,6 +216,35 @@ def _short_events(missing, rises, events, joined, expected):
     return result, dict(peers)
 
 
+def _driver_windows(rows, missing, rises):
+    """Describe anomalous clocks separately from strictly matched rises."""
+    bins = {}
+    examples = []
+    total = 0
+    for index, row in enumerate(rows):
+        clock = row.get("driver_clock")
+        if clock is None:
+            continue
+        start = max(0, row["start"])
+        end = min(len(missing)*SHORT, row["start"]+row["frames"])
+        if start >= end:
+            continue
+        touched = [i for i in range(start//SHORT, (end-1)//SHORT+1) if missing[i] and i not in rises]
+        if not touched:
+            continue
+        low, high = clock["xruns"]
+        signal = "all" if low else "some" if high else "none"
+        key = clock["location"]+"_"+signal
+        for i in touched:
+            bins.setdefault(i, set()).add(key)
+        total += 1
+        if len(examples) < 6:
+            examples.append(dict(index=index, first=touched[0], last=touched[-1],
+                                 bins=len(touched), frames=row["frames"], **clock))
+    counts = Counter(next(iter(v)) if len(v) == 1 else "mixed" for v in bins.values())
+    return dict(windows=dict(counts), examples=examples, omitted=total-len(examples))
+
+
 def _repeated_edges(rows):
     """Retain bounded numeric examples separately from the per-bin counts."""
     counts = Counter()
@@ -322,6 +351,10 @@ def tone_path(text, returns, audio, frames):
             short, peers = _short_events(missing, rises, events, joined, partial["short"])
             result[name].update(short_events=short, short_peers=peers)
             result[name]["repeated_edges"] = _repeated_edges(rows)
+            driver = _driver_windows(rows, missing, rises)
+            if sum(driver["windows"].values()) > partial["without_rise"]:
+                raise ValueError("driver windows exceed unmatched bins")
+            result[name]["driver_windows"] = driver
             result[name]["exceptions"] = _exceptions(missing, evidence, outside, native, route,
                                                      joined, partial)
         if native is not None:

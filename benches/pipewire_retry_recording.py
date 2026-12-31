@@ -1517,12 +1517,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         def run(env, *args):
             return sp.check_output(args, env=env, cwd=root, timeout=5, text=True)
 
-        def server(config, directory, remote):
+        def server(config, directory, remote, *, with_process=False):
             env = dict(os.environ, XDG_RUNTIME_DIR=str(directory), XDG_CONFIG_HOME=str(directory),
                        PIPEWIRE_REMOTE=remote, PIPEWIRE_RUNTIME_DIR=str(directory), LC_ALL="C")
             daemon = start(["pipewire", "-c", config], env)
             wait_for(daemon, (directory / remote).is_socket)
-            return env
+            return (env, daemon) if with_process else env
 
         def nodes(env):
             return {o["info"]["props"]["node.name"]: (o["id"], o["info"]["props"]["object.serial"])
@@ -1543,7 +1543,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["capture_cpu"] = cpus[0]
             row["encoder_cpu"] = cpus[1] if encoder else None
         row["stage"] = "servers"
-        audio = server(config, root, REMOTE)
+        audio, audio_server = server(config, root, REMOTE, with_process=True)
         if stop_load is not None:
             run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum",
                 str(config_load["period"]))
@@ -1731,7 +1731,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 with ExitStack() as until_saved:
                     take, points = measure(folder, wait, graph, lambda: json.loads(run(audio, "pw-dump")),
                                            pressure=(row, load) if pressure else None,
-                                           until_saved=until_saved if row.get("defer_exit") else None)
+                                           until_saved=until_saved if row.get("defer_exit") else None,
+                                           audio_server=audio_server)
                     row["stage"] = "stop-steady"
                     if proc.wait(timeout=34 if pressure else 12):
                         raise ValueError("Lite did not save the steady recording")

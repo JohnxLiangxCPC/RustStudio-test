@@ -135,9 +135,11 @@ class ToneTail(unittest.TestCase):
                 "Private edge system: 64 65 450 128 0 480 L")
         by = {0: [0, 1], 480: [2, 3]}
         for values, label in [([0, 1, 2, 3], "all"), ([0, 1, 1, 3], "some"), ([2]*4, "none")]:
-            ticks = [dict(sequence=i+int(i > 1), stamp=(i//2)*10_000_000,
+            ticks = [dict(sequence=i+int(i > 1), stamp=(i//2)*10_000_000, duration=480,
                           inputs={node: value}) for i, value in enumerate(values)]
-            edge, = tone_tail(text, "system", source, rows, 1, ticks, node, by)["rows"]
+            edge, = tone_tail(text, "system", source, rows, 1, ticks, node, by, (1, 9_999_999))["rows"]
+            self.assertEqual(edge["driver_clock"]["relative_ns"], [-1, 1])
+            self.assertEqual(edge["driver_clock"]["xruns"], edge["capture_bounds"])
             evidence = {}
             labels, rises = _gap_windows([edge], 2, evidence)
             self.assertEqual(rises, {})

@@ -34,6 +34,26 @@ class SteadyFailure(unittest.TestCase):
             proc.wait.assert_called_once_with(timeout=2)
         return result
 
+    def test_server_hold_resumes_only_the_child_even_on_interrupted_sleep(self):
+        import signal
+        from unittest.mock import Mock, patch
+        from lite_steady import server_window, run
+
+        daemon = Mock(pid=123)
+        daemon.poll.return_value = None
+        with patch("lite_steady_encoder.stopped", return_value=True), \
+                patch("lite_steady.time.sleep", side_effect=RuntimeError("abort")):
+            with self.assertRaisesRegex(RuntimeError, "abort"):
+                server_window(daemon, False)
+            daemon.send_signal.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "abort"):
+                server_window(daemon, True)
+        self.assertEqual([call.args[0] for call in daemon.send_signal.call_args_list],
+                         [signal.SIGSTOP, signal.SIGCONT])
+        for value in (True, False, 1):
+            with self.assertRaisesRegex(ValueError, "server control"):
+                run(None, None, 512, server_hold=value)
+
     def test_worker_exit_precedes_failure_report(self):
         line = "Lite steady failure encoder-queue frames=77 files=2"
         for error in [ProcessLookupError(), FileNotFoundError(), ValueError()]:

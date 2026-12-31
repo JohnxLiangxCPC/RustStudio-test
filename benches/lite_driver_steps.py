@@ -30,6 +30,51 @@ def candidate_bounds(ticks, keys, starts, ends):
     return dict(endpoints=[len(starts), len(ends)], skipped=skipped, xruns=changes)
 
 
+def discontinuity(ticks, node, starts, ends):
+    """Split the guaranteed interval from changes at repeated endpoints.
+
+    The extra observation after a unique return is only a guard used by
+    scope(). Its counter must not enter the range between the packets.
+    """
+    a, b = starts[-1], ends[0]
+    if not 0 <= starts[0] <= a < b <= ends[-1] < len(ticks):
+        raise ValueError("invalid driver interval")
+    repeated = len(starts) > 1 or len(ends) > 1
+    steps = Counter()
+    changes = Counter()
+
+    def edge(i):
+        left, right = ticks[i], ticks[i+1]
+        count = right["sequence"] - left["sequence"]
+        delta = right["inputs"][node] - left["inputs"][node]
+        elapsed = frame(right["stamp"]) - frame(left["stamp"])
+        duration = left["duration"]
+        if count < 1 or delta < 0 or elapsed < 0 or duration <= 0:
+            raise ValueError("invalid discontinuous driver step")
+        kind = ("skipped" if count > 1 else "repeat" if elapsed == 0 else
+                "early" if elapsed < duration else "late" if elapsed > duration else "regular")
+        return kind, delta
+
+    for i in range(a, b):
+        kind, delta = edge(i)
+        steps[kind] += 1
+        changes[kind] += delta
+    low = sum(changes.values())
+    # A counter rise in one of the repeated endpoint runs is possible
+    # evidence only, even if every candidate has a different sequence.
+    extra = sum(edge(i)[1] for i in range(starts[0], a))
+    extra += sum(edge(i)[1] for i in range(b, ends[-1]))
+    following = edge(b) if len(ends) == 1 and b+1 < len(ticks) else None
+    inside = any(k != "regular" for k in steps)
+    after = following is not None and following[0] != "regular"
+    if not repeated and not (inside or after):
+        raise ValueError("missing driver discontinuity")
+    location = ("ambiguous" if repeated else "both" if inside and after else
+                "between" if inside else "following")
+    return dict(location=location, xruns=[low, low+extra], steps=dict(steps),
+                changes=dict(changes), following=following)
+
+
 def summarize(ticks, node, source, clocks, by_frame, bounds):
     """Keep signed frame errors for consecutive observations only.
 
