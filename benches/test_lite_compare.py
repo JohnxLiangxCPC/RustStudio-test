@@ -62,6 +62,31 @@ class CompareSaved(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(bad, ["a", "b"], self.inspect)
 
+    def test_worker_rates_allow_either_missing_without_moving_the_other_take(self):
+        row = "Audio worker incl. preview  ·  2.000 s  ·  CPU 5.01 ms/s  ·  Runnable wait <0.01 ms/s"
+        for index in range(2):
+            readings = ["unavailable", "unavailable"]
+            readings[index] = "2000000000 10010000 1"
+            text = "".join(f"Lite saved scheduling {r}\n" for r in readings)+REPORT
+            tag = f"Raw packet sizes (frames)  ·  System {(128, 1024)[index]}"
+            text = text.replace(tag, row+"\nLite comparison "+tag)
+            result = check(text, ["a", "b"], self.inspect)
+            self.assertEqual(result[index]["worker"]["wait_ns"], 1)
+            self.assertIsNone(result[1-index]["worker"])
+            for bad in (text.replace("5.01 ms/s", "5.00 ms/s"), text.replace("2000000000", "0"),
+                        text.replace("unavailable", "10 0 0"), text.replace("<0.01", "0.00")):
+                with self.assertRaises(ValueError):
+                    check(bad, ["a", "b"], self.inspect)
+
+    def test_zero_wait_requires_accounting_caveat_and_invalid_counters_fail(self):
+        from lite_compare import worker_rates
+        expected = ("Audio worker incl. preview  ·  1.001 s  ·  CPU 0.00 ms/s"
+                    "  ·  Runnable wait 0.00 ms/s (kernel wait accounting may be off)")
+        self.assertEqual(worker_rates("1000500000 0 0")["line"], expected)
+        for raw in ("", "1 -1 5", "1 2", "0 0 0", "1 2 18446744073709551616"):
+            with self.assertRaises(ValueError):
+                worker_rates(raw)
+
     def inspect(self, folder, fps, submitted):
         self.assertEqual(fps, 30)
         self.assertEqual(folder, {30: "a", 60: "b"}[submitted])

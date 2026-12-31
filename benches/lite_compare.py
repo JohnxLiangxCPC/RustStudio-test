@@ -10,6 +10,32 @@ from lite_pause_retry import first_partial
 from worker_trace_pair import NODES
 
 
+def worker_rates(raw):
+    """Compare against the full worker lifetime, independently of decoded video."""
+    if raw == "unavailable":
+        return None
+    match = re.fullmatch(r"(\d+) (\d+) (\d+)", raw)
+    if not match:
+        raise ValueError("invalid worker scheduling fields")
+    elapsed, runtime, wait = map(int, match.groups())
+    if elapsed <= 0 or max(runtime, wait) >= 1 << 64:
+        raise ValueError("invalid worker counters")
+
+    def rate(ns):
+        amount = Fraction(ns*1000, elapsed)
+        if 0 < amount < Fraction(1, 100):
+            return "<0.01"
+        rounded = int(amount*100+Fraction(1, 2))
+        return f"{rounded//100}.{rounded%100:02d}"
+
+    ms = (elapsed+500_000)//1_000_000
+    line = (f"Audio worker incl. preview  ·  {ms//1000}.{ms%1000:03d} s  ·  CPU {rate(runtime)} ms/s"
+            f"  ·  Runnable wait {rate(wait)} ms/s")
+    if not wait:
+        line += " (kernel wait accounting may be off)"
+    return dict(elapsed_ns=elapsed, runtime_ns=runtime, wait_ns=wait, line=line)
+
+
 def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin_first=False):
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
@@ -25,7 +51,12 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             raise ValueError("worker CPU count differs from the native mask")
     if any(values and (len(values) != 2 or min(values) < 1) for values in (opened, cpus)):
         raise ValueError("incomplete CPU comparison")
-    rows = len(cpus) + len(opened)
+    timings = [worker_rates(raw) for raw in re.findall(r"^Lite saved scheduling (.*)$", text, re.M)]
+    if timings and len(timings) != 2:
+        raise ValueError("incomplete worker scheduling comparison")
+    if not timings:
+        timings = [None, None]
+    rows = len(cpus) + len(opened) + sum(t is not None for t in timings)
     if len(counts) != 2 or len(inputs) != 2 or not 13+rows <= len(lines) <= 15+rows or len(packets) != 4:
         raise ValueError("incomplete saved comparison")
     if "Buffer gaps per minute" not in lines[0] or "Shared frames" not in lines[-1]:
@@ -35,7 +66,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     for index, label in enumerate(("Previous", "Latest")):
         decoded = inspect(folders[index], 30, counts[index])
         frames = decoded["pictures"] * 1600
-        offset = 2 + (5 + rows//2) * index
+        offset = 2 + (5 + bool(cpus) + bool(opened) + (timings[0] is not None)) * index
         request = second_request if index else 960
         if lines[offset] != f"{label}  ·  720p30  ·  {frames/48000:.3f} s  ·  {request} frames requested":
             raise ValueError("wrong saved duration, mode or latency request")
@@ -51,6 +82,10 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
                 message += ". If your launcher restricts CPUs, compare a take with normal desktop settings."
             if lines[offset] != message:
                 raise ValueError("wrong worker CPU count or advice")
+        if timings[index] is not None:
+            offset += 1
+            if lines[offset] != timings[index]["line"]:
+                raise ValueError("wrong worker scheduling rate or coverage")
         sizes = []
         for lo, hi in packets[index*2:index*2+2]:
             if not 0 < int(lo) <= int(hi):
@@ -79,6 +114,8 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             if lines[offset+2+i] != f"{name}  ·  {n} {unit}  ·  {amount} ms/min":
                 raise ValueError("comparison disagrees with saved holes or decoded duration")
         outputs.append(dict(holes=holes, packets=sizes, decoded=decoded))
+        if any(timings):
+            outputs[-1]["worker"] = timings[index]
         if single:
             outputs[-1]["rates"] = single[index]
         if opened:

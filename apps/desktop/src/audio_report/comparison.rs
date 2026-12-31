@@ -17,6 +17,8 @@ struct Saved {
     worker_cpus_at_open: Option<u32>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     worker_cpus: Option<u32>,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    worker_timing: Option<studio_platform::linux::audio::DispatchTiming>,
 }
 
 // Packet lengths describe the whole raw input, including rejected packets.
@@ -43,6 +45,39 @@ fn packet_range(timing: studio_recorder::InputTiming) -> Option<(u64, u64)> {
         .then_some((min, max))
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn append_worker_rates(
+    text: &mut String,
+    timing: Option<studio_platform::linux::audio::DispatchTiming>,
+) {
+    let Some(t) = timing.filter(|t| !t.elapsed.is_zero()) else {
+        return;
+    };
+    // Counters span preview and capture. Saved video duration can be much shorter.
+    let elapsed = t.elapsed.as_nanos();
+    let rate = |ns: u64| {
+        let scaled = u128::from(ns) * 100_000;
+        if ns > 0 && scaled < elapsed {
+            return String::from("<0.01");
+        }
+        let rounded = (scaled + elapsed / 2) / elapsed;
+        format!("{}.{:02}", rounded / 100, rounded % 100)
+    };
+    let ms = (elapsed + 500_000) / 1_000_000;
+    write!(
+        text,
+        "\nAudio worker incl. preview  ·  {}.{:03} s  ·  CPU {} ms/s  ·  Runnable wait {} ms/s",
+        ms / 1000,
+        ms % 1000,
+        rate(t.runtime_ns),
+        rate(t.runnable_wait_ns)
+    )
+    .unwrap();
+    if t.runnable_wait_ns == 0 {
+        text.push_str(" (kernel wait accounting may be off)");
+    }
+}
+
 impl Saved {
     fn capture(take: &crate::Recorder, control: &Control) -> Option<Self> {
         let saved = Self {
@@ -61,6 +96,8 @@ impl Saved {
             worker_cpus_at_open: control.audio_cpus_at_open(),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             worker_cpus: control.audio_cpus_at_stop(),
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            worker_timing: control.audio_worker_timing(),
         };
         for (i, input) in take.saved_inputs.as_ref()?.iter().enumerate() {
             super::unmatched_waiting_frames(take.missing[i], input)?;
@@ -103,6 +140,7 @@ impl Saved {
             if self.worker_cpus == Some(1) && self.holes != [0, 0] {
                 text.push_str(". If your launcher restricts CPUs, compare a take with normal desktop settings.");
             }
+            append_worker_rates(text, self.worker_timing);
         }
         if self.packets.iter().any(Option::is_some) {
             text.push_str("\nRaw packet sizes (frames)");
@@ -310,7 +348,68 @@ mod tests {
             worker_cpus_at_open: None,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             worker_cpus: None,
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            worker_timing: None,
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn comparison_worker_rates_use_preview_time_and_preserve_unknowns() {
+        let mut a = take(48000, [128, 0], 0);
+        let mut b = take(96000, [0, 0], 0);
+        let timing = studio_platform::linux::audio::DispatchTiming {
+            elapsed: std::time::Duration::from_secs(4),
+            runtime_ns: 100_000_000,
+            runnable_wait_ns: 1,
+            timeslices: 1,
+        };
+        a.worker_timing = Some(timing);
+        b.worker_timing = Some(studio_platform::linux::audio::DispatchTiming {
+            elapsed: std::time::Duration::ZERO,
+            ..timing
+        });
+        let text = report(a, b);
+        let (previous, latest) = text.split_once("Latest").unwrap();
+        assert!(previous.contains("4.000 s  ·  CPU 25.00 ms/s  ·  Runnable wait <0.01 ms/s"));
+        assert!(!latest.contains("Runnable wait"));
+        assert!(!text.contains("accounting may be off"));
+        b.worker_timing = a.worker_timing;
+        a.worker_timing = None;
+        let text = report(a, b);
+        let (previous, latest) = text.split_once("Latest").unwrap();
+        assert!(!previous.contains("Runnable wait"));
+        assert!(latest.contains("CPU 25.00 ms/s"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn comparison_worker_rates_copy_zero_and_round_each_worker_independently() {
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        let mut a = take(48000, [128, 0], 0);
+        let mut b = take(48000, [0, 0], 0);
+        let timing = studio_platform::linux::audio::DispatchTiming {
+            elapsed: std::time::Duration::from_secs(2),
+            runtime_ns: 10_010_000,
+            runnable_wait_ns: 0,
+            timeslices: 15,
+        };
+        a.worker_timing = Some(timing);
+        b.worker_timing = Some(studio_platform::linux::audio::DispatchTiming {
+            elapsed: std::time::Duration::from_millis(2500),
+            runnable_wait_ns: 25_000,
+            ..timing
+        });
+        app.recorder.gap_comparison.push(Some(a));
+        app.recorder.gap_comparison.push(Some(b));
+        let text = copy_comparison(&mut app, egui::vec2(480.0, 900.0));
+        assert_eq!(text, report(a, b));
+        let (previous, latest) = text.split_once("Latest").unwrap();
+        assert!(previous.contains("2.000 s  ·  CPU 5.01 ms/s  ·  Runnable wait 0.00 ms/s"));
+        assert!(previous.contains("kernel wait accounting may be off"));
+        assert!(latest.contains("2.500 s  ·  CPU 4.00 ms/s  ·  Runnable wait 0.01 ms/s"));
+        assert!(!latest.contains("accounting may be off"));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
