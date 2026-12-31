@@ -6,6 +6,7 @@ import subprocess as sp
 
 
 SHORT_NS = 500_000
+EXTERNAL_NS = {"short": SHORT_NS, "100us": 100_000}
 
 
 def read_slice(text):
@@ -37,14 +38,13 @@ def begin(recorder, worker, mode):
         if actual != SHORT_NS or leader <= SHORT_NS:
             raise ValueError("expected only the capture worker to request the short slice")
         return identity, dict(mode=mode, leader_ns=leader, active_ns=actual)
-    if mode not in ("inherited", "short"):
+    if mode != "inherited" and mode not in EXTERNAL_NS:
         raise ValueError("invalid capture slice comparison")
     identity, baseline = inspect(recorder, worker)
     if baseline <= SHORT_NS:
         raise ValueError("short slice would not reduce the default")
-    target = baseline
-    if mode == "short":
-        target = SHORT_NS
+    target = EXTERNAL_NS.get(mode, baseline)
+    if mode in EXTERNAL_NS:
         sp.run(["chrt", "--other", "--sched-runtime", str(target), "--pid", "0", worker.name],
                check=True, timeout=2)
     if inspect(recorder, worker) != (identity, target):

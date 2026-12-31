@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-from capture_slice import SHORT_NS
+from capture_slice import EXTERNAL_NS, SHORT_NS
 from full_hd_one_packet_report import summarize
 
 
@@ -153,11 +153,13 @@ def recording_conditions(take):
             raise ValueError("expected CLI startup without an external change")
         base = config.get("leader_ns")
     else:
-        if mode not in ("short", "inherited") or "leader_ns" in config:
+        if mode == "100us" and take.get("slice_cycles_only") is not True:
+            raise ValueError("100 us requires an isolated cycle control")
+        if mode not in ("inherited", *EXTERNAL_NS) or "leader_ns" in config:
             raise ValueError("expected an external capture slice comparison")
         base = config.get("baseline_ns")
     if (type(base) is not int or base <= SHORT_NS or type(config.get("active_ns")) is not int
-            or config["active_ns"] != (base if mode == "inherited" else SHORT_NS)):
+            or config["active_ns"] != (base if mode == "inherited" else EXTERNAL_NS.get(mode, SHORT_NS))):
         raise ValueError("unverified capture time slice")
     cgroup = take["cgroup"]
     quota = cgroup["quota_us"]
@@ -210,6 +212,8 @@ def measure(take, *, ordinary=False, packet_clocks=False):
     if take["stage"] != "complete" or "discontinuity" in take:
         raise ValueError("incomplete capture or broken clock")
     mode, settings, totals = recording_conditions(take)
+    if take.get("slice_cycles_only"):
+        raise ValueError("use cycle controls for two-checkpoint profiles")
     read = packet_schedule if packet_clocks else ordinary_schedule if ordinary else profiled_schedule
     observations = read(take)
     check_counts(observations)

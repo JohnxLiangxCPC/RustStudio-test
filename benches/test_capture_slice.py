@@ -31,6 +31,19 @@ class CaptureSliceTests(TestCase):
 
     @patch("capture_slice.sp.run")
     @patch("capture_slice.inspect")
+    def test_100us_checks_effective_value_without_falling_back(self, read, run):
+        read.side_effect = [(11, 2100000), (11, 100000), (11, 100000)]
+        token = begin(self.child, self.task, "100us")
+        self.assertEqual(finish(self.child, self.task, token),
+                         dict(mode="100us", baseline_ns=2100000, active_ns=100000))
+        run.assert_called_once_with(["chrt", "--other", "--sched-runtime", "100000", "--pid", "0", "301"],
+                                    check=True, timeout=2)
+        read.side_effect = [(11, 2100000), (11, 500000)]
+        with self.assertRaisesRegex(ValueError, "not applied"):
+            begin(self.child, self.task, "100us")
+
+    @patch("capture_slice.sp.run")
+    @patch("capture_slice.inspect")
     def test_control_and_replaced_task(self, read, run):
         read.return_value = (11, 2100000)
         token = begin(self.child, self.task, "inherited")

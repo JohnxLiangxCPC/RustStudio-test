@@ -115,17 +115,21 @@ class MinuteTests(unittest.TestCase):
     def test_cycle_only_slice_control_needs_matched_workload(self):
         settings = dict(trace_cycles=True, extra_encoder=True, encoder_nice=0, player_frames=128,
                         expect_first="system")
-        for mode in ("inherited", "native"):
+        for mode in ("inherited", "native", "short", "100us"):
             with self.subTest(mode=mode), patch.object(hd, "ExitStack", side_effect=RuntimeError("start trial")):
                 options = dict(settings, capture_slice=mode)
                 with self.assertRaisesRegex(RuntimeError, "start trial"):
                     hd.trial(None, None, None, None, {}, **options)
                 for bad in (dict(encoder_batch=True), dict(encoder_fps=25), dict(encoder_nice=10),
-                            dict(player_frames=256), dict(capture_slice="short"), dict(trace_encoder=True),
+                            dict(player_frames=256), dict(capture_slice="invalid"), dict(trace_encoder=True),
                             dict(expect_first="microphone"), dict(trace_driver_timers=True), dict(aac_edits=True),
                             dict(packet_clocks_only=True), dict(no_profiler=True), dict(decode_audio_gaps=True)):
                     with self.subTest(change=bad), self.assertRaises(ValueError):
                         hd.trial(None, None, None, None, {}, **(options | bad))
+
+        for change in (dict(paired_workers=True), dict(trace_cycles=False, no_gap_trace=True, no_profiler=True)):
+            with self.assertRaisesRegex(ValueError, "slice comparison"):
+                hd.trial(None, None, None, None, {}, capture_slice="100us", **(settings | change))
 
     def test_unprofiled_rejects_missing_ordinary_mode_and_graph_claims(self):
         for quantum, options in ((None, {}), (128, dict(no_gap_trace=True)),

@@ -59,6 +59,19 @@ class CycleControls(TestCase):
         self.assertEqual(row["events"], [])
         self.assertEqual(row["other_shared"], 128)
 
+    def test_post_start_changes_require_the_exact_observed_slice(self):
+        for mode, ns in (("100us", 100000), ("short", 500000)):
+            take = cycle_take()
+            config = take["capture_slice"]
+            config.update(mode=mode, active_ns=ns)
+            self.assertEqual(cycle_controls([take])[0]["mode"], mode)
+            config["active_ns"] = 600000-ns
+            with self.assertRaisesRegex(ValueError, "unverified"):
+                cycle_controls([take])
+            config.update(active_ns=ns, leader_ns=2100000)
+            with self.assertRaisesRegex(ValueError, "external"):
+                cycle_controls([take])
+
     def test_short_wait_can_cover_both_notification_intervals(self):
         from test_full_hd_wake import example as wake
         row = cycle_take()

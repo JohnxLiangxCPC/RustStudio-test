@@ -315,11 +315,12 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
     # Keep the same encoder, requested period and AAC layout as the
     # recorder-only trial. Add pw-profiler without continuous worker reads.
     cycle_control = (trace_cycles and not paired_workers and not no_profiler
-                     and capture_slice in ("inherited", "native") and player_frames == 128
+                     and capture_slice in ("inherited", "native", "short", "100us") and player_frames == 128
                      and quantum is None and expect_first == "system" and encoder_fps == 30
                      and not (trace_wakeups or trace_encoder or trace_driver_timers
                               or decode_audio_gaps or aac_edits or gst_aac))
-    if capture_slice is not None and (capture_slice not in ("inherited", "short", "native")
+    if capture_slice is not None and (capture_slice not in ("inherited", "short", "native", "100us")
+                                      or (capture_slice == "100us" and not cycle_control)
                                       or (capture_slice == "native" and paired_workers
                                           and not (aac_edits and decode_audio_gaps))
                                       or not (paired_workers or no_profiler or cycle_control)
@@ -945,8 +946,9 @@ if __name__ == "__main__":
                         help="also compare per-file GStreamer avdec_aac playback with both FFmpeg decodes")
     parser.add_argument("--trace-encoder", action="store_true",
                         help="sample the auxiliary FFmpeg CPU clock around final SPA waits")
-    parser.add_argument("--capture-slice", choices=("inherited", "short", "native"),
-                        help="use the inherited slice, chrt after startup (short), or the CLI from startup (native)")
+    parser.add_argument("--capture-slice", choices=("inherited", "short", "native", "100us"),
+                        help="inherit, use 500 us from startup (native), or apply chrt at the first checkpoint "
+                             "(short for 500 us, 100us for cycle-only trials)")
     parser.add_argument("--paired-delay-us", type=int, choices=(100, 1000),
                         help="pause after each paired read in microseconds (default 1000)")
     parser.add_argument("--paired-workers", action="store_true",

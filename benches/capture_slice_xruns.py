@@ -251,16 +251,16 @@ def repeated_doubles(take):
 
 
 def cycle_controls(takes):
-    """Keep two-read controls separate from paired samplers. Never pool a failed clock."""
+    """Keep startup and post-start controls distinct. Never pool a failed clock."""
     if not takes:
         raise ValueError("no recordings")
     rows = []
     for i, take in enumerate(takes, 1):
         mode, _, media = recording_conditions(take)
         if (take.get("slice_cycles_only") is not True or take.get("gap_trace") is not True
-                or take.get("profiler") is False or mode not in ("inherited", "native")
+                or take.get("profiler") is False or mode not in ("inherited", "native", "short", "100us")
                 or {"paired_workers", "one_packet", "aac_cuts", "aac_losses", "driver_deadlines"}.intersection(take)):
-            raise ValueError("expected startup slices with only cycle profiling")
+            raise ValueError("expected isolated slices with only cycle profiling")
         sample = take["capture_schedule"]
         check_counts(sample)
         if (not 56_000_000_000 <= sample["inner_ns"] <= sample["outer_ns"] <= 58_000_000_000
