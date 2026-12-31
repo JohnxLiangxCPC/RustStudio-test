@@ -1,7 +1,7 @@
-name: Verify Linux recording payload sizes on two Debian desktop baselines
+name: Check stripped Lite, unchanged Cargo binary and isolated rollback
 on:
   push:
-    branches: [probe/lite-debian-installed-allocations-20261231]
+    branches: [probe/lite-debian-symbols-20261231]
 permissions:
   contents: read
 jobs:
@@ -12,6 +12,16 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Check both CLI package modes with a small ELF fixture
+        shell: bash
+        run: |
+          set -o pipefail
+          docker run --rm -v "$PWD:/project:ro" -w /project debian:trixie-slim bash -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3
+            python3 -B -m unittest discover -s packaging/debian -p test_build.py -v
+          ' 2>&1 | tee "$RUNNER_TEMP/fixture" || { tail -15 "$RUNNER_TEMP/fixture" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/fixture" | sed 's/^/::notice::/'
       - name: Rebuild notices from locked normal dependencies
         shell: bash
         run: |
@@ -23,64 +33,45 @@ jobs:
         run: |
           python3 -B -m unittest discover -s benches -p 'test_debian_*.py' -v 2>&1 | tee unit.log || { tail -12 unit.log | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' unit.log | sed 's/^/::notice::/'
-          cat > trial.py <<'PY'
+          cat > compare.py <<'PY'
           from pathlib import Path
-          import build, os, hashlib
-          binary, version = build.build()
-          archive = Path("lite.deb").resolve()
-          import codec_trial, local_plugins, json, subprocess, tempfile
-          source,=Path("sources").glob("gst-plugins-bad1.0-*/")
-          upstream,=Path("sources").glob("*.deb")
-          epoch=int(os.environ["SOURCE_DATE_EPOCH"])
-          default=Path("default.deb").resolve()
-          raw=Path("symbols.deb").resolve()
-          build.package(binary,version,raw,epoch)
-          def sha(p):
-              return hashlib.sha256(p.read_bytes()).hexdigest()
-          def sections(p):
-              with tempfile.TemporaryDirectory() as tmp:
-                  f=Path(tmp)/"dump"
-                  out={}
-                  for n in (".text",".rodata"):
-                      subprocess.run(["objcopy","--dump-section",n+"="+str(f),p,Path(tmp)/"out"],check=True)
-                      out[n]=[f.stat().st_size,sha(f)]
-                  return out
-          stripped=Path("stripped").resolve()
-          subprocess.run(["strip","--strip-all","-o",stripped,binary],check=True)
-          assert sections(binary)==sections(stripped)
-          assert stripped.stat().st_size<binary.stat().st_size
-          subprocess.run(["python3","-B","packaging/font_notices.py",stripped,"--target","x86_64-unknown-linux-gnu","--check","packaging/FONT-NOTICES.txt"],check=True)
-          sizes={name:[p.stat().st_size,sha(p)] for name,p in [("original",binary),("stripped",stripped),("unstripped_deb",raw)]}
-          sizes["sections"]=sections(binary)
-          binary=stripped
-          build.package(binary,version,default,epoch)
-          digest=hashlib.sha256(default.read_bytes()).hexdigest()
-          print("::notice::Default",digest)
-          build.package(binary,version,archive,epoch,plugin_sources=(upstream,source))
-          with tempfile.TemporaryDirectory() as tmp:
-              subprocess.run(["dpkg-deb","-x",archive,tmp],check=True)
-              enc=codec_trial.trial(Path(tmp)/local_plugins.DIRECTORY)
-              assert enc["video"]["openh264_drain_diagnostics"]==0
-              Path("encoded.json").write_text(json.dumps(enc))
-          sizes["default"]=[default.stat().st_size,sha(default)]
-          sizes["local"]=[archive.stat().st_size,sha(archive)]
-          Path("sizes.json").write_text(json.dumps(sizes))
-          print("::notice::Sizes",json.dumps(sizes))
+          import hashlib, json, subprocess
+          def summary(p):
+              return [p.stat().st_size,hashlib.sha256(p.read_bytes()).hexdigest()]
+          data={}
+          for name in ("default","diagnostics"):
+              archive=Path(name+".deb")
+              subprocess.run(["dpkg-deb","-x",archive,name],check=True)
+              binary=Path(name)/"usr/bin/ruststudio-lite"
+              result=subprocess.check_output([binary,"--version"],text=True)
+              assert result=="RustStudio Lite 0.1.0 (linux x86_64) recording=enabled\n"
+              def field(key):
+                  return subprocess.check_output(["dpkg-deb","-f",archive,key],text=True).strip()
+              data[name]=dict(binary=summary(binary),deb=summary(archive),installed_kib=int(field("Installed-Size")),
+                              dependencies=field("Depends"),notice=summary(Path(name)/"usr/share/doc/ruststudio-lite/CARGO-NOTICES.txt"))
+          a,b=data.values()
+          assert a["notice"]==b["notice"] and a["dependencies"]==b["dependencies"]
+          assert b["binary"]==summary(Path("target/release/desktop"))
+          assert a["binary"][0]<b["binary"][0] and a["deb"][0]<b["deb"][0] and a["installed_kib"]<b["installed_kib"]
+          life=json.loads(Path("lifecycle.json").read_bytes())
+          assert life["sha256"]==a["deb"][1]
+          assert life["stages"][-1]=="minimal_purge"
+          data["lifecycle"]=life
+          raw=(json.dumps(data,indent=2)+"\n").encode()
+          import gzip,base64
+          print("::notice::LINKED",len(raw),hashlib.sha256(raw).hexdigest())
+          data=base64.b64encode(gzip.compress(raw)).decode()
+          parts=[data[i:i+3500] for i in range(0,len(data),3500)]
+          for i,part in enumerate(parts,1):
+              print(f"::notice::BYTES {i}/{len(parts)} {part}")
           PY
           docker run --rm -v "$PWD:/project" -w /project -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" \
             -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup -e SOURCE_DATE_EPOCH=1798618804 \
             -e UID_RUNNER="$(id -u)" -e GID_RUNNER="$(id -g)" debian:trixie-slim bash -ec '
             export DEBIAN_FRONTEND=noninteractive
             export PATH="/cargo/bin:$PATH"
-            sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
             apt-get update -qq
-            apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev util-linux meson ninja-build libopenh264-dev libvo-aacenc-dev gstreamer1.0-tools gstreamer1.0-plugins-base ffmpeg
-            mkdir -p sources
-            cd sources
-            apt-get download gstreamer1.0-plugins-bad
-            v=$(dpkg-deb -f ./*.deb Version)
-            apt-get source --only-source "gst-plugins-bad1.0=$v"
-            cd ..
+            apt-get install -y --no-install-recommends build-essential desktop-file-utils dpkg-dev python3 pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev util-linux
             export CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=true HOME=/tmp
             as_runner() { setpriv --reuid="$UID_RUNNER" --regid="$GID_RUNNER" --clear-groups "$@"; }
             echo "::notice::Debian $(cat /etc/debian_version) $(dpkg-query -W dpkg) epoch $SOURCE_DATE_EPOCH"
@@ -88,143 +79,8 @@ jobs:
             as_runner python3 -B -m unittest discover -s packaging/debian -v 2>&1 | tee /tmp/tests.log
             grep "^OK$" /tmp/tests.log
             grep "^Ran " /tmp/tests.log | sed "s/^/::notice::/"
-            as_runner python3 -B trial.py
+            as_runner python3 -B packaging/debian/build.py default.deb
+            as_runner python3 -B packaging/debian/build.py --keep-symbols diagnostics.deb
+            as_runner python3 -B packaging/debian/lifecycle.py > lifecycle.json
+            as_runner python3 -B compare.py
           ' 2>&1 | tee "$RUNNER_TEMP/debian" || { tail -10 "$RUNNER_TEMP/debian" | tac | sed 's/^/::error::/'; exit 1; }
-      - name: Create matching clean desktop snapshots
-        shell: bash
-        run: |
-          cat > baseline.sh <<'SH'
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-          apt-get update -qq
-          baseline=("$@" wireplumber pipewire-pulse python3)
-          apt-get install -y --no-install-recommends "${baseline[@]}"
-          dpkg-query -W "${baseline[@]}" apt dpkg > baseline
-          dpkg-query -W | LC_ALL=C sort > packages
-          mkdir indexes
-          for f in /var/lib/apt/lists/*_binary-amd64_Packages*; do
-            /usr/lib/apt/apt-helper cat-file "$f" > "indexes/$(basename "$f" .lz4)"
-          done
-          SH
-          cat > download.sh <<'SH'
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-          args=(--no-install-recommends -o Dir::Cache::archives=/tmp/archives install "/project/$VARIANT.deb")
-          apt-get -s "${args[@]}" > plan
-          cat plan
-          mkdir -p archives/partial
-          apt-get -y --download-only "${args[@]}"
-          ls -l archives/*.deb || true
-          python3 -B /project/benches/debian_size.py --downloaded archives "/project/$VARIANT.deb" plan indexes/* > report.json
-          cat report.json
-          SH
-          cat > offline.sh <<'SH'
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-          test "$(ls /sys/class/net)" = lo
-          apt-get -y --no-install-recommends -o Dir::Cache::archives=/tmp/archives install "/project/$VARIANT.deb"
-          dpkg --audit > audit
-          test ! -s audit
-          apt-get check
-          python3 -B /project/benches/debian_installed.py report.json > installed.json
-          ruststudio-lite --version | tee version
-          grep -Fx 'RustStudio Lite 0.1.0 (linux x86_64) recording=enabled' version
-          python3 -B - <<'PY'
-          from pathlib import Path
-          import hashlib, json, subprocess, base64, zlib, os, ctypes
-          def sha(p):
-              return hashlib.sha256(p.read_bytes()).hexdigest()
-          r=json.loads(Path("report.json").read_bytes())
-          for name,row in r["dependencies"].items():
-              v=subprocess.check_output(["dpkg-query","-W","--showformat=${Version} ${db:Status-Status}",name],text=True)
-              assert v == row["version"] + " installed", (name,v)
-
-          r["baseline"]=dict(debian=Path("/etc/debian_version").read_text().strip(), packages=dict(line.split() for line in Path("baseline").read_text().splitlines()),
-              count=len(Path("packages").read_text().splitlines()), package_list_sha256=sha(Path("packages")),
-              indexes={p.name:sha(p) for p in sorted(Path("indexes").iterdir())})
-          r["installed_version"]=Path("version").read_text().strip()
-          r["installed"]=json.loads(Path("installed.json").read_bytes())
-          r["strip"]=json.loads(Path("/project/sizes.json").read_bytes())
-          variant=os.environ["VARIANT"]
-          local=variant=="lite"
-          exe=Path("/usr/lib/ruststudio-lite/desktop" if local else "/usr/bin/ruststudio-lite")
-          assert sha(exe)==r["strip"]["stripped"][1]
-          assert r["archive_sha256"]==r["strip"]["local" if local else "default"][1]
-          folder=Path("/usr/lib/ruststudio-lite/gstreamer-1.0" if local else "/usr/lib/x86_64-linux-gnu/gstreamer-1.0")
-          if local:
-              r["encoding"]=json.loads(Path("/project/encoded.json").read_text())
-              assert r["within_download_limit"]
-              assert "gstreamer1.0-plugins-bad" not in r["dependencies"]
-              os.environ["GST_PLUGIN_PATH_1_0"]=str(folder)
-          else:
-              assert "gstreamer1.0-plugins-bad" in r["dependencies"]
-          gst=ctypes.CDLL("libgstreamer-1.0.so.0")
-          gst.gst_init(None, None)
-          gst.gst_element_factory_make.argtypes=(ctypes.c_char_p, ctypes.c_char_p)
-          gst.gst_element_factory_make.restype=ctypes.c_void_p
-          gst.gst_object_unref.argtypes=(ctypes.c_void_p,)
-          gst.gst_object_unref.restype=None
-          r["factories"]=["appsrc","appsink","capsfilter","videoconvert","openh264enc","voaacenc"]
-          for name in r["factories"]:
-              element=gst.gst_element_factory_make(name.encode(), None)
-              assert element, name
-              gst.gst_object_unref(element)
-          gst.gst_registry_get.restype=ctypes.c_void_p
-          gst.gst_registry_find_plugin.argtypes=(ctypes.c_void_p,ctypes.c_char_p)
-          gst.gst_registry_find_plugin.restype=ctypes.c_void_p
-          gst.gst_plugin_get_filename.argtypes=(ctypes.c_void_p,)
-          gst.gst_plugin_get_filename.restype=ctypes.c_char_p
-          r["loaded"]={}
-          for name,stream in [("openh264","video"),("voaacenc","audio")]:
-              plug=gst.gst_registry_find_plugin(gst.gst_registry_get(),name.encode())
-              assert plug,name
-              actual=Path(gst.gst_plugin_get_filename(plug).decode())
-              assert actual==folder/("libgst"+name+".so")
-              if local: assert sha(actual)==r["encoding"][stream]["plugin_sha256"]
-              r["loaded"][name]=dict(path=str(actual),bytes=actual.stat().st_size,sha256=sha(actual))
-              gst.gst_object_unref(plug)
-          data=base64.b64encode(zlib.compress(json.dumps(r,sort_keys=True).encode(),9)).decode()
-          for i in range(0,len(data),3000):
-              print("::notice::Receipt",os.environ["PROFILE"],i,data[i:i+3000])
-          PY
-          SH
-          cat > run_trial.sh <<'SH'
-          set -euo pipefail
-          name="$1"
-          docker run -d --rm --name "$name" -e PROFILE="$name" -e VARIANT="$2" -v "$PWD:/project:ro" -w /tmp "$3" sleep infinity
-          trap 'docker stop -t 1 "$name" >/dev/null' EXIT
-          docker exec "$name" bash /project/download.sh
-          docker network disconnect bridge "$name"
-          docker exec "$name" bash /project/offline.sh
-          SH
-          docker image inspect debian:trixie-slim --format '{{index .RepoDigests 0}}' | sed 's/^/::notice::Image /'
-          prepare() {
-            name="$1"
-            shift
-            docker run --name "snapshot-$name" -v "$PWD:/project:ro" -w /tmp debian:trixie-slim bash /project/baseline.sh "$@" > "$RUNNER_TEMP/$name" 2>&1 || { tail -8 "$RUNNER_TEMP/$name" | sed 's/^/::error::/'; return 1; }
-            docker commit "snapshot-$name" "base-$name"
-          }
-          prepare gnome gnome-shell gnome-session xdg-desktop-portal-gnome &
-          p=$!
-          prepare plasma plasma-workspace kwin-wayland xdg-desktop-portal-kde
-          wait "$p"
-      - name: Verify gnome with lite codecs
-        shell: bash
-        if: ${{ !cancelled() && hashFiles('run_trial.sh') != '' }}
-        run: |
-          bash run_trial.sh gnome-lite lite base-gnome 2>&1 | tee "$RUNNER_TEMP/gnome-lite" || { tail -9 "$RUNNER_TEMP/gnome-lite" | tac | sed 's/^/::error::/'; exit 1; }
-      - name: Verify gnome with default codecs
-        shell: bash
-        if: ${{ !cancelled() && hashFiles('run_trial.sh') != '' }}
-        run: |
-          bash run_trial.sh gnome-default default base-gnome 2>&1 | tee "$RUNNER_TEMP/gnome-default" || { tail -9 "$RUNNER_TEMP/gnome-default" | tac | sed 's/^/::error::/'; exit 1; }
-      - name: Verify plasma with lite codecs
-        shell: bash
-        if: ${{ !cancelled() && hashFiles('run_trial.sh') != '' }}
-        run: |
-          bash run_trial.sh plasma-lite lite base-plasma 2>&1 | tee "$RUNNER_TEMP/plasma-lite" || { tail -9 "$RUNNER_TEMP/plasma-lite" | tac | sed 's/^/::error::/'; exit 1; }
-      - name: Verify plasma with default codecs
-        shell: bash
-        if: ${{ !cancelled() && hashFiles('run_trial.sh') != '' }}
-        run: |
-          bash run_trial.sh plasma-default default base-plasma 2>&1 | tee "$RUNNER_TEMP/plasma-default" || { tail -9 "$RUNNER_TEMP/plasma-default" | tac | sed 's/^/::error::/'; exit 1; }

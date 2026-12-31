@@ -153,4 +153,5 @@ if __name__ == "__main__":
     binary, version = build.build()
     epoch = int(os.getenv("SOURCE_DATE_EPOCH") or subprocess.check_output(
         ["git", "log", "-1", "--format=%ct"], cwd=build.ROOT))
-    print(json.dumps(exercise(binary, version, epoch)))
+    with build.payload(binary) as program:
+        print(json.dumps(exercise(program, version, epoch)))

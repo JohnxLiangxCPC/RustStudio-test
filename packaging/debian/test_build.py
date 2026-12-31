@@ -21,6 +21,52 @@ class LitePackage(unittest.TestCase):
         self.archive = self.root / "app.deb"
         self.cargo = self.enterContext(patch("build.cargo_notices", return_value=b"cargo notices"))
 
+    def test_only_packaging_copy_is_stripped_and_already_stripped_inputs_work(self):
+        source = b'#include <stdio.h>\nint main(void) { return puts("recording") < 0; }\n'
+        subprocess.run(["cc", "-g", "-x", "c", "-", "-o", self.binary], input=source, check=True)
+        original = self.binary.read_bytes()
+        with build.payload(self.binary) as staged:
+            self.assertNotEqual(staged, self.binary)
+            self.assertLess(staged.stat().st_size, len(original))
+            self.assertEqual(subprocess.check_output([staged]), b"recording\n")
+            with build.payload(staged) as again:
+                self.assertEqual(again.read_bytes(), staged.read_bytes())
+        self.assertFalse(staged.exists())
+        with build.payload(self.binary, keep_symbols=True) as unchanged:
+            self.assertEqual(unchanged, self.binary)
+        self.assertEqual(self.binary.read_bytes(), original)
+
+    def test_modified_section_or_larger_binary_never_reaches_packager(self):
+        for extra in (b"", b"x"):
+            def strip(args, check):
+                Path(args[3]).write_bytes(self.binary.read_bytes() + extra)
+            with (patch("build.subprocess.run", side_effect=strip),
+                  patch("build.section_hashes", side_effect=[{".text": "1"}, {".text": "2"}]),
+                  self.assertRaisesRegex(ValueError, "required ELF section")):
+                with build.payload(self.binary):
+                    self.fail("unverified executable")
+
+    @patch("build.dependencies", return_value="libc6")
+    def test_cli_preserves_symbols_only_when_requested(self, _):
+        source = (b'#include <stdio.h>\nint main(void) { puts("RustStudio Lite 0.1.0 '
+                  b'(linux x86_64) recording=enabled"); return 0; }\n')
+        subprocess.run(["cc", "-g", "-x", "c", "-", "-o", self.binary], input=source, check=True)
+        original = self.binary.read_bytes()
+        for option in ([], ["--keep-symbols"]):
+            output = self.root / ("debug.deb" if option else "normal.deb")
+            with (patch("sys.argv", ["build.py", str(output), *option]),
+                  patch("build.build", return_value=(self.binary, "0.1.0")),
+                  patch.dict("os.environ", {"SOURCE_DATE_EPOCH": "1234567890"})):
+                build.main()
+            raw = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", output])
+            with tarfile.open(fileobj=io.BytesIO(raw)) as tree:
+                data = tree.extractfile("./usr/bin/ruststudio-lite").read()
+            if option:
+                self.assertEqual(data, original)
+            else:
+                self.assertLess(len(data), len(original))
+        self.assertEqual(self.binary.read_bytes(), original)
+
     def test_reject_unverified_cargo_notices(self):
         self.cargo.side_effect = subprocess.CalledProcessError(1, "cargo_notices.py")
         with self.assertRaises(subprocess.CalledProcessError):
