@@ -1,0 +1,67 @@
+"""Match a private timeout fixture's link changes to the recorded mix clock."""
+from probe_drivers import NODES
+
+
+def interrupt(handle, service, link, route):
+    import time
+    from worker_trace_pair import sample
+
+    def pair():
+        return sample(handle), sample(service)
+
+    first = pair()
+    link(*route, "-d")
+    try:
+        detached = pair()
+        time.sleep(.065)
+        held = pair()
+    finally:
+        link(*route)
+    return first, detached, held, pair()
+
+
+def profile_cut(pairs, ticks, origin, gap, retry_start):
+    """Attribute only the common interior of the two schedstat intervals."""
+    from pipewire_retry_recording import worker_intervals
+
+    if len(pairs) != 4 or pairs[-1][1][1] >= retry_start:
+        raise ValueError("input interruption not isolated from retry")
+    if any(a[1] > b[0] for a, b in pairs):
+        raise ValueError("overlapping interruption reads")
+    capture, service = zip(*pairs, strict=True)
+    costs = zip(worker_intervals(capture), worker_intervals(service), strict=True)
+
+    def position(ns):
+        return (ns*48000 + 999_999_999)//1_000_000_000 - origin
+
+    def thread(cost, left, right, low, high):
+        span, cpu, wait, slices = cost
+        return dict(cpu_ns=cpu, runnable_wait_ns=wait, slices=slices, span_ns=span,
+                    before_ns=low-left[1], after_ns=right[0]-high,
+                    read_uncertainty_ns=left[1]-left[0]+right[1]-right[0])
+
+    def counter(node, window):
+        samples = [t["inputs"].get(node) if node else t.get("driver_xruns") for t in window]
+        # A counter jump across an absent follower is not a timed edge.
+        edges = [b-a for a, b in zip(samples, samples[1:]) if a is not None and b is not None]
+        return dict(absent=samples.count(None), edges=len(edges), xruns=sum(edges) if edges else None)
+
+    phases = {}
+    for name, left, right, (a, b) in zip(("disconnect", "hold", "restore"), pairs[:-1], pairs[1:],
+                                          costs, strict=True):
+        low, high = left[1][1], right[0][0]
+        if not low < high:
+            raise ValueError("empty common interruption window")
+        start, end = position(low), position(high)
+        overlap = max(0, min(end, gap["start"]+gap["frames"]) - max(start, gap["start"]))
+        window = [t for t in ticks if low <= t["stamp"] < high]
+        if any(y["sequence"] != x["sequence"]+1 for x, y in zip(window, window[1:])):
+            raise ValueError("incomplete interruption cycles")
+        phases[name] = dict(start=start, frames=end-start, longest_overlap=overlap, span_ns=high-low,
+                            capture=thread(a, left[0], right[0], low, high),
+                            service=thread(b, left[1], right[1], low, high),
+                            cycles=len(window), driver=counter(None, window),
+                            system=counter(NODES[0], window), microphone=counter(NODES[1], window))
+    assigned = sum(p["longest_overlap"] for p in phases.values())
+    return dict(phases=phases, outside_or_unread=gap["frames"]-assigned,
+                before_retry_ns=retry_start-pairs[-1][1][1])

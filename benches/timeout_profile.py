@@ -23,7 +23,7 @@ def counter_window(readings, first, last, end):
                 unassigned=None if total is None else total-(before or 0)-(during or 0))
 
 
-def attach_profile(prefix, profiler, raw, graph, start, output, points, extra):
+def attach_profile(prefix, profiler, raw, graph, start, output, points, extra, *, cut_pairs=None):
     """Preserve verified MP4 evidence when the separate profiler check fails."""
     import json
     import signal
@@ -37,7 +37,8 @@ def attach_profile(prefix, profiler, raw, graph, start, output, points, extra):
             raise RuntimeError("timeout profiler exit")
         raw.seek(0)
         prefix["profile"] = deadline_profile(json.load(raw), graph, start, output, prefix["timeout"],
-                                              points, extra=extra)
+                                              points, extra=extra, cut_pairs=cut_pairs,
+                                              loss=prefix.get("mix", {}).get("loss"))
     except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError) as error:
         # Never copy raw profiler JSON, absolute times, or process arguments.
         if isinstance(error, AmbiguousDriverRepeat):
@@ -85,7 +86,7 @@ def retry_worker(readings, start, end):
     return result
 
 
-def deadline_profile(records, graph, start, output, blocked, points, *, extra=()):
+def deadline_profile(records, graph, start, output, blocked, points, *, extra=(), cut_pairs=None, loss=None):
     from native_external_load import Competition
     from pipewire_retry_recording import worker_intervals
 
@@ -118,8 +119,17 @@ def deadline_profile(records, graph, start, output, blocked, points, *, extra=()
     worker = [dict(start_before_ns=end-left[1], end_before_ns=end-right[0], span_ns=span,
                    cpu_ns=cpu, runnable_wait_ns=wait, slices=slices)
               for left, right, (span, cpu, wait, slices) in zip(points[:-1], points[1:], costs, strict=True)]
+    cut = {}
+    if cut_pairs is not None:
+        from lite_connected import mix_origin
+        from timeout_cut import profile_cut
+
+        if (not loss or len(points) < 3 or len(cut_pairs) != 4
+                or not points[1][1] <= cut_pairs[0][0][0] < cut_pairs[-1][1][1] <= points[2][0]):
+            raise ValueError("missing or misplaced interruption evidence")
+        cut["interruption"] = profile_cut(cut_pairs, ticks, mix_origin(output), loss["longest"], first)
     return dict(startup=startup, observed_ns=end-capture, cycles=len(ticks), missed_cycles=sum(periods)-len(periods),
                 retry_cycles=sum(last <= t["stamp"] <= end for t in ticks),
                 uncertain_cycles=sum(first <= t["stamp"] < last for t in ticks),
                 last_cycle_before_ns=end-ticks[-1]["stamp"], counters=counters, worker=worker,
-                retry_worker=retry_worker(extra, last, end))
+                retry_worker=retry_worker(extra, last, end), **cut)

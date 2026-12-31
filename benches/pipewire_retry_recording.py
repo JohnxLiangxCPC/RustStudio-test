@@ -2254,6 +2254,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if pressure or native_priority is not None:
                 driver_start = time.monotonic_ns()
             graph = connect(serial)
+            cut_pairs = None
             if profile:
                 row["stage"] = "schedule"
                 origin = time.monotonic()
@@ -2262,7 +2263,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if "worker_nice" in row:
                     capture_priority(task, row["worker_nice"], apply=True)
                 if external is not None:
-                    external.checkpoint(task, audio_server)
+                    service = external.checkpoint(task, audio_server)
                 if pressure:
                     pressure_placement(task, load, apply=True)
                 if observer:
@@ -2296,12 +2297,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     split.append(sample(handle))
                 clients = restore_links(routes, row, reconnect)
             elif external is not None and row.get("sync_timeout") and row.get("timeout_cut"):
-                route = ROUTES[row["timeout_cut"]]
-                link(*route, "-d")
-                try:
-                    time.sleep(.065)
-                finally:
-                    link(*route)
+                from timeout_cut import interrupt
+                with (service / "schedstat").open("rb", buffering=0) as stats:
+                    cut_pairs = interrupt(handle, stats, link, ROUTES[row["timeout_cut"]])
             elif native_priority is not None and row.get("reference_ms"):
                 row["stage"] = "reference-pause"
                 row["pause"] = pause_recorder(task, proc, portal, cli, row["reference_ms"])
@@ -2364,7 +2362,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 from timeout_profile import attach_profile
 
                 prefix = queue_timeout(text, folder, fps, controlled=controlled, cut=row.get("timeout_cut"))
-                return attach_profile(prefix, profiler, raw, graph, driver_start, text, points, extra)
+                return attach_profile(prefix, profiler, raw, graph, driver_start, text, points, extra,
+                                      cut_pairs=cut_pairs)
 
             if external is not None and row.get("sync_timeout"):
                 if not standalone or status != 1:

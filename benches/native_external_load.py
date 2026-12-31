@@ -63,6 +63,7 @@ class Competition:
         counters = group_sample(load.tasks, load.handles) if load.encoder is not None else None
         frames = frame_count(load.progress) if load.encoder is not None else 0
         self.samples.append((identity, counters, frames))
+        return daemon
 
     @staticmethod
     def profile_start(records, graph, start, end):
