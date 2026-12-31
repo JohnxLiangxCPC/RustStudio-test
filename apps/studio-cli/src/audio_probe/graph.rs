@@ -1650,6 +1650,13 @@ impl Stats {
                 write_wait_cycle(out, name, index, interval, &anchor)?;
                 #[cfg(feature = "linux-wait-trace")]
                 if let Some(work) = interval.native_poll.and_then(|p| p.intervening_work)
+                    && let Some(first) = work.ready_before_callback()
+                {
+                    let order = if first { "before" } else { "after" };
+                    writeln!(out, "{name} gap ready order: {index} {order} callback")?;
+                }
+                #[cfg(feature = "linux-wait-trace")]
+                if let Some(work) = interval.native_poll.and_then(|p| p.intervening_work)
                     && work.with_callback > 1
                     && let Some(waits) = work.callback_waits_ns()
                 {

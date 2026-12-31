@@ -1,110 +1,47 @@
-name: Verify single-input losses with a peer callback and either ready order
+name: Verify capture worker poll order and locked workspace builds
 on:
   push:
-    branches: [probe/return-rounding-20261231]
+    branches: [probe/ready-callback-order-20261231]
 permissions:
   contents: read
-  checks: read
-  actions: read
 env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  retry:
+  linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check strict recording and scheduling evidence
-        shell: bash
+      - name: Identify locked workspace
         run: |
-          cd benches
-          python3 -B -m unittest test_worker_trace_pair test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
-            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read synthetic measurements 164168761310
-        id: source164168761310
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164168761310" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'a4ce7a0acd7d4555266d5aeb0e80007f5f9c0297 success' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164168761310/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164168761310
-        if: always() && steps.source164168761310.outcome == 'success'
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Run the opt-in worker isolation check
         run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          sys.path.insert(0,"benches")
-          from full_hd_wake import recorder_peer_returns
-          import traceback
-          try:
-              for i,t in enumerate(rows):
-                  losses=recorder_peer_returns(t)
-                  print("::notice::single "+str((i,len(losses))))
-                  for row in losses[:5]:
-                      print("::notice::peer "+str(row)[:850])
-                  if 164168761310==164168761310 and i==1:
-                      assert [r["start"] for r in losses]==[1357608,1501608,1504808]
-                      assert all(r["input"]=="system" and r["frames"]==128 for r in losses)
-                      assert all(c["peer"]["missing_inside"] for r in losses for c in r["cases"])
-                      assert [r["final"]["return_inside"] for r in losses]==[True,True,False]
-                      assert [c["peer"]["return_inside"] for c in losses[-1]["cases"]]==[False,True]
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-8:]:
-                  print("::error::"+line[:220])
-              raise
-          PY
-      - name: Read synthetic measurements 164163985821
-        id: source164163985821
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- short_audio_slice_is_thread_local --ignored --test-threads=1
+      - name: Verify default workspace
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164163985821" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '4d2fde278bd9bb23068a1b6ac89f9773b4cd2b82 success' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164163985821/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164163985821
-        if: always() && steps.source164163985821.outcome == 'success'
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
         run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,3):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          sys.path.insert(0,"benches")
-          from full_hd_wake import recorder_peer_returns
-          import traceback
-          try:
-              for i,t in enumerate(rows):
-                  losses=recorder_peer_returns(t)
-                  print("::notice::single "+str((i,len(losses))))
-                  for row in losses[:5]:
-                      print("::notice::peer "+str(row)[:850])
-                  if 164163985821==164168761310 and i==1:
-                      assert [r["start"] for r in losses]==[1357608,1501608,1504808]
-                      assert all(r["input"]=="system" and r["frames"]==128 for r in losses)
-                      assert all(c["peer"]["missing_inside"] for r in losses for c in r["cases"])
-                      assert [r["final"]["return_inside"] for r in losses]==[True,True,False]
-                      assert [c["peer"]["return_inside"] for c in losses[-1]["cases"]]==[False,True]
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-8:]:
-                  print("::error::"+line[:220])
-              raise
-          PY
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Verify both ready and callback orderings
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-platform --all-features --lib -- ready_before_callback_
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-wait-trace --lib -- ready_before_callback_
+      - name: Check example portal and recording code
+        run: |
+          python3 .github/cargo-check.py clippy --locked -p studio-platform --example test_portal --features linux-pipewire,linux-codecs --no-deps -- -D warnings
+          python3 .github/cargo-check.py clippy --locked -p studio-cli --bin studio-cli --features linux-wait-trace,linux-codecs -- -D warnings

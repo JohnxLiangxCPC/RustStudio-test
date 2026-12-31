@@ -201,6 +201,8 @@ pub struct EarlierPolls {
     skips: [super::CallbackSkips; 8],
     #[cfg(feature = "linux-wait-trace")]
     callback_waits: [u32; 8],
+    #[cfg(feature = "linux-wait-trace")]
+    first_was_ready: bool,
 }
 
 impl EarlierPolls {
@@ -234,6 +236,14 @@ impl EarlierPolls {
             let ns = u32::try_from(start.checked_duration_since(at)?.as_nanos()).ok()?;
             Some((index, ns))
         });
+    }
+
+    /// The only two intervening iterations were a callback and a
+    /// positive native return with no audio callback. No extra clock read.
+    #[cfg(feature = "linux-wait-trace")]
+    pub fn ready_before_callback(&self) -> Option<bool> {
+        (self.count == 2 && self.ready_polls == 1 && self.with_callback == 1)
+            .then_some(self.first_was_ready)
     }
 
     /// SPA event waits in the same order as callback_skips. Never return
@@ -353,6 +363,10 @@ impl EarlierPolls {
         } else if dispatched < 0 {
             self.interrupted = self.interrupted.saturating_add(1);
         } else {
+            #[cfg(feature = "linux-wait-trace")]
+            if self.count == 1 {
+                self.first_was_ready = true;
+            }
             self.ready_polls = self.ready_polls.saturating_add(1);
             self.max_ready = self.max_ready.max(dispatched);
             self.ready_ns = self.ready_ns.saturating_add(wall_ns);
@@ -4693,6 +4707,30 @@ fn callback_skips_keep_order_without_timeout_slots_or_partial_lists() {
     assert_eq!(totals.callback_skips(), None);
     assert_eq!(totals.timeouts, 9);
     assert_eq!(totals.with_callback, 9);
+}
+
+#[cfg(feature = "linux-wait-trace")]
+#[test]
+fn ready_before_callback_requires_one_of_each_in_either_order() {
+    let callback = Some((Duration::ZERO, Default::default()));
+    for ready_first in [false, true] {
+        let mut work = EarlierPolls::default();
+        assert_eq!(work.ready_before_callback(), None);
+        // A positive result with a callback is still a callback iteration.
+        for first in [true, false] {
+            let entry = if first == ready_first { None } else { callback };
+            work.add(entry, 1, Some(Duration::ZERO), 1, None);
+            assert_eq!(work.ready_before_callback(), (!first).then_some(ready_first));
+        }
+        work.add(None, 1, Some(Duration::ZERO), 1, None);
+        assert_eq!(work.ready_before_callback(), None);
+    }
+    for result in [0, -4, 1] {
+        let mut work = EarlierPolls::default();
+        work.add(None, result, Some(Duration::ZERO), 1, None);
+        work.add(None, 1, Some(Duration::ZERO), 1, None);
+        assert_eq!(work.ready_before_callback(), None);
+    }
 }
 
 #[cfg(feature = "linux-wait-trace")]
