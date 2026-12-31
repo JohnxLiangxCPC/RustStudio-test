@@ -936,8 +936,8 @@ impl EndpointStats {
         // latency request does not guarantee the size of the next packet.
         let length = samples.len() as u64;
         self.raw_frames += length;
-        let previous = self.stamps.previous;
-        let previous_length = previous.map(|(_, length, _)| length);
+        let previous_packet = self.stamps.previous;
+        let previous_length = previous_packet.map(|(_, length, _)| length);
         if let Some(previous) = previous_length {
             self.size_changes += u64::from(previous != length);
             self.shortest = self.shortest.min(length);
@@ -997,7 +997,7 @@ impl EndpointStats {
         {
             // Use adjacent deliveries on this input. A repeated start can
             // describe different PCM, and never extends the original gap.
-            let same_size = previous.filter(|&(_, n, _)| n == length);
+            let same_size = previous_packet.filter(|&(_, n, _)| n == length);
             let dispatch = &mut self.dispatch;
             if dispatch.returned_after_gap
                 && reading.is_none()
