@@ -2,7 +2,7 @@
 import argparse
 from array import array
 from collections import deque
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
@@ -273,7 +273,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None,
           trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False,
           temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
-          recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None):
+          recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False):
     from cut_pressure import Load
     from native_priority import recorder_error
     if no_gap_trace and (trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
@@ -294,6 +294,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         raise ValueError("choose the recorder or the private client rule")
     if (lock_period or recorder_lock or player_first) and temporary_player not in (128, 256):
         raise ValueError("period lock or early playback needs a temporary short-period player")
+    if paired_workers and not trace_cycles:
+        raise ValueError("paired workers require cycle tracing")
     server_stop = None
     if server_pause_ms is not None:
         if (type(server_pause_ms) is not int or not 1 <= server_pause_ms <= 100 or not trace_cycles
@@ -444,7 +446,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             if load.encoder is not None:
                 members.append(load.encoder.pid)
             report["allowed"] = len(load.allowed)
-            with task.open("rb", buffering=0) as handle:
+            observation = nullcontext()
+            if paired_workers:
+                from lite_paired_schedule import observe as observe_pair
+                observation = observe_pair(audio_daemon, task, None)
+            with task.open("rb", buffering=0) as handle, observation as paired:
                 points = []
                 epoch = time.monotonic()
                 pause = None
@@ -553,6 +559,12 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                    temporary_player=temporary_player, phase_points=phase_points, release=release,
                    initial=initial)
         except ProfileBreak:
+            if paired is not None and "packets" in report:
+                from full_hd_schedule import attach
+                try:
+                    attach(report, paired["timeline"], points, text)
+                except (ValueError, KeyError):
+                    report["paired_error"] = "inconsistent worker timing"
             if activity_rows is not None and "packets" in report:
                 from encoder_activity import activity
                 try:
@@ -560,6 +572,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 except ValueError:
                     report["activity_error"] = "invalid encoder activity trace"
             raise
+        if paired is not None:
+            from full_hd_schedule import attach
+            report["stage"] = "paired workers"
+            attach(report, paired["timeline"], points, text)
+            report["stage"] = "complete"
         if activity_rows is not None:
             from encoder_activity import activity
             report["stage"] = "encoder activity"
@@ -776,6 +793,8 @@ if __name__ == "__main__":
                         help="also compare per-file GStreamer avdec_aac playback with both FFmpeg decodes")
     parser.add_argument("--trace-encoder", action="store_true",
                         help="sample the auxiliary FFmpeg CPU clock around final SPA waits")
+    parser.add_argument("--paired-workers", action="store_true",
+                        help="sample both private PipeWire server and capture workers during --trace-cycles")
     parser.add_argument("--audio-server-pause-ms", type=int,
                         help="pause the private test audio daemon at 25 seconds (1..100 ms, requires --trace-cycles)")
     parser.add_argument("--reference-pause", action="store_true",
@@ -815,7 +834,7 @@ if __name__ == "__main__":
               aac_edits=args.aac_edits, gst_aac=args.gst_aac, temporary_player=args.temporary_player,
               lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first,
               recorder_nice=args.recorder_nice, no_gap_trace=args.no_gap_trace, expect_first=args.expect_first,
-              server_pause_ms=args.audio_server_pause_ms)
+              server_pause_ms=args.audio_server_pause_ms, paired_workers=args.paired_workers)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

@@ -13,7 +13,7 @@ def _step(a, b):
         if all(type(v) is int and 0 <= v < 2**64 for v in (x, y)):
             return y - x
 
-    return dict(clock=ticks(b["nsec"])-ticks(a["nsec"]), position=delta("position"),
+    return dict(clock=ticks(b["nsec"])-ticks(a["nsec"]), elapsed_ns=delta("nsec"), position=delta("position"),
                 cycle=delta("cycle"), duration=a.get("duration"))
 
 
