@@ -144,7 +144,7 @@ impl Control {
 
     /// Locate only the confirming window after the longest recovered wait.
     /// This is an interval of valid input, even when the PCM is silent.
-    pub(super) fn append_stable_return(&self, report: &mut String, first: u64, mixed: u64) {
+    pub(crate) fn append_stable_return(&self, report: &mut String, first: u64, mixed: u64) {
         let Some(end) = first.checked_add(studio_core::audio::FRAMES as u64) else {
             return;
         };
@@ -160,6 +160,29 @@ impl Control {
                 "Saved return at 48 kHz",
                 window,
             );
+            #[cfg(all(
+                target_os = "linux",
+                feature = "linux-codecs",
+                feature = "linux-pipewire"
+            ))]
+            if !self.linux_aac_edits()
+                && let Some(span) = window.span
+                && span.last.get() > 1
+            {
+                // Only the part in the new file starts with a fresh decoder.
+                // An edited track already includes AAC history.
+                let start = if span.first == span.last { span.start } else { 0 };
+                let packet = studio_platform::linux_codecs::AAC_FRAMES as u64;
+                let overlap = span.end.min(packet).saturating_sub(start);
+                if overlap > 0 {
+                    write!(
+                        report,
+                        "\nStandalone AAC playback  ·  The first packet of {:05}.mp4 covers {overlap}/480 stable return frames. Compare continuous playback with opening this file alone. The start may sound quieter.",
+                        span.last
+                    )
+                    .unwrap();
+                }
+            }
         }
     }
 

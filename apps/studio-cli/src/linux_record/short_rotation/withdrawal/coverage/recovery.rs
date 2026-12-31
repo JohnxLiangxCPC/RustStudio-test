@@ -138,10 +138,22 @@ impl Capture {
                 BLOCK - inside
             ));
             if inside > 0 {
-                let (summary, file) = observed.rsplit_once('\n').unwrap();
-                assert!(file.starts_with("Saved return at 48 kHz: "));
-                assert_eq!(summary, line);
-                return;
+                // This fixture finalizes one or two one-second files.
+                let edited = control.linux_aac_edits();
+                let cut = if edited { CUT } else { CUT.next_multiple_of(AAC_FRAMES) };
+                let start = first.saturating_sub(saved.start) as usize + AAC_DELAY;
+                let end = start + inside;
+                let (a, from) = if start < cut { (1, start) } else { (2, start - cut) };
+                let (b, to) = if end <= cut { (1, end) } else { (2, end - cut) };
+                line.push_str(&format!(
+                    "\nSaved return at 48 kHz: {a:05}.mp4 frame {from} to {b:05}.mp4 frame {to} (end excluded)"
+                ));
+                let overlap = (start..end).filter(|p| (cut..cut + AAC_FRAMES).contains(p)).count();
+                if !edited && overlap > 0 {
+                    line.push_str(&format!(
+                        "\nStandalone AAC playback  ·  The first packet of 00002.mp4 covers {overlap}/480 stable return frames. Compare continuous playback with opening this file alone. The start may sound quieter."
+                    ));
+                }
             }
         }
         assert_eq!(observed, line);

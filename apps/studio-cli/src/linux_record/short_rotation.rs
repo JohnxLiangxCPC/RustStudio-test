@@ -76,6 +76,18 @@ fn publish(
     );
     assert_eq!(span.end, (if last == 1 { end } else { end - seam }) as u64);
     assert_eq!(span.frames, gap.len() as u64);
+    control.submitted(slots);
+    let mut report = String::new();
+    control.append_stable_return(&mut report, gap.end as u64, frames as u64);
+    assert!(report.contains("480 in published MP4s, 0 outside"));
+    let overlap = (end..end + 480).filter(|p| (seam..seam + AAC_FRAMES).contains(p)).count();
+    if !edited && overlap > 0 {
+        assert!(report.contains(&format!(
+            "The first packet of 00002.mp4 covers {overlap}/480 stable return frames"
+        )));
+    } else {
+        assert!(!report.contains("Standalone AAC playback"));
+    }
     Ok(frames)
 }
 
@@ -158,6 +170,20 @@ fn compare(mode: RecordingMode, gap: Range<usize>) -> io::Result<()> {
         gap.end
     );
     assert!(peak < 0.01);
+    let stable = end..end + 480;
+    let ratio = |audio: &[Stereo]| {
+        [0, 1].map(|side| rms(&audio[stable.clone()], side) / rms(&reference[stable.clone()], side))
+    };
+    let standalone = ratio(&cold);
+    let with_history = ratio(&warm);
+    assert!(standalone.iter().all(|v| v.is_finite()));
+    assert!(with_history.iter().all(|v| (0.95..1.05).contains(v)));
+    let seam = cut * AAC_FRAMES;
+    let overlap = stable.filter(|p| (seam..seam + AAC_FRAMES).contains(p)).count();
+    println!(
+        "Stable {} {} overlap {overlap} standalone {standalone:.6?} edited {with_history:.6?}",
+        mode.name(), gap.end
+    );
     Ok(())
 }
 

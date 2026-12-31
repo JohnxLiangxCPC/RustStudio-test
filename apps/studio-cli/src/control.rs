@@ -1970,7 +1970,22 @@ fn published_gap_follows_the_aac_cut_and_ignores_unsaved_samples() {
         assert!(stable(0).contains("360 in published MP4s, 120 outside"));
         let crossing = stable(120 + 48127 - lead);
         assert!(crossing.contains("480 in published MP4s, 0 outside"));
-        assert!(crossing.ends_with("00001.mp4 frame 48127 to 00002.mp4 frame 479 (end excluded)"));
+        assert!(crossing.contains("00001.mp4 frame 48127 to 00002.mp4 frame 479 (end excluded)"));
+        #[cfg(all(
+            target_os = "linux",
+            feature = "linux-codecs",
+            feature = "linux-pipewire"
+        ))]
+        {
+            let second = 120 + 48128 - lead;
+            let label = "Standalone AAC playback";
+            assert!(!partial.contains(label));
+            assert!(!stable(second - 480).contains(label));
+            assert!(crossing.contains("covers 479/480 stable return frames"));
+            assert!(stable(second).contains("covers 480/480 stable return frames"));
+            assert!(stable(second + 1023).contains("covers 1/480 stable return frames"));
+            assert!(!stable(second + 1024).contains(label));
+        }
         assert_eq!(gap(0, 120), None);
         assert_eq!(
             control.published_submission_frames(),
