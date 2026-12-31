@@ -1,7 +1,7 @@
-name: Verify CLI capture evidence separately after clock rejection
+name: Check the per-take CLI on two rejected capture orders
 on:
   push:
-    branches: [probe/linux-profile-audit-both-orders-20261231]
+    branches: [probe/retain-individual-capture-clock-status-20261231]
 permissions:
   contents: read
   checks: read
@@ -49,7 +49,9 @@ jobs:
             tail -5 "$RUNNER_TEMP/err" | cut -c1-160 | sed 's/^/::error::/'
             exit 1
           }
-          jq -c '.[]' "$RUNNER_TEMP/report" | sed 's/^/::notice::/'
+          python3 -B benches/capture_slice_xruns.py --per-take "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/rows"
+          jq -e 'length == 4 and ([.[].take] == [1,2,3,4]) and any(.[]; .continuous_clock) and any(.[]; .continuous_clock == false)' "$RUNNER_TEMP/rows"
+          jq -c '[.[] | [.take,.mode,.continuous_clock,.missing_frames,.shared_frames]]' "$RUNNER_TEMP/rows" | sed 's/^/::notice::/'
           python3 -B - "$RUNNER_TEMP/recordings.json" <<'PY'
           import json,sys
           sys.path.insert(0,"benches")
@@ -94,7 +96,9 @@ jobs:
             tail -5 "$RUNNER_TEMP/err" | cut -c1-160 | sed 's/^/::error::/'
             exit 1
           }
-          jq -c '.[]' "$RUNNER_TEMP/report" | sed 's/^/::notice::/'
+          python3 -B benches/capture_slice_xruns.py --per-take "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/rows"
+          jq -e 'length == 4 and ([.[].take] == [1,2,3,4]) and any(.[]; .continuous_clock) and any(.[]; .continuous_clock == false)' "$RUNNER_TEMP/rows"
+          jq -c '[.[] | [.take,.mode,.continuous_clock,.missing_frames,.shared_frames]]' "$RUNNER_TEMP/rows" | sed 's/^/::notice::/'
           python3 -B - "$RUNNER_TEMP/recordings.json" <<'PY'
           import json,sys
           sys.path.insert(0,"benches")

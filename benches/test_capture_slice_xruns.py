@@ -1,7 +1,8 @@
 """Return, following and unlocated PipeWire increments are disjoint."""
 from unittest import TestCase
 
-from capture_slice_xruns import PHASES, partition, report
+from capture_slice_xruns import PHASES, individual, partition, report
+from test_full_hd_repeat_report import rejected_take
 from test_capture_slice_report import take
 
 
@@ -72,6 +73,28 @@ class CounterReport(TestCase):
         data["gaps"][0]["return_window"]["returning"]["delta"] = 0
         with self.assertRaisesRegex(ValueError, "unverified"):
             partition(data)
+
+    def test_keep_failed_clock_separate_from_verified_profile(self):
+        good = take(False)
+        for track in good["cycles"].values():
+            track.update(xruns=0, rises=[], xrun_intervals={k: dict(xruns=0, unpaired=0) for k in PHASES})
+        bad = take(True)
+        del bad["cycles"]
+        saved = rejected_take()
+        saved["capture"] = bad["capture"] | saved["capture"] | dict(system=384, microphone=256, both=256)
+        bad.update(saved, gap_trace=True)
+        rows = individual([bad, good])
+        self.assertEqual([(r["take"], r["continuous_clock"], r["missing_frames"]) for r in rows],
+                         [(1, False, 384), (2, True, 0)])
+        self.assertNotIn("system", rows[0])
+        self.assertNotIn("inside", rows[1])
+        with self.assertRaisesRegex(ValueError, "broken clock"):
+            report([good, bad, bad, good])
+        bad["capture"]["both"] = 0
+        with self.assertRaisesRegex(ValueError, "union"):
+            individual([bad])
+        with self.assertRaises(ValueError):
+            individual([])
 
     def test_aggregate_preserves_both_tracks_and_requires_four_verified_takes(self):
         rows = [take(False), take(True), take(True), take(False)]

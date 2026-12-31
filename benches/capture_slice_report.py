@@ -48,9 +48,8 @@ def profiled_schedule(take):
                 sampler_cpu_ns=sampler["cpu_ns"])
 
 
-def measure(take, *, ordinary=False):
-    if take["stage"] != "complete" or "discontinuity" in take:
-        raise ValueError("incomplete capture or broken clock")
+def recording_conditions(take):
+    """Check finished media and workload independently of the profiler clock."""
     config = take["capture_slice"]
     mode = config["mode"]
     # The CLI changes the slice before any external read. Use the process
@@ -91,10 +90,23 @@ def measure(take, *, ordinary=False):
     totals = dict(missing=audio["missing"], shared=both, system_only=left-both, mic_only=right-both,
                   load_frames=priority["frames"], over_budget=audio["encoder"]["over_budget"],
                   drops=audio["drops"], late_slots=audio["late_slots"], repeats=audio["repeats"])
-    totals.update(ordinary_schedule(take) if ordinary else profiled_schedule(take))
-    if any(type(v) is not int or v < 0 for v in totals.values()):
-        raise ValueError("invalid observation counters")
+    check_counts(totals)
     return mode, (base, int(load[1]), take["cgroup"]["quota_us"]), totals
+
+
+def check_counts(values):
+    if any(type(v) is not int or v < 0 for v in values.values()):
+        raise ValueError("invalid observation counters")
+
+
+def measure(take, *, ordinary=False):
+    if take["stage"] != "complete" or "discontinuity" in take:
+        raise ValueError("incomplete capture or broken clock")
+    mode, settings, totals = recording_conditions(take)
+    observations = ordinary_schedule(take) if ordinary else profiled_schedule(take)
+    check_counts(observations)
+    totals.update(observations)
+    return mode, settings, totals
 
 
 def compare(takes, *, ordinary=False):

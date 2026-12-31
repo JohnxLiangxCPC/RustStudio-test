@@ -4,7 +4,8 @@ from collections import Counter
 import json
 from pathlib import Path
 
-from capture_slice_report import compare
+from capture_slice_report import compare, measure, recording_conditions
+from full_hd_repeat_report import audit
 
 
 PHASES = ("before", "entry", "worker", "exit", "after")
@@ -110,6 +111,25 @@ def partition(track):
         "both", "incomplete", "one_packet", "one_packet_both")}
 
 
+def individual(takes):
+    """Report each original position without aggregating across a broken order."""
+    if not takes:
+        raise ValueError("no recordings")
+    rows = []
+    for i, take in enumerate(takes, 1):
+        if take["stage"] == "profile":
+            mode, _, media = recording_conditions(take)
+            if take.get("gap_trace") is not True or take.get("profiler") is False:
+                raise ValueError("expected a traced recording")
+            detail = audit(take)
+        else:
+            mode, _, media = measure(take)
+            detail = dict(continuous_clock=True, **{name: partition(take["cycles"][name]) for name in TRACKS})
+        rows.append(dict(take=i, mode=mode, missing_frames=media["missing"], shared_frames=media["shared"],
+                         **detail))
+    return rows
+
+
 def report(takes):
     comparison = compare(takes)
     results = {}
@@ -127,8 +147,11 @@ def report(takes):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
+    parser.add_argument("--per-take", action="store_true",
+                        help="show separate observations including rejected repeat windows, without pooling")
     args = parser.parse_args()
     try:
-        print(json.dumps(report(json.loads(args.report.read_bytes())["takes"]), indent=2))
+        analyze = individual if args.per_take else report
+        print(json.dumps(analyze(json.loads(args.report.read_bytes())["takes"]), indent=2))
     except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
         parser.error(str(exc))
