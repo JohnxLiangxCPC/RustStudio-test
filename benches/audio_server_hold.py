@@ -1,4 +1,4 @@
-"""Control only the private Full HD fixture's audio server and retain relative times."""
+"""Control only the private Full HD fixture's audio server or playback child and retain relative times."""
 import os
 from pathlib import Path
 import re
@@ -7,17 +7,30 @@ import time
 
 
 def hold(daemon, config, milliseconds):
+    if daemon.args != ["pipewire", "-c", config]:
+        raise ValueError("expected the live test audio server")
+    return _hold(daemon, milliseconds)
+
+
+def hold_player(player, tone, milliseconds):
+    """Only the fixture's continuously playing 128-frame source is eligible."""
+    if tone.name != "tone.wav" or player.args != ["pw-play", "--target", "0", "--latency", "128", tone]:
+        raise ValueError("expected the private test player")
+    return _hold(player, milliseconds)
+
+
+def _hold(child, milliseconds):
     if type(milliseconds) is not int or not 1 <= milliseconds <= 100:
         raise ValueError("test audio pause must be 1 to 100 ms")
-    if daemon.args != ["pipewire", "-c", config] or daemon.poll() is not None:
-        raise ValueError("expected the live test audio server")
-    handle = os.pidfd_open(daemon.pid)
+    if child.poll() is not None:
+        raise ValueError("expected a live test child")
+    handle = os.pidfd_open(child.pid)
     try:
         # Keep the pidfd open across the stop and resume. An exited child
         # cannot cause either signal to be sent to a reused PID.
-        if daemon.poll() is not None:
-            raise RuntimeError("test audio server exited")
-        status = Path("/proc") / str(daemon.pid) / "status"
+        if child.poll() is not None:
+            raise RuntimeError("test child exited")
+        status = Path("/proc") / str(child.pid) / "status"
 
         def stopped():
             return re.search(r"^State:\s+T\b", status.read_text(), re.M)
@@ -27,7 +40,7 @@ def hold(daemon, config, milliseconds):
             signal.pidfd_send_signal(handle, signal.SIGSTOP)
             while not stopped():
                 if time.monotonic_ns()-sent > 50_000_000:
-                    raise RuntimeError("test audio server did not stop")
+                    raise RuntimeError("test child did not stop")
                 time.sleep(.0002)
             start = time.monotonic_ns()
             time.sleep(milliseconds/1000)

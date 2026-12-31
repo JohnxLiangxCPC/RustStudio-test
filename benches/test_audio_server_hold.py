@@ -18,6 +18,31 @@ class AudioServerHold(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "test audio server pause"):
                 hd.trial(None, None, None, None, {}, **opts)
 
+    def test_private_player_requires_a_dedicated_control(self):
+        for change in (dict(player_pause_ms=101), dict(player_pause_ms=True), dict(server_pause_ms=8),
+                       dict(reference_pause=True), dict(trace_driver_timers=False), dict(trace_encoder=True)):
+            options = dict(trace_cycles=True, trace_driver_timers=True, player_frames=128, player_pause_ms=8)
+            options.update(change)
+            with self.assertRaisesRegex(ValueError, "private player pause"):
+                hd.trial(None, None, None, None, {}, **options)
+
+    def test_only_live_player_with_expected_tone_and_latency_is_eligible(self):
+        tone = Path("private/tone.wav")
+        command = ["pw-play", "--target", "0", "--latency", "128", tone]
+        child = SimpleNamespace(args=command, poll=Mock(return_value=None), pid=42)
+        with patch("os.pidfd_open") as opened:
+            for file in (Path("other/tone.wav"), Path("private/silence.wav")):
+                with self.assertRaises(ValueError):
+                    server.hold_player(child, file, 8)
+            child.args = command[:3]+[tone]
+            with self.assertRaises(ValueError):
+                server.hold_player(child, tone, 8)
+            child.args = command
+            child.poll.return_value = 0
+            with self.assertRaises(ValueError):
+                server.hold_player(child, tone, 8)
+            opened.assert_not_called()
+
     def test_resume_and_close_on_interrupted_observation(self):
         config = Path("audio.conf")
         child = SimpleNamespace(args=["pipewire", "-c", config], poll=Mock(return_value=None), pid=42)

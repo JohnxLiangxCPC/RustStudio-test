@@ -275,7 +275,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
           recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False,
           paired_delay_us=None, encoder_batch=False, capture_slice=None, no_profiler=False,
-          trace_driver_timers=False):
+          trace_driver_timers=False, player_pause_ms=None):
     from cut_pressure import Load
     from native_priority import recorder_error
     if no_gap_trace and (trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
@@ -314,7 +314,13 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                                       or server_pause_ms is not None or reference_pause
                                       or recorder_nice is not None or temporary_player is not None):
         raise ValueError("slice comparison needs paired or unprofiled capture and a normal nice 0 encoder without pauses")
-    server_stop = None
+    if player_pause_ms is not None:
+        if (type(player_pause_ms) is not int or not 1 <= player_pause_ms <= 100
+                or not trace_driver_timers or player_frames != 128 or server_pause_ms is not None
+                or reference_pause or trace_encoder or capture_slice is not None or no_profiler):
+            raise ValueError("need a single traced 1 to 100 ms private player pause with 128-frame playback")
+        schedule = (1, 25, SECONDS-2)
+    audio_stop = None
     if server_pause_ms is not None:
         if (type(server_pause_ms) is not int or not 1 <= server_pause_ms <= 100 or not trace_cycles
                 or temporary_player is not None or reference_pause or trace_encoder):
@@ -503,7 +509,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                                 continue
                         if server_pause_ms is not None and index == 1:
                             from audio_server_hold import hold
-                            server_stop = hold(audio_daemon, audio_config, server_pause_ms)
+                            audio_stop = hold(audio_daemon, audio_config, server_pause_ms)
+                            continue
+                        if player_pause_ms is not None and index == 1:
+                            from audio_server_hold import hold_player
+                            audio_stop = hold_player(player, tone, player_pause_ms)
                             continue
                         if reference_pause and index == 1:
                             from pipewire_retry_recording import pause_recorder
@@ -568,10 +578,11 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             from video_modes import MODES
             report["recorder_priority"] = verify_nice(text, recorder_nice, MODES["1080p30"],
                                                        report["capture"]["frames"])
-        if server_pause_ms is not None:
+        if server_pause_ms is not None or player_pause_ms is not None:
             from audio_server_hold import describe
-            report["audio_server_pause"] = dict(requested_ms=server_pause_ms,
-                                                **describe(server_stop, points[0][1], points[1][0], text))
+            key = "audio_server_pause" if server_pause_ms is not None else "audio_player_pause"
+            report[key] = dict(requested_ms=server_pause_ms or player_pause_ms,
+                               **describe(audio_stop, points[0][1], points[1][0], text))
         report["input_sizes"] = input_sizes(text)
         report["playback_hints"] = recording_hints(output, diagnostics, report["input_sizes"])
         output, _ = source.communicate(timeout=4)
@@ -875,6 +886,8 @@ if __name__ == "__main__":
                         help="pause after each paired read in microseconds (default 1000)")
     parser.add_argument("--paired-workers", action="store_true",
                         help="sample both private PipeWire server and capture workers during --trace-cycles")
+    parser.add_argument("--audio-player-pause-ms", type=int,
+                        help="pause only the private 128-frame pw-play child at 25 seconds (1..100 ms, requires driver timers)")
     parser.add_argument("--audio-server-pause-ms", type=int,
                         help="pause the private test audio daemon at 25 seconds (1..100 ms, requires --trace-cycles)")
     parser.add_argument("--reference-pause", action="store_true",
@@ -919,7 +932,8 @@ if __name__ == "__main__":
               aac_edits=args.aac_edits, gst_aac=args.gst_aac, temporary_player=args.temporary_player,
               lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first,
               recorder_nice=args.recorder_nice, no_gap_trace=args.no_gap_trace, expect_first=args.expect_first,
-              server_pause_ms=args.audio_server_pause_ms, paired_workers=args.paired_workers,
+              server_pause_ms=args.audio_server_pause_ms, player_pause_ms=args.audio_player_pause_ms,
+              paired_workers=args.paired_workers,
               paired_delay_us=args.paired_delay_us, capture_slice=args.capture_slice, no_profiler=args.no_profiler)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
