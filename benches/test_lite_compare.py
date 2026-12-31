@@ -47,6 +47,21 @@ class CompareSaved(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(text, ["a", "b"], self.inspect, expected_cpus=4)
 
+    def test_cpu_readings_at_open_use_the_matching_take_and_allow_older_reports(self):
+        tag = "Audio worker at open  ·  Allowed logical CPUs "
+        text = REPORT.replace("Lite saved holes 48", "Lite opened worker CPUs 1\nLite saved holes 48")
+        text = text.replace("Lite saved holes 0", "Lite opened worker CPUs 4\nLite saved holes 0")
+        for count, lo in [(1, 128), (4, 1024)]:
+            row = f"Raw packet sizes (frames)  ·  System {lo}"
+            text = text.replace(row, f"{tag}{count}\nLite comparison "+row)
+        takes = check(text, ["a", "b"], self.inspect)
+        self.assertEqual([r["worker_cpus_at_open"] for r in takes], [1, 4])
+        for bad in (text.replace(tag+"4", tag+"1"), text.replace("opened worker CPUs 4", ""),
+                    text.replace("opened worker CPUs 1", "opened worker CPUs 0"),
+                    text.replace(tag, tag.replace("open", "stop"))):
+            with self.assertRaises(ValueError):
+                check(bad, ["a", "b"], self.inspect)
+
     def inspect(self, folder, fps, submitted):
         self.assertEqual(fps, 30)
         self.assertEqual(folder, {30: "a", 60: "b"}[submitted])

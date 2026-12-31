@@ -14,6 +14,8 @@ struct Saved {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     request: u32,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    worker_cpus_at_open: Option<u32>,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     worker_cpus: Option<u32>,
 }
 
@@ -56,6 +58,8 @@ impl Saved {
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: control.audio_latency() as u32,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            worker_cpus_at_open: control.audio_cpus_at_open(),
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             worker_cpus: control.audio_cpus_at_stop(),
         };
         for (i, input) in take.saved_inputs.as_ref()?.iter().enumerate() {
@@ -94,9 +98,9 @@ impl Saved {
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         write!(text, "  ·  {} frames requested", self.request).unwrap();
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-        if let Some(n) = self.worker_cpus {
-            write!(text, "\nAudio worker at stop  ·  Allowed logical CPUs {n}").unwrap();
-            if n == 1 && self.holes != [0, 0] {
+        {
+            super::append_audio_cpus(text, self.worker_cpus_at_open, self.worker_cpus);
+            if self.worker_cpus == Some(1) && self.holes != [0, 0] {
                 text.push_str(". If your launcher restricts CPUs, compare a take with normal desktop settings.");
             }
         }
@@ -303,8 +307,49 @@ mod tests {
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: 960,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            worker_cpus_at_open: None,
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             worker_cpus: None,
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn comparison_cpu_snapshots_survive_independent_missing_readings() {
+        let mut a = take(48000, [128, 0], 0);
+        let mut b = take(48000, [0, 0], 0);
+        a.worker_cpus_at_open = Some(1);
+        b.worker_cpus = Some(4);
+        let text = report(a, b);
+        let (previous, latest) = text.split_once("Latest").unwrap();
+        assert!(previous.contains("Audio worker at open  ·  Allowed logical CPUs 1"));
+        assert!(!previous.contains("at stop"));
+        assert!(!latest.contains("at open"));
+        assert!(latest.contains("Audio worker at stop  ·  Allowed logical CPUs 4"));
+        assert!(!text.contains("launcher"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn comparison_cpu_snapshots_follow_each_take_on_the_clipboard() {
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        let mut a = take(48000, [128, 0], 0);
+        a.worker_cpus_at_open = Some(4);
+        a.worker_cpus = Some(1);
+        let mut b = take(96000, [0, 0], 0);
+        b.worker_cpus_at_open = Some(2);
+        b.worker_cpus = Some(4);
+        app.recorder.gap_comparison.push(Some(a));
+        app.recorder.gap_comparison.push(Some(b));
+        let text = copy_comparison(&mut app, egui::vec2(480.0, 900.0));
+        assert_eq!(text, report(a, b));
+        let (previous, latest) = text.split_once("Latest").unwrap();
+        assert!(previous.contains("at open  ·  Allowed logical CPUs 4"));
+        assert!(previous.contains("at stop  ·  Allowed logical CPUs 1."));
+        assert!(latest.contains("at open  ·  Allowed logical CPUs 2"));
+        assert!(latest.contains("at stop  ·  Allowed logical CPUs 4"));
+        assert_eq!(text.matches("launcher").count(), 1);
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

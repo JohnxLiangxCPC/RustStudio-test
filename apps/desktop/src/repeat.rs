@@ -109,6 +109,7 @@ pub(super) fn check(
         let cpus = app.recorder.saved_audio_cpus.expect("saved worker mask");
         let line = format!("Audio worker at stop  ·  Allowed logical CPUs {cpus}");
         assert_eq!(app.audio_report().lines().filter(|s| *s == line).count(), 1);
+        println!("Lite opened worker CPUs {start}");
         println!("Lite saved worker CPUs {cpus}");
         let report = app.audio_report();
         let mut rates = report.lines().filter(|s| s.starts_with("Saved buffer gaps  ·"));

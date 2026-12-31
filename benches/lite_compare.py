@@ -10,20 +10,23 @@ from lite_pause_retry import first_partial
 from worker_trace_pair import NODES
 
 
-def check(text, folders, inspect, *, expected_cpus=None, second_request=960):
+def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin_first=False):
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
     packets = re.findall(r"^Lite saved packets (\d+) (\d+)$", text, re.M)
     lines = re.findall(r"^Lite comparison (.*)$", text, re.M)
     cpus = list(map(int, re.findall(r"^Lite saved worker CPUs (\d+)$", text, re.M)))
+    opened = list(map(int, re.findall(r"^Lite opened worker CPUs (\d+)$", text, re.M)))
     single = re.findall(r"^Lite rates (.*)$", text, re.M)
     if (single or expected_cpus is not None) and len(single) != 2:
         raise ValueError("incomplete single-take rate reports")
-    if expected_cpus is not None and cpus != [expected_cpus]*2:
-        raise ValueError("saved CPU count differs from the native mask")
-    if cpus and (len(cpus) != 2 or min(cpus) < 1):
+    if expected_cpus is not None:
+        if opened != [expected_cpus]*2 or cpus != [1 if pin_first else expected_cpus, expected_cpus]:
+            raise ValueError("worker CPU count differs from the native mask")
+    if any(values and (len(values) != 2 or min(values) < 1) for values in (opened, cpus)):
         raise ValueError("incomplete CPU comparison")
-    if len(counts) != 2 or len(inputs) != 2 or not 13+len(cpus) <= len(lines) <= 15+len(cpus) or len(packets) != 4:
+    rows = len(cpus) + len(opened)
+    if len(counts) != 2 or len(inputs) != 2 or not 13+rows <= len(lines) <= 15+rows or len(packets) != 4:
         raise ValueError("incomplete saved comparison")
     if "Buffer gaps per minute" not in lines[0] or "Shared frames" not in lines[-1]:
         raise ValueError("missing gap comparison context")
@@ -32,11 +35,15 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960):
     for index, label in enumerate(("Previous", "Latest")):
         decoded = inspect(folders[index], 30, counts[index])
         frames = decoded["pictures"] * 1600
-        offset = 2 + (6 if cpus else 5) * index
+        offset = 2 + (5 + rows//2) * index
         request = second_request if index else 960
         if lines[offset] != f"{label}  ·  720p30  ·  {frames/48000:.3f} s  ·  {request} frames requested":
             raise ValueError("wrong saved duration, mode or latency request")
         holes = list(map(int, inputs[index]))
+        if opened:
+            offset += 1
+            if lines[offset] != f"Audio worker at open  ·  Allowed logical CPUs {opened[index]}":
+                raise ValueError("wrong initial worker CPU count")
         if cpus:
             offset += 1
             message = f"Audio worker at stop  ·  Allowed logical CPUs {cpus[index]}"
@@ -74,6 +81,8 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960):
         outputs.append(dict(holes=holes, packets=sizes, decoded=decoded))
         if single:
             outputs[-1]["rates"] = single[index]
+        if opened:
+            outputs[-1]["worker_cpus_at_open"] = opened[index]
         if cpus:
             outputs[-1]["worker_cpus_at_stop"] = cpus[index]
     notes = []
@@ -82,7 +91,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960):
             a, b = packets[i], packets[i+2]
             if a == b and a[0] == a[1] and any(take["holes"][i] for take in outputs):
                 notes.append(f"{name} used {a[0]}-frame packets in both takes despite the change in requested latency.")
-    if lines[12+len(cpus):-1] != notes:
+    if lines[12+rows:-1] != notes:
         raise ValueError("comparison disagrees with fixed packet lengths")
     if second_request != 960:
         outputs[1].update(request=second_request, fixed_notes=notes)
@@ -114,6 +123,14 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli):
         time.sleep(.28)
         task = capture_task(json.loads(dump()), graph)
         cpus = len(os.sched_getaffinity(int(task.parent.name)))
+        if row.get("pin_first"):
+            from pipewire_retry_recording import pressure_placement, verify_recorder
+
+            verify_recorder(task, proc, portal, cli)
+            if cpus < 2:
+                raise ValueError("need two allowed CPUs to change the first take")
+            cpu = min(os.sched_getaffinity(0))
+            pressure_placement(task, ((cpu, cpu), None, None), apply=True)
         row["pause"] = pause_recorder(task, proc, portal, cli, 95)
         connect(graph[NODES[1]][1])
         if proc.wait(timeout=15):
@@ -127,10 +144,10 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli):
     second, = set(folder.iterdir())-{first}
     log.seek(0)
     row["takes"] = check(log.read(), [first, second], inspect, expected_cpus=cpus,
-                         second_request=row.get("second_request", 960))
+                         second_request=row.get("second_request", 960), pin_first=row.get("pin_first", False))
 
 
-def run(lite, portal, period, *, second_request=960):
+def run(lite, portal, period, *, second_request=960, pin_first=False):
     from pipewire_retry_recording import trial
 
     if period not in (128, 512):
@@ -138,5 +155,7 @@ def run(lite, portal, period, *, second_request=960):
     if second_request not in (960, 1024, 2048):
         raise ValueError("unsupported PipeWire request")
     row = dict(lite_compare=period, second_request=second_request)
+    if pin_first:
+        row["pin_first"] = True
     trial(Path(lite).resolve(strict=True), Path(portal).resolve(strict=True), 30, row, profile=True)
     return row
