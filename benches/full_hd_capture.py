@@ -251,6 +251,15 @@ def observe(records, graph, first, last, quantum):
                 cpu_us=schedule["cpu_ns"]//1000, wait_us=schedule["wait_ns"]//1000, slices=schedule["slices"])
 
 
+def first_input(graph):
+    """Creation order comes from the server serial, never the reusable node ID."""
+    system, mic = (graph[name][1] for name in NODES)
+    if (not all(type(n) is int and 0 < n < 2**64 for n in (system, mic))
+            or system == mic):
+        raise ValueError("ambiguous input serials")
+    return "system" if system < mic else "microphone"
+
+
 def checkpoints(reference_pause, advance_ms):
     """Move only the 55 ms test pause. The two schedstat samples stay fixed."""
     if type(advance_ms) is not int or not 0 <= advance_ms <= 55:
@@ -264,7 +273,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None,
           trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False,
           temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
-          recorder_nice=None, no_gap_trace=False):
+          recorder_nice=None, no_gap_trace=False, expect_first=None):
     from cut_pressure import Load
     from native_priority import recorder_error
     if no_gap_trace and (trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
@@ -397,6 +406,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 return available if set(NODES) <= available.keys() else None
 
             graph = wait_for(proc, ready)
+            if expect_first is not None:
+                report["first_input"] = first_input(graph)
+                if report["first_input"] != expect_first:
+                    raise ValueError("unexpected input creation order")
             for name in NODES:
                 run(audio, "pw-cli", "set-param", str(graph[name][0]), "PortConfig", PORTS)
             link("test-output:monitor", "ruststudio-system:input")
@@ -709,6 +722,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("cli", "portal", "pattern"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--expect-first", choices=("system", "microphone"),
+                        help="check the creation order of the two private test input nodes")
     period = parser.add_mutually_exclusive_group()
     period.add_argument("--quantum", type=int, choices=(128, 256, 512))
     period.add_argument("--negotiated-quantum", dest="quantum", action="store_const", const=None,
@@ -782,7 +797,7 @@ if __name__ == "__main__":
               decode_audio_gaps=args.decode_audio_gaps, pause_advance_ms=args.pause_advance_ms,
               aac_edits=args.aac_edits, gst_aac=args.gst_aac, temporary_player=args.temporary_player,
               lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first,
-              recorder_nice=args.recorder_nice, no_gap_trace=args.no_gap_trace)
+              recorder_nice=args.recorder_nice, no_gap_trace=args.no_gap_trace, expect_first=args.expect_first)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

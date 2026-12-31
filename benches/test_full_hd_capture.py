@@ -313,6 +313,17 @@ class InterruptedProfile(unittest.TestCase):
                 self.assertEqual(report["stage"], "profile")
                 self.assertEqual(report["files"], [])
 
+    def test_input_order_follows_creation_serial_not_node_id(self):
+        system, mic = hd.NODES
+        graph = {mic: (4, 95), system: (10, 90)}
+        self.assertEqual(hd.first_input(graph), "system")
+        graph[mic] = (4, 85)
+        self.assertEqual(hd.first_input(graph), "microphone")
+        for value in (90, -1, 0, None, True, 2**64):
+            graph[mic] = (4, value)
+            with self.assertRaises(ValueError):
+                hd.first_input(graph)
+
     def test_repeated_clock_keeps_relative_driver_steps_without_reordering(self):
         records = []
         for i, stamp in enumerate([1, 100, 300, 300, 400, 500]):
