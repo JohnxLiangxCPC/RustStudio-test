@@ -174,6 +174,26 @@ def read_coverage(tracks, losses):
     return result
 
 
+def counter_range(bound):
+    if bound is None:
+        return None
+    lo, hi = bound["minimum"], bound["maximum"]
+    a, b = bound["observations"]
+    if (any(type(v) is not int for v in (lo, hi, a, b))
+            or min(a, b) <= 0 or not 0 <= lo <= hi or a == b == 1 and lo != hi):
+        raise ValueError("invalid xrun range")
+    return [lo, hi]
+
+
+def waited_period(gap):
+    ns, prior = gap["wait_ns"], gap["prior_frames"]
+    if ns is None:
+        return None
+    if type(ns) is not int or ns < 0 or type(prior) is not int or prior <= 0:
+        raise ValueError("invalid packet wait")
+    return ns*48000 >= prior*10**9
+
+
 def counter_coverage(take, tracks):
     """Partition decoded losses by packet counter bounds and capture runnable wait."""
     broken = take.get("discontinuity", {})
@@ -219,17 +239,11 @@ def counter_coverage(take, tracks):
                 if not gap["start"] <= loss["start"] < loss["start"]+loss["frames"] <= gap["start"]+gap["frames"]:
                     raise ValueError("decoded loss outside packet gap")
                 if bound is not None:
-                    lo, hi = bound["minimum"], bound["maximum"]
-                    a, b = bound["observations"]
-                    if (any(type(v) is not int for v in (lo, hi, a, b))
-                            or min(a, b) <= 0 or not 0 <= lo <= hi or a == b == 1 and lo != hi):
-                        raise ValueError("invalid xrun range")
+                    lo, hi = counter_range(bound)
                     xrun = "rise" if lo else "uncertain" if hi else "flat"
-                ns, prior = gap["wait_ns"], gap["prior_frames"]
-                if ns is not None:
-                    if type(ns) is not int or ns < 0 or type(prior) is not int or prior <= 0:
-                        raise ValueError("invalid packet wait")
-                    wait = "reached" if ns*48000 >= prior*10**9 else "below"
+                reached = waited_period(gap)
+                if reached is not None:
+                    wait = "reached" if reached else "below"
             group = rows.setdefault(xrun, dict(below=0, reached=0, unknown=0))
             group[wait] += loss["frames"]
         if sum(sum(group.values()) for group in rows.values()) != take["capture"][name]:
@@ -293,6 +307,41 @@ def pending_returns(take, tracks, reads):
     return result
 
 
+def return_context(take, tracks, returns):
+    """Keep the gap leading into a pending packet separate from the one after it."""
+    if returns is None:
+        return None
+    broken = take.get("discontinuity", {})
+    bounds = broken.get("uninterrupted", broken.get("unaligned", {})).get("gap_bounds")
+
+    def edge(name, index):
+        gap = tracks[name]["gaps"][index]
+        dispatch = gap.get("dispatch") or {}
+        timeouts = (dispatch.get("counts") or {}).get("timeouts")
+        poll = (dispatch.get("earlier") or {}).get("timeout")
+        elapsed = poll.get("wait_ns") if poll else None
+        if (timeouts is not None and (type(timeouts) is not int or timeouts < 0)
+                or poll and (type(poll["count"]) is not int or poll["count"] <= 0
+                             or timeouts is not None and timeouts != poll["count"])
+                or elapsed is not None and (type(elapsed) is not int or elapsed < 0)):
+            raise ValueError("invalid timeout evidence")
+        if poll:
+            timeouts = poll["count"]
+        reached = waited_period(gap)
+        if dispatch.get("waited_period") is not None and dispatch["waited_period"] is not reached:
+            raise ValueError("inconsistent runnable wait")
+        xruns = counter_range(bounds[name][index]) if bounds is not None else None
+        if take["stage"] == "complete" and (delta := gap.get("xrun_delta")) is not None:
+            if type(delta) is not int or delta < 0:
+                raise ValueError("invalid xrun count")
+            xruns = [delta, delta]
+        return dict(xruns=xruns, runnable_ns=gap["wait_ns"], reached_period=reached,
+                    timeouts=timeouts, timeout_wait_ns=elapsed)
+
+    return [dict(input=r["input"], start=r["start"], before=edge(r["input"], r["gap"]),
+                 after=edge(r["input"], r["gap"]+1)) for r in returns]
+
+
 def summarize(take):
     """Pair only identical mix ranges and retain rejected clocks as rejected."""
     strict = take["stage"] == "complete"
@@ -333,10 +382,12 @@ def summarize(take):
             row["repeat"] = dict(offset_ns=w["offset_ns"], span_ns=w["span_ns"], xruns=w["xruns"])
         pairs.append(row)
     reads = read_coverage(tracks, take["aac_losses"])
+    returns = pending_returns(take, tracks, reads)
     return dict(continuous_clock=strict, candidates={k: len(v) for k, v in selected.items()}, pairs=pairs,
                 buffered_by_empty=buffered_coverage(tracks, take["aac_losses"]),
                 counter_coverage=counter_coverage(take, tracks),
-                reads_outside_holes=reads, pending_returns=pending_returns(take, tracks, reads))
+                reads_outside_holes=reads, pending_returns=returns,
+                return_context=return_context(take, tracks, returns))
 
 
 if __name__ == "__main__":

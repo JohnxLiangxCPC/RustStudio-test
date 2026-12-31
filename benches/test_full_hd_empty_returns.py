@@ -71,6 +71,35 @@ class EmptyPair(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "without rejections"):
             get()
 
+    def test_return_context_separates_poll_timeouts_from_runnable_wait_on_each_side(self):
+        from full_hd_empty_returns import return_context
+
+        a = dict(prior_frames=128, wait_ns=9755, dispatch=dict(waited_period=False, counts=dict(timeouts=10),
+                 earlier=dict(timeout=dict(count=10, wait_ns=100677538))))
+        b = dict(prior_frames=128, wait_ns=2666667, dispatch=dict(counts=dict(timeouts=0)))
+        tracks = dict(system=dict(gaps=[a, b]))
+        bound = dict(minimum=1, maximum=2, observations=[1, 2])
+        data = dict(uninterrupted=dict(gap_bounds=dict(system=[bound, None])))
+        take = dict(stage="profile", discontinuity=data)
+        def get():
+            return return_context(take, tracks, [dict(input="system", gap=0, start=1199868)])[0]
+        self.assertEqual(get()["before"], dict(xruns=[1, 2], runnable_ns=9755, reached_period=False,
+                                               timeouts=10, timeout_wait_ns=100677538))
+        self.assertEqual(get()["after"], dict(xruns=None, runnable_ns=2666667, reached_period=True,
+                                              timeouts=0, timeout_wait_ns=None))
+        self.assertIsNone(return_context(take, tracks, None))
+        a["dispatch"]["counts"]["timeouts"] -= 1
+        with self.assertRaisesRegex(ValueError, "timeout evidence"):
+            get()
+        a.update(dispatch={}, wait_ns=None, xrun_delta=0)
+        self.assertIsNone(get()["before"]["reached_period"])
+        self.assertIsNone(get()["before"]["timeouts"])
+        take = dict(stage="complete")
+        self.assertEqual(get()["before"]["xruns"], [0, 0])
+        b["dispatch"]["waited_period"] = False
+        with self.assertRaisesRegex(ValueError, "runnable wait"):
+            get()
+
     def test_packet_counters_separate_unavailable_from_unresolved_rises(self):
         take = fixture()
         take["capture"] = dict.fromkeys(("system", "microphone"), 256)
