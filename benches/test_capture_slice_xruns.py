@@ -1,0 +1,84 @@
+"""Return, following and unlocated PipeWire increments are disjoint."""
+from unittest import TestCase
+
+from capture_slice_xruns import PHASES, partition, report
+from test_capture_slice_report import take
+
+
+def example():
+    phases = {phase: dict(xruns=0, unpaired=0) for phase in PHASES}
+    phases["worker"].update(xruns=4, unpaired=1)
+    phases["exit"]["xruns"] = 1
+    gap = dict(before=9, returning=11, aligned=True, frames=128, prior_frames=128, xrun_delta=2,
+               return_window=dict(returning=dict(delta=2, in_worker=True), following=dict(delta=1, in_worker=False)))
+    rises = [
+        dict(first=1, last=4, delta=1),
+        dict(first=6, last=7, delta=1, gaps=[]),
+        dict(first=10, last=11, delta=2, gaps=[0]),
+        dict(first=11, last=12, delta=1, gaps=[]),
+    ]
+    return dict(gaps=[gap], rises=rises, xruns=5, worker_xruns=4, xrun_intervals=phases)
+
+
+class CounterReport(TestCase):
+    def test_count_magnitude_separately_from_gap_patterns_and_boundaries(self):
+        row = partition(example())
+        self.assertEqual([row[k] for k in ("profile", "returning", "following", "unpaired", "other")],
+                         [5, 2, 1, 1, 1])
+        self.assertEqual([row[k] for k in ("worker", "worker_returning", "worker_following",
+                                            "worker_unpaired", "worker_other")], [4, 2, 0, 1, 1])
+        self.assertEqual((row["one_packet"], row["one_packet_both"], row["both"]), (1, 1, 1))
+
+    def test_no_return_attribution_to_a_neighbour_or_unknown_edge(self):
+        data = example()
+        data["gaps"].append(dict(before=11, returning=13))
+        data["rises"][-1]["gaps"] = [1]
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            partition(data)
+        data["gaps"][0]["return_window"]["following"] = None
+        row = partition(data)
+        self.assertEqual((row["returning"], row["following"], row["incomplete"], row["other"]), (2, 0, 2, 2))
+        self.assertEqual(row["one_packet"], 0)
+
+    def test_flat_requires_two_observed_edges(self):
+        data = example()
+        gap = data["gaps"][0]
+        data["rises"] = data["rises"][:2]
+        data["xruns"] = data["worker_xruns"] = data["xrun_intervals"]["worker"]["xruns"] = 2
+        data["xrun_intervals"]["exit"]["xruns"] = 0
+        gap["xrun_delta"] = 0
+        for edge in gap["return_window"].values():
+            edge["delta"] = 0
+        self.assertEqual(partition(data)["flat"], 1)
+        gap["return_window"]["returning"] = None
+        self.assertEqual(partition(data)["flat"], 0)
+
+    def test_refuse_corrupted_counts_ownership_and_time_order(self):
+        for key, value in (("delta", 0), ("delta", True), ("gaps", []), ("first", 6), ("last", 12)):
+            data = example()
+            data["rises"][2][key] = value
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                partition(data)
+        for key, value in (("delta", 1), ("in_worker", 1), ("in_worker", False)):
+            data = example()
+            data["gaps"][0]["return_window"]["returning"][key] = value
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                partition(data)
+
+    def test_unpaired_rise_cannot_hide_a_flat_transition(self):
+        data = example()
+        data["rises"][2] = dict(first=9, last=11, delta=2)
+        data["xrun_intervals"]["worker"]["unpaired"] += 2
+        data["gaps"][0]["return_window"]["returning"]["delta"] = 0
+        with self.assertRaisesRegex(ValueError, "unverified"):
+            partition(data)
+
+    def test_aggregate_preserves_both_tracks_and_requires_four_verified_takes(self):
+        rows = [take(False), take(True), take(True), take(False)]
+        for row in rows:
+            for track in row["cycles"].values():
+                track.update(xruns=0, rises=[], xrun_intervals={k: dict(xruns=0, unpaired=0) for k in PHASES})
+        self.assertEqual(report(rows)["short"]["microphone"]["profile"], 0)
+        self.assertEqual(report(rows)["inherited"]["system"]["worker"], 0)
+        with self.assertRaises(ValueError):
+            report(rows[:3])
