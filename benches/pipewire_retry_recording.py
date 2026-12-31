@@ -1502,7 +1502,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         (root / "video").mkdir(mode=0o700)
         config = HERE / "pipewire-audio.conf"
 
-        if profile:
+        if profile or "retry_lock" in row:
             marker = "{ name = libpipewire-module-metadata }"
             from probe_drivers import configure
             template = configure(config.read_text(), row.get("second_driver", "shared"))
@@ -1620,6 +1620,15 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         cancel = row.get("cancel_retry", False)
         if cancel:
             scenario += "-cancel"
+        periods = None
+        if "retry_lock" in row:
+            from retry_period import RetryPeriod
+            if (scenario not in ("retry-fixed-mic", "retry-fixed-mic-cancel") or profile or relink
+                    or type(row["retry_lock"]) is not bool or row.get("fixed_quantum")):
+                raise ValueError("expected isolated fixed-microphone period comparison")
+            if row["retry_lock"]:
+                scenario = "lock-" + scenario
+            periods = RetryPeriod(stack, root, audio, run, nodes, link, row["retry_lock"])
         seconds = 2 if standalone else SECONDS
         if "lite_delays" in row:
             audio["RUSTSTUDIO_PRIVATE_LONG_RETRY"] = "1"
@@ -2231,6 +2240,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             serial = None
             if not standalone:
                 serial = connect()[NODES[1]][1]
+                if periods is not None:
+                    periods.first()
                 row["stage"] = "publish"
                 first = folder / "00001.mp4"
                 wait(first.is_file)
@@ -2243,12 +2254,16 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     preserved = retained_files(folder)
                     if preserved[first.name] != saved or set(NODES).intersection(nodes(audio)):
                         raise ValueError("first file changed or capture still active at picker")
+                    if periods is not None:
+                        periods.second(proc, True)
                     proc.stdin.write(b"cancel\n")
                     proc.stdin.flush()
                     row["stage"] = "cancel"
                     if proc.wait(timeout=10) != 1 or retained_files(folder) != preserved:
                         raise ValueError("unexpected cancellation status or interrupted files changed")
                     row["unchanged"] = sorted(preserved)
+                    if periods is not None:
+                        row["periods"] = periods.finish(player, True)
                     log.seek(0)
                     original, report = cancel_report(log.read(), fps)
                     row.update(report)
@@ -2272,6 +2287,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if pressure or native_priority is not None:
                 driver_start = time.monotonic_ns()
             graph = connect(serial)
+            if periods is not None:
+                periods.second(proc, False)
             cut_pairs = None
             if profile:
                 row["stage"] = "schedule"
@@ -2418,6 +2435,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 stop(encoder)
             if player.poll() is not None:
                 raise ValueError("playback stopped during recording")
+            if periods is not None:
+                row["periods"] = periods.finish(player, False)
             log.seek(0)
             text = log.read()
             row["stage"] = "report"

@@ -225,6 +225,11 @@ fn main() -> std::process::ExitCode {
     let node: u32 = args.next().unwrap().to_str().unwrap().parse().unwrap();
     let duration = args.next().expect("seconds");
     let scenario = args.next().unwrap();
+    let (scenario, lock_retry) = match scenario.to_str() {
+        Some("lock-retry-fixed-mic") => ("retry-fixed-mic".into(), true),
+        Some("lock-retry-fixed-mic-cancel") => ("retry-fixed-mic-cancel".into(), true),
+        _ => (scenario, false),
+    };
     let cancel = scenario == "cancel";
     let rate_retry = matches!(scenario.to_str(), Some("rate-live" | "rate-live-cancel"));
     let retry = matches!(
@@ -433,6 +438,9 @@ fn main() -> std::process::ExitCode {
             command.arg("--software");
         }
         command.args(["--system-and-mic", "--no-cursor"]);
+        if lock_retry {
+            command.arg("--lock-quantum");
+        }
         if scenario == "trace-stop" || scenario == "trace-stop-edits" {
             assert!(destination.is_some(), "traced stop requires a recording");
             command.args(["--trace-gaps", "--stop-on-enter"]);
