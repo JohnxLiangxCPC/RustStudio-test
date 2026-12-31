@@ -1,7 +1,7 @@
 name: Check Linux Lite first cut playback review
 on:
   push:
-    branches: [probe/lite-first-cut-playback-20261231]
+    branches: [probe/lite-first-cut-review-20261231]
 permissions:
   contents: read
 env:

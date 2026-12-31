@@ -830,11 +830,13 @@ mod tests {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     fn cut_text(recorder: &Recorder) -> String {
         let mut viewer = crate::folder::Viewer::default();
-        eframe::egui::Context::default()
-            .run_ui(Default::default(), |ui| {
-                ui.set_width(212.0);
-                viewer.first_cut(ui, recorder);
-            })
+        let ctx = eframe::egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(212.0);
+            viewer.first_cut(ui, recorder);
+        });
+        output.textures_delta.clear();
+        output
             .shapes
             .into_iter()
             .filter_map(|shape| match shape.shape {
