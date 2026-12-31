@@ -1014,6 +1014,44 @@ fn windows_idle_playback_still_detects_a_stuck_microphone() {
     );
 }
 
+/// Simulate the Windows packet clocks without opening either audio device.
+/// A left-only playback tone can join the continuous right-only microphone.
+#[cfg(all(test, windows))]
+pub(crate) fn idle_loopback_source(
+    control: &crate::Control,
+    origin: u64,
+    playback: std::ops::Range<u64>,
+) -> impl FnMut(u64) -> std::io::Result<studio_core::audio::MixBlock> {
+    use std::time::{Duration, Instant};
+    let mut levels = Levels {
+        control: control.clone(),
+        ..Default::default()
+    };
+    let mut buffers = [Default::default(), Default::default()];
+    let mut stats = [EndpointStats::default(), EndpointStats::default()];
+    let mut progress = ClockProgress::default();
+    let start = Instant::now();
+    move |first| {
+        let block = (first - origin) / 480;
+        for side in 0..2 {
+            if side == 0 && !playback.contains(&block) {
+                continue;
+            }
+            let tone: studio_core::audio::MixBlock = std::array::from_fn(|i| {
+                let mut pair = [0.0; 2];
+                let phase = std::f32::consts::TAU * ((first + i as u64) % 64) as f32 / 64.0;
+                pair[side] = 0.25 * (phase * (side + 1) as f32).sin();
+                pair
+            });
+            stats[side].observe(&mut buffers[side], first, &tone, false);
+        }
+        let now = start + Duration::from_millis(block * 10);
+        let stamps = stats.each_ref().map(|endpoint| endpoint.latest);
+        assert_eq!(progress.recording_origin(stamps, now)?, Some(first));
+        levels.sum(&mut buffers, first)
+    }
+}
+
 #[test]
 fn windows_idle_playback_joins_the_mix_when_packets_arrive() {
     use studio_core::audio::ClockedInput;

@@ -240,6 +240,9 @@ pub fn synthetic_segments(path: &Path, profile: crate::RecordingProfile) -> io::
     Ok(())
 }
 
+#[cfg(test)]
+mod idle;
+
 #[test]
 #[ignore = "requires Media Foundation, FFmpeg, ffprobe and Python 3 on Windows"]
 fn windows_worker_finishes_counted_deadline_without_source_selection() {
