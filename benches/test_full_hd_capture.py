@@ -21,6 +21,33 @@ class MinuteTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ordinary recording"):
                 hd.trial(None, None, None, None, {}, no_gap_trace=True, **option)
 
+    @patch("full_hd_capture.verify_files", return_value=[{"video_packets": 1}])
+    def test_unprofiled_decode_preserves_unknown_graph_counters(self, decode):
+        before = (10, 12, (1, 2, 3))
+        after = (57_000_000_012, 57_000_000_015, (11, 2, 30))
+        result = {}
+        hd.finish_ordinary(result, "folder", [before, after])
+        decode.assert_called_once_with("folder")
+        self.assertEqual(result, dict(stage="complete", profiler=False, files=decode.return_value,
+                                      capture_schedule=dict(inner_ns=57_000_000_000, outer_ns=57_000_000_005,
+                                                            cpu_ns=10, wait_ns=0, slices=27)))
+        with self.assertRaises(ValueError):
+            hd.finish_ordinary(result, "folder", [before, (40, 42, (2, 3, 4))])
+        self.assertEqual(result["stage"], "capture counters")
+        decode.side_effect = ValueError("bad MP4")
+        with self.assertRaisesRegex(ValueError, "bad MP4"):
+            hd.finish_ordinary(result, "folder", [before, after])
+        self.assertEqual(result["stage"], "decoding")
+
+    def test_unprofiled_rejects_missing_ordinary_mode_and_graph_claims(self):
+        for quantum, options in ((None, {}), (128, dict(no_gap_trace=True)),
+                                 (None, dict(no_gap_trace=True, trace_cycles=True)),
+                                 (None, dict(no_gap_trace=True, gst_aac=True)),
+                                 (None, dict(no_gap_trace=True, paired_workers=True)),
+                                 (None, dict(no_gap_trace=True, server_pause_ms=1))):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                hd.trial(None, None, None, quantum, {}, no_profiler=True, **options)
+
     def test_priority_prefix_requires_a_normal_controller_and_never_raises_priority(self):
         from cut_pressure import Load, priority_prefix
         with (patch("cut_pressure.os.getpriority", return_value=0) as nice,

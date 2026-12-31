@@ -1,43 +1,109 @@
-name: Check paired Linux slice results
+name: Compare normal scheduler slices without audio tracing
 on:
   push:
-    branches: [probe/replay-reverse-slices-20261231]
+    branches: [probe/ordinary-slice-order-20261231]
 permissions:
   contents: read
-  checks: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  retry:
+  lite:
+    name: ${{ matrix.first }}
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [inherited, short]
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Read only synthetic measurements from the completed test job
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify timings and loss partitions
+        shell: bash
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164026272312" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '71b3bac2dc100dbd97f648caf4a2cadb7c39e90e success'
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164026272312/annotations?per_page=100" > "$RUNNER_TEMP/notes"
-      - name: Check four real capture reports together
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,5):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
-          PY
-          python3 -B benches/capture_slice_report.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/report" 2>"$RUNNER_TEMP/err" || {
-            tail -5 "$RUNNER_TEMP/err" | cut -c1-160 | sed 's/^/::error::/'
+          cd benches
+          python3 -B -m unittest test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice 2>&1 | tee "$RUNNER_TEMP/checks" || {
+            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
-          jq -c '.inherited,.short' "$RUNNER_TEMP/report" | sed 's/^/::notice::/'
+          if python3 -B full_hd_capture.py cli portal pattern --player-frames 128 --quantum 256 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--player-frames requires --negotiated-quantum' "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --trace-encoder --trace-cycles 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --extra-encoder-nice 0 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
+          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
+      - name: Install Linux development libraries
+        timeout-minutes: 7
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Build the native source with Ubuntu headers
+        run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
+      - name: Build recorder
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-pipewire
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Check private capture and every MP4
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm -e FIRST=${{ matrix.first }} \
+            -v "$RUNNER_TEMP/pattern:/pattern:ro" \
+            -v "$PWD/target/release/studio-cli:/cli:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              dpkg-query -W pipewire-bin
+              other=short
+              if test "$FIRST" = short; then other=inherited; fi
+              for trial in "$FIRST" "$other" "$other" "$FIRST"; do
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --no-profiler --no-gap-trace --negotiated-quantum --player-frames 128 --capture-slice "$trial" --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
+              done
+              exit "$failed"
+            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          if test "$failed" -ne 0; then
+            tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          fi
+      - name: Keep only synthetic recording measurements
+        if: always()
+        run: |
+          python3 - "$RUNNER_TEMP/results" "${{ matrix.first }}" <<'PY'
+          import base64,gzip,json,sys
+          raw=open(sys.argv[1]).read().splitlines()
+          rows=[json.loads(s) for s in raw if s.startswith("{")]
+          print("::notice::"+next(s for s in raw if s.startswith("pipewire-bin")))
+          assert len(rows)==4
+          for i,t in enumerate(rows,1):
+              print("::notice::trial %d %s"%(i,t.get("stage")))
+              if t.get("stage")!="complete":
+                  continue
+              assert t["gap_trace"] is False and t["profiler"] is False
+              assert not {"paired_workers","cycles","worker","packets","one_packet"}.intersection(t)
+              assert (t["capture_slice"]["mode"]==sys.argv[2])==(i in (1,4))
+              assert [s["video_packets"] for s in t["files"]]==[300]*6+[1]
+              assert t["capture"]["frames"]==1800
+              assert all(t["input_sizes"][n]["min_frames"]==t["input_sizes"][n]["max_frames"]==128
+                         for n in ("system","microphone"))
+              report={k:t[k] for k in ("stage","gap_trace","profiler","capture_slice","capture_schedule","priority","first_input","extra_encoder_fps","cgroup","extra_encoder","external","player_frames","requests","player_request","quantum","input_sizes","files","capture","production")}
+              data=json.dumps(report,separators=(",",":")).encode()
+              part=base64.b64encode(gzip.compress(data)).decode()
+              assert len(part)<3700
+              print(f"::notice::GZIP {i} 0/1 {part}")
+          assert all(t["stage"]=="complete" for t in rows)
+          PY

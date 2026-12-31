@@ -274,7 +274,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False,
           temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
           recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False,
-          paired_delay_us=None, encoder_batch=False, capture_slice=None):
+          paired_delay_us=None, encoder_batch=False, capture_slice=None, no_profiler=False):
     from cut_pressure import Load
     from native_priority import recorder_error
     if no_gap_trace and (trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
@@ -299,11 +299,15 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         raise ValueError("sampling delay requires paired workers")
     if paired_workers and not trace_cycles:
         raise ValueError("paired workers require cycle tracing")
-    if capture_slice is not None and (capture_slice not in ("inherited", "short") or not paired_workers
+    if no_profiler and (not no_gap_trace or quantum is not None or server_pause_ms is not None
+                        or paired_workers or gst_aac):
+        raise ValueError("unprofiled recording requires ordinary output and negotiated periods")
+    if capture_slice is not None and (capture_slice not in ("inherited", "short")
+                                      or not (paired_workers or no_profiler)
                                       or not extra_encoder or encoder_nice != 0 or encoder_batch
                                       or server_pause_ms is not None or reference_pause
                                       or recorder_nice is not None or temporary_player is not None):
-        raise ValueError("slice comparison needs paired workers and a normal nice 0 encoder without pauses")
+        raise ValueError("slice comparison needs paired or unprofiled capture and a normal nice 0 encoder without pauses")
     server_stop = None
     if server_pause_ms is not None:
         if (type(server_pause_ms) is not int or not 1 <= server_pause_ms <= 100 or not trace_cycles
@@ -351,7 +355,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         template = Path(__file__).with_name("pipewire-audio.conf").read_text()
         if template.count(marker) != 1:
             raise ValueError("unexpected audio configuration")
-        config.write_text(template.replace(marker, marker+"\n    { name = libpipewire-module-profiler }"))
+        if no_profiler and "libpipewire-module-profiler" in template:
+            raise ValueError("unexpected profiler in base audio config")
+        config.write_text(template if no_profiler else template.replace(
+            marker, marker+"\n    { name = libpipewire-module-profiler }"))
         audio_config = config
         audio, audio_daemon = server(root, audio_config, REMOTE)
         if quantum is not None:
@@ -388,8 +395,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         # baseline must exercise exactly the same affinity checks.
         load = Load(stack, 0, extra_encoder, quantum, unpinned=True, encoder_fps=encoder_fps,
                     encoder_nice=encoder_nice, encoder_batch=encoder_batch)
-        raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
-        profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, stdout=raw, stderr=sp.DEVNULL)
+        if not no_profiler:
+            raw = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            profiler = start(["pw-profiler", "-J", "-r", REMOTE], audio, stdout=raw, stderr=sp.DEVNULL)
         initial = None
         if player_first:
             extra = join(start, run, nodes, link, client, audio, silence, temporary_player)
@@ -562,6 +570,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if not frames or frames + busy > slots:
             raise ValueError("invalid producer counters")
         report["production"] = dict(slots=slots, frames=frames, busy=busy, skipped=slots-frames-busy)
+        if no_profiler:
+            finish_ordinary(report, folder, points)
+            return
         profiler.send_signal(signal.SIGINT)
         if profiler.wait(timeout=5):
             raise RuntimeError("profiler failed")
@@ -598,6 +609,16 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             report["stage"] = "encoder activity"
             report["encoder_activity"] = activity(activity_rows, encoder_fps, text, report["cycles"])
             report["stage"] = "complete"
+
+
+def finish_ordinary(report, folder, points):
+    """Only two schedstat reads. No graph timeline or xrun count can be inferred."""
+    report["stage"] = "decoding"
+    report["files"] = verify_files(folder)
+    report["stage"] = "capture counters"
+    report["capture_schedule"] = capture_schedule(*points)
+    report["profiler"] = False
+    report["stage"] = "complete"
 
 
 def clock_context(records, lower, upper, error):
@@ -805,6 +826,8 @@ if __name__ == "__main__":
                         help="start only the extra test encoder with SCHED_BATCH and nice 0")
     parser.add_argument("--extra-encoder-nice", type=int, choices=(0, 10, 19),
                         help="set and verify only the extra encoder's nice value")
+    parser.add_argument("--no-profiler", action="store_true",
+                        help="skip pw-profiler for ordinary negotiated recordings and read worker counters twice")
     parser.add_argument("--no-gap-trace", action="store_true",
                         help="record without --trace-gaps and verify the ordinary summary")
     parser.add_argument("--trace-cycles", action="store_true",
@@ -870,7 +893,7 @@ if __name__ == "__main__":
               lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first,
               recorder_nice=args.recorder_nice, no_gap_trace=args.no_gap_trace, expect_first=args.expect_first,
               server_pause_ms=args.audio_server_pause_ms, paired_workers=args.paired_workers,
-              paired_delay_us=args.paired_delay_us, capture_slice=args.capture_slice)
+              paired_delay_us=args.paired_delay_us, capture_slice=args.capture_slice, no_profiler=args.no_profiler)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:
