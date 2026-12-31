@@ -5,11 +5,12 @@ import math
 import subprocess
 import sys
 
+from empty_mix import shared_parts
 from recording_content import LEAD_IN, SHORT, joined_aac, stereo_windows
 from recording_xruns import mixer_report
 
 
-def measure(separate, joined, counts, frames, ranges, *, presented=None, cut_report=None):
+def measure(separate, joined, counts, frames, ranges, *, presented=None, cut_report=None, tracks=None):
     """Use one lead-in across the whole recording, including cuts inside a loss."""
     if (frames <= 0 or any(type(n) is not int or n <= 0 for n in counts)
             or sum(counts) != (frames + LEAD_IN + 1023)//1024
@@ -52,6 +53,16 @@ def measure(separate, joined, counts, frames, ranges, *, presented=None, cut_rep
         result.append(dict(start=start, frames=size, inputs=inputs, missing=window(start, end),
                            before=window(start-SHORT, start, tones=True) if start-previous >= SHORT else None,
                            after=window(end, end+SHORT, tones=True) if following-end >= SHORT else None))
+        # The RMS of the entire loss cannot distinguish a declared EMPTY
+        # suffix from preceding missing audio. Decode on the same timeline,
+        # including any decoder restart that falls within one of the parts.
+        if tracks is not None and len(inputs) == 2:
+            pieces = list(shared_parts(tracks, start, end, inputs))
+            if len(pieces) > 1:
+                result[-1]["empty_windows"] = [
+                    dict(start=a, frames=b-a, marked=label, **window(a, b))
+                    for label, a, b in pieces
+                ]
         previous = end
     if cut_report is not None:
         for index, cut in enumerate(cuts, 2):
@@ -82,7 +93,7 @@ def decode_losses(folder, segments, separate, text, tracks, frames, *, edited=Fa
     presented = [s["presented"] for s in segments] if edited else None
     report = dict(edited=edited, cuts=[])
     losses = measure(separate, joined, counts, frames, mix["ranges"], presented=presented,
-                     cut_report=report["cuts"])
+                     cut_report=report["cuts"], tracks=tracks)
     if edited:
         from retry_edits import compare_segments
         report["segments"] = compare_segments(separate, joined, presented)

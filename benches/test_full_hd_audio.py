@@ -88,6 +88,37 @@ class DecodedLosses(unittest.TestCase):
         self.assertEqual(row["before"]["restart_frames"], 0)
         self.assertEqual(row["after"]["restart_frames"], SHORT)
 
+    def test_shared_empty_suffix_and_unmarked_prefix_decode_across_an_edit(self):
+        gap = dict(start=1344, frames=256, empty="positioned", empty_span=dict(offset=128, frames=128))
+        tracks = dict(system=dict(gaps=[gap]), microphone=dict(gaps=[{}, gap]))
+        separate = self.pcm[:10000]
+        for i in range(1344, 1600):
+            p = 2*(LEAD_IN+i)
+            self.pcm[p] = .25 if i < 1472 else .5
+            separate[p] = .25 if i < 1472 else 0
+            separate[p+1] = self.pcm[p+1] = -.125
+
+        def read():
+            row, = measure(separate, self.pcm, [3, 2], 3400, [loss(1344, 256)],
+                           presented=[3000, 2000], tracks=tracks)
+            return row
+
+        row = read()
+        a, b = row["empty_windows"]
+        self.assertEqual([(x["marked"], x["start"], x["frames"], x["restart_frames"]) for x in (a, b)],
+                         [("neither", 1344, 128, 72), ("both", 1472, 128, 128)])
+        self.assertEqual(a["continuous"]["rms"], [.25, .125])
+        self.assertEqual(b["independent"]["rms"], [0, .125])
+        self.assertEqual(b["continuous"]["rms"], [.5, .125])
+        self.assertEqual((a["max_difference"], b["max_difference"]), (0, .5))
+        self.assertEqual(row["missing"]["restart_frames"], 200)
+        self.assertAlmostEqual(row["missing"]["continuous"]["rms"][0]**2, (.25**2+.5**2)/2)
+        tracks["system"]["gaps"][0] = dict(gap, empty_span=dict(offset=64, frames=128))
+        self.assertEqual([x["marked"] for x in read()["empty_windows"]],
+                         ["neither", "system_only", "both", "microphone_only"])
+        tracks["system"]["gaps"][0] = dict(gap, empty="untraced")
+        self.assertNotIn("empty_windows", read())
+
     def test_never_use_priming_padding_or_another_loss_as_reference(self):
         rows = [loss(0, 128), loss(128+SHORT-1, 128), loss(3400-128, 128)]
         a, b, c = measure(self.pcm, self.pcm, [3, 2], 3400, rows)
