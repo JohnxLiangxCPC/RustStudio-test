@@ -14,6 +14,21 @@ def cases():
     return block + block[::-1]
 
 
+def period_cases():
+    """Keep the same extra player alive for both selections. Mirror on CPU slot one."""
+    block = [(128, 0), (256, 0), (512, 0), (512, 10), (256, 10), (128, 10)]
+    return block + block[::-1]
+
+
+def period_settings(index, removed, period):
+    if type(index) is not int or not 1 <= index <= len(period_cases()):
+        raise ValueError("invalid period comparison case")
+    expected, nice = period_cases()[index - 1]
+    if removed is not False or type(period) is not int or period != expected:
+        raise ValueError("wrong player for period comparison")
+    return dict(mode="shared", attempt=index, worker_nice=0, encoder_nice=nice, placement_block_size=6)
+
+
 def settings(index, removed):
     if type(index) is not int or not 1 <= index <= len(cases()):
         raise ValueError("invalid preview load case")
@@ -35,7 +50,11 @@ class LoadedWatch(Watch):
         from probe_pressure import prepare
 
         super().__init__(markers, audio, daemon)
-        config = settings(row["load_case"], row["preview_restart"])
+        if "extra_period" in row:
+            config = period_settings(row["load_case"], row["preview_restart"], row["extra_period"])
+            self.extra_period = row["extra_period"]
+        else:
+            config = settings(row["load_case"], row["preview_restart"])
         self.load = prepare(config, stack, root)
         self.cpu = self.load[0][1]
         self.allowed = os.sched_getaffinity(0)
@@ -73,12 +92,15 @@ class LoadedWatch(Watch):
         return result
 
 
-def run(lite, portal, index):
+def run(lite, portal, index, *, fixed_player=False):
     from pipewire_retry_recording import trial
 
-    if type(index) is not int or not 1 <= index <= len(cases()):
+    order = period_cases() if fixed_player else cases()
+    if type(index) is not int or not 1 <= index <= len(order):
         raise ValueError("invalid preview load case")
-    row = dict(preview_restart=cases()[index - 1][0], observe_preview=True, load_case=index)
+    row = dict(preview_restart=False if fixed_player else order[index - 1][0], observe_preview=True, load_case=index)
+    if fixed_player:
+        row["extra_period"] = order[index - 1][0]
     trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row, profile=True)
     return row
 
@@ -87,6 +109,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lite", type=Path)
     parser.add_argument("portal", type=Path)
+    parser.add_argument("--fixed-player", action="store_true",
+                        help="retain background playback at 128, 256 and 512 frames")
     args = parser.parse_args()
-    for index in range(1, len(cases()) + 1):
-        print(json.dumps(run(args.lite, args.portal, index)), flush=True)
+    order = period_cases() if args.fixed_player else cases()
+    for index in range(1, len(order) + 1):
+        print(json.dumps(run(args.lite, args.portal, index, fixed_player=args.fixed_player)), flush=True)

@@ -12,21 +12,33 @@ from worker_trace_pair import NODES, PORTS, stop, wait_for
 EXTRA = "studio-preview-background"
 
 
-def join(start, run, nodes, link, audio, root):
+def join(start, run, nodes, link, audio, root, frames=128):
+    if type(frames) is not int or frames not in (128, 256, 512):
+        raise ValueError("invalid extra playback period")
     # Leave the original audible test source in place on both selections.
     silence = root / "extra.wav"
     with wave.open(str(silence), "wb") as output:
         output.setparams((2, 2, 48000, 0, "NONE", ""))
         output.writeframes(bytes(45 * 48000 * 4))
-    player = start(["pw-play", "--target", "0", "--latency", "128", "-P",
+    player = start(["pw-play", "--target", "0", "--latency", str(frames), "-P",
                     "{ node.name=" + EXTRA + " }", silence], audio)
     node, serial = wait_for(player, lambda: nodes(audio).get(EXTRA))
     props, = [o["info"]["props"] for o in json.loads(run(audio, "pw-dump")) if o["id"] == node]
-    if props["object.serial"] != serial or props["node.latency"] != "128/48000":
+    if props["object.serial"] != serial or props["node.latency"] != f"{frames}/48000":
         raise ValueError("missing short playback request")
     run(audio, "pw-cli", "set-param", str(node), "PortConfig", PORTS.replace("Input", "Output"))
     link(EXTRA + ":output", "test-output:playback")
     return player
+
+
+def verify_player(objects, graph, frames):
+    """Check both node identity and the actual request after the links are up."""
+    node, serial = graph[EXTRA]
+    info, = [o["info"] for o in objects if o["id"] == node and o["type"] == "PipeWire:Interface:Node"]
+    props = info["props"]
+    if (props.get("object.serial") != serial or props.get("node.name") != EXTRA
+            or info.get("state") != "running" or props.get("node.latency") != f"{frames}/48000"):
+        raise ValueError("background player is not running at the requested latency")
 
 
 def lengths(text, removed):
@@ -56,6 +68,8 @@ def exercise(row, markers, folder, proc, log, connect, wait, dump, portal, cli, 
         active = attempt == 1 or not row["preview_restart"]
         if (EXTRA in graph) != active or player.poll() is not None:
             raise ValueError("unexpected playback state")
+        if "extra_period" in row:
+            verify_player(objects, graph, row["extra_period"])
         task = capture_task(objects, graph)
         if watch is not None:
             watch.measure(attempt, graph, task, proc)
@@ -80,6 +94,11 @@ def exercise(row, markers, folder, proc, log, connect, wait, dump, portal, cli, 
         second = observe(2)
         if any(first[n][1] == second[n][1] for n in NODES) or first["pw-play"] != second["pw-play"]:
             raise ValueError("unexpected stream reuse or original player changed")
+        if "extra_period" in row:
+            if (first[EXTRA] != second[EXTRA] or extra.poll() is not None
+                    or first["tone-mic"] != second["tone-mic"]):
+                raise ValueError("playback or microphone replaced during reselection")
+            verify_player(json.loads(dump()), second, row["extra_period"])
         if proc.wait(timeout=12) or list(folder.rglob("*.mp4")):
             raise ValueError("preview trial failed or saved a file")
         row["owners"].append(verify_locks(json.loads(dump()), False))

@@ -1707,7 +1707,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             from lite_preview_restart import exercise, join
 
             if (fps != 30 or not profile or type(row["preview_restart"]) is not bool
-                    or set(row) - {"preview_restart", "stage", "observe_preview", "load_case"}
+                    or set(row) - {"preview_restart", "stage", "observe_preview", "load_case", "extra_period"}
+                    or ("extra_period" in row and ("load_case" not in row or row["preview_restart"]))
                     or ("load_case" in row and row.get("observe_preview") is not True)):
                 raise ValueError("expected an isolated native preview trial")
             folder.mkdir()
@@ -1721,7 +1722,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 from preview_watch import Watch
                 watch = Watch(markers, audio, audio_server)
             audio["RUSTSTUDIO_PRIVATE_PREVIEW_RESTART"] = str(markers)
-            extra = join(start, run, nodes, link, audio, root)
+            extra = join(start, run, nodes, link, audio, root, row.get("extra_period", 128))
             time.sleep(.55)
             log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
             proc = launch(2, ["lite-repeat", folder], log)

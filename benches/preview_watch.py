@@ -20,8 +20,9 @@ def value(n):
     return n
 
 
-def timeline(records, graph, start, end, period):
+def timeline(records, graph, start, end, period, *, extra=None):
     """Match only the selected graph and window. Keep repeated stamps in profile order."""
+    roles = ROLES if extra is None else ROLES | {"background": extra}
     ticks = []
     count = active = driver = None
     for item in records:
@@ -43,7 +44,7 @@ def timeline(records, graph, start, end, period):
                 active = {}
                 ticks.append((stamp, count, active))
             count = None
-        elif kind == "follower" and active is not None and item["name"] in ROLES.values():
+        elif kind == "follower" and active is not None and item["name"] in roles.values():
             name = item["name"]
             if name in active or value(item["id"]) != graph[name][0]:
                 raise ValueError("unexpected preview follower")
@@ -51,10 +52,10 @@ def timeline(records, graph, start, end, period):
     if len(ticks) < 2:
         raise ValueError("missing preview cycles")
     streams = {}
-    for role, name in ROLES.items():
+    for role, name in roles.items():
         series = [(t, t, (v[name],)) for t, _, v in ticks if name in v]
         if len(series) != len(ticks):
-            if name in NODES:
+            if name in NODES or name == extra:
                 raise ValueError("incomplete input counter")
             streams[role] = None
         else:
@@ -96,12 +97,14 @@ def readings(text):
     return parsed[:121], parsed[121:]
 
 
-def analyze(rows, period, graph, records, points):
+def analyze(rows, period, graph, records, points, *, extra=None):
     first, last = rows[0], rows[-1]
     if (any(row[2:4] != (period, period) for row in rows)
             or any(a[i] > b[i] for a, b in zip(rows, rows[1:]) for i in (4, 5))):
         raise ValueError("packet length changed or missing count decreased")
-    streams, cycles, repeated = timeline(records, graph, first[0] - 60_000_000, last[1] + 60_000_000, period)
+    streams, cycles, repeated = timeline(records, graph, first[0] - 60_000_000, last[1] + 60_000_000,
+                                         period, extra=extra)
+    background = Series(streams.pop("background")) if extra is not None else None
     sources = {k: Series(v) if v is not None else None for k, v in streams.items()}
     workers = {k: Series(v) for k, v in points.items()}
 
@@ -115,6 +118,8 @@ def analyze(rows, period, graph, records, points):
                   last_missing=list(last[4:]), readings=len(rows), cycles_with_margin=cycles,
                   repeated_stamps=repeated, samples=len(points["capture"]),
                   runtime_ns={k: v.bounds(first, last, 0) for k, v in workers.items()})
+    if background is not None:
+        report["background_xruns"] = background.bounds(first, last)
     # Keep all windows for comparison with intervals that had no new missing frames.
     report["intervals"] = [dict(end_ns=b[0] - first[0], **window(a, b)) for a, b in zip(rows, rows[1:])]
     return report
@@ -124,6 +129,7 @@ class Watch:
     def __init__(self, markers, audio, daemon):
         self.markers, self.audio, self.daemon = markers, audio, daemon
         self.trials = []
+        self.extra_period = None
         (markers / "watch").touch(exist_ok=False)
 
     def checkpoint(self, task):
@@ -165,6 +171,11 @@ class Watch:
                 stop(profiler)
 
     def report(self, text, removed):
-        return [analyze(rows, period, *trial)
-                for rows, period, trial in zip(readings(text), (128, 512 if removed else 128),
-                                               self.trials, strict=True)]
+        from lite_preview_restart import EXTRA
+        periods = (128, 512 if removed else 128)
+        if self.extra_period is not None:
+            if removed:
+                raise ValueError("continuous player was removed")
+            periods = (self.extra_period, self.extra_period)
+        return [analyze(rows, period, *trial, extra=EXTRA if self.extra_period is not None else None)
+                for rows, period, trial in zip(readings(text), periods, self.trials, strict=True)]
