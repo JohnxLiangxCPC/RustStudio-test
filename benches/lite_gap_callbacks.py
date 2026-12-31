@@ -31,9 +31,14 @@ def mix_margin(index, position, read, late):
     return dict(result, block=first, due_ns=due, read_ns=observed)
 
 
-def gap_callbacks(part, samples, name, spans, *, route=None):
+def gap_callbacks(part, samples, name, spans, *, route=None, interrupted=True):
     """Keep raw input gaps separate from what was missing at the mixer."""
-    _, report = part.split("Interrupted deliveries: ")
+    if interrupted:
+        _, report = part.split("Interrupted deliveries: ")
+    else:
+        if "Interrupted deliveries: " in part:
+            raise ValueError("unexpected interrupted delivery report")
+        report = part
 
     def rows(label):
         return re.findall(rf"^{name} gap {label}: (.*)$", report, re.M)

@@ -1601,6 +1601,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         link("pw-play:output", "test-output:playback")
         folder = root / "first"
         edited = row.get("aac_edits", False)
+        if row.get("full_hd_audio"):
+            if (external is None or fps != 30 or row.get("draft_height") != 1080
+                    or row.get("sync_timeout") or row.get("full_hd_cut") not in (None, *ROUTES)):
+                raise ValueError("expected a normal Full HD capture trial")
+            edited = True
         if row.get("timeout_edits"):
             if external is None or not row.get("sync_timeout") or not row.get("timeout_cut"):
                 raise ValueError("edited timeout needs a controlled input cut")
@@ -2301,6 +2306,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if split is not None:
                     split.append(sample(handle))
                 clients = restore_links(routes, row, reconnect)
+            elif row.get("full_hd_audio") and row.get("full_hd_cut"):
+                from timeout_cut import interrupt
+                with (service / "schedstat").open("rb", buffering=0) as stats:
+                    cut_pairs = interrupt(handle, stats, link, ROUTES[row["full_hd_cut"]])
             elif external is not None and row.get("sync_timeout") and row.get("timeout_cut"):
                 from timeout_cut import interrupt
                 with (service / "schedstat").open("rb", buffering=0) as stats:
@@ -2408,6 +2417,16 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if "Retry after " in text or text.count("Software preflight:") != 1:
                     raise ValueError("unexpected retry in traced control")
                 row.update(take_report(text, fps, seconds))
+                if row.get("full_hd_audio"):
+                    from full_hd_routes import review
+                    profiler.send_signal(signal.SIGINT)
+                    if profiler.wait(timeout=5):
+                        raise RuntimeError("profiler exit")
+                    raw.seek(0)
+                    review(row, text, folder, json.load(raw), graph, driver_start, driver_end,
+                           points, cut_pairs)
+                    row["stage"] = "complete"
+                    return
                 if native_priority is not None:
                     from native_priority import verify_recording
                     row["native"] = verify_recording(text, row, level, fps, seconds)

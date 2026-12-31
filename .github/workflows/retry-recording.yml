@@ -1,7 +1,7 @@
-name: Reject a second input interruption without losing the two packet traces
+name: Verify complete 1080p30 recordings across live route changes
 on:
   push:
-    branches: [probe/linux-retain-secondary-loss-20261231]
+    branches: [probe/linux-complete-full-hd-routes-20261231]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_rotation_delay test_native_external_load test_timeout_cut 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_full_hd_routes test_rotation_delay test_native_external_load test_timeout_cut 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 4
@@ -34,7 +34,6 @@ jobs:
           mkdir "$RUNNER_TEMP/calibration"
           git archive HEAD | tar -x -C "$RUNNER_TEMP/calibration"
           cd "$RUNNER_TEMP/calibration"
-          git apply --no-index benches/rotation_delay.patch
           python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-pipewire,linux-codecs 2>&1 | tee "$RUNNER_TEMP/build" || { grep -A5 '^error' "$RUNNER_TEMP/build" | cut -c1-196 | sed 's/^/::error::/'; exit 1; }
       - name: Build test portal
         run: |
@@ -59,54 +58,18 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from rotation_delay import timeout_plans, run, UnexpectedQueueTimeout
+          from full_hd_routes import plans, run
           errors=0
-          import timeout_cut
-          from probe_relink import ROUTES
-          original=timeout_cut.interrupt
-          def dual(handle,service,link,route):
-              def both(src,dst,*options):
-                  link(src,dst,*options)
-                  link(*ROUTES["system"],*options)
-              return original(handle,service,both,route)
-          cases=list(timeout_plans(interrupt=True, edits=True))
-          for index,plan in enumerate([*cases,cases[0].copy()]):
-              negative=index==4
-              if negative:
-                  timeout_cut.interrupt=dual
+          for plan in plans():
               try:
                   result=run(Path("/probe"),Path("/portal"),plan)
-                  assert not negative
-                  if plan.get("timeout_edits"):
-                      assert result["presented"]["frames"]==60800 and result["presented"]["seeks"]>0
-                  trial=result["mix"]["decode_history"]
-                  assert [t["history"] for t in trial]==[0,1,3]
-                  assert len({t["edge"]["start"] for t in trial})==1
-                  held=result["profile"]["interruption"]["phases"]["hold"]
-                  assert held["longest_overlap"]>0 and held["cycles"]>0
-                  delivery=result["profile"]["delivery"]
-                  assert not delivery["omitted"] and any(g["overlap"]>0 for g in delivery["gaps"])
-                  for g in delivery["gaps"]:
-                      assert "native" in g and g["followers"]
-                      if g["coverage"] is not None:
-                          assert sum(g["coverage"].values())==g["frames"]
-                  observed=result["profile"]["retry_worker"]
-                  assert observed["observations"]>=2 and observed["sample"]["span_ns"]>0
-                  print(json.dumps(result,separators=(",",":"), allow_nan=False), flush=True)
-              except UnexpectedQueueTimeout as error:
-                  prefix=error.prefix
-                  if negative and prefix.get("mix",{}).get("isolation_failure",{}).get("observed")==["microphone","shared","system"]:
-                      deliveries=prefix.get("profile",{}).get("deliveries",{})
-                      if set(deliveries)=={"microphone","system"} and all(any(g["overlap"]>0 for g in t["gaps"]) for t in deliveries.values()) and "decode_history" not in prefix["mix"]:
-                          print(json.dumps(dict(plan,stage="complete",negative_control="rejected_dual_loss",prefix=prefix),separators=(",",":"),allow_nan=False),flush=True)
-                          continue
-                  errors+=1
-                  print(json.dumps(dict(plan,stage="failed",error="queue_timeout",prefix=error.prefix),separators=(",",":"),allow_nan=False),flush=True)
+                  assert result["stage"]=="complete"
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(plan,stage="failed",error=type(error).__name__,
+                  plan.update(error=type(error).__name__,
                       where=[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]],
-                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,RuntimeError,TypeError,NameError)) else "")),flush=True)
+                      reason=str(error)[:160] if isinstance(error,(KeyError,ValueError,RuntimeError,TypeError,NameError)) else "")
+              print(json.dumps(plan,separators=(",",":"),allow_nan=False),flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -120,7 +83,7 @@ jobs:
               assert len(data)<6000
               print(f"::notice::take-{number} "+data)
           SPLIT
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 5 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 6 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
