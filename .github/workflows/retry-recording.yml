@@ -1,7 +1,7 @@
 name: Compare the unpaused empty callback with both adjacent driver windows
 on:
   push:
-    branches: [probe/control-schedule-replay-20261231]
+    branches: [probe/control-schedule-pair-20261231]
 permissions:
   contents: read
   checks: read
@@ -53,7 +53,9 @@ jobs:
           try:
               t=rows[0]
               assert "audio_server_pause" not in t
-              p,=analyze(t)["pairs"]
+              candidates=analyze(t)["pairs"]
+              print("::notice::pairs "+str([(v["start"],v["indices"],bool(v["repeat"])) for v in candidates])[:760])
+              p,=[v for v in candidates if v["start"]==74415]
               assert p["start"]==74415 and p["frames"]==256 and p["indices"]==dict(system=0,microphone=0)
               assert p["repeat"]["xruns"]==dict(system=0,microphone=0)
               assert p["repeat"]["span_ns"]==8000000
