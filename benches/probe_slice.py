@@ -74,7 +74,14 @@ def trial(cli, *, short, fixed, frames, trace, pulses=False):
             for side in ("_FL", "_FR"):
                 run("pw-link", source+side, target+side)
 
-        daemon = start("pipewire", "-c", Path(__file__).resolve().with_name("pipewire-audio.conf"))
+        config = Path(__file__).resolve().with_name("pipewire-audio.conf")
+        if pulses:
+            # Fixed microphone selection requires a source. A normal output
+            # monitor would correctly be rejected by the capture worker.
+            definition = config.read_text().replace("media.class = Audio/Sink", "media.class = Audio/Source/Virtual")
+            config = root/"calibration.conf"
+            config.write_text(definition)
+        daemon = start("pipewire", "-c", config)
         wait_for(daemon, (root/REMOTE).is_socket)
         run("pw-metadata", "-n", "settings", "0", "clock.force-quantum", "512" if pulses else "128")
         if pulses:
@@ -105,10 +112,17 @@ def trial(cli, *, short, fixed, frames, trace, pulses=False):
         for node in graph.values():
             run("pw-cli", "set-param", str(node), "PortConfig", PORTS)
         if pulses:
+            objects = json.loads(run("pw-dump"))
+            adapter, = [obj["id"] for obj in objects if obj["type"] == "PipeWire:Interface:Node"
+                        and obj["info"]["props"].get("node.name") == "test-output"]
+            ports = {(props["port.direction"], props["audio.channel"]): str(obj["id"])
+                     for obj in objects if obj["type"] == "PipeWire:Interface:Port"
+                     and (props := obj["info"]["props"]).get("node.id") == adapter}
             for node, side in zip(NODES, ("FL", "FR"), strict=True):
                 for port in ("FL", "FR"):
-                    run("pw-link", "test-output:monitor_"+side, node+":input_"+port)
-            connect("pw-play:output", "test-output:playback")
+                    run("pw-link", ports["out", side], node+":input_"+port)
+            for side in ("FL", "FR"):
+                run("pw-link", "pw-play:output_"+side, ports["in", side])
         else:
             connect("test-output:monitor", "ruststudio-system:input")
             connect("tone-mic:capture", "ruststudio-mic:input")
@@ -135,7 +149,7 @@ def trial(cli, *, short, fixed, frames, trace, pulses=False):
         if pulses:
             pairs = re.findall(r"^Pulse pair (\d+): system (\d+), microphone (\d+)$", text, re.M)
             if [int(i) for i, _, _ in pairs] != [0, 1, 2] or any(int(b)-int(a) != 96 for _, a, b in pairs):
-                raise ValueError("calibration pulse lag or coverage changed")
+                raise ValueError(f"calibration pulse lag or coverage changed: {pairs}")
             result["lag_frames"] = [int(b)-int(a) for _, a, b in pairs]
         return result
 

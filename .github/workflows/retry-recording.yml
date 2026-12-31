@@ -1,7 +1,7 @@
 name: Verify fixed-route timing and calibration on the opt-in capture worker
 on:
   push:
-    branches: [probe/dual-slice-calibration-20261231]
+    branches: [probe/virtual-calibration-20261231]
 permissions:
   contents: read
 env:
