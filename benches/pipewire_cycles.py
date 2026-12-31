@@ -93,7 +93,9 @@ def native_poll_timing(line, name, index, elapsed, *, previous_frames=None, labe
                          r"(?:, elapsed callback polls (?P<callback_wall>[0-9]{1,20}) ns "
                          r"\(before first (?P<callback_prefix>[0-9]{1,20}) ns\), timeout polls (?P<timeout_wall>[0-9]{1,20}) ns"
                          r"(?:, interrupted (?P<interrupted>[0-9]{1,20}))?"
-                         r"(?:, route callbacks(?P<route>(?: [a-z_+]{1,128}){1,8}))?"
+                         r"(?:, route callbacks(?P<route>(?: [a-z_+]{1,128}){1,8})"
+                         r"(?:, last route entry (?P<route_lead>[0-9]{1,10}) ns before final poll"
+                         r"(?: at index (?P<route_index>[0-7]))?)?)?"
                          r"(?:, intervening SPA before/wait (?P<spa>(?:[0-9]{1,10}/[0-9]{1,10} ){3})ns)?"
                          r")?)?)?"
                          r"(?:, first callback (?P<entry>unavailable|[0-9]{1,20} ns)"
@@ -127,6 +129,10 @@ def native_poll_timing(line, name, index, elapsed, *, previous_frames=None, labe
             result["intervening_work"]["interrupted"] = int(match["interrupted"])
         if match["route"] is not None:
             result["route_callbacks"] = match["route"].split()
+            if match["route_lead"] is not None:
+                result["last_route_lead_ns"] = int(match["route_lead"])
+                if match["route_index"] is not None:
+                    result["last_route_index"] = int(match["route_index"])
         if match["spa"] is not None:
             times = [int(v) for v in match["spa"].replace("/", " ").split()]
             result["intervening_work"].update(zip(POLL_SPA_KEYS, times, strict=True))
@@ -223,6 +229,16 @@ def validate_route_callbacks(entries, count):
 
 def validate_intervening_work(poll):
     work = poll.get("intervening_work")
+    if "last_route_lead_ns" in poll or "last_route_index" in poll:
+        lead = poll.get("last_route_lead_ns")
+        routes = poll.get("route_callbacks")
+        peers = ("peer", "peer_pcm", "peer_empty")
+        local = [i for i, entry in enumerate(routes) if entry not in peers] if isinstance(routes, list) else []
+        index = poll.get("last_route_index", len(routes) - 1 if local else None)
+        if (not local or type(index) is not int or index != local[-1]
+                or type(lead) is not int or not 0 <= lead < 2**32
+                or lead > poll["before_final_poll_ns"]):
+            raise ValueError("invalid last local callback entry")
     required = {"with_callback", "timeouts", "cpu_ns"}
     count, elapsed = poll.get("intervening_polls"), poll.get("intervening_ns")
     if (type(count) is not int or not 0 <= count < 2**64 or type(elapsed) is not int or not 0 <= elapsed < 2**64

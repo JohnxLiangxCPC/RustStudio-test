@@ -47,6 +47,41 @@ class PairedRecording(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "EMPTY iteration"):
                 empty_callback_bounds(dict(dispatch, poll_ns=dict(parts, **update)))
 
+    def test_last_local_callback_can_precede_a_peer_only_iteration(self):
+        from full_hd_schedule import empty_callback_bounds
+
+        entry = dict(index=0, lead_ns=10000)
+        cb = dict(count=1, routes=["empty_sized"], wall_ns=5413457, before_first_ns=5402531,
+                  last_route=entry)
+        parts = dict(intervening=5413457, between_polls=7351, before=2354, wait=2554090, after=5468)
+        dispatch = dict(intervening=1, earlier=dict(callback=cb), callback_cycle_ns=[58464, 58514],
+                        poll_ns=parts)
+        self.assertEqual(empty_callback_bounds(dispatch), [-2513448, -2513398])
+        for invalid in (20000, -1, True, 2**32):
+            entry["lead_ns"] = invalid
+            with self.assertRaises(ValueError):
+                empty_callback_bounds(dispatch)
+        entry["lead_ns"] = 40000
+        dispatch["intervening"] = 3
+        cb.update(count=2, routes=["empty_sized", "peer_pcm"])
+        self.assertEqual(empty_callback_bounds(dispatch), [-2543448, -2543398])
+        for bad in (1, False, None):
+            entry["index"] = bad
+            with self.assertRaises(ValueError):
+                empty_callback_bounds(dispatch)
+        entry["index"] = 0
+        cb["routes"] = ["empty_sized", "no_buffer"]
+        with self.assertRaises(ValueError):
+            empty_callback_bounds(dispatch)
+        entry["index"] = 1
+        self.assertIsNone(empty_callback_bounds(dispatch))
+        cb["routes"][1] = "empty_sized+multiple"
+        self.assertIsNone(empty_callback_bounds(dispatch))
+        cb["routes"][1] = "empty_sized"
+        self.assertEqual(empty_callback_bounds(dispatch), [-2543448, -2543398])
+        del cb["last_route"]
+        self.assertIsNone(empty_callback_bounds(dispatch))
+
     def test_charge_before_or_after_the_empty_callback_is_bounded_independently(self):
         dispatch = dict(intervening=1, callback_cycle_ns=[990, 1000],
                         earlier=dict(callback=dict(count=1, routes=["empty_sized"],

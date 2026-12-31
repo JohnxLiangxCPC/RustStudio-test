@@ -430,6 +430,22 @@ Shared read state: 2 starts 230 for 36 mix frames, system hole, microphone under
         with self.assertRaises(ValueError):
             observe(sample.replace("2/12", "2/14"))
 
+    def test_indexed_route_entry_survives_native_dispatch_extraction(self):
+        from test_native_dispatch import POLL
+        text = LOG.replace("microphone gap poll: 0 unavailable", POLL.replace(
+            "system", "microphone").replace("before final poll 60", "before final poll 24999899"))
+        sample = text.replace("interrupted 1", "interrupted 1, route callbacks empty_sized, "
+                              "last route entry 41 ns before final poll at index 0")
+        def callback(line):
+            return observe(line)["gaps"][0]["dispatch"]["earlier"]["callback"]
+
+        self.assertEqual(callback(sample)["last_route"], dict(index=0, lead_ns=41))
+        self.assertNotIn("last_route", callback(sample.replace(" at index 0", "")))
+        for bad in (sample.replace("index 0", "index 1"), sample.replace("empty_sized", "peer_empty"),
+                    sample.replace("41 ns before", "25000000 ns before")):
+            with self.assertRaises(ValueError):
+                callback(bad)
+
     def test_earlier_poll_missing_measurement_and_empty_group(self):
         self.assertIsNone(observe()["gaps"][0]["dispatch"]["earlier"])
         text = LOG.replace("poll: 0 unavailable", (

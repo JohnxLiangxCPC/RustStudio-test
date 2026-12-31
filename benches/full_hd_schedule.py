@@ -1,7 +1,7 @@
 """Bracket private server and capture schedstat charges on the same monotonic clock."""
 from lite_paired_schedule import wait_pair
 from lite_pause_return import return_bounds
-from pipewire_cycles import cycle_reference_ns
+from pipewire_cycles import cycle_reference_ns, validate_route_callbacks
 from recording_xruns import gap_history
 
 # Each endpoint was rounded to a 48 kHz tick and then back to nanoseconds.
@@ -16,22 +16,42 @@ def interval(timeline, lower, upper, start, end, period, error=0):
 
 
 def empty_callback_bounds(dispatch):
-    """Locate the sole EMPTY-bearing iteration relative to the returning driver tick."""
+    """Locate a local EMPTY callback relative to the returning driver tick."""
     cb = (dispatch.get("earlier") or {}).get("callback") or {}
-    if (dispatch.get("intervening") != 1 or cb.get("count") != 1
-            or cb.get("routes") != ["empty_sized"]):
+    routes, count = cb.get("routes"), cb.get("count")
+    polls = dispatch.get("intervening")
+    single = polls == count == 1 and routes == ["empty_sized"]
+    entry = cb.get("last_route")
+    if entry is None and not single:
         return None
+    if entry is not None:
+        validate_route_callbacks(routes, count)
+        local = [i for i, route in enumerate(routes) if route not in ("peer", "peer_pcm", "peer_empty")]
+        index, lead = entry.get("index"), entry.get("lead_ns")
+        if (type(count) is not int or type(polls) is not int or count > polls
+                or not local or type(index) is not int or index != local[-1]
+                or type(lead) is not int or not 0 <= lead < 2**32):
+            raise ValueError("invalid local callback position")
+        if routes[index] != "empty_sized":
+            return None
     clock, parts = dispatch.get("callback_cycle_ns"), dispatch.get("poll_ns") or {}
     wall, prefix = cb.get("wall_ns"), cb.get("before_first_ns")
     final = [parts.get(k) for k in ("before", "wait", "after")]
     slack = parts.get("between_polls")
-    if clock is None or None in (wall, prefix, slack, *final):
+    elapsed = parts.get("intervening")
+    if clock is None or None in (wall, prefix, slack, elapsed, *final):
         return None
     low, high = clock
-    if (any(type(x) is not int or x < 0 for x in (wall, prefix, slack, *final))
+    if (any(type(x) is not int or x < 0 for x in (wall, prefix, slack, elapsed, *final))
             or type(low) is not int or type(high) is not int or low > high
-            or wall != parts.get("intervening") or prefix > wall):
+            or wall > elapsed or (count == polls and wall != elapsed) or prefix > wall):
         raise ValueError("inconsistent EMPTY iteration")
+    if entry is not None:
+        # Only one callback-bearing poll permits subtracting the entire
+        # aggregated prefix. Later peer polls can contribute to it too.
+        if lead > elapsed + slack - (prefix if count == 1 else 0):
+            raise ValueError("local callback outside intervening polls")
+        return [t-sum(final)-lead for t in clock]
     # The first callback can be the peer. A local EMPTY callback can be
     # anywhere from there to the end of the same iteration. The loop's
     # non-poll time may lie on either side of that iteration.

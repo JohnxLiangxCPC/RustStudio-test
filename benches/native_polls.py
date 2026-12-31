@@ -33,6 +33,9 @@ def collect_polls(text, name, edges, buffers, handoffs, *, include_earlier):
             # work. Missing route observations cannot identify a local skip.
             if "route_callbacks" in poll:
                 earlier["callback"]["routes"] = poll["route_callbacks"]
+                if "last_route_index" in poll:
+                    earlier["callback"]["last_route"] = dict(index=poll["last_route_index"],
+                                                              lead_ns=poll["last_route_lead_ns"])
         results.append((sample, earlier))
     return results
 
