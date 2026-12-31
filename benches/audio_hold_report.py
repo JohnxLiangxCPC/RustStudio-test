@@ -54,6 +54,42 @@ def locate_reads(pause, paired, coverage):
     return coverage
 
 
+def shared_flat(take, tracks, regions):
+    """Count a shared mix position once, only with two flat counters and short waits."""
+    from empty_mix import shared_parts
+    from full_hd_empty_returns import packet_counter_range, waited_period
+
+    broken = take.get("discontinuity", {})
+    bounds = broken.get("uninterrupted", broken.get("unaligned", {})).get("gap_bounds")
+    result = {}
+    total = 0
+    for loss in take["aac_losses"]:
+        inputs = loss["inputs"]
+        if len(inputs) != 2:
+            continue
+        total += loss["frames"]
+        places = set()
+        for name, indices in inputs.items():
+            if len(indices) != 1:
+                break
+            i, = indices
+            gap = tracks[name]["gaps"][i]
+            bound = bounds[name][i] if bounds is not None else None
+            if packet_counter_range(take, gap, bound) != [0, 0] or waited_period(gap) is not False:
+                break
+            places.add(regions[name][i])
+        else:
+            region = places.pop() if len(places) == 1 else "mixed"
+            group = result.setdefault(region, dict(frames=0, empty={}))
+            start = loss["start"]
+            for kind, first, end in shared_parts(tracks, start, start+loss["frames"], inputs):
+                group["frames"] += end-first
+                group["empty"][kind] = group["empty"].get(kind, 0)+end-first
+    if total != take["capture"]["both"]:
+        raise ValueError("incomplete shared losses")
+    return result
+
+
 def loss_regions(take):
     """Group decoded losses by the driver bracket of their unique raw gap."""
     from full_hd_empty_returns import counter_coverage
@@ -89,7 +125,8 @@ def loss_regions(take):
                 else:
                     rows.append("boundary")
     return dict(continuous_clock=continuous, child=modes[0] if modes else None,
-                frames=counter_coverage(take, tracks, regions=regions))
+                frames=counter_coverage(take, tracks, regions=regions),
+                shared_flat=shared_flat(take, tracks, regions))
 
 
 def compare(take):

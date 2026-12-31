@@ -48,7 +48,7 @@ class TestAudioHoldReport(TestCase):
         losses.append(dict(start=640, frames=8, inputs=dict(system=[])))
         tracks = dict(system=dict(gaps=gaps), microphone=dict(gaps=[]))
         t = dict(stage="complete", cycles=tracks, audio_server_pause=pause,
-                 aac_losses=losses, capture=dict(system=328, microphone=0))
+                 aac_losses=losses, capture=dict(system=328, microphone=0, both=0))
         r = loss_regions(t)["frames"]["system"]
         self.assertEqual(r["before"]["flat"]["below"], 64)
         self.assertEqual(r["after"]["flat"]["below"], 64)
@@ -73,6 +73,28 @@ class TestAudioHoldReport(TestCase):
         self.assertEqual(r["control"]["flat"]["reached"], 64)
         t["capture"]["system"] -= 1
         with self.assertRaisesRegex(ValueError, "coverage"):
+            loss_regions(t)
+
+    def test_joint_counter_flat_loss_requires_both_readings_and_splits_empty_markers(self):
+        from audio_hold_report import loss_regions
+
+        gap = dict(start=0, frames=256, prior_frames=128, driver_step=384, wait_ns=0, xrun_delta=0,
+                   empty="positioned", empty_span=dict(offset=128, frames=128))
+        other = dict(gap, empty="none")
+        tracks = dict(system=dict(gaps=[gap]), microphone=dict(gaps=[other]))
+        t = dict(stage="complete", cycles=tracks, capture=dict(system=256, microphone=256, both=256),
+                 aac_losses=[dict(start=0, frames=256, inputs=dict(system=[0], microphone=[0]))])
+        counts = dict(frames=256, empty=dict(neither=128, system_only=128))
+        self.assertEqual(loss_regions(t)["shared_flat"], dict(control=counts))
+        t["audio_server_pause"] = dict(requested_ms=5, observed_ns=5_000_000, confirmed_ticks=240,
+                                      confirmation_ns=10, resume_ns=10,
+                                      packet_offsets=dict(system=[[-120, 24]], microphone=[[300, 444]]))
+        self.assertEqual(loss_regions(t)["shared_flat"], dict(mixed=counts))
+        for change in (dict(xrun_delta=None), dict(xrun_delta=1), dict(wait_ns=None), dict(wait_ns=2666667)):
+            tracks["microphone"]["gaps"] = [dict(other, **change)]
+            self.assertEqual(loss_regions(t)["shared_flat"], {})
+        t["capture"]["both"] -= 1
+        with self.assertRaisesRegex(ValueError, "shared losses"):
             loss_regions(t)
 
     def test_conflicting_control(self):
