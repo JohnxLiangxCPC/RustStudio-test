@@ -710,6 +710,37 @@ fn write_adjacent(out: &mut impl Write, name: &str, trace: &[super::Interval]) -
     waits.write(out, name, trace.len())
 }
 
+// These are simultaneous holes inside both retained input windows at
+// read time. Later input and raw packet timestamps cannot reclassify them.
+fn write_buffered_holes(
+    out: &mut impl Write,
+    ranges: Option<&[Range<u64>]>,
+    origin: u64,
+    expected: u64,
+) -> io::Result<()> {
+    let Some(ranges) = ranges.filter(|spans| {
+        spans
+            .iter()
+            .all(|span| span.start >= origin && !span.is_empty() && span.end - origin <= expected)
+    }) else {
+        return writeln!(out, "Simultaneous buffer hole trace: unavailable");
+    };
+    writeln!(
+        out,
+        "Simultaneous buffer hole trace: {} intervals",
+        ranges.len()
+    )?;
+    for (index, span) in ranges.iter().enumerate() {
+        writeln!(
+            out,
+            "Simultaneous buffer hole: {index} starts {} for {} mix frames",
+            span.start - origin,
+            span.end - span.start
+        )?;
+    }
+    Ok(())
+}
+
 pub(in crate::audio_probe) fn recording_waits(
     out: &mut impl Write,
     report: &AudioReport,
@@ -717,6 +748,16 @@ pub(in crate::audio_probe) fn recording_waits(
     let both = report.levels.control.both_missing_frames();
     let mut packets = [PacketLosses::default(), PacketLosses::default()];
     let mut shared_empty = [None, None];
+    if both > 0
+        && let Some(origin) = report.levels.origin
+    {
+        write_buffered_holes(
+            out,
+            report.levels.shared.shared_hole_ranges(),
+            origin,
+            report.expected,
+        )?;
+    }
     for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
         let Some(missing) = report.expected.checked_sub(report.levels.received[i]) else {
             continue;
@@ -901,6 +942,29 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "Microphone EMPTY declarations for 13 missing mix frames. Covered 4, outside 4, unknown 5.\n"
         );
+    }
+
+    #[test]
+    fn simultaneous_buffer_holes_use_relative_positions_and_reject_incomplete_reads() {
+        fn render(ranges: Option<&[Range<u64>]>) -> String {
+            let mut out = Vec::new();
+            write_buffered_holes(&mut out, ranges, 100, 480).unwrap();
+            String::from_utf8(out).unwrap()
+        }
+        assert_eq!(
+            render(Some(&[120..130, 300..580])),
+            "Simultaneous buffer hole trace: 2 intervals\nSimultaneous buffer hole: 0 starts 20 for 10 mix frames\nSimultaneous buffer hole: 1 starts 200 for 280 mix frames\n"
+        );
+        assert_eq!(
+            render(Some(&[])),
+            "Simultaneous buffer hole trace: 0 intervals\n"
+        );
+        assert_eq!(
+            render(None),
+            "Simultaneous buffer hole trace: unavailable\n"
+        );
+        assert_eq!(render(Some(&[99..110, 200..230])), render(None));
+        assert_eq!(render(Some(&[110..120, 200..581])), render(None));
     }
 
     #[test]

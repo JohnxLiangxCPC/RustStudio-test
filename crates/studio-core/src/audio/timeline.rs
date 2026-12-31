@@ -251,6 +251,7 @@ pub struct SharedGaps {
     recovery: Option<recovery::Tracker>,
     totals: SharedLoss,
     trace: Option<Vec<std::ops::Range<u64>>>,
+    buffered_holes: Option<Vec<std::ops::Range<u64>>>,
     trace_limit: usize,
     omitted: u64,
 }
@@ -261,7 +262,10 @@ impl SharedGaps {
     /// Retain the first 64 simultaneous gaps in observation order. Allocate
     /// before mixing, never while processing a block. Default tracking has no trace.
     pub fn traced() -> Self {
-        Self::with_limit(Self::TRACE_LIMIT)
+        Self {
+            buffered_holes: Some(Vec::with_capacity(Self::TRACE_LIMIT)),
+            ..Self::with_limit(Self::TRACE_LIMIT)
+        }
     }
 
     /// The per-input mix trace keeps up to 256 ranges independently
@@ -282,6 +286,15 @@ impl SharedGaps {
     /// The last retained run can keep growing across block boundaries.
     pub fn trace(&self) -> Option<(&[std::ops::Range<u64>], u64)> {
         Some((self.trace.as_deref()?, self.omitted))
+    }
+
+    /// Positions missing inside both retention windows at the time of the
+    /// read. Only expose complete observations on a continuous mixer clock.
+    pub fn shared_hole_ranges(&self) -> Option<&[std::ops::Range<u64>]> {
+        let ranges = self.buffered_holes.as_deref()?;
+        let count = ranges.iter().map(|r| r.end - r.start).sum::<u64>();
+        (self.mix_origin.is_some() && self.omitted == 0 && count == self.totals.holes.holes)
+            .then_some(ranges)
     }
 
     /// Count this block's common misses and extend runs across adjacent blocks.
@@ -368,7 +381,16 @@ impl SharedGaps {
                 let (retained, pending) = self.current_counts[0].add(left, start, self.current.end);
                 self.current_counts[1].add(right, start, self.current.end);
                 self.totals.expired.add(right, start, retained);
-                self.totals.holes.add(right, retained, pending);
+                let (first, end) = self.totals.holes.add(right, retained, pending);
+                if first < end
+                    && let Some(holes) = &mut self.buffered_holes
+                {
+                    if let Some(last) = holes.last_mut().filter(|r| r.end == first) {
+                        last.end = end;
+                    } else if holes.len() < Self::TRACE_LIMIT {
+                        holes.push(first..end);
+                    }
+                }
                 self.totals.underrun.add(right, pending, self.current.end);
                 if self.current.end - self.current.start > self.longest.end - self.longest.start {
                     self.longest = self.current.clone();
@@ -724,5 +746,62 @@ impl TimelineBuffer {
             gaps.longest_start = Some(origin);
             self.recovery = recovery::InputRecovery::Seeking;
         }
+    }
+}
+
+#[cfg(test)]
+mod shared_hole_tests {
+    use super::*;
+
+    fn block(first: u64, oldest: u64, latest: u64) -> BlockCoverage {
+        let mut missing = [0; FRAMES.div_ceil(64)];
+        for i in 0..FRAMES {
+            missing[i / 64] |= 1 << (i % 64);
+        }
+        BlockCoverage {
+            first,
+            oldest,
+            latest,
+            missing,
+        }
+    }
+
+    #[test]
+    fn shared_hole_ranges_clip_each_read_and_merge_across_words_and_blocks() {
+        let mut gaps = SharedGaps::traced();
+        assert_eq!(gaps.shared_hole_ranges(), None);
+        let a = block(10, 42, 600);
+        let b = block(10, 75, 500);
+        gaps.observe(&a, &b).unwrap();
+        gaps.observe(&block(490, 100, 800), &block(490, 80, 746))
+            .unwrap();
+        let (range, rest) = gaps.shared_hole_ranges().unwrap().split_first().unwrap();
+        assert_eq!(*range, 75..746);
+        assert!(rest.is_empty());
+        assert_eq!(gaps.totals().holes.holes, 671);
+        gaps.observe(&a, &b).unwrap();
+        assert_eq!(gaps.shared_hole_ranges(), None);
+        let mut ordinary = SharedGaps::default();
+        ordinary.observe(&a, &b).unwrap();
+        assert!(ordinary.buffered_holes.is_none());
+        assert_eq!(ordinary.shared_hole_ranges(), None);
+    }
+
+    #[test]
+    fn shared_hole_ranges_never_publish_a_partial_list_in_one_long_gap() {
+        let mut gaps = SharedGaps::traced();
+        let capacity = gaps.buffered_holes.as_ref().unwrap().capacity();
+        for i in 0..=SharedGaps::TRACE_LIMIT {
+            let start = i as u64 * FRAMES as u64;
+            let a = block(start, 0, start + 128);
+            gaps.observe(&a, &a).unwrap();
+            if i < SharedGaps::TRACE_LIMIT {
+                assert_eq!(gaps.shared_hole_ranges().unwrap().len(), i + 1);
+            }
+        }
+        assert_eq!(gaps.trace().unwrap().0.len(), 1);
+        assert_eq!(gaps.shared_hole_ranges(), None);
+        assert_eq!(gaps.buffered_holes.as_ref().unwrap().capacity(), capacity);
+        assert_eq!(gaps.totals().holes.holes, 65 * 128);
     }
 }
