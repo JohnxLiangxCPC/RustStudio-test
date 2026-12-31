@@ -273,7 +273,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None,
           trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False,
           temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
-          recorder_nice=None, no_gap_trace=False, expect_first=None):
+          recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None):
     from cut_pressure import Load
     from native_priority import recorder_error
     if no_gap_trace and (trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
@@ -294,6 +294,12 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         raise ValueError("choose the recorder or the private client rule")
     if (lock_period or recorder_lock or player_first) and temporary_player not in (128, 256):
         raise ValueError("period lock or early playback needs a temporary short-period player")
+    server_stop = None
+    if server_pause_ms is not None:
+        if (type(server_pause_ms) is not int or not 1 <= server_pause_ms <= 100 or not trace_cycles
+                or temporary_player is not None or reference_pause or trace_encoder):
+            raise ValueError("need a traced 1 to 100 ms test audio server pause without other interruptions")
+        schedule = (1, 25, SECONDS-2)
     phase_points = []
     release = None
     with ExitStack() as stack:
@@ -323,7 +329,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 sink = stack.enter_context((root / "audio.log").open("wb"))
             daemon = start(["pipewire", "-c", config], daemon_env, stdout=sp.DEVNULL, stderr=sink)
             wait_for(daemon, (directory / remote).is_socket)
-            return env, daemon.pid
+            return env, daemon
 
         def link(left, right):
             for side in ("FL", "FR"):
@@ -336,14 +342,15 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if template.count(marker) != 1:
             raise ValueError("unexpected audio configuration")
         config.write_text(template.replace(marker, marker+"\n    { name = libpipewire-module-profiler }"))
-        audio, audio_pid = server(root, config, REMOTE)
+        audio_config = config
+        audio, audio_daemon = server(root, audio_config, REMOTE)
         if quantum is not None:
             run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(quantum))
         config = root / "video.conf"
         config.write_text("\n".join(s for s in VIDEO.read_text().splitlines() if "videotestsrc" not in s)+"\n")
         if "studio-mock" in config.read_text():
             raise ValueError("conflicting video fixture")
-        video, video_pid = server(video_dir, config, "pipewire-0")
+        video, video_daemon = server(video_dir, config, "pipewire-0")
         with socket.socket(socket.AF_UNIX) as fd:
             fd.connect(str(video_dir / "pipewire-0"))
             source = start([pattern, "1080p30"], video, stdin=fd, stdout=sp.PIPE, text=True)
@@ -433,7 +440,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             # The child handle belongs to dbus-run-session. Use the recorder
             # PID from the server's client credentials for placement checks.
             recorder = SimpleNamespace(pid=int(task.parents[2].name), poll=proc.poll)
-            members = [recorder.pid, audio_pid, video_pid, source.pid, player.pid]
+            members = [recorder.pid, audio_daemon.pid, video_daemon.pid, source.pid, player.pid]
             if load.encoder is not None:
                 members.append(load.encoder.pid)
             report["allowed"] = len(load.allowed)
@@ -459,6 +466,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                             if second not in (1, SECONDS-2):
                                 phase_points.append(sample(handle))
                                 continue
+                        if server_pause_ms is not None and index == 1:
+                            from audio_server_hold import hold
+                            server_stop = hold(audio_daemon, audio_config, server_pause_ms)
+                            continue
                         if reference_pause and index == 1:
                             from pipewire_retry_recording import pause_recorder
                             begin = time.monotonic_ns()
@@ -517,6 +528,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             from video_modes import MODES
             report["recorder_priority"] = verify_nice(text, recorder_nice, MODES["1080p30"],
                                                        report["capture"]["frames"])
+        if server_pause_ms is not None:
+            from audio_server_hold import describe
+            report["audio_server_pause"] = dict(requested_ms=server_pause_ms,
+                                                **describe(server_stop, points[0][1], points[1][0], text))
         report["input_sizes"] = input_sizes(text)
         report["playback_hints"] = recording_hints(output, diagnostics, report["input_sizes"])
         output, _ = source.communicate(timeout=4)
@@ -761,6 +776,8 @@ if __name__ == "__main__":
                         help="also compare per-file GStreamer avdec_aac playback with both FFmpeg decodes")
     parser.add_argument("--trace-encoder", action="store_true",
                         help="sample the auxiliary FFmpeg CPU clock around final SPA waits")
+    parser.add_argument("--audio-server-pause-ms", type=int,
+                        help="pause the private test audio daemon at 25 seconds (1..100 ms, requires --trace-cycles)")
     parser.add_argument("--reference-pause", action="store_true",
                         help="pause only the verified recorder child for 55 ms and trace the affected cycles")
     parser.add_argument("--pause-advance-ms", type=int, default=0,
@@ -797,7 +814,8 @@ if __name__ == "__main__":
               decode_audio_gaps=args.decode_audio_gaps, pause_advance_ms=args.pause_advance_ms,
               aac_edits=args.aac_edits, gst_aac=args.gst_aac, temporary_player=args.temporary_player,
               lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first,
-              recorder_nice=args.recorder_nice, no_gap_trace=args.no_gap_trace, expect_first=args.expect_first)
+              recorder_nice=args.recorder_nice, no_gap_trace=args.no_gap_trace, expect_first=args.expect_first,
+              server_pause_ms=args.audio_server_pause_ms)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

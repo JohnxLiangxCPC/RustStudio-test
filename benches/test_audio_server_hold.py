@@ -1,0 +1,46 @@
+"""Fixture-only pause and replay bounds, without signaling a real process."""
+from pathlib import Path
+from types import SimpleNamespace
+import signal
+import unittest
+from unittest.mock import Mock, call, patch
+
+import audio_server_hold as server
+import full_hd_capture as hd
+
+
+class AudioServerHold(unittest.TestCase):
+    def test_pause_requires_a_traced_dedicated_time_slot(self):
+        for options in (dict(trace_cycles=False), dict(reference_pause=True), dict(trace_encoder=True),
+                        dict(server_pause_ms=0), dict(server_pause_ms=101)):
+            opts = dict(trace_cycles=True, server_pause_ms=8)
+            opts.update(options)
+            with self.assertRaisesRegex(ValueError, "test audio server pause"):
+                hd.trial(None, None, None, None, {}, **opts)
+
+    def test_resume_and_close_on_interrupted_observation(self):
+        config = Path("audio.conf")
+        child = SimpleNamespace(args=["pipewire", "-c", config], poll=Mock(return_value=None), pid=42)
+        with (patch("os.pidfd_open", return_value=77) as opened,
+              patch("os.close") as close, patch("signal.pidfd_send_signal") as send,
+              patch("pathlib.Path.read_text", side_effect=["State:\tT (stopped)", "State:\tS"]),
+              patch("time.sleep")):
+            with self.assertRaises(ValueError):
+                server.hold(child, Path("video.conf"), 8)
+            opened.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
+                server.hold(child, config, 8)
+            self.assertEqual(send.call_args_list, [call(77, signal.SIGSTOP), call(77, signal.SIGCONT)])
+            close.assert_called_once_with(77)
+
+    def test_report_signed_distances_for_each_input_on_a_common_clock(self):
+        text = ("system gap trace: 1 intervals, 0 omitted\n"
+                "system gap cycles: 470 to 990, missing 40 input frames\n"
+                "microphone gap trace: 0 intervals, 0 omitted\n")
+        stop = (9_000_000, 10_000_000, 20_000_000, 21_000_000)
+        observed = server.describe(stop, 1_000_000, 22_000_000, text)
+        self.assertEqual(observed, dict(offset_ns=9_000_000, observed_ns=10_000_000, confirmed_ticks=480,
+                                        confirmation_ns=1_000_000, resume_ns=1_000_000,
+                                        packet_offsets=dict(system=[[-10, 30]], microphone=[])))
+        with self.assertRaises(ValueError):
+            server.describe(stop, 10_000_000, 22_000_000, text)

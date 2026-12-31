@@ -30,6 +30,7 @@ def repeat_details(records, lower, upper, indices, rows, names, pairs, packets):
         stop = min(right, left+STEP_LIMIT)
         steps = [_step(clocks[i], clocks[i+1]) for i in range(left, stop)]
         window = dict(edges=right-left, span=b-a, steps=steps, omitted=right-stop,
+                      offset_ns=rows[left][0]-lower, span_ns=rows[right][0]-rows[left][0],
                       position=_step(clocks[left], clocks[right])["position"],
                       unique=unique, xruns={}, exact={}, partial={})
         for name, node in names.items():
