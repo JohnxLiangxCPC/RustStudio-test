@@ -757,6 +757,9 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                 from full_hd_one_packet import one_packet
                 report["stage"] = "one packet controls"
                 report["one_packet"] = one_packet(report, records, paired["timeline"], points[0][1], points[1][0], text)
+                from full_hd_preceding import preceding_packets
+                report["stage"] = "preceding packets"
+                report["preceding"] = preceding_packets(records, points[0][1], points[1][0], text, tracks)
         report["stage"] = stage
     report["stage"] = "complete"
 

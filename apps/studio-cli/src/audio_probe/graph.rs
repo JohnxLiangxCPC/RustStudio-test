@@ -141,7 +141,18 @@ struct RecoveryRead {
     read: Instant,
 }
 
+struct Predecessor {
+    frames: u64,
+    offset: i128,
+    cycle_step: i128,
+    elapsed: Duration,
+    delivery: Duration,
+    driver: Option<u64>,
+    wait_ns: Option<u64>,
+}
+
 struct Interval {
+    predecessor: Option<Predecessor>,
     recovery: Option<RecoveryRead>,
     late: Option<[LatePacket; 2]>,
     following_late: Option<LatePacket>,
@@ -505,6 +516,7 @@ pub(super) struct Stats {
     rejections: rejections::Trace,
     first_delivery: Option<Instant>,
     first_packet_frames: u64,
+    preceding_edge: Option<Predecessor>,
     previous: Option<Boundary>,
     pending_video: VideoWindow,
     total_hold: Duration,
@@ -1070,6 +1082,19 @@ impl Stats {
             .as_ref()
             .and_then(|_| current.scheduler_since(&prior));
         let wait_ns = scheduler.map(|timing| timing.runnable_wait_ns);
+        let predecessor = if self.trace.as_ref().is_some_and(|trace| trace.len() < MAX_GAPS) {
+            self.preceding_edge.replace(Predecessor {
+                frames: length,
+                offset: i128::from(first) - i128::from(start) - i128::from(length),
+                cycle_step: i128::from(graph.cycle) - i128::from(previous.cycle),
+                elapsed: dequeued.duration_since(prior.dequeued),
+                delivery: current.delivered.duration_since(prior.delivered),
+                driver,
+                wait_ns,
+            })
+        } else {
+            None
+        };
         if let Some(summary) = &mut self.ready_pairs {
             let offset = i128::from(first) - i128::from(start) - i128::from(length);
             summary.observe(offset, length, poll.as_ref(), wait_ns);
@@ -1130,6 +1155,7 @@ impl Stats {
             && trace.len() < MAX_GAPS
         {
             trace.push(Interval {
+                predecessor,
                 recovery: None,
                 late: None,
                 following_late: None,
@@ -1412,6 +1438,30 @@ impl Stats {
                     interval.prior.hold.as_nanos(),
                     interval.after_return.as_nanos()
                 )?;
+                write!(out, "{name} gap predecessor: {index} ")?;
+                if let Some(edge) = &interval.predecessor {
+                    write!(
+                        out,
+                        "after {} frames offset {}, cycle {}, dequeue {} ns, runnable wait ",
+                        edge.frames,
+                        edge.offset,
+                        edge.cycle_step,
+                        edge.elapsed.as_nanos()
+                    )?;
+                    if let Some(wait) = edge.wait_ns {
+                        write!(out, "{wait} ns")?;
+                    } else {
+                        write!(out, "unavailable")?;
+                    }
+                    write!(out, ", delivery {} ns, driver ", edge.delivery.as_nanos())?;
+                    if let Some(step) = edge.driver {
+                        writeln!(out, "{step}")?;
+                    } else {
+                        writeln!(out, "unknown")?;
+                    }
+                } else {
+                    writeln!(out, "none")?;
+                }
                 let [before, after] = interval.native;
                 let driver = interval
                     .driver
