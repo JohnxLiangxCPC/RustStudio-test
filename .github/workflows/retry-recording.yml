@@ -1,9 +1,11 @@
-name: Verify per-cycle xrun control coverage and unknown edges
+name: Check repeated window increments against unique endpoints
 on:
   push:
-    branches: [probe/verify-cycle-control-evidence-20261231]
+    branches: [probe/repeated-profile-controls-20261231]
 permissions:
   contents: read
+  checks: read
+  actions: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
@@ -24,3 +26,132 @@ jobs:
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Read synthetic measurements 164144795272
+        id: source164144795272
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164144795272" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'c1e703b25dde1b7453b9ca15f6fca8de5715628f failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164144795272/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164144795272
+        if: always() && steps.source164144795272.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,3):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          from capture_slice_xruns import repeated_doubles
+          from full_hd_repeat_report import audit
+          from full_hd_empty_returns import summarize
+          import traceback
+          try:
+              for i,t in enumerate(rows):
+                  if t["stage"]=="complete":
+                      continue
+                  data=audit(t)
+                  assert not data["continuous_clock"]
+                  doubles=repeated_doubles(t)
+                  known=summarize(t)
+                  expected={r["start"]:r["repeat"]["xruns"] for r in known["pairs"] if r["repeat"] is not None}
+                  for d in doubles:
+                      assert expected[d["start"]]==d["xruns"]
+                  print("::notice::repeat "+str((i,t["capture"]["missing"],data["inside"],data["outside"],[(e["start"],list(e["xruns"].values()),(e["poll"] or {}).get("first_repeat")) for e in doubles]))[:470])
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-8:]:
+                  print("::error::"+line[:220])
+              raise
+          PY
+      - name: Read synthetic measurements 164140004435
+        id: source164140004435
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164140004435" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '1613107c49d5776b519f004bfb25d076f61933a7 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164140004435/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164140004435
+        if: always() && steps.source164140004435.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,3):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          from capture_slice_xruns import repeated_doubles
+          from full_hd_repeat_report import audit
+          from full_hd_empty_returns import summarize
+          import traceback
+          try:
+              for i,t in enumerate(rows):
+                  if t["stage"]=="complete":
+                      continue
+                  data=audit(t)
+                  assert not data["continuous_clock"]
+                  doubles=repeated_doubles(t)
+                  known=summarize(t)
+                  expected={r["start"]:r["repeat"]["xruns"] for r in known["pairs"] if r["repeat"] is not None}
+                  for d in doubles:
+                      assert expected[d["start"]]==d["xruns"]
+                  print("::notice::repeat "+str((i,t["capture"]["missing"],data["inside"],data["outside"],[(e["start"],list(e["xruns"].values()),(e["poll"] or {}).get("first_repeat")) for e in doubles]))[:470])
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-8:]:
+                  print("::error::"+line[:220])
+              raise
+          PY
+      - name: Read synthetic measurements 164135240025
+        id: source164135240025
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164135240025" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'be45eb2f0b4cde885598158a8a4b71188420a830 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164135240025/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164135240025
+        if: always() && steps.source164135240025.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,3):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          from capture_slice_xruns import repeated_doubles
+          from full_hd_repeat_report import audit
+          from full_hd_empty_returns import summarize
+          import traceback
+          try:
+              for i,t in enumerate(rows):
+                  if t["stage"]=="complete":
+                      continue
+                  data=audit(t)
+                  assert not data["continuous_clock"]
+                  doubles=repeated_doubles(t)
+                  known=summarize(t)
+                  expected={r["start"]:r["repeat"]["xruns"] for r in known["pairs"] if r["repeat"] is not None}
+                  for d in doubles:
+                      assert expected[d["start"]]==d["xruns"]
+                  print("::notice::repeat "+str((i,t["capture"]["missing"],data["inside"],data["outside"],[(e["start"],list(e["xruns"].values()),(e["poll"] or {}).get("first_repeat")) for e in doubles]))[:470])
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-8:]:
+                  print("::error::"+line[:220])
+              raise
+          PY

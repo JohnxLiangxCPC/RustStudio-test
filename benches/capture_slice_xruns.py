@@ -185,6 +185,48 @@ def joint_cycles(take):
     return events
 
 
+def repeated_doubles(take):
+    """Match both unique endpoints, never any individual repeated transition."""
+    from full_hd_empty_returns import counter_range, double_events
+    from full_hd_empty_schedule import repeat_poll
+
+    data = take["discontinuity"]["unaligned"]
+    tracks = take["packets"]
+    selected = {(e["start"], e["frames"]) for e in double_events(tracks)["events"] if e["clocks"] == "matched"}
+    rows = []
+    seen = set()
+    for window in data["repeat_details"]:
+        if not window["unique"] or window["omitted"] or any(window["exact"][n] is None for n in TRACKS):
+            continue
+        pair = {}
+        for n in TRACKS:
+            i = number(window["exact"][n])
+            gap = tracks[n]["gaps"][i]
+            if window["partial"][n] or gap["driver_step"] != window["span"] or window["position"] != window["span"]:
+                raise ValueError("ambiguous repeated-clock owner")
+            pair[n] = gap
+        keys = {(g["start"], g["frames"]) for g in pair.values()}
+        if len(keys) != 1 or not keys <= selected:
+            continue
+        key, = keys
+        if key in seen:
+            raise ValueError("duplicate repeated double gap")
+        seen.add(key)
+        period = key[1]//2
+        if window["span"] != period*3 or any(step["duration"] != period for step in window["steps"]):
+            raise ValueError("unexpected double gap period")
+        for n in TRACKS:
+            i = window["exact"][n]
+            delta = number(window["xruns"][n])
+            bound = data["gap_bounds"][n][i]
+            if (counter_range(bound) != [delta, delta] or bound["observations"] != [1, 1]
+                    or (data.get("local") and data["local"]["windows"][n][i] is not None)):
+                raise ValueError("repeated window disagrees with unique endpoint counters")
+        rows.append(dict(start=key[0], frames=key[1], xruns=window["xruns"],
+                         poll=repeat_poll(pair, window, period)))
+    return rows
+
+
 def cycle_controls(takes):
     """Keep two-read controls separate from paired samplers. Never pool a failed clock."""
     if not takes:
@@ -210,8 +252,11 @@ def cycle_controls(takes):
             if "unaligned" in broken:
                 # Count increments on the entire interval, never on a repeated edge.
                 totals = broken["unaligned"]
-                row["repeated_edges"] = number(totals["repeated_edges"])
                 row["interval_xruns"] = {n: number(totals["xruns"][n]) for n in TRACKS}
+                row["repeated_edges"] = number(totals["repeated_edges"])
+                if "local" in totals and not totals.get("omitted_windows"):
+                    row["repeats"] = audit(take)
+                    row["double_windows"] = repeated_doubles(take)
         elif take["stage"] == "complete" and "discontinuity" not in take:
             worker = take["worker"]
             if (worker["periods"] != [dict(frames=128, cycles=worker["cycles"])]

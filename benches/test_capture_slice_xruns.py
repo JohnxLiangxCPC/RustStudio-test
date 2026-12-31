@@ -94,6 +94,33 @@ class CycleControls(TestCase):
                 cycle_controls([t])
             obj[key] = old
 
+    def test_repeat_uses_only_unique_endpoints_without_continuous_sampling(self):
+        from test_full_hd_empty_returns import recorder_pair
+        row = cycle_take()
+        del row["cycles"], row["worker"]
+        row["capture"].update(both=256, missing=256, system=256, microphone=256)
+        broken = rejected_take()["discontinuity"]
+        broken["schedule"] = row["capture_schedule"]
+        data = broken["unaligned"]
+        data["local"] = dict(windows=dict(system=[None], microphone=[None]),
+                             mix_frames=dict(flat=0, two_rises=0, unknown=256, other=0))
+        w, = data["repeat_details"]
+        w["exact"]["microphone"] = 0
+        w["partial"]["microphone"] = []
+        data["gap_bounds"] = {n: [dict(minimum=x, maximum=x, observations=[1, 1])]
+                              for n, x in w["xruns"].items()}
+        row.update(stage="profile", discontinuity=broken, packets=recorder_pair()["packets"])
+        result, = cycle_controls([row])
+        self.assertFalse(result["continuous_clock"])
+        self.assertEqual(result["repeats"]["groups"][0]["waits"], "unknown_unknown")
+        hit, = result["double_windows"]
+        self.assertEqual(hit["xruns"], dict(system=0, microphone=2))
+        self.assertEqual(hit["poll"]["first_repeat"], "inside")
+        self.assertNotIn("returning", hit)
+        data["gap_bounds"]["system"][0]["observations"] = [2, 1]
+        with self.assertRaisesRegex(ValueError, "endpoint"):
+            cycle_controls([row])
+
     def test_repeated_clock_stays_rejected(self):
         t = cycle_take()
         del t["worker"], t["cycles"], t["packet_clocks"], t["double_clocks"]

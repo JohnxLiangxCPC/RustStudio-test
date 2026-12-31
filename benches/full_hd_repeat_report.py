@@ -111,7 +111,14 @@ def audit(take):
     previous = edges = span = repeats = 0
     inside = Counter()
     groups = Counter()
-    for window, timing in zip(windows, take["paired_workers"]["repeats"], strict=True):
+    cycle_only = take.get("slice_cycles_only") is True
+    if cycle_only:
+        if "paired_workers" in take or "driver_deadlines" in take:
+            raise ValueError("unexpected continuous sampling in cycle control")
+        samples = [None]*len(windows)
+    else:
+        samples = take["paired_workers"]["repeats"]
+    for window, timing in zip(windows, samples, strict=True):
         steps = window["steps"]
         start = count(window["offset_ns"])
         duration = count(window["span_ns"])
@@ -130,7 +137,7 @@ def audit(take):
         period = count(steps[0]["duration"])
         if not period or any(s["duration"] != period for s in steps):
             raise ValueError("changing period inside repeat window")
-        sample = timing["whole"]
+        sample = None if cycle_only else timing["whole"]
         waits = sample["pair"] if bounds(sample, period) else "unknown_unknown"
         match = tuple(overlap(take, window, name) for name in NAMES)
         rises = tuple(count(window["xruns"][name]) for name in NAMES)
