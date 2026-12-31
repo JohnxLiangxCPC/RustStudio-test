@@ -88,6 +88,37 @@ class MixerOnsets(TestCase):
             for name, n in zip(("left", "between", "right"), (a, b, c)):
                 self.assertEqual(result["deltas"][name], [n, 0])
 
+    def test_control_intervals_exclude_tails_and_do_not_count_onsets_twice(self):
+        from lite_paired_schedule import Timeline
+
+        rows = [(i*250_000, i*250_000+1, (i, 1_000_000 if i >= 7 else 0, i), (i, 0, i))
+                for i in range(26)]
+        schedule = (Timeline(rows), (1_000_000, 6_000_000), 48, 240)
+        ticks = readings([(1, 0, 0), (2, 0, 0), (2, 0, 1), (3, 1, 2), (3, 2, 2),
+                          (4, 2, 2), (5, 2, 2), (6, 2, 2)])
+        runs = [(0, 2), (8, 130), (140, 144)]
+        out = summarize(runs, 48, ticks, self.nodes, schedule=schedule)["exposure"]
+        self.assertEqual(out, dict(total=5, omitted={}, groups={
+            "nominal/rise/long_short": [0, 0, 1],
+            "nominal/repeat/short_short": [0, 1, 0],
+            "nominal/single/short_short": [2, 0, 1]}))
+
+    def test_comparison_excludes_incomplete_and_unobserved_intervals(self):
+        from lite_paired_schedule import Timeline
+
+        timeline = Timeline([(0, 1, (0,)*3, (0,)*3), (8_000_000, 8_000_001, (1,)*3, (1,)*3)])
+        ticks = readings([(i, 0, 0) for i in (1, 2, 3, 4, 6, 7)])
+        for tick in ticks[3:]:
+            tick["sequence"] += 1
+        schedule = (timeline, (2_500_000, 7_000_000), 48, 192)
+        def result(origin, runs=()):
+            return summarize(runs, origin, ticks, self.nodes, schedule=schedule)["exposure"]
+        self.assertEqual(result(96), dict(total=5, omitted=dict(outside_mix=2, outside_load=1, skipped=1),
+                                          groups={"longer/single/short_short": [1, 0, 0]}))
+        self.assertEqual(result(None)["omitted"], {"unanchored": 5})
+        with self.assertRaisesRegex(ValueError, "comparison window"):
+            result(96, [(100, 193)])
+
     def test_inconsistent_counters_or_ranges_fail(self):
         for rows in ([(1, 1, 0), (2, 0, 0)], [(2, 0, 0), (1, 0, 1)], [(1, 0, None), (2, 0, 1)]):
             with self.assertRaisesRegex(ValueError, "observations"):

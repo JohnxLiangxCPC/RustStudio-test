@@ -49,7 +49,43 @@ def _deltas(counters, starts, used):
     return totals
 
 
-def summarize(runs, origin, ticks, nodes):
+def _exposure(ticks, times, starts, counters, origin, runs, used, timeline, load, period, frames):
+    """One vote per complete driver interval inside both the load and the submitted mix."""
+    from lite_paired_schedule import wait_pair
+
+    if period <= 0 or frames <= 0 or load[1] <= load[0] or any(end > frames for _, end in runs):
+        raise ValueError("invalid onset comparison window")
+    groups = {}
+    omitted = Counter()
+    cursor = 0
+    for i, (left, right) in enumerate(zip(times, times[1:])):
+        a, b, c = starts[i:i+3]
+        stamps = [ticks[j]["stamp"] for j in (a, b-1, b, c-1)]
+        if origin is None:
+            omitted["unanchored"] += 1
+        elif left < origin or right > origin+frames:
+            omitted["outside_mix"] += 1
+        elif stamps[0] < load[0] or stamps[-1] > load[1]:
+            omitted["outside_load"] += 1
+        elif ticks[c-1]["sequence"]-ticks[a]["sequence"]+1 != c-a:
+            omitted["skipped"] += 1
+        else:
+            while cursor < len(runs) and origin+runs[cursor][1] <= left:
+                cursor += 1
+            overlaps = cursor < len(runs) and origin+runs[cursor][0] < right
+            # An onset takes precedence over a preceding run's tail.
+            bucket = 2 if i in used else int(overlaps)
+            width = right-left
+            length = "nominal" if abs(width-period) <= 1 else "shorter" if width < period else "longer"
+            upstream = counters[b][1:] != counters[c-1][1:]
+            endpoint = "rise" if upstream else "repeat" if c-b > 1 else "single"
+            pair = wait_pair(timeline.bounds(*stamps), period)
+            key = "/".join((length, endpoint, pair))
+            groups.setdefault(key, [0, 0, 0])[bucket] += 1
+    return dict(groups=groups, omitted=dict(omitted), total=len(times)-1)
+
+
+def summarize(runs, origin, ticks, nodes, *, schedule=None):
     """Count runs, never missing frames or the sum of shared xrun increments."""
     if len(ticks) < 2 or not nodes or len(set(nodes)) != len(nodes):
         raise ValueError("missing driver observations or invalid nodes")
@@ -115,6 +151,9 @@ def summarize(runs, origin, ticks, nodes):
             boundaries += point == times[i]
             repeated += starts[i+2]-starts[i] > 2
             changed += any(edge(bisect_right(times, p)-1) != edge(i) for p in (point-1, point+1))
-    return dict(runs=len(runs), boundary=boundaries, repeated=repeated, sensitive=changed,
+    extra = {}
+    if schedule is not None:
+        extra["exposure"] = _exposure(ticks, times, starts, counters, origin, runs, used, *schedule)
+    return dict(runs=len(runs), boundary=boundaries, repeated=repeated, sensitive=changed, **extra,
                 regions=dict(regions), intervals=len(used), deltas=_deltas(counters, starts, used),
                 **{k: dict(v) for k, v in results.items()})

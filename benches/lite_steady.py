@@ -596,7 +596,8 @@ def review_steady(row, take, text, records, graph, points):
                         upstream=tuple(source["wide"]["upstream"]))
                     source["paired_loss"] = capture_totals(source["paired_path"])
                     source["onsets"] = mixer_onsets(
-                        runs, origin, clocks[name], (node, *source["wide"]["upstream"]))
+                        runs, origin, clocks[name], (node, *source["wide"]["upstream"]),
+                        schedule=(timeline, interval, period, int(count)*(48000//fps)))
     elif row.get("restart"):
         from lite_steady_cuts import summarize
         if int(count) % 3:
