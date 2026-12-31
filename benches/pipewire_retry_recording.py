@@ -1708,7 +1708,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             period = row["lite_compare"]
             if fps != 30 or period not in (128, 512) or not profile:
                 raise ValueError("expected a private comparison at 720p30")
-            run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(period))
+            audio.pop("RUSTSTUDIO_PRIVATE_REPEAT_LOCK", None)
+            if row.get("hold_second"):
+                audio["RUSTSTUDIO_PRIVATE_REPEAT_LOCK"] = "1"
+            else:
+                run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(period))
             row["stage"] = "compare-saves"
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_COMPARE"] = "1"

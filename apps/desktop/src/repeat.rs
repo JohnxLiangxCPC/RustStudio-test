@@ -127,6 +127,12 @@ pub(super) fn check(
             }
         }
         let report = app.audio_report();
+        if std::env::var_os("RUSTSTUDIO_PRIVATE_REPEAT_LOCK").is_some() {
+            let message = "Requested a steady PipeWire period during preview and recording.";
+            let count = report.lines().filter(|line| *line == message).count();
+            assert_eq!(count, usize::from(app.recorder.hold_period));
+            println!("Lite period request {count}");
+        }
         let mut rates = report.lines().filter(|s| s.starts_with("Saved buffer gaps  ·"));
         println!("Lite rates {}", rates.next().expect("saved buffer rates"));
         assert!(rates.next().is_none());
@@ -145,6 +151,13 @@ pub(super) fn check(
     };
     if compare {
         print_holes(app);
+        if std::env::var_os("RUSTSTUDIO_PRIVATE_REPEAT_LOCK").is_some() {
+            assert!(!app.recorder.hold_period);
+            let saved = app.audio_report();
+            retry::click_text(ctx, app, "Keep audio period steady");
+            assert!(app.recorder.hold_period);
+            assert_eq!(saved, app.audio_report());
+        }
         if let Ok(frames) = std::env::var("RUSTSTUDIO_PRIVATE_REPEAT_FRAMES") {
             use studio_platform::linux::audio::AudioLatency;
             assert!(app.recorder.control().is_none());

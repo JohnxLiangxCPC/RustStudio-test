@@ -217,6 +217,9 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
 
     try:
         graph = connect()
+        if row.get("hold_second"):
+            from full_hd_lock import verify_locks
+            row["owners"] = [verify_locks(json.loads(dump()), False)]
         first = first_partial(folder, wait)
         time.sleep(.28)
         task = capture_task(json.loads(dump()), graph)
@@ -235,9 +238,15 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             set_period(row["lite_compare"])
             time.sleep(.12)
         row["pause"] = pause_recorder(task, proc, portal, cli, 95)
-        connect(graph[NODES[1]][1])
+        second_graph = connect(graph[NODES[1]][1])
+        if row.get("hold_second"):
+            if any(second_graph[k][1] == graph[k][1] for k in NODES):
+                raise ValueError("first capture node survived reselection")
+            row["owners"].append(verify_locks(json.loads(dump()), True))
         if proc.wait(timeout=15):
             raise ValueError("repeat failed")
+        if row.get("hold_second"):
+            row["owners"].append(verify_locks(json.loads(dump()), False))
     except Exception:
         log.seek(0)
         panic = re.search(r"panicked at ([a-zA-Z0-9/_.:-]+)", log.read())
@@ -247,13 +256,18 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
     second, = set(folder.iterdir())-{first}
     log.seek(0)
     text = log.read()
+    if row.get("hold_second"):
+        row["requests"] = re.findall(r"^Lite period request (\d+)$", text, re.M)
+        if row["requests"] != ["0", "1"]:
+            raise ValueError("saved period requests disagree with the two selections")
     row["takes"] = check(text, [first, second], inspect, expected_cpus=cpus,
                          second_request=row.get("second_request", 960), pin_first=row.get("pin_first", False))
     if "middle_period" in row:
         verify_return(text, row["lite_compare"], row["middle_period"], row["takes"])
 
 
-def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None):
+def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None,
+        hold_second=False):
     from pipewire_retry_recording import trial
 
     if period not in (128, 512):
@@ -261,6 +275,10 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
     if second_request not in (960, 1024, 2048):
         raise ValueError("unsupported PipeWire request")
     row = dict(lite_compare=period, second_request=second_request)
+    if hold_second:
+        if period != 512 or repeat_period is not None or middle_period is not None or pin_first:
+            raise ValueError("period lock requires normal negotiation throughout both recordings")
+        row["hold_second"] = True
     if middle_period is not None:
         if middle_period not in (128, 512) or second_request != 960 or repeat_period is not None:
             raise ValueError("expected a temporary period within a fixed-request comparison")
