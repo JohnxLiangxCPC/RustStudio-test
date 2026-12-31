@@ -1,7 +1,7 @@
-name: Confirm the first MP4 cut window in Lite and both Linux workspace profiles
+name: Verify formatting of the changed desktop and trace sources
 on:
   push:
-    branches: [probe/lite-saved-second-aac-window-20261231]
+    branches: [probe/linux-saved-and-ready-format-20261231]
 permissions:
   contents: read
 env:
@@ -12,41 +12,25 @@ env:
 jobs:
   lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Identify locked workspace
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 9f49ad5514b796632ce913d7598f07680c4eb419
+          persist-credentials: false
+          path: trace
+      - name: Check each module with the pinned rustfmt
         run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Check the saved comparison parser
-        working-directory: benches
-        run: |
-          set -o pipefail
-          python3 -B -m unittest test_lite_compare test_saved_player test_saved_player_compare test_saved_player_order test_preview_pressure test_saved_aac_history test_saved_history_compare 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Verify saved and retried AAC windows
-        run: |
-          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording -- aac_first_cut aac_preroll
-          python3 .github/cargo-check.py test --locked -p studio-core -- first_cut_audio_edit last_audio_edit
-          python3 .github/cargo-check.py test --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- stopping_an_edited_retry
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux desktop lints
-        run: python3 .github/cargo-check.py clippy --locked -p desktop --features linux-recording --no-deps -- -D warnings
-
-      - name: Check Linux recorder lints
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings
+          rustfmt --version
+          python3 - crates/studio-core/src/recording/progress.rs apps/studio-cli/src/control.rs apps/desktop/src/session.rs apps/desktop/src/folder/reveal.rs apps/desktop/src/main.rs apps/desktop/src/repeat.rs trace/apps/studio-cli/src/audio_probe/graph/recording_wait.rs <<'PY'
+          import difflib, subprocess, sys
+          from pathlib import Path
+          for src in sys.argv[1:]:
+              body=Path(src).read_text()
+              fmt=subprocess.check_output(["rustfmt","--edition","2024","--config","skip_children=true"],input=body,text=True)
+              changes=[line.strip() for line in difflib.unified_diff(body.splitlines(),fmt.splitlines(),n=0)][2:]
+              print("::notice::"+src+" "+str(len(changes))+" "+" | ".join(changes)[:2700])
+          PY
