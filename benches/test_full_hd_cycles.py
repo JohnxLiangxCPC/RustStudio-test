@@ -410,6 +410,30 @@ class ReferencePause(unittest.TestCase):
         self.assertEqual(result["xruns"], dict(confirmed=1, boundary=0, outside=2, unassigned=3))
 
 
+class SharedPacketReport(unittest.TestCase):
+    def test_disjoint_timing_groups_ignore_partial_and_shifted_losses(self):
+        from full_hd_dispatch import shared_packet_lines
+
+        def track(values):
+            return dict(gaps=[dict(start=i*128, prior_frames=128, frames=128, shared_frames=128,
+                                   dispatch=dict(waited_period=v)) for i, v in enumerate(values)])
+
+        data = dict(system=track([True, True, False, None, True, False]),
+                    microphone=track([True, False, False, False, True, False]))
+        peer = data["microphone"]["gaps"]
+        peer[4]["shared_frames"] -= 1
+        peer[5]["start"] += 1
+        self.assertEqual(shared_packet_lines(data), [
+            "Both inputs lost one full packet at the same mix position for 512 shared frames in total. "
+            "Capture runnable wait reached one packet period on both traces for 128 frames, "
+            "on one for 128, on neither for 128. Incomplete timing for 128 frames."])
+        peer.append(peer[0])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            shared_packet_lines(data)
+        peer.clear()
+        self.assertEqual(shared_packet_lines(data), [])
+
+
 class LongWaitReport(unittest.TestCase):
     def test_ready_wait_beside_other_callbacks(self):
         from full_hd_dispatch import ready_lines

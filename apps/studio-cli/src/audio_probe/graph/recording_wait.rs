@@ -137,8 +137,65 @@ fn write_poll(
     }
 }
 
+// A single mix interval can appear in both input traces. Only join exact,
+// fully covered packet ranges. Both measurements refer to the same worker.
+#[derive(Debug, PartialEq)]
+struct PacketLoss {
+    covered: u64,
+    long: Option<bool>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct PacketLosses(BTreeMap<(u64, u64), PacketLoss>);
+
+impl PacketLosses {
+    fn add(&mut self, jump: &Jump, frames: u64) {
+        if jump.prior == 0 || jump.range.start.checked_add(jump.prior) != Some(jump.range.end) {
+            return;
+        }
+        let long = jump.timing.map(|timing| {
+            u128::from(timing.runnable_wait_ns) * u128::from(studio_media::SAMPLE_RATE)
+                >= u128::from(jump.prior) * 1_000_000_000
+        });
+        self.0
+            .entry((jump.range.start, jump.prior))
+            .or_insert(PacketLoss { covered: 0, long })
+            .covered += frames;
+    }
+
+    fn write_pairs(&self, out: &mut impl Write, peer: &Self) -> io::Result<()> {
+        let mut totals = [0u64; 4];
+        for (&key, left) in &self.0 {
+            let Some(right) = peer.0.get(&key) else {
+                continue;
+            };
+            let frames = key.1;
+            if left.covered != frames || right.covered != frames {
+                continue;
+            }
+            let group = match (left.long, right.long) {
+                (Some(true), Some(true)) => 0,
+                (Some(false), Some(false)) => 2,
+                (Some(_), Some(_)) => 1,
+                _ => 3,
+            };
+            totals[group] += frames;
+        }
+        let total: u64 = totals.iter().sum();
+        if total > 0 {
+            let [both, one, neither, unknown] = totals;
+            writeln!(
+                out,
+                "Both inputs lost one full packet at the same mix position for {total} shared frames in total. Capture runnable wait reached one packet period on both traces for {both} frames, on one for {one}, on neither for {neither}. Incomplete timing for {unknown} frames."
+            )?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default, Debug, PartialEq)]
 struct Counts {
+    packets: PacketLosses,
     // Only unique raw gaps can establish the presence or absence of a
     // positioned EMPTY declaration for a missing mixer interval.
     empty_known: u64,
@@ -199,6 +256,7 @@ impl Counts {
             self.ambiguous += frames;
             return;
         }
+        self.packets.add(jump, frames);
         if jump.stream_paused {
             *self.paused.entry(index).or_default() += frames;
         }
@@ -554,6 +612,7 @@ pub(in crate::audio_probe) fn recording_waits(
     report: &AudioReport,
 ) -> io::Result<()> {
     let both = report.levels.control.both_missing_frames();
+    let mut packets = [PacketLosses::default(), PacketLosses::default()];
     for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
         let Some(missing) = report.expected.checked_sub(report.levels.received[i]) else {
             continue;
@@ -566,7 +625,7 @@ pub(in crate::audio_probe) fn recording_waits(
         if let Some(pairs) = &source.dispatch.graph.ready_pairs {
             pairs.write_comparison(out, name, source.stamps.packets, gaps)?;
         }
-        let Some(counts) = input(report, i, missing, both) else {
+        let Some(mut counts) = input(report, i, missing, both) else {
             writeln!(
                 out,
                 "{name} capture wait overlap unavailable (incomplete trace)."
@@ -576,6 +635,7 @@ pub(in crate::audio_probe) fn recording_waits(
             raw.write_last_pause(out, name, gaps, report.levels.origin, report.expected)?;
             continue;
         };
+        packets[i] = std::mem::take(&mut counts[1].packets);
         write_empty(out, name, &counts)?;
         write_repeated(out, name, &counts)?;
         for (kind, c) in ["single-input", "shared"].into_iter().zip(counts) {
@@ -588,7 +648,7 @@ pub(in crate::audio_probe) fn recording_waits(
             }
         }
     }
-    Ok(())
+    packets[0].write_pairs(out, &packets[1])
 }
 
 #[cfg(test)]
@@ -614,6 +674,45 @@ mod tests {
                 timeslices: 1,
             }),
         }
+    }
+
+    #[test]
+    fn shared_packet_waits_require_complete_unique_ranges_and_both_timings() {
+        let make = |start, wait| Jump {
+            prior: 128,
+            ..jump(start..start + 128, wait)
+        };
+        let short = Some(2_666_666);
+        let long = Some(2_666_667);
+        let report = |a: &[Jump], b: &[Jump], end| {
+            let shared = |jumps| {
+                let spans = 0..end;
+                let [_, both] = classify(
+                    from_ref(&spans),
+                    from_ref(&spans),
+                    jumps,
+                    0..end,
+                    [0, end],
+                )
+                .unwrap();
+                both.packets
+            };
+            let mut out = Vec::new();
+            shared(a).write_pairs(&mut out, &shared(b)).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let a = [make(0, long), make(128, short), make(256, Some(0)), make(384, None)];
+        let b = [make(0, long), make(128, long), make(256, short), make(384, short)];
+        assert_eq!(
+            report(&a, &b, 512),
+            "Both inputs lost one full packet at the same mix position for 512 shared frames in total. Capture runnable wait reached one packet period on both traces for 128 frames, on one for 128, on neither for 128. Incomplete timing for 128 frames.\n"
+        );
+        assert!(report(&a, &b, 127).is_empty());
+        assert!(report(&a, &[make(1, long)], 256).is_empty());
+        assert!(report(&a, &[make(0, short), make(127, short)], 128).is_empty());
+        let mut changed = make(0, long);
+        changed.prior = 127;
+        assert!(report(&a, &[changed], 128).is_empty());
     }
 
     #[test]

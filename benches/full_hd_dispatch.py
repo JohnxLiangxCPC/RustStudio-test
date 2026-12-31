@@ -204,6 +204,33 @@ def attach(text, tracks, clocks, intervals, shared):
                                                             gap["prior_frames"])
 
 
+def shared_packet_lines(tracks):
+    """Independently reconstruct full-packet pairs using only unique shared mix coverage."""
+    def by_position(name):
+        result = {}
+        for gap in tracks[name]["gaps"]:
+            frames = gap["frames"]
+            if frames > 0 and frames == gap["prior_frames"] == gap["shared_frames"]:
+                key = gap["start"], frames
+                if key in result:
+                    raise ValueError("duplicate fully covered packet")
+                result[key] = gap["dispatch"]["waited_period"]
+        return result
+
+    left, right = by_position("system"), by_position("microphone")
+    totals = [0]*4
+    for key in left.keys() & right.keys():
+        waits = left[key], right[key]
+        group = 3 if None in waits else waits.count(False)
+        totals[group] += key[1]
+    if not sum(totals):
+        return []
+    both, one, neither, unknown = totals
+    return [f"Both inputs lost one full packet at the same mix position for {sum(totals)} shared frames in total. "
+            f"Capture runnable wait reached one packet period on both traces for {both} frames, "
+            f"on one for {one}, on neither for {neither}. Incomplete timing for {unknown} frames."]
+
+
 def verify_recorder(text, tracks):
     """Check recorder-only summaries on both sides of a profile failure."""
     expected, trailing = [], []
@@ -234,6 +261,8 @@ def verify_recorder(text, tracks):
         raise ValueError("EMPTY report disagrees with mixed frames")
     if [s for s in text.splitlines() if " EMPTY marks only the last " in s] != trailing:
         raise ValueError("trailing EMPTY report disagrees with mixed frames")
+    if [s for s in text.splitlines() if s.startswith("Both inputs lost one full packet ")] != shared_packet_lines(tracks):
+        raise ValueError("shared packet waits disagree with mixed frames")
     verify_long_waits(text, tracks)
     verify_short_waits(text, tracks)
     if [s for s in text.splitlines() if " had one earlier ready poll " in s] != ready_lines(tracks):
