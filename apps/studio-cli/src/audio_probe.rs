@@ -784,6 +784,9 @@ pub(crate) struct AcceptedPacket {
 #[derive(Default)]
 struct Dispatch {
     accepted: Option<AcceptedPacket>,
+    previous_accepted: bool,
+    returned_after_gap: bool,
+    rejected_repeat_after_gap: u64,
     graph: graph::Stats,
     native: InputStamps,
     late_gap_at_both: u64,
@@ -799,6 +802,7 @@ impl Dispatch {
     fn timing(&self, delivery: &InputStamps) -> crate::DequeueTiming {
         crate::DequeueTiming {
             packets: self.native.packets,
+            rejected_repeat_after_gap: self.rejected_repeat_after_gap,
             late: self.native.late,
             late_with_gap: self.native.late_gaps,
             delivery_late: delivery.late,
@@ -845,6 +849,13 @@ impl EndpointStats {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     fn write_dequeue(&self, out: &mut impl std::io::Write, name: &str) -> std::io::Result<()> {
         let dispatch = &self.dispatch;
+        if dispatch.rejected_repeat_after_gap > 0 {
+            writeln!(
+                out,
+                "{name} rejected repeated starts immediately after one-packet gaps: {}",
+                dispatch.rejected_repeat_after_gap
+            )?;
+        }
         writeln!(
             out,
             "{name} dequeue: {} late intervals, {} with timestamp gaps, max excess {} us, max handoff {} us, backlog {} packets, peak {} buffers",
@@ -925,7 +936,8 @@ impl EndpointStats {
         // latency request does not guarantee the size of the next packet.
         let length = samples.len() as u64;
         self.raw_frames += length;
-        let previous_length = self.stamps.previous.map(|(_, length, _)| length);
+        let previous = self.stamps.previous;
+        let previous_length = previous.map(|(_, length, _)| length);
         if let Some(previous) = previous_length {
             self.size_changes += u64::from(previous != length);
             self.shortest = self.shortest.min(length);
@@ -981,6 +993,26 @@ impl EndpointStats {
                 buffer.late_frames(),
             );
         }
+        #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+        {
+            // Use adjacent deliveries on this input. A repeated start can
+            // describe different PCM, and never extends the original gap.
+            let same_size = previous.filter(|&(_, n, _)| n == length);
+            let dispatch = &mut self.dispatch;
+            if dispatch.returned_after_gap
+                && reading.is_none()
+                && !discontinuity
+                && same_size.is_some_and(|(start, _, _)| start == first)
+            {
+                dispatch.rejected_repeat_after_gap += 1;
+            }
+            dispatch.returned_after_gap = dispatch.previous_accepted
+                && reading.is_some()
+                && length > studio_core::audio::TIMESTAMP_TOLERANCE
+                && same_size
+                    .is_some_and(|(start, _, _)| first.checked_sub(start) == Some(2 * length));
+            dispatch.previous_accepted = reading.is_some();
+        }
         if let Some(reading) = reading {
             self.resyncs += u64::from(reading.reset && self.latest.is_some());
             self.rate = reading.rate_ppm;
@@ -1010,6 +1042,50 @@ impl EndpointStats {
             self.rejected += 1;
             self.rejected_frames += length;
         }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+fn rejected_repeat_after_gap_requires_three_adjacent_equal_sized_packets() {
+    let observe = |packets: &[(u64, usize, bool)]| {
+        let mut stats = EndpointStats::default();
+        let mut input = studio_core::audio::ClockedInput::default();
+        for &(first, frames, marked) in packets {
+            stats.observe(&mut input, first, &[[0.25; 2]; 256][..frames], marked);
+        }
+        let mut text = Vec::new();
+        stats.write_dequeue(&mut text, "microphone").unwrap();
+        let count = stats.timing().dequeue.unwrap().rejected_repeat_after_gap;
+        let output = String::from_utf8(text).unwrap();
+        assert_eq!(output.contains("rejected repeated starts"), count > 0);
+        (count, stats.stamps.gaps, stats.rejected_frames)
+    };
+    let prior = (1000, 128, false);
+    let back = (1256, 128, false);
+    assert_eq!(observe(&[prior, back, back, back]), (1, 1, 256));
+    assert_eq!(
+        observe(&[
+            prior,
+            back,
+            back,
+            (1384, 128, false),
+            (1640, 128, false),
+            (1640, 128, false)
+        ])
+        .0,
+        2
+    );
+    for packets in [
+        vec![prior, prior, back, back],
+        vec![prior, back, (1256, 128, true)],
+        vec![prior, back, (1256, 127, false)],
+        vec![prior, back, (1255, 128, false), back],
+        vec![prior, (1256, 256, false), (1256, 256, false)],
+        vec![prior, (1384, 128, false), (1384, 128, false)],
+        vec![(0, 96, false), (192, 96, false), (192, 96, false)],
+    ] {
+        assert_eq!(observe(&packets).0, 0, "{packets:?}");
     }
 }
 
@@ -2741,6 +2817,7 @@ fn audio_handoff_is_distinct_from_dequeue_lateness() {
             max_handoff: Duration::from_millis(40),
             backlog_packets: 1,
             peak_buffers: 1,
+            rejected_repeat_after_gap: 0,
         })
     );
 }

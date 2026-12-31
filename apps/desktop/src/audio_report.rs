@@ -1301,6 +1301,14 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
             }
         }
         if let Some(t) = timing.dequeue {
+            if t.rejected_repeat_after_gap > 0 {
+                write!(
+                    report,
+                    "\nRejected repeated starts  ·  {name}  ·  {} immediately after a one-packet gap. Each repeated the previous start and length. Counted separately from missing audio.",
+                    t.rejected_repeat_after_gap
+                )
+                .unwrap();
+            }
             write!(
                 report,
                 "\nPipeWire dequeue  ·  {name}  ·  {} packets, {} intervals over 2 ms late ({} with timestamp gaps), max excess {} us, max handoff {} us, backlog {} packets, peak {} buffers",
@@ -2503,6 +2511,31 @@ mod tests {
     }
 
     #[test]
+    fn rejected_repeat_after_gap_is_per_input_and_separate_from_mix_loss() {
+        use studio_recorder::{DequeueTiming, InputDiagnostics, InputTiming};
+        let input = |count| InputDiagnostics {
+            timing: Some(InputTiming {
+                gaps: 1,
+                widest_frames: 128,
+                packet_sizes: None,
+                graph: None,
+                dequeue: Some(DequeueTiming {
+                    packets: 3,
+                    rejected_repeat_after_gap: count,
+                    ..Default::default()
+                }),
+            }),
+            ..Default::default()
+        };
+        let mut report = String::new();
+        append_timing(&mut report, "System audio", &input(0));
+        append_timing(&mut report, "Microphone", &input(1));
+        assert_eq!(report.matches("Rejected repeated starts").count(), 1);
+        assert!(report.contains("Rejected repeated starts  ·  Microphone  ·  1 immediately"));
+        assert!(report.contains("Counted separately from missing audio."));
+    }
+
+    #[test]
     fn input_timestamp_gaps_are_independent_of_mix_loss_and_device_names() {
         use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
         let mut app = Desktop::new(false);
@@ -2521,6 +2554,7 @@ mod tests {
                     max_handoff: std::time::Duration::from_micros(456),
                     backlog_packets: 2,
                     peak_buffers: 1,
+                    rejected_repeat_after_gap: 0,
                 }),
                 graph: Some(GraphGaps {
                     driver_matches: 2,

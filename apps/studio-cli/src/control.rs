@@ -101,6 +101,9 @@ pub struct InputTiming {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DequeueTiming {
     pub packets: u64,
+    /// An unmarked packet rejected immediately after an accepted one-packet
+    /// jump, repeating the return's start and size. No PCM equality implied.
+    pub rejected_repeat_after_gap: u64,
     /// Adjacent dequeue intervals exceeding the previous packet by over 2 ms.
     pub late: u64,
     pub late_with_gap: u64,
