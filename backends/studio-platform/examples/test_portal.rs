@@ -440,7 +440,7 @@ fn main() -> std::process::ExitCode {
                 command.arg("--aac-edits");
             }
         }
-        if scenario == "trace-nice" {
+        if scenario == "trace-nice" || scenario == "trace-nice-edits" {
             let nice = args.next().expect("OpenH264 nice level");
             assert!(nice == "0" || nice == "5");
             command.arg("--encoder-nice").arg(nice);
@@ -454,12 +454,17 @@ fn main() -> std::process::ExitCode {
         if matches!(
             scenario.to_str(),
             Some(
-                "trace-segments" | "trace-edits" | "trace-slices" | "trace-hardware" | "trace-nice"
+                "trace-segments"
+                    | "trace-edits"
+                    | "trace-slices"
+                    | "trace-hardware"
+                    | "trace-nice"
+                    | "trace-nice-edits"
             )
         ) {
             assert!(destination.is_some(), "gap tracing requires a recording");
             command.arg("--trace-gaps");
-            if scenario == "trace-edits" {
+            if scenario == "trace-edits" || scenario == "trace-nice-edits" {
                 command.arg("--aac-edits");
             }
         }

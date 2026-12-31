@@ -26,10 +26,12 @@ def plans(*, sync_phases=False, sync_thread=False):
                    **(dict(sync_thread=True) if sync_thread else {}))
 
 
-def timeout_plans(*, interrupt=False):
+def timeout_plans(*, interrupt=False, edits=False):
+    if edits and not interrupt:
+        raise ValueError("edited timeout needs an input interruption")
     for number, load in enumerate((None, 0, 0, None), 1):
         yield dict(number=number, fps=60, nice=0, external_nice=load, worker_nice=0, period=256,
-                   pause="timeout", sync_timeout=True,
+                   pause="timeout", sync_timeout=True, **(dict(timeout_edits=True) if edits else {}),
                    **(dict(timeout_cut="microphone" if number in (1, 3) else "system") if interrupt else {}))
 
 
@@ -132,6 +134,7 @@ if __name__ == "__main__":
     parser.add_argument("cli", type=Path)
     parser.add_argument("portal", type=Path)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--timeout-edits", action="store_true", help="verify an input cut with MP4 audio edits")
     group.add_argument("--timeout-loss", action="store_true", help="interrupt one input before a sync timeout")
     group.add_argument("--sync-timeout", action="store_true", help="verify the accepted prefix at a queue timeout")
     group.add_argument("--sync-pressure", action="store_true", help="compare producer retries at 30 and 60 fps")
@@ -139,6 +142,6 @@ if __name__ == "__main__":
     group.add_argument("--sync-phases", action="store_true", help="delay sync in each of the three MP4 files")
     args = parser.parse_args()
     cases = pressure_plans() if args.sync_pressure else plans(sync_phases=args.sync_phases, sync_thread=args.sync_thread)
-    if args.sync_timeout or args.timeout_loss:
-        cases = timeout_plans(interrupt=args.timeout_loss)
+    if args.sync_timeout or args.timeout_loss or args.timeout_edits:
+        cases = timeout_plans(interrupt=args.timeout_loss or args.timeout_edits, edits=args.timeout_edits)
     raise SystemExit(run_cases(args.cli.resolve(), args.portal.resolve(), cases))

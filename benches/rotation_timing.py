@@ -87,13 +87,14 @@ def file_sync_timings(output, segments, finalization, *, rotation=None, complete
     return phases
 
 
-def audio_end(pcm, frames):
+def audio_end(pcm, frames, *, trimmed=False):
     """Inspect the very end of a two-tone take, excluding AAC priming and padding."""
     import math
     from recording_content import LEAD_IN, SHORT, stereo_windows
 
     stop = LEAD_IN + frames
-    if frames < SHORT or len(pcm) != 2 * ((stop + 1023) // 1024) * 1024:
+    expected = stop if trimmed else ((stop + 1023) // 1024) * 1024
+    if frames < SHORT or len(pcm) != 2 * expected:
         raise ValueError("inconsistent decoded audio length at stop")
     # Keep a full Hann window for frequency separation. Energy over the
     # non-overlapping remainder alone catches a silent fractional block.
@@ -162,7 +163,7 @@ def sync_overlap(output, syncs, blocked, *, required=False):
     return dict(segment=segment, elapsed_us=elapsed, total_us=total, retry_overlap_us=overlap)
 
 
-def timeout_loss(measured, interval, rejected_end, packets):
+def timeout_loss(measured, interval, rejected_end, packets, presentation=None):
     """Intersect the longest loss with the decoded prefix and both unsaved regions."""
     from audio_gaps import check_gap_publication, file_ranges
     from recording_content import LEAD_IN
@@ -179,6 +180,10 @@ def timeout_loss(measured, interval, rejected_end, packets):
     lengths = [n * 1024 for n in packets]
     if not 0 <= sum(lengths) - LEAD_IN - end < 1024:
         raise ValueError("invalid timeout AAC duration")
+    if presentation is not None:
+        if len(presentation) != len(lengths) or min(presentation) <= 0 or sum(presentation) != LEAD_IN + end:
+            raise ValueError("invalid timeout presentation duration")
+        lengths = presentation
     saved = max(0, min(stop, end) - begin)
     rejected = max(0, min(stop, rejected_end) - max(begin, end))
     carry = max(0, stop - max(begin, rejected_end))
@@ -208,7 +213,7 @@ def timeout_loss(measured, interval, rejected_end, packets):
                 breakdown=measured["breakdown"])
 
 
-def timeout_mix(output, fps, submitted, decoded, packets=None):
+def timeout_mix(output, fps, submitted, decoded, packets=None, *, presentation=None):
     """Keep the rejected interval and any mixer carry outside saved audio."""
     from audio_gaps import interrupted_coverage
     from segment_tools import published_mix_range
@@ -228,7 +233,7 @@ def timeout_mix(output, fps, submitted, decoded, packets=None):
         raise ValueError("queue timeout needs exactly one rejected interval")
     return dict(interval, rejected_end=rejected_end, carry_frames=carry,
                 reported_missing=measured["missing"] if measured else None,
-                loss=timeout_loss(measured, interval, rejected_end, packets))
+                loss=timeout_loss(measured, interval, rejected_end, packets, presentation))
 
 
 def retry_clock(output, blocked):
@@ -254,7 +259,7 @@ class InterruptedToneMismatch(ValueError):
         self.evidence = evidence
 
 
-def timeout_tones(pcm, frames, packets, loss, cut):
+def timeout_tones(pcm, frames, packets, loss, cut, *, presentation=None, leading=None):
     """Check an isolated input cut and the first stable return on both speakers."""
     from audio_gaps import file_ranges
     from recording_content import LEAD_IN, SHORT, decoded_recovery, stereo_windows, tone_level, tone_window
@@ -282,11 +287,16 @@ def timeout_tones(pcm, frames, packets, loss, cut):
                     level = tone_level(tone_window(pcm, offset, index), hz)
                     errors[f"{name}_{side}"] = round(level, 7)
         if errors:
-            files = file_ranges([n*1024 for n in packets], LEAD_IN+offset, SHORT)
-            restart = sum(max(0, min(f["frames"], 1024-f["start"]))
-                          for f in files if f["file"] != "00001.mp4")
+            lengths = presentation if presentation is not None else [n*1024 for n in packets]
+            files = file_ranges(lengths, LEAD_IN+offset, SHORT)
+            restart = 0
+            for part in files:
+                index = int(part["file"][:-4])-1
+                if index:
+                    physical = part["start"] + (leading[index] if leading is not None else 0)
+                    restart += max(0, min(part["frames"], 1024-physical))
             mismatches.append(dict(start=offset, files=files, restart_frames=restart, levels=errors))
-    recovered = decoded_recovery(pcm, end, frames, packets)
+    recovered = decoded_recovery(pcm, end, frames, packets, presentation=presentation)
     if recovered["delay"]["both"] is None:
         raise ValueError("missing stereo recovery before queue timeout")
     evidence = dict(interior=inside, recovered=recovered)
@@ -295,7 +305,7 @@ def timeout_tones(pcm, frames, packets, loss, cut):
     return evidence
 
 
-def queue_timeout(output, folder, fps, *, controlled=True, cut=None):
+def queue_timeout(output, folder, fps, *, controlled=True, cut=None, edited=False):
     """Verify the accepted prefix even if an ordinary pressure run failed."""
     from linux_encoder import finalization_report, retry_phases
     from pipewire_retry_recording import inspect
@@ -336,19 +346,28 @@ def queue_timeout(output, folder, fps, *, controlled=True, cut=None):
     def verify_end(segments, _counts, separate, continuous):
         packets = [s["audio_packets"] for s in segments]
         pictures = sum(s["video_packets"] for s in segments) - fps//30
-        mix.update(timeout_mix(output, fps, saved, pictures, packets))
+        lengths = _counts if edited else None
+        leading = [s["leading"] for s in segments] if edited else None
+        mix.update(timeout_mix(output, fps, saved, pictures, packets, presentation=lengths))
         frames = saved * (48000 // fps)
-        audio.update(independent=audio_end(separate, frames), continuous=audio_end(continuous, frames))
+        audio.update(independent=audio_end(separate, frames, trimmed=edited),
+                     continuous=audio_end(continuous, frames))
         if cut:
             for mode, pcm in (("independent", separate), ("continuous", continuous)):
                 try:
-                    evidence = timeout_tones(pcm, frames, packets, mix["loss"], cut)
+                    evidence = timeout_tones(pcm, frames, packets, mix["loss"], cut,
+                                             presentation=lengths, leading=leading)
                 except InterruptedToneMismatch as error:
                     # Defer rejection until the other decode and scheduler trace have been read.
                     evidence = error.evidence
                 audio[mode]["interruption"] = evidence
 
-    decoded = inspect(folder, fps, saved, on_decode=verify_end)
+    decoded = inspect(folder, fps, saved, edited=edited, on_decode=verify_end)
+    if edited:
+        from retry_edits import presentation
+        decoded["presented"] = presentation(output, decoded["edits"])
+    elif "Linux AAC edits:" in output:
+        raise ValueError("unexpected edited timeout")
     if not audio:
         raise ValueError("missing decoded audio at timeout")
     if decoded["segments"] != segments or decoded["pictures"] != saved:

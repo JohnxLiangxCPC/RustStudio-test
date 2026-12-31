@@ -1601,6 +1601,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
         link("pw-play:output", "test-output:playback")
         folder = root / "first"
         edited = row.get("aac_edits", False)
+        if row.get("timeout_edits"):
+            if external is None or not row.get("sync_timeout") or not row.get("timeout_cut"):
+                raise ValueError("edited timeout needs a controlled input cut")
+            edited = True
         scenario = "trace-segments" if standalone else "retry-fixed-mic"
         if edited:
             scenario = "trace-edits" if standalone else "retry-fixed-mic-edits"
@@ -1620,7 +1624,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 audio["RUSTSTUDIO_PRIVATE_RETRY_VISIBILITY"] = "1"
             scenario = "lite-retry-loss"
             folder.mkdir()
-        options = [scenario, folder] if native_priority is None else ["trace-nice", folder, str(level)]
+        priority_scenario = "trace-nice-edits" if edited else "trace-nice"
+        options = [scenario, folder] if native_priority is None else [priority_scenario, folder, str(level)]
 
         def launch(duration, args, output, stdin=sp.DEVNULL):
             return start(["dbus-run-session", "--", portal, cli, str(pattern), str(duration),
@@ -2361,7 +2366,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 from rotation_timing import queue_timeout
                 from timeout_profile import attach_profile
 
-                prefix = queue_timeout(text, folder, fps, controlled=controlled, cut=row.get("timeout_cut"))
+                prefix = queue_timeout(text, folder, fps, controlled=controlled, cut=row.get("timeout_cut"),
+                                       edited=edited)
                 return attach_profile(prefix, profiler, raw, graph, driver_start, text, points, extra,
                                       cut_pairs=cut_pairs)
 

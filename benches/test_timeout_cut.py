@@ -50,6 +50,18 @@ class CutProfile(unittest.TestCase):
 
 
 class DecoderMismatch(unittest.TestCase):
+    def test_edits_require_a_controlled_cut_and_exact_trimmed_duration(self):
+        from rotation_delay import timeout_plans
+        from rotation_timing import audio_end
+        from recording_content import LEAD_IN, SHORT
+        with self.assertRaises(ValueError):
+            list(timeout_plans(edits=True))
+        cases = list(timeout_plans(interrupt=True, edits=True))
+        self.assertEqual(len(cases), 4)
+        self.assertTrue(all(case["timeout_edits"] and case["timeout_cut"] for case in cases))
+        with self.assertRaisesRegex(ValueError, "length"):
+            audio_end([0.] * (2*(LEAD_IN+SHORT+1)), SHORT, trimmed=True)
+
     def test_mismatch_stays_failed_with_per_channel_offsets_and_both_files(self):
         import io
         import math
@@ -71,6 +83,12 @@ class DecoderMismatch(unittest.TestCase):
         self.assertEqual((b["start"], b["restart_frames"]), (1440, 448))
         self.assertEqual(len(b["files"]), 2)
         self.assertEqual(b["levels"], {"system_left": 0.0})
+        with self.assertRaises(InterruptedToneMismatch) as edited:
+            timeout_tones(pcm, frames, [3, 5], loss, "microphone",
+                          presentation=[3000, 4840], leading=[0, 2500])
+        second = edited.exception.evidence["mismatches"][1]
+        self.assertEqual(second["restart_frames"], 0)
+        self.assertEqual(second["files"], [dict(file="00002.mp4", start=40, frames=480)])
         profiler = Mock()
         profiler.wait.return_value = 0
         prefix = dict(timeout={}, tone_failures=["independent"])

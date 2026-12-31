@@ -168,7 +168,7 @@ def stable_tones(channels):
     return recovery
 
 
-def decoded_recovery(pcm, start, frames, counts, *, microphone_marker=None):
+def decoded_recovery(pcm, start, frames, counts, *, microphone_marker=None, presentation=None):
     """Check whole 10 ms windows beginning exactly at the end of a mixer gap."""
     from audio_gaps import file_ranges
 
@@ -181,7 +181,8 @@ def decoded_recovery(pcm, start, frames, counts, *, microphone_marker=None):
     checked = (frames - start) // SHORT if both is None else both // SHORT + 5
     evidence = {side: {name: row[name][:checked] for name in ("system", "microphone")}
                 for side, row in flags.items()}
-    files = None if both is None else file_ranges((n * 1024 for n in counts), LEAD_IN + start + both, 5 * SHORT)
+    lengths = presentation if presentation is not None else (n * 1024 for n in counts)
+    files = None if both is None else file_ranges(lengths, LEAD_IN + start + both, 5 * SHORT)
     return dict(delay=delays, flags=evidence, files=files)
 
 
