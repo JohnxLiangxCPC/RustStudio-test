@@ -658,6 +658,22 @@ impl Desktop {
                     let help = self.microphone_lock_help();
                     response.on_hover_text(help).on_disabled_hover_text(help);
                 }
+                #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+                {
+                    let editable = self.recorder.control().is_none() && !self.confirm && !self.picker.busy();
+                    let help = "Ask PipeWire to keep its current processing interval during preview and recording. Try this if audio cuts out when another player starts or stops. An existing short interval may stay short.";
+                    ui.add_enabled(
+                        editable,
+                        egui::Checkbox::new(&mut self.recorder.hold_period, "Keep audio period steady"),
+                    )
+                    .on_hover_text(help)
+                    .on_disabled_hover_text(help);
+                    if self.recorder.hold_period {
+                        ui.add(egui::Label::new(RichText::new(
+                            "Other apps may have more playback delay during preview and recording."
+                        ).size(12.0).color(AMBER)).wrap());
+                    }
+                }
                 if let Some(text) = self.shared_gap_notice() {
                     ui.add(egui::Label::new(RichText::new(text).color(CORAL).size(12.0)).wrap())
                         .on_hover_text(format!(
@@ -1284,6 +1300,36 @@ fn locked_microphone_can_only_be_released_after_the_worker_stops() {
     retry::click_text(&ctx, &mut app, label);
     assert!(app.recorder.fixed_microphone().is_none());
     assert!(app.preview_notice().contains("the default microphone"));
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+#[test]
+fn period_checkbox_only_changes_idle_sessions() {
+    let ctx = egui::Context::default();
+    let mut app = Desktop::new(false);
+    let label = "Keep audio period steady";
+    retry::click_text(&ctx, &mut app, label);
+    assert!(app.recorder.hold_period);
+    assert!(app.recorder.fixed_microphone().is_none());
+    let (release, wait) = std::sync::mpsc::channel();
+    app.recorder.launch("preview".into(), [100; 2], move |_| {
+        wait.recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        Ok(studio_recorder::Outcome::Cancelled)
+    });
+    retry::click_text(&ctx, &mut app, label);
+    assert!(app.recorder.control().unwrap().linux_quantum_lock());
+    release.send(()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while app.recorder.control().is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        app.recorder.poll();
+        std::thread::yield_now();
+    }
+    assert!(app.recorder.hold_period);
+    assert!(!Desktop::new(false).recorder.hold_period);
+    retry::click_text(&ctx, &mut app, label);
+    assert!(!app.recorder.hold_period);
 }
 
 #[test]

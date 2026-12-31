@@ -237,6 +237,10 @@ impl Desktop {
              Overlap is already included in each input total.",
         );
         let take = &self.recorder;
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        if take.saved_period_request {
+            report.push_str("\nRequested a steady PipeWire period during preview and recording.");
+        }
         if let Some(total) = take.saved_incomplete_frames() {
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             append_audio_cpus(&mut report, take.saved_audio_cpus_at_open, take.saved_audio_cpus);
@@ -709,6 +713,10 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
         None,
         aac_tail.as_deref(),
     )?;
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    if control.linux_quantum_lock() {
+        report.push_str("\nRequested a steady PipeWire period during preview and recording.");
+    }
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     super::aac_preroll::append_notice(
         &mut report,

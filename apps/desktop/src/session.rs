@@ -96,6 +96,8 @@ pub struct Recorder {
     pub(super) trace_recording_gaps: bool,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) aac_preroll: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) hold_period: bool,
     #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
     pub(super) trace_preview: bool,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -152,6 +154,8 @@ pub struct Recorder {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_aac_preroll: bool,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) saved_period_request: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_audio_cpus_at_open: Option<u32>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_audio_cpus: Option<u32>,
@@ -174,6 +178,7 @@ impl Recorder {
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         {
             self.saved_aac_preroll = false;
+            self.saved_period_request = false;
             self.saved_audio_cpus_at_open = None;
             self.saved_audio_cpus = None;
             self.saved_worker_timing = None;
@@ -465,6 +470,14 @@ impl Recorder {
         self.reset_attempt();
         let control = self.preview_control();
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        let control = if self.hold_period {
+            control
+                .with_linux_quantum_lock()
+                .expect("new preview control has not been shared")
+        } else {
+            control
+        };
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         let control = super::aac_preroll::configure(control, self.aac_preroll);
         self.take_mode = control.mode();
         control.set_volume(volume);
@@ -587,6 +600,7 @@ impl Recorder {
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             {
                 self.saved_aac_preroll = job.control.linux_aac_edits();
+                self.saved_period_request = job.control.linux_quantum_lock();
                 self.saved_audio_cpus_at_open = job.control.audio_cpus_at_open();
                 self.saved_audio_cpus = job.control.audio_cpus_at_stop();
                 self.saved_worker_timing = job.control.audio_worker_timing();
@@ -900,6 +914,34 @@ mod tests {
             finish(&mut recorder);
             assert_eq!(cut_text(&recorder).is_empty(), !multiple);
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn period_request_follows_the_saved_control_across_reselection() {
+        let mut app = crate::Desktop::new(false);
+        assert!(!app.recorder.hold_period);
+        for enabled in [true, false, true] {
+            app.recorder.hold_period = enabled;
+            app.recorder.aac_preroll = true;
+            app.recorder
+                .launch("private-take".into(), [100; 2], move |control| {
+                    assert_eq!(control.linux_quantum_lock(), enabled);
+                    assert!(control.linux_aac_edits());
+                    Ok(Outcome::Saved { segments: 2 })
+                });
+            finish(&mut app.recorder);
+            assert!(app.recorder.result.as_ref().unwrap().is_ok());
+            app.recorder.hold_period = !enabled;
+            let report = app.audio_report();
+            assert_eq!(report.contains("Requested a steady PipeWire period"), enabled);
+            assert!(report.contains("AAC preroll"));
+        }
+        app.recorder
+            .launch("preview".into(), [100; 2], |_| Ok(Outcome::Cancelled));
+        finish(&mut app.recorder);
+        assert!(!app.recorder.saved_period_request);
+        assert!(!app.audio_report().contains("Requested a steady PipeWire period"));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
