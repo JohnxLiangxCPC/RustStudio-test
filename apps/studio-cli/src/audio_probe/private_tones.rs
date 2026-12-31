@@ -5,6 +5,7 @@ use studio_core::audio::{FRAMES, MixBlock};
 use studio_media::{SAMPLE_RATE, Stereo};
 
 mod native;
+mod returns;
 mod runs;
 
 const WINDOWS: usize = 60 * SAMPLE_RATE as usize / FRAMES;
@@ -21,9 +22,13 @@ impl Bin {
         (self.a, self.b) = (sample + coefficient * self.a - self.b, self.a);
     }
 
-    fn weak(self, coefficient: f64) -> bool {
+    fn level(self, coefficient: f64) -> f64 {
         let power = self.a * self.a + self.b * self.b - coefficient * self.a * self.b;
-        2.0 * power.max(0.0).sqrt() / (FRAMES as f64) < 0.02
+        2.0 * power.max(0.0).sqrt() / FRAMES as f64
+    }
+
+    fn weak(self, coefficient: f64) -> bool {
+        self.level(coefficient) < 0.02
     }
 }
 
@@ -61,6 +66,7 @@ impl Activity {
 
 pub(super) struct Trace {
     native: Option<native::Native>,
+    returns: Option<returns::Returns>,
     missing: Option<[runs::Runs; 2]>,
     hann: [f64; FRAMES],
     coefficients: [f64; 2],
@@ -79,6 +85,9 @@ impl Trace {
                 == Some("ruststudio-audio-test".as_ref());
         enabled.then(|| {
             let mut trace = Box::new(Self::new());
+            if std::env::var_os("RUSTSTUDIO_PRIVATE_RETURN_TONES").as_deref() == Some("1".as_ref()) {
+                trace.returns = Some(returns::Returns::new());
+            }
             if std::env::var_os("RUSTSTUDIO_PRIVATE_MIX_RUNS").as_deref() == Some("1".as_ref()) {
                 trace.missing = Some(std::array::from_fn(|_| runs::Runs::new()));
             }
@@ -92,6 +101,7 @@ impl Trace {
     pub(super) fn new() -> Self {
         Self {
             native: None,
+            returns: None,
             missing: None,
             hann: std::array::from_fn(|i| 1.0 - (TAU * i as f64 / FRAMES as f64).cos()),
             coefficients: HZ.map(|hz| 2.0 * (TAU * hz / f64::from(SAMPLE_RATE)).cos()),
@@ -136,6 +146,9 @@ impl Trace {
     }
 
     pub fn input(&mut self, route: usize, block: &MixBlock, state: Activity) {
+        if let Some(samples) = &mut self.returns {
+            samples.push(route, block);
+        }
         if self.inputs.len() == WINDOWS {
             return;
         }
@@ -156,6 +169,9 @@ impl Trace {
 
     // 800/1600-frame video intervals can end inside a 480-frame window.
     pub fn limited(&mut self, samples: &[Stereo]) {
+        if let Some(trace) = &mut self.returns {
+            trace.push(2, samples);
+        }
         for pair in samples {
             if self.limited.len() == WINDOWS {
                 return;
@@ -173,6 +189,13 @@ impl Trace {
                 self.offset = 0;
             }
         }
+    }
+
+    pub fn write_return(&self, out: impl io::Write, first: u64, submitted: u64) -> io::Result<()> {
+        if let Some(samples) = &self.returns {
+            samples.write(out, first, submitted, &self.hann, self.coefficients)?;
+        }
+        Ok(())
     }
 
     pub fn write(&self, mut out: impl io::Write, submitted: u64) -> io::Result<()> {

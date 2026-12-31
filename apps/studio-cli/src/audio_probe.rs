@@ -1409,7 +1409,11 @@ impl Inputs {
             let control = &self.levels.control;
             let submitted =
                 u64::from(control.frames()) * u64::from(control.mode().ticks_per_frame());
-            let _ = trace.write(std::io::stdout().lock(), submitted);
+            let mut out = std::io::stdout().lock();
+            let _ = trace.write(&mut out, submitted);
+            if let Some((span, _)) = self.levels.shared.longest_confirmed_wait() {
+                let _ = trace.write_return(&mut out, span.end, submitted);
+            }
         }
     }
 

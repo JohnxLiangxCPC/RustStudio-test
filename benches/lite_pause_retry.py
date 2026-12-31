@@ -280,6 +280,29 @@ def return_audio(window, sizes, separate, continuous):
     return result
 
 
+def return_stages(text, first):
+    """Require the exact unrounded recovery position, and both channels at each stage."""
+    import math
+    import itertools
+
+    rows = [s for s in text.splitlines() if s.startswith("Private return tones")]
+    expected = list(itertools.product((-2, 0, 1), range(2), range(2)))
+    result = {key: {side: [[None, None] for _ in range(3)] for side in ("left", "right")}
+              for key in ("input", "limited")}
+    if len(rows) != len(expected):
+        raise ValueError("missing or repeated private return tones")
+    for row, (shift, route, ch) in zip(rows, expected, strict=True):
+        prefix = f"Private return tones: {first} {shift} {route} {ch} "
+        if not row.startswith(prefix):
+            raise ValueError("misaligned private return tones")
+        for stage, value in zip(result, row[len(prefix):].split(), strict=True):
+            level = float(value)
+            if not math.isfinite(level) or level < 0:
+                raise ValueError("invalid private return amplitude")
+            result[stage][("left", "right")[ch]][(-2, 0, 1).index(shift)][route] = level
+    return result
+
+
 def return_commands(order, spans):
     """Relative command times only. A link command cannot timestamp its first audio packet."""
     if order not in ("left", "right", "parallel") or set(spans) != {"FL", "FR"}:
@@ -349,7 +372,7 @@ def review(row, text, first, saved, inspect):
     if edited or "Lite worker timing ns" in text:
         first_report, retry_report = text.split("Lite finished first attempt.")
     repeat = row.get("repeat")
-    traced = row.get("packet_edges", False) or bool(repeat)
+    traced = row.get("packet_edges", False) or bool(repeat) or bool(row.get("return_tones"))
     first_order = [source] * (2 if repeat in ("first", "both") else 1) if source else []
     retry_order = [retry] * (2 if repeat in ("retry", "both") else 1) if retry else []
     before = marker_counts(text, first_order, "archived", traced=traced)
@@ -466,6 +489,10 @@ def review(row, text, first, saved, inspect):
                 if not missing or end-start != missing+brief or brief > 479*(missing-1):
                     raise ValueError("invalid recovered wait duration")
                 row[key]["recovered_wait"] = dict(start=start, end=end, missing=missing, brief=brief)
+                if row.get("return_tones"):
+                    if row[key]["saved_return"]["preroll"] != 0:
+                        raise ValueError("pre-codec comparison requires aligned timelines")
+                    row[key]["return_stages"] = return_stages(part, end)
             sources = [s for s in part.splitlines() if s.startswith("Lite Recovered wait loss")]
             if sources:
                 match = re.fullmatch(
@@ -484,9 +511,14 @@ def review(row, text, first, saved, inspect):
 
 def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None,
         system_hz=660, retry_delay_ms=300, first_delay_ms=200, input_marker=False, aac_edits=False,
-        players=False, two_files=False, cut_delay_ms=None, replay_return=False, cut_order=None):
+        players=False, two_files=False, cut_delay_ms=None, replay_return=False, cut_order=None,
+        return_tones=False):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
+    if return_tones:
+        if not cut_order:
+            raise ValueError("private return tones require an explicit stereo order")
+        row["return_tones"] = True
     if cut_order is not None:
         if cut_order not in ("left", "right", "parallel") or cut_delay_ms is None:
             raise ValueError("stereo order requires a timed cut")
@@ -560,6 +592,7 @@ if __name__ == "__main__":
     parser.add_argument("--system-hz", type=int, choices=(660, 2640), default=660)
     parser.add_argument("--input-marker", action="store_true")
     parser.add_argument("--two-files", action="store_true", help="retain two edited MP4s before retry")
+    parser.add_argument("--return-tones", action="store_true", help="measure pre-gain and limited recovery tones")
     parser.add_argument("--cut-order", choices=("left", "right", "parallel"), help="order of relink commands only")
     parser.add_argument("--replay-return", action="store_true", help="compare 0, 1 and 3 preceding AAC packets")
     parser.add_argument("--cut-delay-ms", type=int, help="time a relink near the first edit on both attempts")
@@ -573,4 +606,5 @@ if __name__ == "__main__":
                          system_hz=args.system_hz, retry_delay_ms=args.retry_delay_ms,
                          first_delay_ms=args.first_delay_ms, input_marker=args.input_marker,
                          aac_edits=args.aac_edits, players=args.players, two_files=args.two_files,
-                         cut_delay_ms=args.cut_delay_ms, replay_return=args.replay_return, cut_order=args.cut_order)))
+                         cut_delay_ms=args.cut_delay_ms, replay_return=args.replay_return, cut_order=args.cut_order,
+                         return_tones=args.return_tones)))

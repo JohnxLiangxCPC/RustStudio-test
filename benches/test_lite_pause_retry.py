@@ -69,6 +69,21 @@ class LitePauseRetry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timed interruption"):
             run(None, None, "system", replay_return=True)
 
+    def test_return_tones_keep_both_channels_on_the_same_mix_frame(self):
+        from lite_pause_retry import return_stages, run
+
+        rows = [f"Private return tones: 46399 {shift} {route} {ch} {route}.{ch} {ch}.{route}"
+                for shift in (-2, 0, 1) for route in range(2) for ch in range(2)]
+        stages = return_stages("\n".join(rows), 46399)
+        self.assertEqual(stages["input"]["right"][1], [.1, 1.1])
+        self.assertEqual(stages["limited"]["left"][0], [0., .1])
+        for invalid in (rows[:-1], rows + rows[:1], rows[::-1], [rows[0].replace("46399", "46400")]+rows[1:],
+                        [rows[0].replace("0.0", "nan")]+rows[1:]):
+            with self.assertRaises(ValueError):
+                return_stages("\n".join(invalid), 46399)
+        with self.assertRaisesRegex(ValueError, "explicit stereo order"):
+            run(None, None, "mic", return_tones=True)
+
     def test_relink_only_command_order(self):
         from lite_pause_retry import return_commands, run
 
