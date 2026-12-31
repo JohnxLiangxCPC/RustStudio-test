@@ -45,16 +45,13 @@ def frame_deltas(values):
     return [values[1] - values[0], values[3] - values[2]]
 
 
-class LoadedWatch(Watch):
-    def __init__(self, markers, audio, daemon, row, stack, root):
+class EncoderLoad:
+    """Share only the private server worker and external encoder on one CPU."""
+
+    def __init__(self, daemon, config, row, stack, root):
         from probe_pressure import prepare
 
-        super().__init__(markers, audio, daemon)
-        if "extra_period" in row:
-            config = period_settings(row["load_case"], row["preview_restart"], row["extra_period"])
-            self.extra_period = row["extra_period"]
-        else:
-            config = settings(row["load_case"], row["preview_restart"])
+        self.daemon = daemon
         self.load = prepare(config, stack, root)
         self.cpu = self.load[0][1]
         self.allowed = os.sched_getaffinity(0)
@@ -85,9 +82,23 @@ class LoadedWatch(Watch):
         check_encoder_nice(encoder, threads, self.priority)
         self.frames.append(frame_count(progress))
 
+
+class LoadedWatch(Watch):
+    def __init__(self, markers, audio, daemon, row, stack, root):
+        super().__init__(markers, audio, daemon)
+        if "extra_period" in row:
+            config = period_settings(row["load_case"], row["preview_restart"], row["extra_period"])
+            self.extra_period = row["extra_period"]
+        else:
+            config = settings(row["load_case"], row["preview_restart"])
+        self.encoder = EncoderLoad(daemon, config, row, stack, root)
+
+    def checkpoint(self, task):
+        self.encoder.checkpoint(task)
+
     def report(self, text, removed):
         result = super().report(text, removed)
-        for item, frames in zip(result, frame_deltas(self.frames), strict=True):
+        for item, frames in zip(result, frame_deltas(self.encoder.frames), strict=True):
             item["encoder_progress"] = frames
         return result
 

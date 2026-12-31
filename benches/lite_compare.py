@@ -36,7 +36,8 @@ def worker_rates(raw, scope="incl. preview"):
     return dict(elapsed_ns=elapsed, runtime_ns=runtime, wait_ns=wait, line=line)
 
 
-def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin_first=False, hold_second=False):
+def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin_first=False,
+          hold_second=False, require_first_gap=True):
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
     packets = re.findall(r"^Lite saved packets (\d+) (\d+)$", text, re.M)
@@ -186,7 +187,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     if lines[1] != expected:
         raise ValueError("comparison disagrees with the union of saved buffer gaps")
     outputs[1]["change"] = expected
-    if not any(outputs[0]["holes"]):
+    if require_first_gap and not any(outputs[0]["holes"]):
         raise ValueError("first take did not exercise the buffer gap comparison")
     return outputs
 

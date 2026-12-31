@@ -1,0 +1,165 @@
+"""Two unforced Linux Lite saves with continuous playback and a competing encoder."""
+import argparse
+import json
+from pathlib import Path
+import re
+import signal
+import subprocess
+import tempfile
+import time
+
+from full_hd_lock import verify_locks
+from lite_compare import check, verify_return, worker_rates
+from lite_pause_retry import first_partial
+from lite_preview_restart import EXTRA, verify_player
+from preview_pressure import frame_deltas, period_cases
+from preview_watch import timeline
+from worker_trace_pair import NODES, REMOTE, sample, stop
+
+
+def observe(graph, task, period, audio, load):
+    """Observe a portion of the active first segment. Times do not locate decoded samples."""
+    with tempfile.TemporaryFile() as raw, task.open("rb", buffering=0) as capture, \
+            (load.server[0] / "schedstat").open("rb", buffering=0) as server:
+        profiler = subprocess.Popen(["pw-profiler", "-J", "-r", REMOTE], env=audio,
+                                    stdout=raw, stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(.12)
+            load.checkpoint(task)
+            before = [sample(f) for f in (capture, server)]
+            time.sleep(.36)
+            after = [sample(f) for f in (capture, server)]
+            load.checkpoint(task)
+            time.sleep(.10)
+            profiler.send_signal(signal.SIGINT)
+            if profiler.wait(timeout=2):
+                raise ValueError("profiler did not finish")
+            raw.seek(0)
+            records = json.load(raw)
+        finally:
+            stop(profiler)
+    left, right = before[-1][1], after[0][0]
+    streams, cycles, repeated = timeline(records, graph, left, right, period, extra=EXTRA)
+    xruns = {}
+    for role, rows in streams.items():
+        if rows is None:
+            xruns[role] = None
+            continue
+        if rows[0][0] > left + 50_000_000 or rows[-1][0] < right - 50_000_000:
+            raise ValueError("incomplete recording clock coverage")
+        if any(a[2][0] > b[2][0] for a, b in zip(rows, rows[1:])):
+            raise ValueError("recording xrun reset")
+        xruns[role] = rows[-1][2][0] - rows[0][2][0]
+    waits = [b[2][1] - a[2][1] for a, b in zip(before, after, strict=True)]
+    if min(waits) < 0:
+        raise ValueError("recording scheduling reset")
+    return dict(observed_ns=right-left, cycles=cycles, repeated=repeated, xruns=xruns,
+                capture_wait_ns=waits[0], server_wait_ns=waits[1])
+
+
+def clean_pair(text, folders, inspect, period, cpus):
+    """A pair without saved holes has per-take rates but no comparison button."""
+    def lines(prefix):
+        return re.findall(r"^Lite " + prefix + r" (.*)$", text, re.M)
+
+    if (text.splitlines().count("Lite clean pair") != 1 or lines("comparison")
+            or lines("saved holes") != ["0 0 0"] * 2
+            or lines("saved packets") != [f"{period} {period}"] * 4
+            or any(lines(k+" worker CPUs") != [str(cpus)] * 2 for k in ("opened", "saved"))):
+        raise ValueError("inconsistent clean pair")
+    counts = re.findall(r"^Lite saved (\d+) frames$", text, re.M)
+    result = []
+    for path, count, rate, saved, recording in zip(folders, counts, lines("rates"), lines("saved scheduling"),
+                                                   lines("recording scheduling"), strict=True):
+        decoded = inspect(path, 30, int(count))
+        expected = (f"Saved buffer gaps  ·  720p30  ·  {decoded['pictures']/30:.3f} s  ·  ms/min"
+                    "  ·  System 0.00  ·  Mic 0.00  ·  Both 0.00  ·  Either input (overlap counted once) 0.00")
+        if rate != expected:
+            raise ValueError("clean rate disagrees with decoded duration")
+        result.append(dict(holes=[0, 0, 0], packets=[str(period)] * 2, decoded=decoded, rates=rate,
+                           worker=worker_rates(saved), recording_worker=worker_rates(recording, "after preview"),
+                           worker_cpus_at_open=cpus, worker_cpus_at_stop=cpus, steady_requested=bool(result)))
+    return result
+
+
+def review(text, folders, inspect, period, cpus):
+    if len(folders) != 2 or re.findall(r"^Lite period request (.*)$", text, re.M) != ["0", "1"]:
+        raise ValueError("expected ordinary and locked saves")
+    if "Lite clean pair" in text:
+        takes = clean_pair(text, folders, inspect, period, cpus)
+    else:
+        takes = check(text, folders, inspect, expected_cpus=cpus, hold_second=True, require_first_gap=False)
+        if not any(any(t["holes"]) for t in takes):
+            raise ValueError("unexpected empty comparison")
+    verify_return(text, period, period, takes)
+    for take in takes:
+        if take["recording_worker"] is None:
+            raise ValueError("missing worker counters after preview")
+    return takes
+
+
+def exercise(row, folder, proc, log, connect, wait, dump, audio, load, player, extra, inspect):
+    from pipewire_retry_recording import capture_task
+
+    period = row["save_player"]
+    owners, folders, samples = [], [], []
+    previous = None
+    try:
+        for locked in (False, True):
+            graph = connect(previous[NODES[1]][1] if previous else None)
+            if previous and (any(previous[k][1] == graph[k][1] for k in NODES)
+                             or any(previous[k] != graph[k] for k in ("tone-mic", "pw-play", EXTRA))):
+                raise ValueError("unexpected source replacement or stream reuse")
+            previous = graph
+            take = first_partial(folder, wait)
+            if take in folders:
+                raise ValueError("saved folder reused")
+            folders.append(take)
+            objects = dump()
+            verify_player(objects, graph, period)
+            owners.append(verify_locks(objects, locked))
+            samples.append(observe(graph, capture_task(objects, graph), period, audio, load))
+            if not (take / "00001.partial.mp4").exists():
+                raise ValueError("clock observation crossed the first cut")
+        if proc.wait(timeout=12) or set(folder.iterdir()) != set(folders):
+            raise ValueError("incomplete pair of saves")
+        objects = dump()
+        owners.append(verify_locks(objects, False))
+        verify_player(objects, graph, period)
+        if player.poll() is not None or extra.poll() is not None:
+            raise ValueError("playback exited during recording")
+    except Exception:
+        log.seek(0)
+        panic = re.search(r"panicked at ([a-zA-Z0-9/_.:-]+)", log.read())
+        if panic:
+            raise ValueError(f"save failed at {panic[1]}") from None
+        raise
+
+    def decode(path, fps, count):
+        return inspect(path, fps, count, expected_size=(1280, 720),
+                       on_audio=lambda audio, _: {m: audio[m] for m in ("independent", "continuous")})
+
+    log.seek(0)
+    takes = review(log.read(), folders, decode, period, len(load.allowed))
+    for take, point, progress in zip(takes, samples, frame_deltas(load.frames), strict=True):
+        take.update(sample=point, encoder_progress=progress)
+    row.update(owners=owners, takes=takes)
+
+
+def run(lite, portal, index):
+    from pipewire_retry_recording import trial
+
+    if type(index) is not int or not 1 <= index <= len(period_cases()):
+        raise ValueError("invalid recording load case")
+    row = dict(save_player=period_cases()[index-1][0], load_case=index)
+    trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row, profile=True)
+    return row
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("lite", type=Path)
+    parser.add_argument("portal", type=Path)
+    args = parser.parse_args()
+    for index in range(1, len(period_cases())+1):
+        print(json.dumps(run(args.lite, args.portal, index)), flush=True)

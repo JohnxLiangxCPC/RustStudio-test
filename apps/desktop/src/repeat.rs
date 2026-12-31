@@ -99,6 +99,7 @@ pub(super) fn check(
 ) {
     let original = snapshot(Path::new(first));
     let compare = std::env::var_os("RUSTSTUDIO_PRIVATE_COMPARE").is_some();
+    let first_clean = app.recorder.published_input_holes == Some([0, 0]);
     let print_holes = |app: &Desktop| {
         let [system, mic] = app.recorder.published_input_holes.expect("saved holes");
         let both = app.recorder.published_shared_holes.expect("saved overlap");
@@ -257,11 +258,16 @@ pub(super) fn check(
         assert!(app.recorder.cancelled_repeat_folder().is_none());
         if compare {
             print_holes(app);
-            let text =
-                super::audio_report::comparison::copy_comparison(app, egui::vec2(640.0, 900.0));
-            assert!(!text.contains(&app.folder));
-            for line in text.lines() {
-                println!("Lite comparison {line}");
+            if first_clean && app.recorder.published_input_holes == Some([0, 0]) {
+                // The comparison button is hidden when both saved ranges are clean.
+                println!("Lite clean pair");
+            } else {
+                let text =
+                    super::audio_report::comparison::copy_comparison(app, egui::vec2(640.0, 900.0));
+                assert!(!text.contains(&app.folder));
+                for line in text.lines() {
+                    println!("Lite comparison {line}");
+                }
             }
         }
         let second = app.recorder.published_folder().unwrap();

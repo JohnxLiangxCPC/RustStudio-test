@@ -1663,7 +1663,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if set(NODES) <= graph.keys() and graph[NODES[1]][1] != previous:
                     return graph
             graph = wait(ready)
-            if previous is not None and "lite_compare" not in row:
+            if previous is not None and "lite_compare" not in row and "save_player" not in row:
                 inventory(folder, True)
                 preserved = snapshot(folder)
             if graph["tone-mic"] != mic:
@@ -1728,6 +1728,28 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             proc = launch(2, ["lite-repeat", folder], log)
             exercise(row, markers, folder, proc, log, connect, wait, lambda: run(audio, "pw-dump"),
                      portal, cli, extra, player, lambda: nodes(audio), watch=watch)
+            row["stage"] = "complete"
+            return
+
+        if "save_player" in row:
+            from lite_preview_restart import join
+            from preview_pressure import EncoderLoad, period_settings
+            from saved_player import exercise
+
+            if (fps != 30 or not profile or set(row) != {"stage", "save_player", "load_case"}):
+                raise ValueError("unexpected continuous player options")
+            config = period_settings(row["load_case"], False, row["save_player"])
+            extra = join(start, run, nodes, link, audio, root, row["save_player"])
+            time.sleep(.55)
+            load = EncoderLoad(audio_server, config, row, stack, root)
+            folder.mkdir()
+            row["stage"] = "save-player"
+            audio.update(RUSTSTUDIO_PRIVATE_COMPARE="1", RUSTSTUDIO_PRIVATE_REPEAT_LOCK="1")
+            audio.pop("RUSTSTUDIO_PRIVATE_REPEAT_FRAMES", None)
+            log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            proc = launch(2, ["lite-repeat", folder], log)
+            exercise(row, folder, proc, log, connect, wait, lambda: json.loads(run(audio, "pw-dump")),
+                     audio, load, player, extra, inspect)
             row["stage"] = "complete"
             return
 
