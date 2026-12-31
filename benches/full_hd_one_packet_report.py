@@ -84,6 +84,46 @@ def worker_coverage(gaps, edge):
     return "inside" if flags[0] else "outside"
 
 
+def packet_edges(tracks, gaps, entry):
+    """Require the same single skipped driver cycle and its exact mixer positions."""
+    result = {}
+    for name, gap in gaps.items():
+        track = tracks[name]
+        index = entry["indices"][name]
+        right = gap.get("returning")
+        window = gap.get("return_window") or {}
+        if (not gap.get("aligned") or right is None or gap.get("before") != right-2
+                or gap.get("xrun_delta") is None or "rises" not in track or "losses" not in track
+                or any(window.get(edge) is None for edge in ("returning", "following"))):
+            return None
+        if "cycle" in result and result["cycle"] != right-1:
+            return None
+        result["cycle"] = right-1
+        pieces = [p for p in track["losses"] if p.get("gap") == index]
+        if (len(pieces) != 1 or pieces[0]["start"] != entry["start"]
+                or pieces[0]["frames"] != entry["frames"] or pieces[0].get("cycle") != right-1
+                or pieces[0]["status"] != "visible"):
+            raise ValueError("wrong skipped packet identity")
+
+        total = gap["xrun_delta"]
+        back, following = (window[k]["delta"] for k in ("returning", "following"))
+        if any(type(v) is not int or v < 0 for v in (total, back, following)) or back > total:
+            raise ValueError("invalid return counter increment")
+        # The whole gap already includes the returning transition. The
+        # following observation is outside the gap and must have no owner.
+        sequence = [total-back, back, following]
+        for cycle, delta in enumerate(sequence, right-1):
+            rises = [r for r in track["rises"] if r["first"] < cycle <= r["last"]]
+            owners = [] if cycle > right else [index]
+            if (len(rises) != int(delta > 0) or rises and (
+                    rises[0]["first"] != cycle-1 or rises[0]["last"] != cycle
+                    or rises[0].get("gaps") != owners or rises[0]["delta"] != delta)):
+                raise ValueError("return disagrees with follower timeline")
+        result[name] = sequence
+    return dict(start=entry["start"], frames=entry["frames"], **result,
+                returning=worker_coverage(gaps, "returning"), following=worker_coverage(gaps, "following"))
+
+
 def summarize(take):
     strict = take["stage"] == "complete"
     if (not strict and take["stage"] != "profile") or strict == ("discontinuity" in take):
@@ -107,10 +147,17 @@ def summarize(take):
     groups = Counter()
     drivers = Counter()
     unmatched = []
+    packets = []
+    seen_cycles = set()
     for (start, size, indices, gaps), entry in zip(expected, take["one_packet"], strict=True):
         if (entry["start"], entry["frames"], entry["indices"]) != (start, size, indices):
             raise ValueError("decoded loss disagrees with single packet trace")
         frames["decoded"] += size
+        if strict and (packet := packet_edges(tracks, gaps, entry)) is not None:
+            if packet["cycle"] in seen_cycles:
+                raise ValueError("duplicate skipped driver cycle")
+            seen_cycles.add(packet["cycle"])
+            packets.append(packet)
         if not entry["matched"]:
             frames["unmatched"] += size
             coverage = {edge: worker_coverage(gaps, edge) if strict else "unknown"
@@ -147,6 +194,9 @@ def summarize(take):
                   decoded=frames["decoded"], matched=frames["matched"], unmatched=frames["unmatched"],
                   groups=[dict(recorder=r, xruns=x, server=s, capture=c, frames=n)
                           for (r, x, s, c), n in sorted(groups.items())])
+    if strict:
+        result["packet_edges"] = packets
+        result["unverified_frames"] = frames["decoded"] - sum(p["frames"] for p in packets)
     if unmatched:
         result["unmatched_windows"] = unmatched
     if drivers:

@@ -21,7 +21,65 @@ def trial():
                 capture=dict(both=128), one_packet=[row])
 
 
+def split_edges():
+    t = trial()
+    entry = t["one_packet"][0]
+    entry["following"]["microphone"] = 0
+    entry["xruns"] = dict(system=1, microphone=2)
+    entry["returning"] = entry["xruns"].copy()
+    for name, track in t["cycles"].items():
+        gap = track["gaps"][0]
+        gap.update(aligned=True, before=40, returning=42, xrun_delta=entry["xruns"][name])
+        track["losses"] = [dict(start=500, frames=128, cycle=41, gap=0, status="visible")]
+        track["rises"] = []
+        for cycle, key in enumerate(("returning", "following"), 42):
+            delta = entry[key][name]
+            gap["return_window"][key] = dict(delta=delta, in_worker=cycle == 42)
+            if delta:
+                track["rises"].append(dict(first=cycle-1, last=cycle, delta=delta,
+                                           gaps=[0] if cycle == 42 else []))
+    return t
+
+
 class PacketSummary(TestCase):
+    def test_same_skipped_packet_with_different_counter_edges(self):
+        t = split_edges()
+        expected = dict(start=500, frames=128, cycle=41, system=[0, 1, 1], microphone=[0, 2, 0],
+                        returning="inside", following="outside")
+        result = summarize(t)
+        self.assertEqual(result["packet_edges"], [expected])
+        self.assertEqual(result["unverified_frames"], 0)
+        t["one_packet"][0]["matched"] = False
+        self.assertEqual(summarize(t)["packet_edges"], [expected])
+        t["cycles"]["system"]["gaps"][0]["return_window"]["following"] = None
+        result = summarize(t)
+        self.assertEqual((result["packet_edges"], result["unverified_frames"]), ([], 128))
+
+    def test_prior_counter_is_part_of_the_whole_gap(self):
+        t = split_edges()
+        track = t["cycles"]["microphone"]
+        track["gaps"][0]["xrun_delta"] = 3
+        track["rises"].insert(0, dict(first=40, last=41, delta=1, gaps=[0]))
+        t["one_packet"][0]["xruns"] = dict(system=1, microphone=3)
+        self.assertEqual(summarize(t)["packet_edges"][0]["microphone"], [1, 2, 0])
+
+    def test_reject_wrong_packet_owner_or_ambiguous_increment(self):
+        for change in (dict(first=40), dict(last=43), dict(delta=1), dict(gaps=[])):
+            t = split_edges()
+            t["cycles"]["microphone"]["rises"][0].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "timeline"):
+                summarize(t)
+        for change in (dict(cycle=42), dict(start=501), dict(frames=127), dict(gap=1)):
+            t = split_edges()
+            t["cycles"]["system"]["losses"][0].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "identity"):
+                summarize(t)
+        t = split_edges()
+        t["aac_losses"] *= 2
+        t["one_packet"] *= 2
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            summarize(t)
+
     def test_fractional_wait_partial_and_unmatched(self):
         t = trial()
         result = summarize(t)
