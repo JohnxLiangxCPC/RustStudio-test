@@ -22,14 +22,27 @@ fn verify(path: &Path, index: usize, late: bool) {
     let video = decode(
         path,
         &[
-            "-map", "0:v:0", "-vf", "scale=1:1", "-pix_fmt", "gray", "-fps_mode", "passthrough",
-            "-f", "rawvideo",
+            "-map",
+            "0:v:0",
+            "-vf",
+            "scale=1:1",
+            "-pix_fmt",
+            "gray",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
         ],
     );
     assert_eq!(video.len(), 120);
     let audio = decode(path, &["-map", "0:a:0", "-f", "f32le"]);
     let (pairs, rest) = audio.as_chunks::<8>();
-    assert!(rest.is_empty() && (192_000..193_024).contains(&pairs.len()));
+    assert!(
+        rest.is_empty() && (192_000..193_024).contains(&pairs.len()),
+        "late={late} file={index} decoded_frames={} extra_bytes={}",
+        pairs.len(),
+        rest.len()
+    );
     // Ten checks per second. Avoid the AAC transition at the file start
     // and the exact 6.25 s and 7.25 s playback boundaries.
     let mut audible = [0; 2];

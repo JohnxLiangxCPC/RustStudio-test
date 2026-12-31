@@ -15,7 +15,7 @@ use std::{
 };
 use studio_core::recording::RecordingSession;
 use studio_media::{Stereo, codec::Track};
-use studio_platform::windows::encoder::{FRAME_TICKS, Sample, SoftwareCodecs};
+use studio_platform::windows::encoder::{AAC_FRAMES, FRAME_TICKS, Sample, SoftwareCodecs};
 
 struct Input {
     video: Arc<Vec<u8>>,
@@ -67,6 +67,28 @@ fn encode(
     };
     let mut codecs = SoftwareCodecs::open_for(output.profile_30()?)?;
     output.header(&codecs.sequence_header()?)?;
+    let mut clock = crate::software_check::windows::AacClock::default();
+    let mut write_audio = |output: &mut RecordingSession, packets: Vec<Sample>| -> io::Result<()> {
+        let leading = output.aac_leading_frames().unwrap_or(0);
+        for packet in packets {
+            if let Some(ticks) = clock.presentation(packet.ticks, &packet.bytes, leading)? {
+                output.push(Track::Audio, ticks, packet.bytes)?;
+            }
+        }
+        Ok(())
+    };
+    // Warm up the AAC transform exactly once. MP4 retains the coded silence
+    // before time zero and carries decoder history over subsequent cuts.
+    // The shared MP4/FLV diagnostic has no edit list or extra input.
+    if let Some(leading) = output.aac_leading_frames() {
+        if leading as usize != AAC_FRAMES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unexpected AAC preroll",
+            ));
+        }
+        write_audio(&mut output, codecs.audio(&[[0.0; 2]; AAC_FRAMES])?)?;
+    }
     let checked_live = checked.is_some();
     let progress = if let Some((control, preflight)) = checked {
         if control.stop_requested() {
@@ -119,7 +141,7 @@ fn encode(
         received += 1;
         write_packets(&mut output, Track::Video, codecs.video(&input.video)?)?;
         pcm.push(&input.audio[..], |block| {
-            write_packets(&mut output, Track::Audio, codecs.audio(block)?)
+            write_audio(&mut output, codecs.audio(block)?)
         })?;
     }
     if received == 0 {
@@ -131,10 +153,10 @@ fn encode(
             longest_wait.as_secs_f64() * 1000.0
         );
     }
-    pcm.finish(|block| write_packets(&mut output, Track::Audio, codecs.audio(block)?))?;
+    pcm.finish(|block| write_audio(&mut output, codecs.audio(block)?))?;
     let (video, audio) = codecs.finish()?;
     write_packets(&mut output, Track::Video, video)?;
-    write_packets(&mut output, Track::Audio, audio)?;
+    write_audio(&mut output, audio)?;
     output.finish(received).map(Some)
 }
 

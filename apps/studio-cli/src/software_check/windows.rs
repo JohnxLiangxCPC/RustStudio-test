@@ -12,6 +12,41 @@ pub(crate) struct Output {
     primed: bool,
 }
 
+#[cfg(windows)]
+/// Track native transform output across buffered submissions and drain.
+/// A negative priming packet can precede the first input block. Only the
+/// block at native time zero contains the explicit Windows MP4 preroll.
+#[derive(Default)]
+pub(crate) struct AacClock {
+    next: i64,
+    primed: bool,
+}
+
+#[cfg(windows)]
+impl AacClock {
+    pub(crate) fn presentation(
+        &mut self,
+        ticks: i64,
+        data: &[u8],
+        leading: u32,
+    ) -> io::Result<Option<i64>> {
+        if data.is_empty() {
+            return Err(invalid("Empty AAC packet."));
+        }
+        if ticks == -(SIZE as i64) && self.next == 0 && !self.primed {
+            self.primed = true;
+            return Ok(None);
+        }
+        if ticks != self.next {
+            return Err(invalid("Discontinuous AAC timestamps."));
+        }
+        self.next = ticks
+            .checked_add(SIZE as i64)
+            .ok_or_else(|| invalid("AAC timestamp overflow."))?;
+        Ok(Some(ticks - i64::from(leading)))
+    }
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }

@@ -1,7 +1,7 @@
-name: Verify microphone-only and delayed playback in Windows MP4 output
+name: Verify idle Windows playback with the recording AAC presentation edits
 on:
   push:
-    branches: [probe/windows-idle-mp4-20261231]
+    branches: [probe/windows-idle-edited-mp4-20261231]
 permissions:
   contents: read
 env:

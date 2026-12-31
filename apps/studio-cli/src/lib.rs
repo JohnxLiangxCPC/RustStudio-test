@@ -357,6 +357,21 @@ fn record_with_progress<T>(
     capture: impl FnOnce(studio_core::recording::RecordingSession) -> io::Result<T>,
 ) -> io::Result<T> {
     use studio_core::recording::RecordingSession;
+    #[cfg(windows)]
+    let session = if control.mode().fps() == 30 {
+        RecordingSession::with_aac_edits(
+            path,
+            control.profile(),
+            studio_platform::windows::encoder::AAC_FRAMES as u32,
+            segment,
+        )
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a 30 fps session",
+        ))
+    };
+    #[cfg(not(windows))]
     let session = {
         #[cfg(all(
             target_os = "linux",
