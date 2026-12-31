@@ -1,28 +1,49 @@
-name: Validate matched recording cost cases
+name: Check normalized capture thread reports and locked Linux workspace
 on:
   push:
-    branches: [probe/compare-capture-accounting-20261231]
+    branches: [probe/lite-worker-cpu-and-wait-20261231]
 permissions:
   contents: read
-  checks: read
-  actions: read
 env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  retry:
+  linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check strict recording and scheduling evidence
-        shell: bash
+      - name: Identify locked workspace
         run: |
-          cd benches
-          python3 -B -m unittest test_capture_cost_report test_capture_cost test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
-            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Run the opt-in worker isolation check
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- short_audio_slice_is_thread_local --ignored --test-threads=1
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check the Linux Lite session and report controls
+        run: |
+          python3 .github/cargo-check.py test --locked -p desktop --all-features --bin desktop -- audio_worker
+      - name: Check short capture diagnostics
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-cli --all-features -- short_audio_slice
+      - name: Check example portal and recording code
+        run: |
+          python3 .github/cargo-check.py clippy --locked -p studio-platform --example test_portal --features linux-pipewire,linux-codecs --no-deps -- -D warnings
+          python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-wait-trace,linux-codecs -- -D warnings

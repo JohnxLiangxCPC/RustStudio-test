@@ -566,6 +566,16 @@ fn interrupted_packets_keep_delivery_order_and_missing_values() {
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn worker_rate(count: u64, elapsed_ns: u128, scale: u32) -> String {
+    let scaled = u128::from(count) * u128::from(scale) * 100;
+    if count > 0 && scaled < elapsed_ns {
+        return String::from("<0.01");
+    }
+    let rounded = (scaled + elapsed_ns / 2) / elapsed_ns;
+    format!("{}.{:02}", rounded / 100, rounded % 100)
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
 fn append_worker_timing(
     report: &mut String,
     lifetime: Option<studio_platform::linux::audio::DispatchTiming>,
@@ -587,6 +597,23 @@ fn append_worker_timing(
         .unwrap();
         if t.runnable_wait_ns == 0 {
             report.push_str(" (kernel wait accounting may be off)");
+        }
+        // Each schedstat snapshot has its own denominator. The lifetime
+        // includes preview and must never stand in for the recording window.
+        if !t.elapsed.is_zero() {
+            let elapsed = t.elapsed.as_nanos();
+            let wait = if t.runnable_wait_ns == 0 {
+                "unavailable".to_owned()
+            } else {
+                format!("{} ms/s", worker_rate(t.runnable_wait_ns, elapsed, 1_000))
+            };
+            write!(
+                report,
+                "\n  CPU {} ms/s  ·  Runnable wait {wait}  ·  {} scheduling slices/s",
+                worker_rate(t.runtime_ns, elapsed, 1_000),
+                worker_rate(t.timeslices, elapsed, 1_000_000_000),
+            )
+            .unwrap();
         }
     }
 }
@@ -612,7 +639,51 @@ fn audio_worker_timing_keeps_unknown_separate_from_zero() {
     append_worker_timing(&mut report, None, Some(timing));
     assert!(!report.contains("including preview"));
     assert!(report.contains("Audio worker after preview"));
-    assert!(report.ends_with("1.123 ms runnable wait"));
+    assert!(report.contains("1.123 ms runnable wait"));
+    assert!(
+        report.ends_with("CPU 2.20 ms/s  ·  Runnable wait 1.07 ms/s  ·  28.57 scheduling slices/s")
+    );
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+#[test]
+fn audio_worker_rates_use_each_snapshot_and_skip_empty_intervals() {
+    use std::time::Duration;
+    use studio_platform::linux::audio::DispatchTiming;
+
+    let lifetime = DispatchTiming {
+        elapsed: Duration::from_secs(10),
+        runtime_ns: 1_000_000,
+        runnable_wait_ns: 0,
+        timeslices: 65,
+    };
+    let recording = DispatchTiming {
+        elapsed: Duration::from_secs(2),
+        runtime_ns: 1,
+        runnable_wait_ns: 0,
+        timeslices: 10,
+    };
+    let mut report = String::new();
+    append_worker_timing(&mut report, Some(lifetime), Some(recording));
+    let (before, after) = report.split_once("Audio worker after preview").unwrap();
+    assert!(
+        before.contains("CPU 0.10 ms/s  ·  Runnable wait unavailable  ·  6.50 scheduling slices/s")
+    );
+    assert!(
+        after.contains("CPU <0.01 ms/s  ·  Runnable wait unavailable  ·  5.00 scheduling slices/s")
+    );
+    report.clear();
+    append_worker_timing(
+        &mut report,
+        None,
+        Some(DispatchTiming {
+            elapsed: Duration::ZERO,
+            ..recording
+        }),
+    );
+    assert!(report.contains("0.000 ms elapsed"));
+    assert!(!report.contains("ms/s"));
+    assert!(!report.contains("slices/s"));
 }
 
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]

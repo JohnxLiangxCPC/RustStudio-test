@@ -62,14 +62,7 @@ fn append_worker_rates(
     };
     // Each counter range has its own clock, independent of saved video length.
     let elapsed = t.elapsed.as_nanos();
-    let rate = |ns: u64| {
-        let scaled = u128::from(ns) * 100_000;
-        if ns > 0 && scaled < elapsed {
-            return String::from("<0.01");
-        }
-        let rounded = (scaled + elapsed / 2) / elapsed;
-        format!("{}.{:02}", rounded / 100, rounded % 100)
-    };
+    let rate = |ns| super::worker_rate(ns, elapsed, 1_000);
     let ms = (elapsed + 500_000) / 1_000_000;
     write!(
         text,
