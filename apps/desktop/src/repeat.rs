@@ -133,7 +133,15 @@ pub(super) fn check(
         for input in app.recorder.saved_inputs.as_ref().unwrap() {
             let sizes = input.timing.unwrap().packet_sizes.unwrap();
             println!("Lite saved packets {} {}", sizes.minimum, sizes.maximum);
+            println!(
+                "Lite raw totals {} {} {}",
+                sizes.packets, sizes.raw_frames, sizes.changes
+            );
         }
+        for line in report.lines().filter(|s| s.starts_with("Raw packet lengths  ·")) {
+            println!("Lite length report {line}");
+        }
+        println!("Lite length report end");
     };
     if compare {
         print_holes(app);

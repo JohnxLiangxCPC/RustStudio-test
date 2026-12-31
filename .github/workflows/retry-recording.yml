@@ -1,7 +1,7 @@
-name: Check Lite comparison after a PipeWire period change between saves
+name: Check actual packet returns in Lite and clear the report on repeat
 on:
   push:
-    branches: [probe/linux-live-packet-shift-20261231]
+    branches: [probe/linux-lite-live-period-return-20261231]
 permissions:
   contents: read
 env:
@@ -71,21 +71,19 @@ jobs:
               request=960
               try:
                   pin=False
-                  row=run(Path("/lite"),Path("/portal"),period,repeat_period=repeat)
-                  out=dict(period=period,repeat=repeat,request=request,pause=row["pause"],stage=row["stage"],takes=[])
+                  row=run(Path("/lite"),Path("/portal"),period,middle_period=repeat)
+                  out=dict(period=period,middle=repeat,request=request,pause=row["pause"],stage=row["stage"],takes=[])
                   for take in row["takes"]:
                       assert take["worker"]["runtime_ns"]>0
                       out["takes"].append(dict(holes=take["holes"],packets=take["packets"],
                           frames=take["decoded"]["pictures"],files=take["decoded"]["segments"],
-                          worker=take["worker"],recording=take["recording_worker"],opened=take["worker_cpus_at_open"],cpus=take["worker_cpus_at_stop"]))
+                          lengths=take["lengths"],opened=take["worker_cpus_at_open"],cpus=take["worker_cpus_at_stop"]))
                   out.update(inputs=row["takes"][1]["input_changes"],notes=row["takes"][1]["shift_notes"],change=row["takes"][1]["change"])
-                  assert all(t["recording"]["runtime_ns"]>0 and t["recording"]["elapsed_ns"]<t["worker"]["elapsed_ns"] for t in out["takes"])
-                  assert [t["packets"] for t in out["takes"]]==[[str(period)]*2,[str(repeat)]*2]
-                  assert bool(out["notes"])==(repeat!=period)
+                  assert not out["notes"]
                   print(json.dumps(out),flush=True)
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,period=period,repeat=repeat,request=request,
+                  print(json.dumps(dict(failure=type(error).__name__,period=period,middle=repeat,request=request,
                       where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
                       reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
           raise SystemExit(int(errors>0))

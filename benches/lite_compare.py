@@ -182,7 +182,37 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     return outputs
 
 
-def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli):
+def verify_return(text, initial, middle, takes):
+    """Reconstruct both raw totals from the copied report and verify a clean repeat."""
+    parts = text.split("Lite length report end\n")
+    if len(parts) != 3 or "Lite length report " in parts[2]:
+        raise ValueError("missing or duplicate length reports")
+    for index, (part, take) in enumerate(zip(parts[:2], takes, strict=True)):
+        totals = re.findall(r"^Lite raw totals (\d+) (\d+) (\d+)$", part, re.M)
+        notes = re.findall(r"^Lite length report (.*)$", part, re.M)
+        changed = index == 0 and initial != middle
+        expected = f"{min(initial, middle)}–{max(initial, middle)}" if changed else str(initial)
+        if len(notes) != 2*int(changed) or take["packets"] != [expected, expected]:
+            raise ValueError("unexpected packet range or length report count")
+        take["lengths"] = []
+        for i, (name, raw) in enumerate(zip(("System audio", "Microphone"), totals, strict=True)):
+            packets, frames, changes = map(int, raw)
+            count = 0
+            if changed:
+                match = re.fullmatch(rf"Raw packet lengths  ·  {name}  ·  {initial} → {middle} → {initial} frames"
+                                     rf"  ·  (\d+) (packets?) at {middle} frames before mixing", notes[i])
+                if not match:
+                    raise ValueError("wrong packet return sequence")
+                count = int(match[1])
+                if not 0 < count <= packets-2 or match[2] != ("packet" if count == 1 else "packets"):
+                    raise ValueError("impossible packet return duration")
+            if (packets <= 0 or changes != 2*int(changed)
+                    or frames != initial*(packets-count) + middle*count):
+                raise ValueError("packet return does not reconstruct the capture")
+            take["lengths"].append(dict(packets=packets, raw_frames=frames, middle_packets=count))
+
+
+def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, *, set_period=None):
     from pipewire_retry_recording import capture_task, pause_recorder
 
     try:
@@ -199,6 +229,11 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli):
                 raise ValueError("need two allowed CPUs to change the first take")
             cpu = min(os.sched_getaffinity(0))
             pressure_placement(task, ((cpu, cpu), None, None), apply=True)
+        if "middle_period" in row:
+            set_period(row["middle_period"])
+            time.sleep(.25)
+            set_period(row["lite_compare"])
+            time.sleep(.12)
         row["pause"] = pause_recorder(task, proc, portal, cli, 95)
         connect(graph[NODES[1]][1])
         if proc.wait(timeout=15):
@@ -211,11 +246,14 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli):
         raise
     second, = set(folder.iterdir())-{first}
     log.seek(0)
-    row["takes"] = check(log.read(), [first, second], inspect, expected_cpus=cpus,
+    text = log.read()
+    row["takes"] = check(text, [first, second], inspect, expected_cpus=cpus,
                          second_request=row.get("second_request", 960), pin_first=row.get("pin_first", False))
+    if "middle_period" in row:
+        verify_return(text, row["lite_compare"], row["middle_period"], row["takes"])
 
 
-def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None):
+def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None):
     from pipewire_retry_recording import trial
 
     if period not in (128, 512):
@@ -223,6 +261,10 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
     if second_request not in (960, 1024, 2048):
         raise ValueError("unsupported PipeWire request")
     row = dict(lite_compare=period, second_request=second_request)
+    if middle_period is not None:
+        if middle_period not in (128, 512) or second_request != 960 or repeat_period is not None:
+            raise ValueError("expected a temporary period within a fixed-request comparison")
+        row["middle_period"] = middle_period
     if repeat_period is not None:
         if repeat_period not in (128, 512) or second_request != 960:
             raise ValueError("expected a second private period at the original request")

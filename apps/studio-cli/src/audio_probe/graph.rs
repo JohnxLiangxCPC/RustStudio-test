@@ -500,6 +500,7 @@ pub(super) struct Stats {
     prior_late: Option<(u64, LatePacket)>,
     rejections: rejections::Trace,
     first_delivery: Option<Instant>,
+    first_packet_frames: u64,
     previous: Option<Boundary>,
     pending_video: VideoWindow,
     total_hold: Duration,
@@ -629,6 +630,7 @@ impl Stats {
 
     pub(super) fn snapshot(&self) -> crate::GraphGaps {
         crate::GraphGaps {
+            packet_endpoints: self.previous.map(|last| [self.first_packet_frames, last.frames]),
             gap_runs: self.gap_runs,
             longest_gap_run: self.longest_gap_run,
             gap_packets: self.gap_packets,
@@ -1034,6 +1036,7 @@ impl Stats {
         } = current;
         let Some(prior) = self.previous.replace(current) else {
             self.first_delivery = Some(current.delivered);
+            self.first_packet_frames = current.frames;
             return;
         };
         if self.trace.is_some() && prior.frames != current.frames {
@@ -2793,6 +2796,17 @@ mod tests {
                 traced
             );
         }
+    }
+
+    #[test]
+    fn first_and_last_packet_lengths_survive_period_changes_without_tracing() {
+        let mut stats = Stats::default();
+        assert_eq!(stats.snapshot().packet_endpoints, None);
+        for (at, frames) in [(0, 512), (512, 128), (640, 128), (768, 512)] {
+            stats.observe(time(at, at * 2), at, frames);
+            assert_eq!(stats.snapshot().packet_endpoints, Some([512, frames]));
+        }
+        assert!(stats.trace.is_none());
     }
 
     #[test]

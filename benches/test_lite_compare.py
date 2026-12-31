@@ -31,6 +31,23 @@ Lite saved 60 frames
 
 
 class CompareSaved(unittest.TestCase):
+    def test_packet_return_uses_both_totals_and_clears_on_repeat(self):
+        from lite_compare import verify_return
+        takes = [dict(packets=["128–512"]*2), dict(packets=["512"]*2)]
+        text = ("Lite raw totals 4 1280 2\nLite raw totals 4 1664 2\n"
+                "Lite length report Raw packet lengths  ·  System audio  ·  512 → 128 → 512 frames"
+                "  ·  2 packets at 128 frames before mixing\n"
+                "Lite length report Raw packet lengths  ·  Microphone  ·  512 → 128 → 512 frames"
+                "  ·  1 packet at 128 frames before mixing\nLite length report end\n"
+                "Lite raw totals 5 2560 0\nLite raw totals 5 2560 0\nLite length report end\n")
+        verify_return(text, 512, 128, takes)
+        self.assertEqual([s["middle_packets"] for s in takes[0]["lengths"]], [2, 1])
+        for bad in (text.replace("1280", "1664"), text.replace("1 packet ", "1 packets "),
+                    text.replace("2560 0", "2560 2"), text+"Lite length report old\n",
+                    text.replace("System audio", "Microphone"), text.replace("2 packets", "3 packets")):
+            with self.assertRaises(ValueError):
+                verify_return(bad, 512, 128, takes)
+
     def test_worker_count_and_advice_belong_to_the_matching_take(self):
         cpu = "Audio worker at stop  ·  Allowed logical CPUs "
         advice = ". If your launcher restricts CPUs, compare a take with normal desktop settings."

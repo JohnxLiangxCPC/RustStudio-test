@@ -1708,7 +1708,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 audio["RUSTSTUDIO_PRIVATE_REPEAT_FRAMES"] = str(row["second_request"])
             log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
             proc = launch(2, ["lite-repeat", folder], log)
-            exercise(row, folder, proc, log, connect, wait, lambda: run(audio, "pw-dump"), inspect, portal, cli)
+            def set_period(frames):
+                run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(frames))
+
+            exercise(row, folder, proc, log, connect, wait, lambda: run(audio, "pw-dump"), inspect, portal, cli,
+                     set_period=set_period)
             row["stage"] = "complete"
             return
 

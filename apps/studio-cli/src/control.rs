@@ -162,6 +162,8 @@ impl GapPackets {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GraphGaps {
+    /// Lengths of the first and last raw PipeWire packets, before clock correction.
+    pub packet_endpoints: Option<[u64; 2]>,
     /// Runs of forward gaps on consecutive raw packet boundaries. A single
     /// isolated gap is one run. These counts do not measure mixed silence.
     pub gap_runs: u64,
