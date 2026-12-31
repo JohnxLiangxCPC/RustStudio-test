@@ -1,43 +1,87 @@
-name: Verify fixed-route timing and calibration on the opt-in capture worker
+name: Compare capture CPU and runnable wait across two Linux Lite saves
 on:
   push:
-    branches: [probe/virtual-calibration-20261231]
+    branches: [probe/lite-compare-clean-20261231]
 permissions:
   contents: read
 env:
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  linux:
+  lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Install Linux dependencies
+      - name: Install Linux development libraries
+        timeout-minutes: 9
         run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
-      - name: Test the Linux probe and CLI
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Check packet and lock reports
+        working-directory: benches
         run: |
-          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire -- short_audio_slice_probe
-          python3 .github/cargo-check.py build --locked -p studio-cli --bin studio-cli --features linux-pipewire
-      - name: Verify the private stereo graph
+          set -o pipefail
+          python3 -B -m unittest test_lite_compare test_capture_slice 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
+      - name: Build Lite with release optimizations
+        run: |
+          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
+          #!/bin/bash
+          set -e
+          install -m755 "$1" "$RUNNER_TEMP/lite"
+          exec "$@"
+          RUNNER
+          chmod +x "$RUNNER_TEMP/keep-test"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::comparison::tests
+
+          "$RUNNER_TEMP/lite" audio_report::comparison::tests | grep 'test result:' | sed 's/^/::notice::/'
+          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
+          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Read worker and leader settings during successive Lite recordings
         shell: bash
         run: |
-          docker run --rm -v "$PWD/target/debug/studio-cli:/cli:ro" -v "$PWD/benches:/benches:ro" debian:trixie-slim sh -ec '
-            apt-get update -qq
-            apt-get install -y --no-install-recommends pipewire-bin libpipewire-0.3-modules libspa-0.2-modules python3 >/dev/null
-            python3 -B /benches/probe_slice.py /cli
-          ' >"$RUNNER_TEMP/result" 2>"$RUNNER_TEMP/errors" || {
-            tail -10 "$RUNNER_TEMP/errors" |cut -c1-200 |sed 's/^/::error::/'
+          failed=0
+          docker run --rm -i \
+            -v "$RUNNER_TEMP/lite:/lite:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              /lite --exact lite_session --list | grep "^lite_session: test"
+              cd /project/benches
+              python3 -B - <<PYTEST
+          from pathlib import Path
+          import json
+          import traceback
+          from lite_compare import run
+          for frames in (128,512):
+              try:
+                  row=run(Path("/lite"), Path("/portal"), frames, short_second=True, uninterrupted=True)
+                  assert "pause" not in row and "second_pause" not in row
+                  print("::notice::rates "+str((frames,[t["recording_worker"]["line"] for t in row["takes"]])))
+                  print("::notice::slices "+json.dumps(dict(period=frames,measured=row["slices"],holes=[t["holes"] for t in row["takes"]],packets=[t["packets"] for t in row["takes"]])))
+              except Exception as exc:
+                  for info in traceback.extract_tb(exc.__traceback__)[-6:]:
+                      print("::error::"+Path(info.filename).name+" "+str(info.lineno)+" "+info.name)
+                  if type(exc)==ValueError:
+                      print("::error::"+str(exc)[:150])
+                  raise
+          PYTEST
+            ' 2> "$RUNNER_TEMP/errors" || failed=1
+          if test "$failed" -ne 0; then
+            tail -4 "$RUNNER_TEMP/errors" | cut -c1-130 | sed 's/^/::error::/'
             exit 1
-          }
-          python3 - "$RUNNER_TEMP/result" <<'PY'
-          import json,sys
-          for r in json.load(open(sys.argv[1])):
-              print("::notice::worker "+json.dumps(r))
-          PY
+          fi
