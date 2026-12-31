@@ -12,6 +12,23 @@ Preview updates skipped  ·  1 for encoder backlog (1 early), 1 for deadlines"""
 
     timing = "Slowest MP4 finalization: segment 1 took 3.456 ms (trailer 1.000, sync 2.400, publication 0.056 ms)\n"
 
+    @patch("lite_pictures.windows_segments.verify")
+    @patch("lite_pictures.macos_segments.verify")
+    def test_optional_cadence_before_finalization(self, mac, win):
+        win.return_value = mac.return_value = dict(profile="720p30", frames=6, segments=1, video_frames_by_file=[6])
+        line = "Picture cadence  ·  4 new selections in 6 submitted frames (20.00/s at 30 fps)  ·  Repeat runs 1\n"
+        text = self.report.replace("Preview updates", line + self.timing + "Preview updates")
+        apple = text.replace("Microsoft H.264 (software) + AAC", "VideoToolbox (hardware) + Apple AAC")
+        apple = apple.replace("1 for encoder backlog (1 early)", "0 for encoder backlog (0 early)")
+        for data in (text, apple):
+            result = lite_pictures.verify(Path("folder"), data)
+            self.assertEqual(result["reported_source_pictures"]["cadence"],
+                             dict(new_selections=4, runs=1, spacing=None))
+            for bad in (data.replace("20.00", "21.00"), data.replace(line, line*2),
+                        data.replace(line+self.timing, self.timing+line)):
+                with self.assertRaises(ValueError):
+                    lite_pictures.verify(Path("folder"), bad)
+
     @patch("lite_pictures.linux_segments.verify", create=True)
     def test_traced_lite_take_validates_the_optional_scheduler_row(self, inspect):
         inspect.return_value = dict(profile="720p30", captured_frames=12, segments=1, video_frames_by_file=[13])
@@ -75,6 +92,10 @@ OpenH264 on frame 0: timing unavailable"""
         result = lite_pictures.verify(Path("folder"), text)
         self.assertEqual(result["reported_source_pictures"]["longest"]["files"][0]["start"], 3)
         self.assertTrue(result["encoder_timing"]["probe_unavailable"])
+        line = "Picture cadence  ·  4 new selections in 6 submitted frames (20.00/s at 30 fps)  ·  Repeat runs 1\n"
+        update = lite_pictures.verify(Path("folder"), text.replace(worker, line+worker))
+        self.assertEqual(update["reported_source_pictures"]["cadence"]["new_selections"], 4)
+        self.assertEqual(update["encoder_timing"], result["encoder_timing"])
         sync = "MP4 sync during drain: segments 1, total 2.400 ms, peak 2.400 ms on segment 1\n"
         timed = text.replace("Preview updates", sync + self.timing + "Preview updates")
         self.assertEqual(lite_pictures.verify(Path("folder"), timed)["syncs"]["drain"]["peak_us"], 2400)

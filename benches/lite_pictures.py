@@ -5,6 +5,8 @@ import re
 
 from gst_trace import HARDWARE_TYPES
 import linux_segments
+import windows_segments
+import macos_segments
 from linux_encoder import finalization_report, verify_worker
 from rotation_timing import file_sync_timings
 from segment_tools import linux_edit_report, read_report, source_pictures
@@ -38,6 +40,8 @@ def verify(directory, text, seconds=300, *, check_seeks=False):
         raise ValueError("Incomplete or combined Lite reports")
     backlog, early, deadlines = map(int, skips.groups())
     worker = lines[2:-1]
+    if worker and worker[0].startswith("Picture cadence"):
+        worker.pop(0)  # Validated against submitted pictures below.
     edited = platform == "Linux" and bool(worker) and worker[-1].startswith("Linux AAC edits:")
     if edited:
         worker.pop()
@@ -55,7 +59,7 @@ def verify(directory, text, seconds=300, *, check_seeks=False):
     if platform != "Linux" and worker:
         raise ValueError("Unexpected Linux timing in a different platform report")
 
-    verifier = {"Linux": linux_segments}[platform]
+    verifier = {"Windows": windows_segments, "Linux": linux_segments, "macOS": macos_segments}[platform]
     result = verifier.verify(directory, seconds, profile=profile, check_seeks=check_seeks,
                              include_video_counts=True, **({"aac_edits": True} if edited else {}))
     pictures = source_pictures(text, result, platform=platform, lite=True)["reported_source_pictures"]

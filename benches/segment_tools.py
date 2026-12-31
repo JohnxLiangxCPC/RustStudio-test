@@ -99,10 +99,36 @@ def encoder_retry(output, profile, platform, *, submitted=None, expected_codec=N
     return result
 
 
+def picture_cadence(text, n, repeats, fps):
+    """Cross-check the new selections against the submitted output timeline."""
+    if not 0 < n <= 0xffffffff or not 0 <= repeats < n or fps not in (30, 60):
+        raise ValueError("invalid picture timeline")
+    rows = [s for s in text.splitlines() if s.startswith("Picture cadence")]
+    if not repeats and not rows:
+        return None
+    unit = "selection" if n-repeats == 1 else "selections"
+    prefix = (f"Picture cadence  ·  {n-repeats} new {unit} in {n} submitted frames "
+              f"({(n-repeats)*fps/n:.2f}/s at {fps} fps)  ·  Repeat runs ")
+    if len(rows) != 1 or not rows[0].startswith(prefix):
+        raise ValueError("inconsistent picture cadence")
+    match = re.fullmatch(r"([1-9][0-9]{0,9})(?:, starts ([1-9][0-9]{0,9})(?:–([1-9][0-9]{0,9}))? frames apart)?", rows[0][len(prefix):])
+    if not match:
+        raise ValueError("invalid picture cadence")
+    runs, low, high = (int(v) if v is not None else None for v in match.groups())
+    if (not 1 <= runs <= min(repeats, n-repeats) or (runs > 1) != (low is not None)
+            or low is not None and (low < 2 or (runs-1)*low > n-2)
+            or high is not None and (high <= low or runs < 3 or (runs-2)*low+high > n-2)):
+        raise ValueError("impossible repeat spacing")
+    return dict(new_selections=n-repeats, runs=runs, spacing=[low, high or low] if low else None)
+
+
 def source_pictures(output, result, *, platform=None, partial=False, retry=None, lite=False):
     """Check the submitted timeline, mapping only its published portion to MP4s."""
     rows = [line for line in output.splitlines() if line.startswith("Source pictures")]
+    cadence = any(line.startswith("Picture cadence") for line in output.splitlines())
     if not rows:
+        if cadence:
+            raise ValueError("missing source pictures for cadence")
         return {}  # Older recordings and pure codec trials.
     integer = r"(0|[1-9][0-9]{0,9})"
     row = re.fullmatch(rf"Source pictures: {integer} submitted, repeats {integer}"
@@ -154,6 +180,20 @@ def source_pictures(output, result, *, platform=None, partial=False, retry=None,
             published = min(length, max(0, captured - start))
             run["files"] = file_ranges(counts, start + lead, published) if published else []
         evidence["longest"] = run
+    if cadence:
+        mode = MODES.get(result.get("profile"))
+        if not repeats or not mode:
+            raise ValueError("unexpected picture cadence")
+        stats = picture_cadence(output, submitted, repeats, mode.fps)
+        runs = stats["runs"]
+        if not length+runs-1 <= repeats <= length*runs:
+            raise ValueError("repeat runs disagree with longest repeat")
+        if length == 1 and runs > 1:
+            # Every run ties, so the recorded longest is also the first.
+            low, high = stats["spacing"]
+            if start+(runs-2)*low+high >= submitted:
+                raise ValueError("repeat spacing exceeds submitted range")
+        evidence["cadence"] = stats
     return dict(reported_source_pictures=evidence)
 
 

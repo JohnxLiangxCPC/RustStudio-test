@@ -2,7 +2,6 @@
 import argparse
 from collections import Counter
 import json
-import re
 from pathlib import Path
 from time import monotonic_ns
 
@@ -177,25 +176,8 @@ def decoded(folder, *, interrupted=False, edited=False, marker=None, evidence=No
 
 
 def picture_cadence(text, mix):
-    """Cross-check the new selections against the submitted 720p30 timeline."""
-    n, repeats = mix["retry_frames"], mix["repeats"]
-    rows = [s for s in text.splitlines() if s.startswith("Picture cadence")]
-    if not repeats and not rows:
-        return None
-    unit = "selection" if n-repeats == 1 else "selections"
-    prefix = (f"Picture cadence  ·  {n-repeats} new {unit} in {n} submitted frames "
-              f"({(n-repeats)*30/n:.2f}/s at 30 fps)  ·  Repeat runs ")
-    if len(rows) != 1 or not rows[0].startswith(prefix):
-        raise ValueError("inconsistent picture cadence")
-    match = re.fullmatch(r"(\d+)(?:, starts (\d+)(?:–(\d+))? frames apart)?", rows[0][len(prefix):])
-    if not match:
-        raise ValueError("invalid picture cadence")
-    runs, low, high = (int(v) if v is not None else None for v in match.groups())
-    if (not 1 <= runs <= min(repeats, n-repeats) or (runs > 1) != (low is not None)
-            or low is not None and (low < 2 or (runs-1)*low > n-2)
-            or high is not None and (high <= low or runs < 3 or (runs-2)*low+high > n-2)):
-        raise ValueError("impossible repeat spacing")
-    return dict(new_selections=n-repeats, runs=runs, spacing=[low, high or low] if low else None)
+    from segment_tools import picture_cadence as parse
+    return parse(text, mix["retry_frames"], mix["repeats"], 30)
 
 
 def first_publication(wait, present, started):
