@@ -362,6 +362,33 @@ class InterruptedProfile(unittest.TestCase):
         self.assertEqual(verify.call_count, 2)
 
     @patch("full_hd_capture.verify_files", return_value=[])
+    def test_second_failure_explains_missing_counters_without_replacing_first_repeat(self, verify):
+        points = [(10, 20, (0, 0, 1)), (58_000_000_020, 58_000_000_040, (20, 5, 4))]
+
+        def check(outcome):
+            report = {}
+            original = hd.ProfileBreak(120, 120, 1)
+            with (patch("full_hd_capture.observe", side_effect=original),
+                  patch("worker_trace_pair.unaligned_xruns", side_effect=[outcome]),
+                  self.assertRaises(hd.ProfileBreak) as raised):
+                hd.finish(report, "folder", io.StringIO("[]"), {}, points, 128, "", False, None)
+            self.assertIs(raised.exception, original)
+            self.assertEqual(report["stage"], "profile")
+            broken = report["discontinuity"]
+            self.assertEqual((broken["offset_ns"], broken["clock_step_ns"], broken["sequence_step"]), (100, 0, 1))
+            self.assertNotIn("unaligned", broken)
+            return broken["counter_rejection"]
+
+        self.assertEqual(check(hd.ProfileBreak(140, 130, 2)), dict(
+            reason="another discontinuity", offset_ns=120, clock_step_ns=-10, sequence_step=2))
+        self.assertEqual(check(ValueError("follower discontinuity")), dict(reason="follower discontinuity"))
+        for error in (KeyError("private input"), ValueError("unexpected details")):
+            self.assertEqual(check(error), dict(reason="incomplete counter evidence"))
+        self.assertEqual(check(dict(span_ns=54_999_999_999)),
+                         dict(reason="short observation", span_ns=54_999_999_999))
+        self.assertEqual(verify.call_count, 5)
+
+    @patch("full_hd_capture.verify_files", return_value=[])
     def test_only_interior_repeats_preserve_unaligned_counter_deltas(self, verify):
         graph = {name: (i, 100+i) for i, name in enumerate(("Dummy-Driver", *hd.NODES))}
         points = [(10, 20, (0, 0, 1)), (58_000_000_020, 58_000_000_040, (20, 5, 4))]

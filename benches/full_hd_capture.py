@@ -786,10 +786,26 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             try:
                 totals = unaligned_xruns(records, points[0][1], points[1][0], gap_pairs=pairs,
                                          packets=report.get("packets"))
-            except (ValueError, KeyError):
-                pass
+            except ProfileBreak as later:
+                # The initial repeated timestamp remains the primary failure.
+                # Also identify a later reversal or skipped sequence number.
+                report["discontinuity"]["counter_rejection"] = dict(
+                    reason="another discontinuity", offset_ns=later.before-points[0][1],
+                    clock_step_ns=later.after-later.before, sequence_step=later.step)
+            except (ValueError, KeyError) as invalid:
+                # Only export known fixed diagnostics, never raw profiler fields.
+                reason = str(invalid)
+                if reason not in ("invalid counter", "unmatched clock", "duplicate follower",
+                                  "no complete interval", "profiler discontinuity", "follower discontinuity",
+                                  "need interior repeats and unique endpoint times", "missing packet clocks",
+                                  "inconsistent repeat timeline", "incomplete gap list"):
+                    reason = "incomplete counter evidence"
+                report["discontinuity"]["counter_rejection"] = dict(reason=reason)
             else:
-                if totals["span_ns"] >= (SECONDS-5)*10**9:
+                if totals["span_ns"] < (SECONDS-5)*10**9:
+                    report["discontinuity"]["counter_rejection"] = dict(
+                        reason="short observation", span_ns=totals["span_ns"])
+                else:
                     report["discontinuity"]["unaligned"] = totals
                     if pairs is not None:
                         from full_hd_cycles import local_returns
