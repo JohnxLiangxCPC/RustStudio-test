@@ -1,7 +1,7 @@
-name: Check observed packet changes with unchanged Linux latency
+name: Verify the observed Linux input length sequence in Lite
 on:
   push:
-    branches: [probe/linux-lite-packet-shift-20261231]
+    branches: [probe/linux-lite-raw-packet-return-20261231]
 permissions:
   contents: read
 env:
@@ -36,3 +36,6 @@ jobs:
           python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
       - name: Check Linux desktop lints
         run: python3 .github/cargo-check.py clippy --locked -p desktop --features linux-recording --no-deps -- -D warnings
+
+      - name: Check Linux recorder lints
+        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings

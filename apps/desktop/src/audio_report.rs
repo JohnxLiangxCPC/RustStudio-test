@@ -1033,8 +1033,44 @@ fn append_late_comparisons(report: &mut String, name: &str, timing: &studio_reco
     }
 }
 
+// Exactly two changes with equal endpoints imply three constant-length runs.
+// Count raw packets only. The middle run can include rejected input or preview.
+fn packet_return(timing: studio_recorder::InputTiming) -> Option<(u64, u64, u64)> {
+    let sizes = timing.packet_sizes?;
+    let [first, last] = timing.graph?.packet_endpoints?;
+    if sizes.changes != 2 || first != last {
+        return None;
+    }
+    let (low, high) = comparison::packet_range(timing)?;
+    let middle = if first == high {
+        low
+    } else if first == low {
+        high
+    } else {
+        return None;
+    };
+    let base = u128::from(first) * u128::from(sizes.packets);
+    let delta = base.abs_diff(u128::from(sizes.raw_frames));
+    let step = u128::from(high - low);
+    if !delta.is_multiple_of(step) {
+        return None;
+    }
+    let count = u64::try_from(delta / step).ok()?;
+    (1..=sizes.packets - 2)
+        .contains(&count)
+        .then_some((first, middle, count))
+}
+
 fn append_timing(report: &mut String, name: &str, input: &studio_recorder::InputDiagnostics) {
     if let Some(timing) = input.timing {
+        if let Some((first, middle, count)) = packet_return(timing) {
+            let unit = if count == 1 { "packet" } else { "packets" };
+            write!(
+                report,
+                "\nRaw packet lengths  ·  {name}  ·  {first} → {middle} → {first} frames  ·  {count} {unit} at {middle} frames before mixing"
+            )
+            .unwrap();
+        }
         write!(
             report,
             "\nInput timestamp gaps  ·  {name}  ·  {} before mixing, widest {} frames",
@@ -1152,6 +1188,71 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packet_returns_require_three_runs_and_consistent_raw_totals() {
+        use studio_recorder::{GraphGaps, InputPacketSizes, InputTiming};
+        let timing = |ends, changes, raw_frames| InputTiming {
+            graph: Some(GraphGaps {
+                packet_endpoints: ends,
+                ..Default::default()
+            }),
+            packet_sizes: Some(InputPacketSizes {
+                packets: 5,
+                raw_frames,
+                rejected_frames: 128,
+                minimum: 128,
+                maximum: 512,
+                changes,
+            }),
+            ..Default::default()
+        };
+        let short = Some([512, 512]);
+        let long = Some([128, 128]);
+        assert_eq!(packet_return(timing(short, 2, 1408)), Some((512, 128, 3)));
+        assert_eq!(packet_return(timing(long, 2, 1024)), Some((128, 512, 1)));
+        for invalid in [
+            timing(None, 2, 1408),
+            timing(Some([512, 128]), 2, 1408),
+            timing(Some([256, 256]), 2, 1408),
+            timing(short, 1, 1408),
+            timing(short, 4, 1408),
+            timing(short, 2, 1409),
+            timing(short, 2, 1024),
+        ] {
+            assert_eq!(packet_return(invalid), None);
+        }
+    }
+
+    #[test]
+    fn packet_return_stays_with_the_measured_input_until_the_next_take() {
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputPacketSizes, InputTiming};
+        let mut app = Desktop::new(false);
+        let mic = InputDiagnostics {
+            timing: Some(InputTiming {
+                graph: Some(GraphGaps {
+                    packet_endpoints: Some([512, 512]),
+                    ..Default::default()
+                }),
+                packet_sizes: Some(InputPacketSizes {
+                    packets: 4,
+                    raw_frames: 1280,
+                    rejected_frames: 128,
+                    minimum: 128,
+                    maximum: 512,
+                    changes: 2,
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        app.recorder.saved_inputs = Some([InputDiagnostics::default(), mic]);
+        let text = app.audio_report();
+        assert_eq!(text.matches("Raw packet lengths").count(), 1);
+        assert!(text.contains("Microphone  ·  512 → 128 → 512 frames  ·  2 packets at 128 frames"));
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert!(!app.audio_report().contains("Raw packet lengths"));
+    }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     #[test]

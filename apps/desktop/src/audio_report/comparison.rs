@@ -25,7 +25,7 @@ struct Saved {
 
 // Packet lengths describe the whole raw input, including rejected packets.
 // Missing measurements must not invalidate an otherwise complete saved mix.
-fn packet_range(timing: studio_recorder::InputTiming) -> Option<(u64, u64)> {
+pub(super) fn packet_range(timing: studio_recorder::InputTiming) -> Option<(u64, u64)> {
     let sizes = timing.packet_sizes?;
     let (min, max) = (sizes.minimum, sizes.maximum);
     let rest = sizes.packets.checked_sub(1)?;
