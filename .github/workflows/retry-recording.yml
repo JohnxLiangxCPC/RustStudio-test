@@ -1,7 +1,7 @@
 name: Verify Lite preview packet durations and saved period requests
 on:
   push:
-    branches: [probe/linux-lite-preview-period-20261231]
+    branches: [probe/linux-lite-preview-request-20261231]
 permissions:
   contents: read
 env:
