@@ -36,11 +36,17 @@ def worker_rates(raw, scope="incl. preview"):
     return dict(elapsed_ns=elapsed, runtime_ns=runtime, wait_ns=wait, line=line)
 
 
-def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin_first=False):
+def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin_first=False, hold_second=False):
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
     packets = re.findall(r"^Lite saved packets (\d+) (\d+)$", text, re.M)
     lines = re.findall(r"^Lite comparison (.*)$", text, re.M)
+    if hold_second:
+        # The previous and latest settings belong to two separate saved controls.
+        tag = "Keep audio period steady  ·  Previous off  ·  Latest on"
+        if lines.count(tag) != 1:
+            raise ValueError("missing or incorrect period comparison")
+        lines.remove(tag)
     cpus = list(map(int, re.findall(r"^Lite saved worker CPUs (\d+)$", text, re.M)))
     opened = list(map(int, re.findall(r"^Lite opened worker CPUs (\d+)$", text, re.M)))
     single = re.findall(r"^Lite rates (.*)$", text, re.M)
@@ -134,6 +140,9 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             outputs[-1]["worker_cpus_at_open"] = opened[index]
         if cpus:
             outputs[-1]["worker_cpus_at_stop"] = cpus[index]
+    if hold_second:
+        outputs[0]["steady_requested"] = False
+        outputs[1]["steady_requested"] = True
     notes = []
     if second_request != 960:
         for i, name in enumerate(("System audio", "Microphone")):
@@ -267,7 +276,8 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
         if row["requests"] != ["0", "1"]:
             raise ValueError("saved period requests disagree with the two selections")
     row["takes"] = check(text, [first, second], inspect, expected_cpus=cpus,
-                         second_request=row.get("second_request", 960), pin_first=row.get("pin_first", False))
+                         second_request=row.get("second_request", 960), pin_first=row.get("pin_first", False),
+                         hold_second=row.get("hold_second", False))
     if row.get("hold_second"):
         advice = re.findall(r"^Lite playback advice (\d+) (\d+)$", text, re.M)
         if len(advice) != 2:

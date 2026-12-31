@@ -14,6 +14,8 @@ struct Saved {
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     request: u32,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    steady_requested: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     worker_cpus_at_open: Option<u32>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     worker_cpus: Option<u32>,
@@ -95,6 +97,8 @@ impl Saved {
                 .map(|input| input.timing.and_then(packet_range)),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: control.audio_latency() as u32,
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            steady_requested: control.linux_quantum_lock(),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             worker_cpus_at_open: control.audio_cpus_at_open(),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -278,6 +282,17 @@ fn report(previous: Saved, current: Saved) -> String {
     previous.append(&mut text, "Previous");
     current.append(&mut text, "Latest");
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    if previous.steady_requested || current.steady_requested {
+        let state = |requested: bool| if requested { "on" } else { "off" };
+        write!(
+            text,
+            "\nKeep audio period steady  ·  Previous {}  ·  Latest {}",
+            state(previous.steady_requested),
+            state(current.steady_requested),
+        )
+        .unwrap();
+    }
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
         if previous.holes[i] == 0 && current.holes[i] == 0 {
             continue;
@@ -370,6 +385,8 @@ mod tests {
             packets: [None; 2],
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: 960,
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            steady_requested: false,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             worker_cpus_at_open: None,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -525,6 +542,27 @@ mod tests {
         assert!(!text.contains("launcher"));
         lost.worker_cpus = Some(1);
         assert_eq!(report(clean, lost).matches("launcher").count(), 1);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn period_comparison_uses_each_saved_setting_even_after_a_change() {
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        let normal = take(48_000, [128, 0], 0);
+        let held = Saved {
+            steady_requested: true,
+            ..take(96_000, [0, 0], 0)
+        };
+        assert!(!report(normal, normal).contains("Keep audio period steady"));
+        assert!(report(held, normal).contains("Previous on  ·  Latest off"));
+        assert!(report(held, held).contains("Previous on  ·  Latest on"));
+        app.recorder.gap_comparison.push(Some(normal));
+        app.recorder.gap_comparison.push(Some(held));
+        app.recorder.hold_period = false;
+        let copied = copy_comparison(&mut app, egui::vec2(480.0, 900.0));
+        assert_eq!(copied, report(normal, held));
+        assert_eq!(copied.matches("Keep audio period steady  ·  Previous off  ·  Latest on").count(), 1);
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]

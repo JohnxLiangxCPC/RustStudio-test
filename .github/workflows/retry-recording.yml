@@ -1,7 +1,7 @@
-name: Verify playback advice after enabling a steady period in Lite
+name: Compare saved PipeWire period requests in Linux Lite
 on:
   push:
-    branches: [probe/linux-lite-early-playback-hint-20261231]
+    branches: [probe/linux-lite-compare-period-20261231]
 permissions:
   contents: read
 env:
@@ -75,7 +75,7 @@ jobs:
                   out=dict(period=period,trial=repeat,owners=row["owners"],requests=row["requests"],pause=row["pause"],second_pause=row.get("second_pause"),stage=row["stage"],takes=[])
                   for take in row["takes"]:
                       assert take["worker"]["runtime_ns"]>0
-                      out["takes"].append(dict(advice=take["advice"],holes=take["holes"],packets=take["packets"],
+                      out["takes"].append(dict(steady=take["steady_requested"],advice=take["advice"],holes=take["holes"],packets=take["packets"],
                           frames=take["decoded"]["pictures"],files=take["decoded"]["segments"],
                           opened=take["worker_cpus_at_open"],cpus=take["worker_cpus_at_stop"]))
                   out.update(inputs=row["takes"][1]["input_changes"],notes=row["takes"][1]["shift_notes"],change=row["takes"][1]["change"])

@@ -31,6 +31,19 @@ Lite saved 60 frames
 
 
 class CompareSaved(unittest.TestCase):
+    def test_period_comparison_requires_both_selections_in_order(self):
+        tag = "Lite comparison Keep audio period steady  ·  Previous off  ·  Latest on\n"
+        anchor = "Lite comparison System audio packets were longer"
+        sample = REPORT.replace(anchor, tag+anchor)
+        pair = check(sample, ["a", "b"], self.inspect, hold_second=True)
+        self.assertEqual([row["steady_requested"] for row in pair], [False, True])
+        for wrong in (REPORT, sample.replace("Previous off", "Previous on"),
+                      sample.replace("Latest on", "Latest off"), sample.replace(tag, tag*2)):
+            with self.assertRaisesRegex(ValueError, "period comparison"):
+                check(wrong, ["a", "b"], self.inspect, hold_second=True)
+        with self.assertRaises(ValueError):
+            check(sample, ["a", "b"], self.inspect)
+
     def test_packet_return_uses_both_totals_and_clears_on_repeat(self):
         from lite_compare import verify_return
         takes = [dict(packets=["128–512"]*2), dict(packets=["512"]*2)]
