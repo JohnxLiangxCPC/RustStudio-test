@@ -127,6 +127,11 @@ pub(super) fn check(
             }
         }
         let report = app.audio_report();
+        if std::env::var_os("RUSTSTUDIO_PRIVATE_REPEAT_SLICE").is_some() {
+            let count = report.matches("500 µs CPU time slice").count();
+            assert_eq!(count, usize::from(app.recorder.short_audio_slice));
+            println!("Lite slice request {count}");
+        }
         if std::env::var_os("RUSTSTUDIO_PRIVATE_REPEAT_LOCK").is_some() {
             let message = "Requested a steady PipeWire period during preview and recording.";
             let count = report.lines().filter(|line| *line == message).count();
@@ -154,6 +159,13 @@ pub(super) fn check(
     };
     if compare {
         print_holes(app);
+        if std::env::var_os("RUSTSTUDIO_PRIVATE_REPEAT_SLICE").is_some() {
+            assert!(!app.recorder.short_audio_slice);
+            let saved = app.audio_report();
+            retry::click_text(ctx, app, "Short audio time slice (experimental)");
+            assert!(app.recorder.short_audio_slice);
+            assert_eq!(saved, app.audio_report());
+        }
         if std::env::var_os("RUSTSTUDIO_PRIVATE_REPEAT_LOCK").is_some() {
             assert!(!app.recorder.hold_period);
             let saved = app.audio_report();

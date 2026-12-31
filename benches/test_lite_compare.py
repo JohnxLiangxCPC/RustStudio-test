@@ -31,6 +31,16 @@ Lite saved 60 frames
 
 
 class CompareSaved(unittest.TestCase):
+    def test_validate_short_slice_before_comparing_other_measures(self):
+        from lite_compare import slice_report
+        tag = "Lite comparison Audio CPU time slice  ·  Previous inherited  ·  Latest 500 µs\n"
+        sample = "Lite slice request 0\nLite slice request 1\n"+tag+REPORT
+        self.assertEqual(len(check(slice_report(sample), ["a", "b"], self.inspect)), 2)
+        for wrong in (sample.replace("request 1", "request 0"), sample.replace("inherited", "500 µs"),
+                      sample.replace(tag, ""), sample.replace(tag, tag+tag)):
+            with self.assertRaisesRegex(ValueError, "slice comparison"):
+                slice_report(wrong)
+
     def test_period_comparison_requires_both_selections_in_order(self):
         tag = "Lite comparison Keep audio period steady  ·  Previous off  ·  Latest on\n"
         anchor = "Lite comparison System audio packets were longer"

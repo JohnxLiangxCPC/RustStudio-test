@@ -221,6 +221,27 @@ def verify_return(text, initial, middle, takes):
             take["lengths"].append(dict(packets=packets, raw_frames=frames, middle_packets=count))
 
 
+def slice_report(text):
+    """Validate both saved reports and remove just the verified comparison line."""
+    label = "Lite comparison Audio CPU time slice  ·  Previous inherited  ·  Latest 500 µs"
+    if (re.findall(r"^Lite slice request (.*)$", text, re.M) != ["0", "1"]
+            or re.findall(r"^Lite comparison Audio CPU time slice.*$", text, re.M) != [label]):
+        raise ValueError("incorrect audio slice comparison")
+    return text.replace(label+"\n", "")
+
+
+def read_slice(task, proc, portal, cli):
+    from capture_slice import read_slice as parse
+    from pipewire_retry_recording import verify_recorder
+
+    verify_recorder(task, proc, portal, cli)
+    tid = int(task.parent.name)
+    if os.sched_getscheduler(tid) != os.SCHED_OTHER or os.getpriority(os.PRIO_PROCESS, tid) != 0:
+        raise ValueError("unexpected audio scheduling policy")
+    return dict(worker_ns=parse(task.with_name("sched").read_text()),
+                leader_ns=parse((task.parents[2]/"sched").read_text()))
+
+
 def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, *, set_period=None):
     from pipewire_retry_recording import capture_task, pause_recorder
 
@@ -233,6 +254,8 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
         time.sleep(.28)
         task = capture_task(json.loads(dump()), graph)
         cpus = len(os.sched_getaffinity(int(task.parent.name)))
+        if row.get("short_second"):
+            row["slices"] = [read_slice(task, proc, portal, cli)]
         if row.get("pin_first"):
             from pipewire_retry_recording import pressure_placement, verify_recorder
 
@@ -248,6 +271,16 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             time.sleep(.12)
         row["pause"] = pause_recorder(task, proc, portal, cli, 95)
         second_graph = connect(graph[NODES[1]][1])
+        if row.get("short_second"):
+            from capture_slice import SHORT_NS
+            if any(second_graph[k][1] == graph[k][1] for k in NODES):
+                raise ValueError("capture nodes did not reopen")
+            if first_partial(folder, wait) == first:
+                raise ValueError("repeat did not open a new output")
+            row["slices"].append(read_slice(capture_task(json.loads(dump()), second_graph), proc, portal, cli))
+            a, b = row["slices"]
+            if not a["worker_ns"] == a["leader_ns"] == b["leader_ns"] > b["worker_ns"] == SHORT_NS:
+                raise ValueError("short slice was not limited to the second audio worker")
         if row.get("hold_second"):
             if any(second_graph[k][1] == graph[k][1] for k in NODES):
                 raise ValueError("first capture node survived reselection")
@@ -271,6 +304,8 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
     second, = set(folder.iterdir())-{first}
     log.seek(0)
     text = log.read()
+    if row.get("short_second"):
+        text = slice_report(text)
     if row.get("hold_second"):
         row["requests"] = re.findall(r"^Lite period request (\d+)$", text, re.M)
         if row["requests"] != ["0", "1"]:
@@ -297,7 +332,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
 
 
 def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None,
-        hold_second=False, pause_held=False):
+        hold_second=False, pause_held=False, short_second=False):
     from pipewire_retry_recording import trial
 
     if period not in (128, 512):
@@ -305,6 +340,11 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
     if second_request not in (960, 1024, 2048):
         raise ValueError("unsupported PipeWire request")
     row = dict(lite_compare=period, second_request=second_request)
+    if short_second:
+        if (hold_second or pin_first or second_request != 960
+                or repeat_period is not None or middle_period is not None):
+            raise ValueError("compare slices without other setting changes")
+        row["short_second"] = True
     if hold_second:
         if period != 512 or repeat_period is not None or middle_period is not None or pin_first:
             raise ValueError("period lock requires normal negotiation throughout both recordings")

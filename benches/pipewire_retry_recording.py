@@ -1716,6 +1716,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["stage"] = "compare-saves"
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_COMPARE"] = "1"
+            audio.pop("RUSTSTUDIO_PRIVATE_REPEAT_SLICE", None)
+            if row.get("short_second"):
+                audio["RUSTSTUDIO_PRIVATE_REPEAT_SLICE"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_REPEAT_FRAMES", None)
             if row.get("second_request", 960) != 960:
                 audio["RUSTSTUDIO_PRIVATE_REPEAT_FRAMES"] = str(row["second_request"])
