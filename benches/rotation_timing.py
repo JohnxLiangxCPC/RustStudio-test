@@ -63,6 +63,27 @@ def file_sync_timings(output, segments, finalization, *, rotation=None, complete
     if (not 0 < segments < 2**32 or offset != segments or not 1 <= finalization["segment"] <= segments
             or (complete and "drain" not in phases) or (rotation is not None and "encoding" not in phases)):
         raise ValueError("incomplete MP4 sync coverage")
+    threads = [s for s in output.splitlines() if s.startswith("MP4 sync thread")]
+    if threads:
+        if len(threads) != len(phases):
+            raise ValueError("incomplete MP4 sync thread coverage")
+        for (name, phase), line in zip(phases.items(), threads, strict=True):
+            match = re.fullmatch(
+                r"MP4 sync thread (encoding|drain): segment ([1-9]\d{0,9}), sync (\d{1,20}) ns, "
+                r"window (\d{1,20}) ns, CPU (?:(\d{1,20}) ns|unavailable), "
+                r"runnable wait (?:(\d{1,20}) ns|unavailable)", line)
+            if not match or match[1] != name or int(match[2]) != phase["segment"]:
+                raise ValueError("invalid MP4 sync thread")
+            sync, window, cpu, wait = [int(v) if v is not None else None for v in match.groups()[2:]]
+            if (abs(sync - phase["peak_us"] * 1000) > 500 or not sync <= window < 2**64
+                    or max(cpu or 0, wait or 0) >= 2**64
+                    or (name == "encoding" and rotation is not None and phase["segment"] == rotation["segment"]
+                        and sync != rotation["sync_ns"])):
+                raise ValueError("inconsistent MP4 sync thread")
+            # Counters bracket the syscall. Keep raw values, including clock skew.
+            residual = None if cpu is None or wait is None else max(0, sync - cpu - wait)
+            phase["thread"] = dict(sync_ns=sync, window_ns=window, cpu_ns=cpu,
+                                   runnable_wait_ns=wait, unexplained_ns=residual)
     return phases
 
 

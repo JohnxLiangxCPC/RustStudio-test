@@ -74,6 +74,31 @@ struct Publication {
     last_audio_edit: Option<Range<u64>>,
 }
 
+/// Cumulative counters of the thread performing file synchronization.
+/// Either counter may be unavailable independently.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThreadCounters {
+    pub cpu: Option<Duration>,
+    pub runnable_wait: Option<Duration>,
+}
+
+/// The sampling window encloses sync_all and both counter reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileSyncProbe {
+    pub window: Duration,
+    pub delta: ThreadCounters,
+}
+
+impl ThreadCounters {
+    pub(super) fn until(self, end: Self) -> Self {
+        let difference = |a: Option<Duration>, b: Option<Duration>| b?.checked_sub(a?);
+        Self {
+            cpu: difference(self.cpu, end.cpu),
+            runnable_wait: difference(self.runnable_wait, end.runnable_wait),
+        }
+    }
+}
+
 /// File synchronization for completed MP4s within one encoder phase.
 /// Equal peak durations retain the first segment in publication order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +107,7 @@ pub struct FileSyncTiming {
     pub total: Duration,
     pub peak: Duration,
     pub segment: u32,
+    pub probe: Option<FileSyncProbe>,
 }
 
 #[derive(Default)]
@@ -92,7 +118,7 @@ struct Finalizations {
 }
 
 impl Finalizations {
-    fn observe(&mut self, timing: SegmentTiming) {
+    fn observe(&mut self, timing: SegmentTiming, probe: Option<FileSyncProbe>) {
         if self.slowest.is_none_or(|old| timing.total() > old.total()) {
             self.slowest = Some(timing);
         }
@@ -101,12 +127,14 @@ impl Finalizations {
             total: Duration::ZERO,
             peak: timing.sync,
             segment: timing.segment,
+            probe,
         });
         phase.count += 1;
         phase.total += timing.sync;
         if timing.sync > phase.peak {
             phase.peak = timing.sync;
             phase.segment = timing.segment;
+            phase.probe = probe;
         }
     }
 }
@@ -117,6 +145,7 @@ struct Shared {
     video_ticks: AtomicU64,
     publication: Mutex<Publication>,
     finalizations: Mutex<Finalizations>,
+    sync_sampler: OnceLock<fn() -> ThreadCounters>,
     finished: OnceLock<Instant>,
 }
 
@@ -148,6 +177,7 @@ impl RecordingProgress {
             video_ticks: AtomicU64::new(0),
             publication: Mutex::default(),
             finalizations: Mutex::default(),
+            sync_sampler: OnceLock::new(),
             finished: OnceLock::new(),
         }))
     }
@@ -268,14 +298,29 @@ impl RecordingProgress {
         self.finalizations().syncs
     }
 
-    pub(super) fn finalized(&self, trailer: Duration, sync: Duration, publication: Duration) {
+    /// Register once before recording. Sample only on the writer thread.
+    pub fn enable_sync_sampling(&self, sample: fn() -> ThreadCounters) {
+        self.0.sync_sampler.get_or_init(|| sample);
+    }
+
+    pub(super) fn sync_sampler(&self) -> Option<fn() -> ThreadCounters> {
+        self.0.sync_sampler.get().copied()
+    }
+
+    pub(super) fn finalized(
+        &self,
+        trailer: Duration,
+        sync: Duration,
+        publication: Duration,
+        probe: Option<FileSyncProbe>,
+    ) {
         let timing = SegmentTiming {
             segment: self.completed_segments(),
             trailer,
             sync,
             publication,
         };
-        self.finalizations().observe(timing);
+        self.finalizations().observe(timing, probe);
     }
 
     pub(super) fn phase(&self, phase: Phase) {
@@ -552,7 +597,7 @@ mod tests {
         let ms = Duration::from_millis;
         for (trailer, sync, publication) in [(9, 1, 1), (2, 8, 3), (1, 1, 10), (3, 1, 9)] {
             progress.published([48_000; 2], None);
-            progress.finalized(ms(trailer), ms(sync), ms(publication));
+            progress.finalized(ms(trailer), ms(sync), ms(publication), None);
         }
         let peak = progress.slowest_finalization().unwrap();
         assert_eq!(peak.segment, 2);
@@ -575,7 +620,15 @@ mod tests {
                 progress.begin_encoder_drain();
             }
             progress.published([48_000; 2], None);
-            progress.finalized(ms(trailer), ms(sync), ms(1));
+            progress.finalized(
+                ms(trailer),
+                ms(sync),
+                ms(1),
+                Some(FileSyncProbe {
+                    window: ms(sync + segment),
+                    delta: ThreadCounters::default(),
+                }),
+            );
             if segment == 4 {
                 let drain = progress.file_sync_timings()[1].unwrap();
                 assert_eq!((drain.count, drain.peak, drain.segment), (1, ms(0), 4));
@@ -592,7 +645,37 @@ mod tests {
             (drain.count, drain.total, drain.peak, drain.segment),
             (2, ms(207), ms(207), 5)
         );
+        assert_eq!(active.probe.unwrap().window, ms(11));
+        assert_eq!(drain.probe.unwrap().window, ms(212));
         assert_eq!(progress.slowest_finalization().unwrap().segment, 1);
+    }
+
+    #[test]
+    fn sync_counters_keep_zero_separate_from_missing_or_reset() {
+        let a = ThreadCounters {
+            cpu: Some(Duration::from_secs(2)),
+            runnable_wait: Some(Duration::ZERO),
+        };
+        let b = ThreadCounters {
+            cpu: Some(Duration::ZERO),
+            runnable_wait: Some(Duration::ZERO),
+        };
+        assert_eq!(
+            a.until(b),
+            ThreadCounters {
+                cpu: None,
+                runnable_wait: Some(Duration::ZERO)
+            }
+        );
+        assert_eq!(b.until(a), a);
+        assert_eq!(
+            a.until(ThreadCounters::default()),
+            ThreadCounters::default()
+        );
+        assert_eq!(
+            ThreadCounters::default().until(b),
+            ThreadCounters::default()
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
-name: Check PipeWire clocks before and after the first capture follower
+name: Measure Linux MP4 file sync thread CPU and runnable wait
 on:
   push:
-    branches: [probe/driver-startup-visibility-20261231]
+    branches: [probe/linux-sync-thread-20261231]
 permissions:
   contents: read
 env:
@@ -21,7 +21,8 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_native_external_load test_native_priority test_probe_drivers 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          git -C .. apply --check benches/rotation_delay.patch
+          python3 -B -m unittest test_native_external_load test_native_priority 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -56,7 +57,7 @@ jobs:
           import traceback
           from native_external_load import plans, run
           errors=0
-          for plan in (p for p in plans() if p["external_nice"] == 0):
+          for plan in plans():
               try:
                   result=run(Path("/probe"),Path("/portal"),plan)
                   print(json.dumps(result,separators=(",",":"), allow_nan=False), flush=True)
@@ -70,8 +71,40 @@ jobs:
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" > "$RUNNER_TEMP/summary" || true
           sed -n '1,8s/^/::notice::/p' "$RUNNER_TEMP/summary"
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 12 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
+
+      - name: Review the last recording cases
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/summary"; then sed -n '9,12s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check Linux recorder lints
+        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings

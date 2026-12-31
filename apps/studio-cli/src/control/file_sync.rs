@@ -32,6 +32,17 @@ fn report(phases: [Option<FileSyncTiming>; 2]) -> Option<String> {
             timing.segment
         )
         .unwrap();
+        if let Some(probe) = timing.probe {
+            let ns = |value: Option<std::time::Duration>| {
+                value.map_or_else(|| "unavailable".into(), |d| format!("{} ns", d.as_nanos()))
+            };
+            write!(
+                lines,
+                "\nMP4 sync thread {name}: segment {}, sync {} ns, window {} ns, CPU {}, runnable wait {}",
+                timing.segment, timing.peak.as_nanos(), probe.window.as_nanos(),
+                ns(probe.delta.cpu), ns(probe.delta.runnable_wait),
+            ).unwrap();
+        }
     }
     (!lines.is_empty()).then_some(lines)
 }
@@ -44,7 +55,21 @@ fn only_completed_syncs_are_reported_in_their_own_phase() {
         total: Duration::ZERO,
         peak: Duration::ZERO,
         segment: 1,
+        probe: None,
     };
+    let sampled = FileSyncTiming {
+        probe: Some(studio_core::recording::FileSyncProbe {
+            window: Duration::from_nanos(73),
+            delta: studio_core::recording::ThreadCounters {
+                cpu: Some(Duration::ZERO),
+                runnable_wait: None,
+            },
+        }),
+        ..timing
+    };
+    assert!(report([Some(sampled), None]).unwrap().ends_with(
+        "\nMP4 sync thread encoding: segment 1, sync 0 ns, window 73 ns, CPU 0 ns, runnable wait unavailable"
+    ));
     assert_eq!(report([None, None]), None);
     assert_eq!(
         report([None, Some(timing)]).unwrap(),
@@ -55,6 +80,7 @@ fn only_completed_syncs_are_reported_in_their_own_phase() {
         total: Duration::from_micros(207_420),
         peak: Duration::from_micros(206_608),
         segment: 2,
+        probe: None,
     };
     assert_eq!(
         report([Some(timing), Some(last)]).unwrap(),

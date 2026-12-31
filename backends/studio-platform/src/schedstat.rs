@@ -56,6 +56,16 @@ pub struct ThreadCost {
 }
 
 #[cfg(feature = "linux-pipewire")]
+pub fn current_thread_counters() -> ThreadCost {
+    ThreadCost {
+        cpu: thread_cpu(),
+        runnable_wait: Reader::current()
+            .and_then(|reader| reader.sample())
+            .map(|row| std::time::Duration::from_nanos(row[1])),
+    }
+}
+
+#[cfg(feature = "linux-pipewire")]
 pub fn measure_thread<T>(work: impl FnOnce() -> T) -> (T, ThreadCost) {
     ThreadMeter::current().measure(work)
 }

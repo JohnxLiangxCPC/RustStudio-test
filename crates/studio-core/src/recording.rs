@@ -8,8 +8,8 @@ mod progress;
 mod session;
 use progress::Phase;
 pub use progress::{
-    FileSyncTiming, PublishedAudioSpan, RecordingProgress, SegmentTiming, StorageIssue,
-    StorageShortfall,
+    FileSyncProbe, FileSyncTiming, PublishedAudioSpan, RecordingProgress, SegmentTiming,
+    StorageIssue, StorageShortfall, ThreadCounters,
 };
 pub use session::{RecordingSession, StorageEstimate};
 pub use studio_media::codec::{RecordingMode, RecordingProfile};
@@ -254,9 +254,25 @@ impl Segment {
             edit::trim(&mut file, leading, video, audio)?;
         }
         progress.phase(Phase::Syncing);
-        let syncing = std::time::Instant::now();
+        let ready = std::time::Instant::now();
+        let before = progress.sync_sampler().map(|read| (read, read()));
+        let syncing = if before.is_some() {
+            std::time::Instant::now()
+        } else {
+            ready
+        };
         file.sync_all()?;
-        let publishing = std::time::Instant::now();
+        let synced = std::time::Instant::now();
+        let delta = before.map(|(read, counters)| counters.until(read()));
+        let publishing = if delta.is_some() {
+            std::time::Instant::now()
+        } else {
+            synced
+        };
+        let probe = delta.map(|delta| FileSyncProbe {
+            window: publishing - ready,
+            delta,
+        });
         #[cfg(test)]
         let file = file.into_file();
         dir.publish(
@@ -269,7 +285,7 @@ impl Segment {
                 leading: priming,
             }),
         )?;
-        progress.finalized(syncing - start, publishing - syncing, publishing.elapsed());
+        progress.finalized(ready - start, synced - syncing, publishing.elapsed(), probe);
         Ok(())
     }
 }

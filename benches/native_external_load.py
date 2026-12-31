@@ -137,6 +137,8 @@ def run(cli, portal, plan):
         external = Competition(stack, row["external_nice"])
         trial(cli, portal, row["fps"], row, profile=True, standalone=True,
               native_priority=(row["nice"], row["period"]), external=external)
+    if any("thread" not in phase for phase in row["syncs"].values()):
+        raise ValueError("missing MP4 sync thread trace")
     verified = compact(row)
     metrics = {k: verified[k] for k in (
         "stage", "verified_pictures", "repeats", "over", "peak_ms", "slowest", "over_budget",

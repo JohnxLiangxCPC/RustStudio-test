@@ -35,6 +35,21 @@ class FileSync(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rotation"):
             file_sync_timings(text, 3, self.final, rotation=dict(segment=1, sync_ns=731499))
 
+    def test_thread_costs_follow_the_exact_peak(self):
+        active = "MP4 sync thread encoding: segment 1, sync 732001 ns, window 740000 ns, CPU 12000 ns, runnable wait 0 ns"
+        drain = "MP4 sync thread drain: segment 2, sync 206608000 ns, window 206615000 ns, CPU unavailable, runnable wait 10 ns"
+        text = "\n".join((self.active, active, self.drain, drain))
+        data = file_sync_timings(text, 3, self.final)
+        self.assertEqual(data["encoding"]["thread"]["unexplained_ns"], 720001)
+        self.assertIsNone(data["drain"]["thread"]["unexplained_ns"])
+        for bad in (text.replace("740000", "731000"), text.replace("732001", "732501"),
+                    text.replace("encoding: segment 1,", "encoding: segment 2,"),
+                    text.replace("CPU unavailable", "CPU -1 ns"), text.replace(active, ""), text + "\n" + drain):
+            with self.assertRaises(ValueError):
+                file_sync_timings(bad, 3, self.final)
+        with self.assertRaisesRegex(ValueError, "thread"):
+            file_sync_timings(text, 3, self.final, rotation=dict(segment=1, sync_ns=732000))
+
     def test_no_invented_empty_phase_on_success_or_failure(self):
         final = dict(segment=1, sync_ms=.732, total_ms=2)
         self.assertEqual(list(file_sync_timings(self.active.replace("encoding", "drain"), 1, final)), ["drain"])

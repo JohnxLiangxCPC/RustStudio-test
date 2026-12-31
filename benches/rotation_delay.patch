@@ -1,6 +1,6 @@
 --- a/crates/studio-core/src/recording.rs
 +++ b/crates/studio-core/src/recording.rs
-@@ -250,2 +250,7 @@
+@@ -251,2 +251,7 @@
          self.writer.write_end().map_err(mp4_error)?;
 +        if progress.completed_segments() == 0
 +            && std::env::var("RUSTSTUDIO_TEST_CUT_PAUSE").as_deref() == Ok("trailer")
@@ -8,7 +8,7 @@
 +            std::thread::sleep(std::time::Duration::from_millis(189));
 +        }
          let mut file = self.writer.into_writer();
-@@ -257,3 +262,22 @@
+@@ -264,2 +269,16 @@
          file.sync_all()?;
 +        if progress.completed_segments() == 0
 +            && std::env::var("RUSTSTUDIO_TEST_CUT_PAUSE").as_deref() == Ok("sync")
@@ -24,14 +24,17 @@
 +        if target != "none" && std::env::var("RUSTSTUDIO_TEST_CUT_PAUSE").as_deref() == Ok(target) {
 +            std::thread::sleep(std::time::Duration::from_micros(206_608));
 +        }
-         let publishing = std::time::Instant::now();
+         let synced = std::time::Instant::now();
+@@ -274,3 +293,8 @@
+             delta,
+         });
 +        if progress.completed_segments() == 0
 +            && std::env::var("RUSTSTUDIO_TEST_CUT_PAUSE").as_deref() == Ok("publication")
 +        {
 +            std::thread::sleep(std::time::Duration::from_millis(189));
 +        }
          #[cfg(test)]
-@@ -412,2 +436,7 @@
+@@ -429,2 +453,7 @@
              self.segment_leading = next_leading;
 +            if self.completed_segments() == 1
 +                && std::env::var("RUSTSTUDIO_TEST_CUT_PAUSE").as_deref() == Ok("other_output")

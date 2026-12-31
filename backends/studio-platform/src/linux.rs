@@ -15,7 +15,7 @@ use std::{
 #[cfg(feature = "linux-pipewire")]
 pub mod audio;
 #[cfg(feature = "linux-pipewire")]
-pub use crate::schedstat::{ThreadCost, ThreadMeter, measure_thread};
+pub use crate::schedstat::{ThreadCost, ThreadMeter, current_thread_counters, measure_thread};
 #[cfg(feature = "linux-pipewire")]
 pub mod video;
 

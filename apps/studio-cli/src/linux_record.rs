@@ -356,7 +356,17 @@ pub fn capture(
     let (notify, vacancies) = queue::vacancies();
     let progress = control.track_queue(ENCODER_QUEUE_CAPACITY)?;
     let mut trace = trace_gaps.then(trace::SlowFrames::new);
-    let publication = trace_gaps.then(|| encoder.output.progress());
+    let publication = trace_gaps.then(|| {
+        let progress = encoder.output.progress();
+        progress.enable_sync_sampling(|| {
+            let counters = studio_platform::linux::current_thread_counters();
+            studio_core::recording::ThreadCounters {
+                cpu: counters.cpu,
+                runnable_wait: counters.runnable_wait,
+            }
+        });
+        progress
+    });
     let layout = encoder.codecs.layout();
     let worker = thread::Builder::new()
         .name(format!("linux-{name}"))
