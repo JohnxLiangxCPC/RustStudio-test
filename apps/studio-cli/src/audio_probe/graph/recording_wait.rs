@@ -1071,10 +1071,6 @@ mod tests {
     }
 
     #[test]
-    fn trailing_empty_requires_the_entire_double_loss_and_a_short_wait() {
-        let example = || Jump {
-            prior: 128,
-    #[test]
     fn shared_packet_double_gap_requires_complete_short_waits_and_one_trailing_chunk() {
         let make = |start, end| Jump {
             prior: 128,
@@ -1130,6 +1126,10 @@ mod tests {
         assert!(report(&a, &b, 256).is_empty());
     }
 
+    #[test]
+    fn trailing_empty_requires_the_entire_double_loss_and_a_short_wait() {
+        let example = || Jump {
+            prior: 128,
             empty: EmptySpan::Positioned {
                 first: 138,
                 frames: 128,
