@@ -41,6 +41,23 @@ def observe(log=LOG, *, absent=False, count=1, timed=False, rises=(3, 5), both=F
 
 
 class CycleLoss(unittest.TestCase):
+    def test_anchor_compares_graph_window_with_mixer_positions(self):
+        self.assertNotIn("clock_overlap", observe())
+        mic = observe(LOG+"\nMix anchor microphone: -20 frames from first gap cycle")
+        gap, = mic["gaps"]
+        # Graph window [500,1460), raw gap [100,1060), mixer loss [200,720).
+        self.assertEqual((gap["driver_minus_raw_start"], gap["driver_minus_raw_end"]), (400, 400))
+        self.assertEqual(mic["clock_overlap"], dict(inside=220, outside=300, unknown=0))
+
+    def test_clock_overlap_keeps_ambiguous_and_reversed_ranges_unknown(self):
+        from full_hd_cycles import clock_overlap
+        gaps = [dict(start=0, prior_frames=30, frames=20) for _ in range(3)]
+        losses = [dict(start=0, frames=20, gap=i) for i in range(3)] + [dict(start=10, frames=3)]
+        result = clock_overlap([(50, 110), (100, 105), (70, 100)], gaps, losses, 100)
+        self.assertEqual(result, dict(inside=10, outside=30, unknown=23))
+        self.assertEqual(gaps[0]["driver_minus_raw_start"], -20)
+        self.assertEqual(gaps[0]["driver_minus_raw_end"], -10)
+
     def test_return_is_one_transition_and_following_can_cross_worker_boundary(self):
         mic = observe(timed=True)
         gap, = mic["gaps"]

@@ -246,7 +246,36 @@ def empty_coverage(gaps, losses):
     return summary
 
 
+def clock_overlap(pairs, gaps, losses, origin):
+    """Compare only unique mixer losses with the uncorrected graph interval."""
+    windows = []
+    for pair, gap in zip(pairs, gaps, strict=True):
+        before, after = map(int, pair)
+        left = before + gap["prior_frames"] - origin
+        right = after - origin
+        gap["driver_minus_raw_start"] = left - gap["start"]
+        gap["driver_minus_raw_end"] = right - gap["start"] - gap["frames"]
+        windows.append((left, right))
+    totals = dict(inside=0, outside=0, unknown=0)
+    for loss in losses:
+        frames = loss["frames"]
+        key = loss.get("gap")
+        if key is None or windows[key][1] < windows[key][0]:
+            totals["unknown"] += frames
+            continue
+        left, right = windows[key]
+        start = loss["start"]
+        inside = max(0, min(right, start+frames) - max(left, start))
+        totals["inside"] += inside
+        totals["outside"] += frames-inside
+    return totals
+
+
 def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
+    from lite_mixer_onsets import mix_origin
+
+    # Older recorder logs have no common clock. Preserve their packet-only analysis.
+    origin = mix_origin(text, TRACKS, private=False) if "Mix anchor " in text else None
     total, mix = mixer_report(text, tracks)
     if total != expected_frames or not mix or mix["ranges"] is None:
         raise ValueError("need complete per-input mixer positions")
@@ -269,6 +298,9 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
         if sum(r["frames"] for r in data["losses"]) != mix[name+"_only"] + mix["shared"]:
             raise ValueError("incomplete mixer attribution")
         data["empty_mix"] = empty_coverage(data["gaps"], data["losses"])
+        if origin is not None:
+            pairs, _ = gap_history(text, name)
+            data["clock_overlap"] = clock_overlap(pairs, data["gaps"], data["losses"], origin)
     attach(text, tracks, clocks, intervals, shared)
     if clocks:
         counts = {key: dict(two_rises=0, other=0, unknown=0)
