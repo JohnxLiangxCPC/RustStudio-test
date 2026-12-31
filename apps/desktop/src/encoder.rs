@@ -150,6 +150,10 @@ pub(super) fn take_report(control: &studio_recorder::Control, interrupted: bool)
     if let Some(pictures) = pictures {
         report.push('\n');
         report.push_str(&pictures.to_string());
+        if let Some(cadence) = pictures.cadence_report(control.mode()) {
+            report.push('\n');
+            report.push_str(&cadence);
+        }
     }
     if let Some(recovered) = recovery {
         report.push('\n');

@@ -1074,6 +1074,9 @@ fn report_interruption(control: &Control) {
     }
     if let Some(pictures) = control.picture_use() {
         eprintln!("{pictures}");
+        if let Some(cadence) = pictures.cadence_report(control.mode()) {
+            eprintln!("{cadence}");
+        }
     }
     if let Some(sync) = control.file_sync_report() {
         eprintln!("{sync}");
@@ -2054,6 +2057,9 @@ fn main() -> ExitCode {
                                     }
                                     if let Some(pictures) = current.picture_use() {
                                         println!("{pictures}");
+                                        if let Some(cadence) = pictures.cadence_report(current.mode()) {
+                                            println!("{cadence}");
+                                        }
                                     }
                                     if let Some(sync) = current.file_sync_report() {
                                         println!("{sync}");

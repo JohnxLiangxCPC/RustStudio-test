@@ -5,6 +5,18 @@ import pipewire_manual_recovery as manual
 
 
 class Recovery(unittest.TestCase):
+    def test_reported_picture_spacing_and_selection_rate(self):
+        row = ("Picture cadence  ·  75 new selections in 90 submitted frames "
+               "(25.00/s at 30 fps)  ·  Repeat runs 15, starts 6 frames apart")
+        mix = dict(retry_frames=90, repeats=15)
+        self.assertEqual(manual.picture_cadence(row, mix), dict(new_selections=75, runs=15, spacing=[6, 6]))
+        self.assertEqual(manual.picture_cadence(row.replace("6 frames", "5–7 frames"), mix)["spacing"], [5, 7])
+        for bad in ("", row+"\n"+row, row.replace("25.00", "30.00"), row.replace("15,", "16,"),
+                    row.replace("6 frames", "7 frames"), row.replace("6 frames", "5–5 frames")):
+            with self.assertRaises(ValueError):
+                manual.picture_cadence(bad, mix)
+        self.assertIsNone(manual.picture_cadence("", dict(retry_frames=90, repeats=0)))
+
     def test_first_publication_brackets_file_probes(self):
         def wait(check):
             for _ in range(3):
