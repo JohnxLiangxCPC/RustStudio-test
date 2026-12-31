@@ -808,7 +808,10 @@ def trial(binary, row):
             from cut_pressure import Load
             period = row["quantum"] if row["stall"] == "dual-load" else row["pressure_quantum"]
             nice = row.get("encoder_nice") if row["stall"] == "dual-load" else None
-            load = Load(stack, row["slot"], row["shared_cpu"], period, encoder_nice=nice)
+            inherited = row["stall"] == "dual-load" and row.get("inherited", False)
+            # For unpinned Load the third argument enables the external encoder.
+            load = Load(stack, row["slot"], inherited or row["shared_cpu"], period,
+                        unpinned=inherited, encoder_nice=nice)
             epoch = time.monotonic_ns()
             env["RUSTSTUDIO_MIX_EPOCH_NS"] = str(epoch)
         mic = "tone-mic:capture"

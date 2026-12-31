@@ -8,6 +8,42 @@ from probe_drivers import DRIVERS, configure
 
 
 class DualDriverLoad(unittest.TestCase):
+    def test_inherited_controls_balance_priority_and_affinity_order(self):
+        from dual_driver_load import affinity_cases
+
+        rows = list(affinity_cases())
+        self.assertEqual(len(rows), 32)
+        for group in range(8):
+            block = rows[4*group:4*group+4]
+            self.assertEqual({r["group"] for r in block}, {group})
+            self.assertEqual(len({r["separate"] for r in block}), 1)
+            a, b, c, d = block
+            self.assertEqual(a["inherited"], b["inherited"])
+            self.assertNotEqual(a["inherited"], c["inherited"])
+            self.assertEqual(c["inherited"], d["inherited"])
+            self.assertEqual({a["encoder_nice"], b["encoder_nice"]}, {0, 10})
+            self.assertEqual((a["encoder_nice"], b["encoder_nice"]), (d["encoder_nice"], c["encoder_nice"]))
+            for row in block:
+                self.assertEqual(row["inherited"], row["slot"] is None and row["shared_cpu"] is None)
+        self.assertEqual(sum(r["inherited"] for r in rows[::4]), 4)
+
+    def test_inherited_server_never_sets_an_affinity_mask(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from dual_driver_load import place_server
+
+        server = SimpleNamespace(name="15")
+        load = SimpleNamespace(allowed={2, 8}, capture={2, 8}, external={2, 8}, unpinned=True)
+        with patch("os.sched_getaffinity", return_value={2, 8}), patch("os.sched_setaffinity") as setter:
+            self.assertEqual(place_server(server, load, None), {2, 8})
+            load.external = {2}
+            with self.assertRaisesRegex(ValueError, "inherited"):
+                place_server(server, load, None)
+            setter.assert_not_called()
+            load.unpinned = False
+            self.assertEqual(place_server(server, load, 0), {8})
+            setter.assert_called_once_with(15, {8})
+
     def test_priority_pairs_only_change_external_encoder_nice(self):
         from dual_driver_load import collect, priority_cases
 

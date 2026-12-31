@@ -56,6 +56,29 @@ def priority_cases():
             yield dict(row, cut=None, primary_quantum=256, encoder_nice=nice)
 
 
+def affinity_cases():
+    """Keep each pinned priority pair next to an unpinned pair on the same runner."""
+    trials = iter(priority_cases())
+    for group, first in enumerate(trials):
+        second = next(trials)
+        pinned = [dict(r, group=group, inherited=False) for r in (first, second)]
+        free = [dict(r, inherited=True, slot=None, shared_cpu=None) for r in reversed(pinned)]
+        yield from (free + pinned if first["slot"] ^ first["shared_cpu"] else pinned + free)
+
+
+def place_server(server, load, slot):
+    tid = int(server.name)
+    if os.sched_getaffinity(tid) != load.allowed:
+        raise ValueError("unexpected initial server placement")
+    if load.unpinned:
+        if slot is not None or load.capture != load.allowed or load.external != load.allowed:
+            raise ValueError("unexpected inherited placement")
+        return load.allowed
+    target = {sorted(load.allowed)[1-slot]}
+    os.sched_setaffinity(tid, target)
+    return target
+
+
 def server_policy(server):
     tid = int(server.name)
     return os.sched_getscheduler(tid), os.getpriority(os.PRIO_PROCESS, tid)
@@ -100,10 +123,7 @@ def observe(cli, daemon, load, row, toggle):
     task, = [p.parent for p in Path(f"/proc/{cli.pid}/task").glob("*/comm")
              if p.read_bytes().strip() == b"pipewire-audio"]
     server, born = server_worker(daemon.pid)
-    target = {sorted(load.allowed)[1-row["slot"]]}
-    if os.sched_getaffinity(int(server.name)) != load.allowed:
-        raise ValueError("unexpected initial server placement")
-    os.sched_setaffinity(int(server.name), target)
+    target = place_server(server, load, row["slot"])
     load.begin(cli, task)
     if "encoder_nice" in row:
         policy = server_policy(server)
@@ -129,12 +149,14 @@ def observe(cli, daemon, load, row, toggle):
         collect(start + 6_500_000_000)
     load.end(cli, task)
     if (server_worker(daemon.pid) != (server, born) or os.sched_getaffinity(int(server.name)) != target
-            or load.capture & target):
+            or (not load.unpinned and load.capture & target)):
         raise ValueError("server task or placement changed")
     if "encoder_nice" in row:
         if server_policy(server) != policy or load.priority["encoder_nice"] != row["encoder_nice"]:
             raise ValueError("server or encoder scheduling changed")
         row["priority"] = dict(load.priority, server_policy=policy[0], server_nice=policy[1])
+        if "inherited" in row:
+            row["priority"]["allowed_cpus"] = len(load.allowed)
     row["load"] = load.summary
     return data, (begin, detached, restoring, end)
 
@@ -211,24 +233,28 @@ def match(output, epoch, row, observations, records, graph):
         row["windows"].append(window)
 
 
-def collect(binary, *, controls=False, driver_order=False, explicit_periods=None, priority=False):
+def collect(binary, *, controls=False, driver_order=False, explicit_periods=None, priority=False, affinity=False):
     from probe_relink import trial
-    if sum((controls, driver_order, explicit_periods is not None, priority)) > 1:
+    if sum((controls, driver_order, explicit_periods is not None, priority, affinity)) > 1:
         raise ValueError("select only one comparison")
     trials = order_cases() if driver_order else cases(controls=controls)
     if explicit_periods is not None:
         trials = period_cases(explicit_periods)
     if priority:
         trials = priority_cases()
+    if affinity:
+        trials = affinity_cases()
     for case in trials:
         trial(binary, case)
         result = {k: case.get(k) for k in ("slot", "shared_cpu", "separate", "cut", "load", "change_frames",
                                           "mix", "windows", "interruptions")}
         if driver_order:
             result["first_period"] = case["first_period"]
-        if explicit_periods is not None or priority:
+        if affinity:
+            result.update(group=case["group"], inherited=case["inherited"])
+        if explicit_periods is not None or priority or affinity:
             result["packets"] = case["packets"]
-        if priority:
+        if priority or affinity:
             result["priority"] = case["priority"]
         yield result
 
@@ -241,7 +267,8 @@ if __name__ == "__main__":
     mode.add_argument("--driver-order", action="store_true", help="reverse driver registration on continuous inputs")
     mode.add_argument("--explicit-periods", choices=INPUTS, help="route on the second of two forced drivers")
     mode.add_argument("--priority", action="store_true", help="pair external encoder nice 0 and 10 at 256 frames")
+    mode.add_argument("--affinity", action="store_true", help="pair pinned and inherited CPU masks at both priorities")
     args = parser.parse_args()
     for result in collect(args.cli.resolve(), controls=args.controls, driver_order=args.driver_order,
-                          explicit_periods=args.explicit_periods, priority=args.priority):
+                          explicit_periods=args.explicit_periods, priority=args.priority, affinity=args.affinity):
         print(json.dumps(result), flush=True)

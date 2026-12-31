@@ -1,7 +1,7 @@
-name: Pair external encoder nice values at two 256-frame driver periods
+name: Pair inherited CPU affinity and pinned controls with dual PipeWire clocks
 on:
   push:
-    branches: [probe/dual-driver-priority-20261231]
+    branches: [probe/dual-inherited-priority-20261231]
 permissions:
   contents: read
 env:
@@ -32,7 +32,7 @@ jobs:
         shell: bash
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-pipewire,linux-codecs 2>&1 | tee "$RUNNER_TEMP/build" || { grep -A5 '^error' "$RUNNER_TEMP/build" | cut -c1-196 | sed 's/^/::error::/'; exit 1; }
-      - name: Compare external encoder priority at matched placements
+      - name: Compare inherited and pinned encoding at both priorities
         shell: bash
         run: |
           failed=0
@@ -48,14 +48,14 @@ jobs:
               python3 -B - <<PYTEST
           import json, traceback
           from pathlib import Path
-          from dual_driver_load import priority_cases
+          from dual_driver_load import affinity_cases
           from probe_relink import trial
           failures=0
-          for case in priority_cases():
+          for case in affinity_cases():
               try:
                   trial(Path("/probe"),case)
                   assert case["stage"]=="complete" and case["priority"]["frames"] > 0
-                  data={k:case.get(k) for k in ("stage","slot","shared_cpu","separate","packets","cut","load","change_frames","mix","windows","interruptions","priority")}
+                  data={k:case.get(k) for k in ("stage","group","inherited","slot","shared_cpu","separate","packets","cut","load","change_frames","mix","windows","interruptions","priority")}
                   if data["interruptions"] and data["interruptions"]["confirmed"]:
                       assert data["interruptions"]["verified_ranges"] and data["interruptions"]["wait_sources"]
                       assert data["interruptions"]["return_zeros"]
@@ -70,7 +70,7 @@ jobs:
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" > "$RUNNER_TEMP/summary" || true
           sed -n '1,8s/^/::notice::/p' "$RUNNER_TEMP/summary"
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 16 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 32 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -80,3 +80,11 @@ jobs:
         if: always()
         run: |
           if test -f "$RUNNER_TEMP/summary"; then sed -n '9,16s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi
+      - name: Check groups 17 to 24
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/summary"; then sed -n '17,24s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi
+      - name: Check groups 25 to 32
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/summary"; then sed -n '25,32s/^/::notice::/p' "$RUNNER_TEMP/summary"; fi
