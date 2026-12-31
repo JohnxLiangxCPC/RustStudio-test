@@ -2,7 +2,7 @@
 from full_hd_dispatch import attach, delivery_order
 from pipewire_cycles import ticks
 from probe_pressure import counter_timeline, pressure_edges, xrun_intervals
-from recording_xruns import NODES, follower_report, gap_history, mixer_report, profiles
+from recording_xruns import NODES, adjacent_delta, follower_report, gap_history, mixer_report, profiles
 
 TRACKS = ("system", "microphone")
 
@@ -10,14 +10,12 @@ TRACKS = ("system", "microphone")
 def return_window(cycles, node, spans, gap_index, lower, upper):
     """Read two distinct counter transitions without borrowing another gap's rise."""
     def transition(i, expected):
-        if i >= len(cycles):
-            return None
+        delta = adjacent_delta(cycles, node, i)
         owners = [k for k, span in enumerate(spans) if span and span[0] < i <= span[1]]
-        old, new = cycles[i-1], cycles[i]
-        if (owners != expected or node not in old["inputs"] or node not in new["inputs"]
-                or ticks(new["stamp"]) - ticks(old["stamp"]) != old["duration"]):
+        if owners != expected or delta is None:
             return None
-        return dict(delta=new["inputs"][node] - old["inputs"][node],
+        old, new = cycles[i-1], cycles[i]
+        return dict(delta=delta,
                     in_worker=lower <= old["stamp"] and new["stamp"] <= upper)
 
     right = spans[gap_index][1]

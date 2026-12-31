@@ -39,16 +39,40 @@ microphone gap dispatch: 0 unavailable"""
         for private in ("1000000000", "48000", "unrelated", "ruststudio-", "75"):
             self.assertNotIn(private, json.dumps(parsed))
 
+    def test_report_two_edges_without_double_counting_the_endpoint(self):
+        for node, clock in (("ruststudio-system", 1), ("ruststudio-mic", 2)):
+            self.records[-1:-1] = [
+                dict(type="clock", nsec=1_030_000_000, duration=480, rate="1/48000", id=clock),
+                dict(type="driver", id=clock),
+                dict(type="follower", name=node, id=clock+3, xrun_count=75 if clock == 1 else 79)]
+        result = report(self.trace, self.records)
+        self.assertEqual(result["system"]["return_cycles"], [dict(cycle=2, returning=0, following=0)])
+        mic = result["microphone"]
+        self.assertEqual(mic["return_cycles"], [dict(cycle=2, returning=1, following=2)])
+        self.assertEqual((mic["gaps"][0]["xrun_delta"], mic["xruns"]), (2, 4))
+        self.records[-4]["nsec"] += 10_000_000
+        self.assertIsNone(report(self.trace, self.records)["microphone"]["return_cycles"][0]["following"])
+
+    def test_overlapping_unmatched_gap_cannot_lend_a_rise(self):
+        extra = """microphone gap position: 1 starts 10 for 480 frames
+microphone gap cycles: 48480 to 49440, missing 480 input frames
+microphone gap dispatch: 1 unavailable"""
+        trace = self.trace.replace("microphone gap trace: 1", "microphone gap trace: 2") + "\n" + extra
+        rows = report(trace, self.records)["microphone"]["return_cycles"]
+        self.assertEqual(rows, [dict(cycle=2, returning=None, following=None), None])
+
     def test_missing_middle_observation_never_credits_a_single_cycle(self):
         del self.records[19]
         mic = report(self.trace, self.records)["microphone"]
         self.assertEqual(mic["gaps"][0]["xrun_delta"], 2)
+        self.assertEqual(mic["return_cycles"], [dict(cycle=2, returning=None, following=None)])
         self.assertEqual(mic["counter_timeline"]["changes"],
                          [dict(start=0, end=2, frames=960, delta=2, gaps=None)])
 
     def test_unmatched_clock_keeps_wait_but_does_not_invent_xruns(self):
         system = report(self.trace.replace("48000 to", "47520 to"), self.records)["system"]
         self.assertEqual(system["counter_timeline"]["spans"], [None])
+        self.assertEqual(system["return_cycles"], [None])
         self.assertIsNone(system["gaps"][0]["xrun_delta"])
         self.assertEqual(system["gaps"][0]["wait_ns"], 0)
 
@@ -56,6 +80,7 @@ microphone gap dispatch: 0 unavailable"""
         empty = "system gap trace: 0 intervals, 0 omitted\nmicrophone gap trace: 0 intervals, 0 omitted"
         mic = report(empty, self.records)["microphone"]
         self.assertEqual(mic["gaps"], [])
+        self.assertEqual(mic["return_cycles"], [])
         self.assertEqual(mic["xruns"], 2)
         for text in (self.trace*2, "", self.trace.replace("0 omitted", "1 omitted"),
                      self.trace.replace("for 480", "for 720"), self.trace.replace("dispatch: 0", "dispatch: 2")):

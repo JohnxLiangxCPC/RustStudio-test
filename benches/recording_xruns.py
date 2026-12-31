@@ -316,6 +316,40 @@ def gap_edges(text, name, counts, pairs):
     return edges
 
 
+def adjacent_delta(cycles, node, i):
+    """Only a consecutive pair of visible follower samples can isolate one increment."""
+    if not 0 < i < len(cycles):
+        return None
+    old, new = cycles[i-1], cycles[i]
+    if (node not in old["inputs"] or node not in new["inputs"]
+            or ticks(new["stamp"]) - ticks(old["stamp"]) != old["duration"]):
+        return None
+    return new["inputs"][node] - old["inputs"][node]
+
+
+def return_cycles(cycles, node, pairs, spans):
+    """Read two edges per raw gap, keeping missing evidence distinct from zero."""
+    bounds = [(int(a), int(b)) for a, b in pairs]
+
+    def edge(i, expected):
+        delta = adjacent_delta(cycles, node, i)
+        if delta is None:
+            return None
+        # A second gap with an unobserved endpoint can still own this edge.
+        stamp = ticks(cycles[i]["stamp"])
+        owners = [k for k, (left, right) in enumerate(bounds) if left < stamp <= right]
+        return delta if owners == expected else None
+
+    rows = []
+    for index, span in enumerate(spans):
+        if span is None:
+            rows.append(None)
+            continue
+        right = span[1]
+        rows.append(dict(cycle=right, returning=edge(right, [index]), following=edge(right+1, [])))
+    return rows
+
+
 def report(text, records, *, allow_prefix=False):
     result = {}
     observed = profiles(records)
@@ -328,6 +362,7 @@ def report(text, records, *, allow_prefix=False):
         timeline = counter_timeline(cycles, node, pairs, edges, total)
         samples, stats = follower_report(cycles, node, timeline["changes"])
         result[name] = dict(cycles=len(cycles), xruns=total, gaps=edges, counter_timeline=timeline,
+                            return_cycles=None if omitted else return_cycles(cycles, node, pairs, timeline["spans"]),
                             follower_samples=samples, wake_stats=stats)
         if omitted:
             result[name]["omitted_gaps"] = omitted

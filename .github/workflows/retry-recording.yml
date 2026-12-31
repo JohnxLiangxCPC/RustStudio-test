@@ -1,10 +1,9 @@
-name: Reconcile worker and full-profile return counters
+name: Check offline recording return and following cycle reports
 on:
   push:
-    branches: [probe/verify-linux-xrun-edges-20261231]
+    branches: [probe/return-counters-short-recording-20261231]
 permissions:
   contents: read
-  checks: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
@@ -20,68 +19,32 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_capture_slice_xruns test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
+          python3 -B -m unittest test_recording_xruns test_recording_xrun_windows test_linux_cut_audio test_capture_slice_xruns test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
             tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read only synthetic measurements from the completed test job
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Check single take reports with two independent clocks
+        shell: bash
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164022292272" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '3a7fd6593d78e73bdf78cd6691d9e6667e44f9b3 success'
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164022292272/annotations?per_page=100" > "$RUNNER_TEMP/notes"
-      - name: Check four real capture reports together
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
+          cd benches
+          python3 -B - <<'PY'
+          import json, subprocess, tempfile
           from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,5):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
+          from test_recording_xruns import SavedXruns
+          data=SavedXruns()
+          data.setUp()
+          with tempfile.TemporaryDirectory() as d:
+              log=Path(d)/"take.log"
+              raw=Path(d)/"profile.json"
+              log.write_text(data.trace)
+              raw.write_text(json.dumps(data.records))
+              row=json.loads(subprocess.check_output(["python3","-B","recording_xruns.py",log,raw]))
+              assert row["microphone"]["return_cycles"]==[dict(cycle=2,returning=1,following=None)]
+              assert row["system"]["return_cycles"]==[dict(cycle=2,returning=0,following=None)]
+              print("::notice::Short CLI kept zero and missing observations distinct")
           PY
-          python3 -B benches/capture_slice_report.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/report" 2>"$RUNNER_TEMP/err" || {
-            tail -5 "$RUNNER_TEMP/err" | cut -c1-160 | sed 's/^/::error::/'
-            exit 1
-          }
-          jq -c 'to_entries[] | select(.value|type == "object")' "$RUNNER_TEMP/report" | sed 's/^/::notice::/'
-          python3 -B benches/capture_slice_xruns.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/edges" 2>"$RUNNER_TEMP/detail" || {
-            tail -6 "$RUNNER_TEMP/detail" | cut -c1-200 | sed 's/^/::error::/'
-            exit 1
-          }
-          jq -c 'to_entries[]' "$RUNNER_TEMP/edges" | sed 's/^/::notice::/'
-      - name: Read only synthetic measurements from the reverse order
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Check a synthetic hour in twelve five-minute windows
+        shell: bash
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164026272312" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '71b3bac2dc100dbd97f648caf4a2cadb7c39e90e success'
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164026272312/annotations?per_page=100" > "$RUNNER_TEMP/notes"
-      - name: Check reverse order and return counts
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,5):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
-          PY
-          python3 -B benches/capture_slice_report.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/report" 2>"$RUNNER_TEMP/err" || {
-            tail -5 "$RUNNER_TEMP/err" | cut -c1-160 | sed 's/^/::error::/'
-            exit 1
-          }
-          jq -c 'to_entries[] | select(.value|type == "object")' "$RUNNER_TEMP/report" | sed 's/^/::notice::/'
-          python3 -B benches/capture_slice_xruns.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/edges" 2>"$RUNNER_TEMP/detail" || {
-            tail -6 "$RUNNER_TEMP/detail" | cut -c1-200 | sed 's/^/::error::/'
-            exit 1
-          }
-          jq -c 'to_entries[]' "$RUNNER_TEMP/edges" | sed 's/^/::notice::/'
+          python3 -B benches/recording_xrun_replay.py | sed 's/^/::notice::/'
