@@ -65,13 +65,24 @@ def recording_conditions(take):
     if (type(base) is not int or base <= SHORT_NS or type(config.get("active_ns")) is not int
             or config["active_ns"] != (base if mode == "inherited" else SHORT_NS)):
         raise ValueError("unverified capture time slice")
+    cgroup = take["cgroup"]
+    quota = cgroup["quota_us"]
+    period = cgroup.get("period_us")
+    if ((quota is not None and (type(quota) is not int or quota <= 0 or period is None))
+            or (period is not None and (type(period) is not int or period <= 0))):
+        raise ValueError("invalid CPU quota or period")
+    timers = take.get("driver_deadlines", {})
+    if (not isinstance(timers, dict) or "pause" in timers
+            or any(take.get(k) is not None for k in
+                   ("pause", "audio_server_pause", "audio_player_pause", "driver_timer_error"))):
+        raise ValueError("interrupted recording or invalid timer evidence")
     priority = take["priority"]
     load = re.fullmatch(r"allowed=([1-9][0-9]*) encoded=([0-9]+) load_us=([0-9]+)", take["external"])
     if (not load or not take["extra_encoder"] or take["extra_encoder_fps"] != 30
             or priority["encoder_policy"] != "other" or priority["encoder_nice"] or priority["capture_nice"]
             or int(load[2]) != priority["frames"] or priority["frames"] <= 0
             or int(load[3]) != priority["cpu_ns"]//1000 or priority["cpu_ns"] <= 0
-            or take.get("temporary_player") is not None or take.get("audio_server_pause") is not None):
+            or take.get("temporary_player") is not None):
         raise ValueError("unmatched encoder or sampler load")
     if (take["first_input"] != "system" or take["quantum"] is not None or take["player_frames"] != 128
             or take["player_request"] != "128/48000"
@@ -91,7 +102,7 @@ def recording_conditions(take):
                   load_frames=priority["frames"], over_budget=audio["encoder"]["over_budget"],
                   drops=audio["drops"], late_slots=audio["late_slots"], repeats=audio["repeats"])
     check_counts(totals)
-    return mode, (base, int(load[1]), take["cgroup"]["quota_us"]), totals
+    return mode, (base, int(load[1]), quota, period, "driver_deadlines" in take), totals
 
 
 def check_counts(values):
@@ -116,7 +127,7 @@ def compare(takes, *, ordinary=False):
     if modes != modes[::-1] or modes[0] == modes[1] or "inherited" not in modes:
         raise ValueError("expected a balanced four-take order")
     if len(set(settings)) != 1:
-        raise ValueError("inherited slice or CPU allocation changed")
+        raise ValueError("inherited slice, CPU allocation or timer tracing changed")
     result = {}
     for mode in ("inherited", "native" if "native" in modes else "short"):
         totals = Counter()

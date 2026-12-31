@@ -136,6 +136,26 @@ class SliceSummary(TestCase):
         with self.assertRaises(ValueError):
             compare(self.rows)
 
+    def test_same_quota_with_different_periods_changes_cpu_budget(self):
+        for row in self.rows:
+            row["cgroup"] = dict(quota_us=50000, period_us=100000)
+        self.assertEqual(compare(self.rows)["inherited"]["missing"], 128)
+        for period in (50000, 0, True, 100000.0, None):
+            self.rows[2]["cgroup"]["period_us"] = period
+            with self.subTest(period=period), self.assertRaises(ValueError):
+                compare(self.rows)
+        for quota in (0, -1, True, 50000.0):
+            for row in self.rows:
+                row["cgroup"] = dict(quota_us=quota, period_us=100000)
+            with self.assertRaises(ValueError):
+                compare(self.rows)
+
+    def test_prohibit_playback_stalls_and_inconsistent_driver_tracing(self):
+        for change in (dict(audio_player_pause={}), dict(driver_deadlines=dict(pause={})),
+                       dict(driver_deadlines=dict(duplicate_rows=0)), dict(driver_timer_error="lost")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                compare([self.rows[0] | change, *self.rows[1:]])
+
     def test_reject_invalid_or_partial_evidence(self):
         for key, field, value in (("capture_slice", "baseline_ns", 2000000),
                                   ("capture_slice", "active_ns", 2100000), ("capture", "missing", 1),

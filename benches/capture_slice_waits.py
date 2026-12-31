@@ -72,13 +72,11 @@ def matched_load(takes):
     modes, settings, media = zip(*(recording_conditions(t) for t in takes))
     if modes != modes[::-1] or modes[0] == modes[1] or "inherited" not in modes:
         raise ValueError("unbalanced slice order")
-    if len(set(settings)) != 1 or len({"driver_deadlines" in t for t in takes}) != 1:
+    if len(set(settings)) != 1:
         raise ValueError("changed allocation or timer tracing")
     for take in takes:
         sampler = take["paired_workers"]["sampler"]
-        if (take.get("gap_trace") is not True or sampler["delay_us"] != 1000 or sampler["cpu_ns"] <= 0
-                or any(take.get(k) is not None for k in ("pause", "audio_player_pause", "driver_timer_error"))
-                or "pause" in take.get("driver_deadlines", {})):
+        if take.get("gap_trace") is not True or sampler["delay_us"] != 1000 or sampler["cpu_ns"] <= 0:
             raise ValueError("expected uninterrupted paired sampling")
     # Audit each clock, including repeated timestamps. A broken take can
     # invalidate the comparison but must never disappear from its position.
