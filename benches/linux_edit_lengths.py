@@ -44,6 +44,28 @@ def compare(samples, reference, allowance):
     return dict(extra=extra, length_ok=0 <= extra <= allowance, matches=same)
 
 
+def first_pulse(samples):
+    # Detect either channel of the first fixture pulse near five seconds.
+    # Bound the search even if a decoder loses the entire first marker.
+    for index in range(0, min(len(samples), 2*6*48000), 2):
+        if max(abs(samples[index]), abs(samples[index+1])) >= 3000/32768:
+            return index//2
+    raise ValueError("no initial stereo pulse")
+
+
+def mpv_onset(actual, trimmed, frames, padding):
+    if len(trimmed) != 2*frames or len(actual) % 2:
+        raise ValueError("incomplete comparison buffers")
+    nominal = first_pulse(trimmed)
+    observed = first_pulse(actual)
+    shift = observed-nominal
+    # Test the measured shift on the entire audible track independently of
+    # the expected final padding. Keep failures in the original length report.
+    matches = shift >= 0 and memoryview(actual)[2*shift:2*(shift+frames)] == memoryview(trimmed)
+    return dict(trimmed=nominal, default=observed, shift=shift, shifted_matches=matches,
+                remaining_tail=len(actual)//2-shift-frames, padding=padding)
+
+
 def ffmpeg(path):
     raw = subprocess.check_output([
         "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path,
@@ -66,11 +88,15 @@ def verify(directory, seconds):
             reference = stream.read(frames*8)
             if len(reference) != frames*8:
                 raise ValueError("short continuous decode")
+            actual = mpv(path)
+            trimmed = mpv(path, edit=(edit["leading"], frames))
             results.append(dict(
                 **edit, ffmpeg=compare(ffmpeg(path), reference, padding),
                 gst=compare(play(path), reference, 1),
-                mpv=compare(mpv(path), reference, padding),
-                trimmed=compare(mpv(path, edit=(edit["leading"], frames)), reference, 0)))
+                mpv=compare(actual, reference, padding),
+                trimmed=compare(trimmed, reference, 0),
+                onset=mpv_onset(actual, trimmed, frames, padding)))
+            del actual, trimmed
         if len(stream.read(edits[-1]["padding"]*8+1)) != edits[-1]["padding"]*8:
             raise ValueError("incorrect continuous tail")
     return results

@@ -1,7 +1,7 @@
-name: Observe mpv playback clocks at Linux segment boundaries
+name: Locate the first mpv pulse and compare all shifted samples
 on:
   push:
-    branches: [probe/mpv-position-clock-20261231]
+    branches: [probe/mpv-onset-20261231]
 permissions:
   contents: read
 env:
@@ -19,7 +19,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_linux_mpv_clock test_linux_edit_lengths test_linux_cut_players test_full_hd_gst test_av_sync test_av_sync_edits 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_linux_edit_lengths test_linux_cut_players test_full_hd_gst test_av_sync test_av_sync_edits 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Build offline recording fixture
         shell: bash
@@ -32,9 +32,9 @@ jobs:
           docker run --rm -v "$PWD/target/release/examples/segment_soak:/soak:ro" -v "$PWD/benches:/project/benches:ro" debian:trixie-slim sh -ec '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
-              apt-get install -yqq --no-install-recommends python3 ffmpeg mpv
+              apt-get install -yqq --no-install-recommends python3 ffmpeg mpv gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
               /soak /tmp/take 1212 300 --sync-linux-edited 0 0
-              python3 -B /project/benches/linux_mpv_clock.py /tmp/take 1212
+              python3 -B /project/benches/linux_edit_lengths.py /tmp/take 1212
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
           test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 1 || failed=1

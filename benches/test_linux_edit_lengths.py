@@ -4,7 +4,7 @@ from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
-from linux_edit_lengths import compare, layout
+from linux_edit_lengths import compare, layout, mpv_onset
 
 
 class Lengths(unittest.TestCase):
@@ -16,6 +16,20 @@ class Lengths(unittest.TestCase):
                          dict(extra=1, length_ok=True, matches=False))
         self.assertEqual(compare(array("f", [1, 2]), ref, 1),
                          dict(extra=-1, length_ok=False, matches=False))
+
+    def test_marker_delay_separate_from_padding(self):
+        reference = array("f", [0, 0, 0, -0.2, 0, 0])
+        delayed = array("f", [0]*128)+reference+array("f", [0]*896)
+        self.assertEqual(mpv_onset(delayed, reference, 3, 448),
+                         dict(trimmed=1, default=65, shift=64, shifted_matches=True,
+                              remaining_tail=448, padding=448))
+        delayed[133] = 0.1
+        self.assertFalse(mpv_onset(delayed, reference, 3, 448)["shifted_matches"])
+        self.assertFalse(mpv_onset(reference[2:], reference, 3, 0)["shifted_matches"])
+
+    def test_missing_marker(self):
+        with self.assertRaisesRegex(ValueError, "no initial"):
+            mpv_onset(array("f", [0, 0]), array("f", [0.2, 0]), 1, 0)
 
     def test_partial_frames(self):
         with self.assertRaises(ValueError):
