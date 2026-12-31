@@ -1,0 +1,64 @@
+"""A discontinuity remains a failure even when its outer edges match a raw gap."""
+import unittest
+
+from repeat_clocks import STEP_LIMIT, WINDOW_LIMIT
+from test_worker_trace_pair import cycle
+from worker_trace_pair import ProfileBreak, counters, unaligned_xruns
+
+
+class RepeatClocks(unittest.TestCase):
+    def check(self, stamps, pairs=((480, 1920),), *, positions=None, lower=0, driver=1440):
+        records = []
+        for i, ms in enumerate(stamps):
+            block = cycle(i, (int(i >= 3), 4))
+            block[1].update(nsec=round(ms*10**6), position=positions[i] if positions else round(ms*48),
+                            cycle=i, duration=480)
+            records.extend(block)
+        end = (stamps[-1]+1)*10**6
+        with self.assertRaises(ProfileBreak):
+            counters(records, lower, end)
+        clocks = dict(system=pairs, microphone=[])
+        gaps = [dict(prior_frames=480, frames=b-a-480, driver_step=driver) for a, b in pairs]
+        packets = dict(system=dict(gaps=gaps), microphone=dict(gaps=[]))
+        return unaligned_xruns(records, lower, end, gap_pairs=clocks, packets=packets)
+
+    def test_exact_endpoints_do_not_assign_an_xrun_to_a_repeated_cycle(self):
+        report = self.check([1, 10, 30, 30, 30, 40, 50])
+        window, = report["repeat_details"]
+        self.assertEqual(window["exact"], dict(system=0, microphone=None))
+        self.assertEqual(window["partial"], dict(system=[], microphone=[]))
+        self.assertEqual(window["xruns"], dict(system=1, microphone=0))
+        self.assertEqual(window["xruns"], report["repeat_windows"]["xruns"])
+        self.assertEqual([s["clock"] for s in window["steps"]], [960, 0, 0, 480])
+        self.assertEqual([s["position"] for s in window["steps"]], [960, 0, 0, 480])
+        self.assertEqual([s["cycle"] for s in window["steps"]], [1]*4)
+        self.assertEqual(window["position"], 1440)
+
+    def test_partial_or_competing_intervals_and_missing_positions(self):
+        stamps = [1, 10, 30, 30, 40, 50]
+        for kwargs in [dict(pairs=[(480, 1440)]), dict(pairs=[(480, 1920), (1440, 2400)]),
+                       dict(lower=10**7), dict(driver=None), dict(driver=1439),
+                       dict(positions=[1, 480, 1440, 1440, None, 2400])]:
+            with self.subTest(kwargs=kwargs):
+                w, = self.check(stamps, **kwargs)["repeat_details"]
+                self.assertIsNone(w["exact"]["system"])
+                self.assertIn(0, w["partial"]["system"])
+        w, = self.check(stamps, pairs=[(48, 480), (1920, 2400)])["repeat_details"]
+        self.assertEqual(w["partial"]["system"], [])
+
+    def test_rounding_collision_is_not_a_unique_boundary(self):
+        w, = self.check([9.999999, 10, 30, 30, 40, 50])["repeat_details"]
+        self.assertFalse(w["unique"])
+        self.assertIsNone(w["exact"]["system"])
+
+    def test_limits_do_not_truncate_totals(self):
+        stamps = [1, 10] + [30]*(STEP_LIMIT+3) + [40]
+        for k in range(WINDOW_LIMIT):
+            stamps.extend([50+20*k, 50+20*k, 60+20*k])
+        report = self.check(stamps)
+        self.assertEqual(report["repeat_windows"]["count"], WINDOW_LIMIT+1)
+        self.assertEqual(report["omitted_windows"], 1)
+        self.assertEqual(len(report["repeat_details"]), WINDOW_LIMIT)
+        w = report["repeat_details"][0]
+        self.assertEqual(len(w["steps"]), STEP_LIMIT)
+        self.assertEqual(w["omitted"], 4)

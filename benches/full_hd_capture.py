@@ -659,7 +659,8 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             # cannot identify an individual cycle inside a repeated run.
             from worker_trace_pair import unaligned_xruns
             try:
-                totals = unaligned_xruns(records, points[0][1], points[1][0], gap_pairs=pairs)
+                totals = unaligned_xruns(records, points[0][1], points[1][0], gap_pairs=pairs,
+                                         packets=report.get("packets"))
             except (ValueError, KeyError):
                 pass
             else:

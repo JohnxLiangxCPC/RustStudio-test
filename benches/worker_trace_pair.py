@@ -416,7 +416,7 @@ def _gap_counter_bounds(rows, lower, upper, pairs, node):
     return bounds
 
 
-def unaligned_xruns(records, lower, upper, *, gap_pairs=None):
+def unaligned_xruns(records, lower, upper, *, gap_pairs=None, packets=None):
     """Bound runs of repeated times using only distinct, unique observations."""
     rows = _counter_rows(records, lower, upper, allow_equal=True)
     repeats = sum(a[0] == b[0] for a, b in zip(rows, rows[1:]))
@@ -427,6 +427,11 @@ def unaligned_xruns(records, lower, upper, *, gap_pairs=None):
     # change inside a bracket, even if the sequence numbers are consecutive.
     start = 0
     windows = edges = span = 0
+    indices = []
+    if packets is not None:
+        from repeat_clocks import WINDOW_LIMIT, repeat_details
+        if gap_pairs is None:
+            raise ValueError("missing packet clocks")
     names = dict(zip(("system", "microphone"), NODES, strict=True))
     enclosed = dict.fromkeys(names, 0)
     for i in range(1, len(rows)):
@@ -435,6 +440,8 @@ def unaligned_xruns(records, lower, upper, *, gap_pairs=None):
             continue
         if i > start+1:
             windows += 1
+            if packets is not None and len(indices) < WINDOW_LIMIT:
+                indices.append((start, i))
             edges += i-start
             span += stamp-rows[start][0]
             for key, name in names.items():
@@ -447,6 +454,9 @@ def unaligned_xruns(records, lower, upper, *, gap_pairs=None):
     if gap_pairs is not None:
         result["gap_bounds"] = {key: _gap_counter_bounds(rows, lower, upper, gap_pairs[key], node)
                                 for key, node in names.items()}
+    if packets is not None:
+        result["repeat_details"] = repeat_details(records, lower, upper, indices, rows, names, gap_pairs, packets)
+        result["omitted_windows"] = windows - len(indices)
     return result
 
 
