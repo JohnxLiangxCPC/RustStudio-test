@@ -99,7 +99,7 @@ def recovery(events):
                 flagged_status=dict(statuses))
 
 
-def inspect(lines, records, driver, lower, upper, pause=None):
+def inspect(lines, records, driver, lower, upper, pause=None, *, graph=None):
     """Export relative timings only. A log precedes timerfd_settime, not a wakeup."""
     timers = requests(lines, lower, upper)
     events = profile(records, driver, lower, upper)
@@ -136,6 +136,9 @@ def inspect(lines, records, driver, lower, upper, pause=None):
 
     report["repeats"] = [detail(t) for t in repeats[:LIMIT]]
     report["absent"] = [detail(t) for t in missing[:LIMIT]]
+    if graph is not None:
+        from driver_recovery import timeline
+        report["timeline"] = timeline(records, graph, timers, lower, upper, LIMIT)
     if pause is not None:
         start = lower+pause["offset_ns"]
         end = start+pause["observed_ns"]

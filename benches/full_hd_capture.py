@@ -695,7 +695,8 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             try:
                 with driver_log.open() as lines:
                     report["driver_deadlines"] = inspect(lines, records, graph["Dummy-Driver"][0],
-                                                         points[0][1], points[1][0], report.get("audio_server_pause"))
+                                                         points[0][1], points[1][0], report.get("audio_server_pause"),
+                                                         graph=graph)
             except (OSError, ValueError, KeyError, TypeError, IndexError):
                 # Keep the profile failure and independent file checks even if the timer log is incomplete.
                 report["driver_timer_error"] = "invalid driver timer evidence"

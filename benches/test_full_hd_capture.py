@@ -41,7 +41,8 @@ class MinuteTests(unittest.TestCase):
             with self.assertRaises(hd.ProfileBreak):
                 hd.finish(report, "folder", io.StringIO("[]"), {"Dummy-Driver": [42]}, points, 128, "", False,
                           None, driver_log=hd.Path("timer.log"))
-        audit.assert_called_once_with(log.return_value, [], 42, 2, 10, report["audio_server_pause"])
+        audit.assert_called_once_with(log.return_value, [], 42, 2, 10, report["audio_server_pause"],
+                                      graph={"Dummy-Driver": [42]})
         self.assertEqual(report["driver_deadlines"], audit.return_value)
         decode.assert_called_once()
 
