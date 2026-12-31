@@ -175,6 +175,14 @@ impl Desktop {
         if let Some(total) = take.saved_incomplete_frames() {
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             append_audio_cpus(&mut report, take.saved_audio_cpus_at_open, take.saved_audio_cpus);
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            if let Some(files) = take.saved_files() {
+                super::aac_preroll::append_notice(
+                    &mut report,
+                    take.saved_aac_preroll,
+                    files.count.get(),
+                );
+            }
             if let Some(rates) = take.gap_comparison.saved_rates(take) {
                 write!(report, "\n{rates}").unwrap();
             }
@@ -425,6 +433,12 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
         None,
         aac_tail.as_deref(),
     )?;
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    super::aac_preroll::append_notice(
+        &mut report,
+        control.linux_aac_edits(),
+        control.completed_segments(),
+    );
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     append_audio_cpus(&mut report, control.audio_cpus_at_open(), control.audio_cpus_at_stop());
     let Some(inputs) = inputs else {

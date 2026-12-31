@@ -2337,6 +2337,10 @@ fn lite_session() {
             };
             assert!(text.starts_with("Saved take input coverage"));
             assert!(!text.contains(&app.folder));
+            assert_eq!(
+                text.matches("AAC preroll").count(),
+                usize::from(preroll_trial && app.recorder.saved_files().unwrap().count.get() > 1)
+            );
             text.clone()
         };
         let saved = check_saved.then(|| copy_saved(&mut desktop));

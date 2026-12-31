@@ -859,6 +859,10 @@ pub(super) fn retry_private(
         let edits = signal.linux_aac_edit_report().unwrap();
         assert_eq!(timing.lines().filter(|line| *line == edits).count(), 1);
         assert!(!audio.contains("Published AAC extends "));
+        assert_eq!(
+            audio.matches("AAC preroll").count(),
+            usize::from(signal.completed_segments() > 1)
+        );
         println!("{edits}");
     }
     let segment = signal.slowest_finalization().unwrap();

@@ -146,6 +146,8 @@ pub struct Recorder {
     pub saved_inputs: Option<[studio_recorder::InputDiagnostics; 2]>,
     pub(super) saved_mix_returns: Option<String>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(super) saved_aac_preroll: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_audio_cpus_at_open: Option<u32>,
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     pub(super) saved_audio_cpus: Option<u32>,
@@ -163,6 +165,7 @@ impl Recorder {
         self.saved_mix_returns = None;
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         {
+            self.saved_aac_preroll = false;
             self.saved_audio_cpus_at_open = None;
             self.saved_audio_cpus = None;
         }
@@ -570,6 +573,7 @@ impl Recorder {
             self.saved_mix_returns = job.control.mix_interruption_report();
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             {
+                self.saved_aac_preroll = job.control.linux_aac_edits();
                 self.saved_audio_cpus_at_open = job.control.audio_cpus_at_open();
                 self.saved_audio_cpus = job.control.audio_cpus_at_stop();
             }
@@ -817,6 +821,31 @@ mod tests {
             assert_eq!(recorder.cancelled_repeat_folder(), None);
             assert_eq!(recorder.published_folder(), success.then_some("second"));
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn aac_preroll_report_follows_confirmed_files_and_their_original_setting() {
+        let mut app = crate::Desktop::new(false);
+        for (enabled, segments, warn) in [(true, 2, true), (false, 2, false), (true, 1, false)] {
+            app.recorder.aac_preroll = enabled;
+            app.recorder
+                .launch("private-take".into(), [100; 2], move |_| {
+                    Ok(Outcome::Saved { segments })
+                });
+            finish(&mut app.recorder);
+            app.recorder.aac_preroll = !enabled;
+            let report = app.audio_report();
+            assert_eq!(report.matches("AAC preroll").count(), usize::from(warn));
+            assert_eq!(report.contains("64 ms"), warn);
+            assert_eq!(report.contains("MP4 edit lists"), warn);
+            assert!(!report.contains("private-take"));
+        }
+        app.recorder
+            .launch("preview".into(), [100; 2], |_| Ok(Outcome::Cancelled));
+        finish(&mut app.recorder);
+        assert!(!app.recorder.saved_aac_preroll);
+        assert!(!app.audio_report().contains("AAC preroll"));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
