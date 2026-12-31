@@ -41,6 +41,23 @@ def observe(log=LOG, *, absent=False, count=1, timed=False, rises=(3, 5), both=F
 
 
 class CycleLoss(unittest.TestCase):
+    def test_pending_read_counts_use_only_unique_input_gaps_and_sampled_waits(self):
+        from full_hd_dispatch import pending_lines
+
+        track = dict(losses=[dict(start=0, frames=3), dict(start=3, frames=2, gap=0),
+                             dict(start=5, frames=2, gap=1), dict(start=7, frames=5, gap=2)],
+                     gaps=[dict(prior_frames=128, wait_ns=t) for t in (None, 2_666_666, 2_666_667)])
+        row = dict(start=1, frames=9, system="underrun", microphone="expired")
+        tracks = dict(system=track, microphone=track, other_reads=[row])
+        self.assertEqual(pending_lines(tracks), [
+            "System audio pending during shared loss: 7 of 9 mix frames also fall inside a unique packet timestamp gap. "
+            "Capture runnable wait reached one packet period for 3 of 5 frames with timing."])
+        row["frames"] += 3
+        with self.assertRaisesRegex(ValueError, "outside mixed"):
+            pending_lines(tracks)
+        tracks["other_reads"] = None
+        self.assertEqual(pending_lines(tracks), [])
+
     def test_simultaneous_holes_require_shared_positions_and_joint_totals(self):
         from full_hd_cycles import buffered_holes
 

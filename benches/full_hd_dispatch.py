@@ -232,6 +232,39 @@ def shared_packet_lines(tracks):
             f"on one for {one}, on neither for {neither}. Incomplete timing for {unknown} frames."]
 
 
+def pending_lines(tracks):
+    """Recompute wait coverage from raw gap owners of mixed positions."""
+    lines = []
+    for name, label in (("system", "System audio"), ("microphone", "Microphone")):
+        total = matched = timed = long = 0
+        route = tracks[name]
+        for read in tracks.get("other_reads") or ():
+            if read[name] != "underrun":
+                continue
+            total += read["frames"]
+            a, b = read["start"], read["start"]+read["frames"]
+            covered = 0
+            for loss in route["losses"]:
+                frames = max(0, min(b, loss["start"]+loss["frames"])-max(a, loss["start"]))
+                covered += frames
+                if not frames or "gap" not in loss:
+                    continue
+                matched += frames
+                gap = route["gaps"][loss["gap"]]
+                wait, period = gap["wait_ns"], gap["prior_frames"]
+                if wait is not None and period > 0:
+                    timed += frames
+                    if wait*48000 >= period*10**9:
+                        long += frames
+            if covered != read["frames"]:
+                raise ValueError("pending read outside mixed positions")
+        if total:
+            lines.append(f"{label} pending during shared loss: {matched} of {total} mix frames also fall inside "
+                         f"a unique packet timestamp gap. Capture runnable wait reached one packet period "
+                         f"for {long} of {timed} frames with timing.")
+    return lines
+
+
 def verify_recorder(text, tracks):
     """Check recorder-only summaries on both sides of a profile failure."""
     expected, trailing = [], []
@@ -269,6 +302,8 @@ def verify_recorder(text, tracks):
         raise ValueError("missing simultaneous buffer hole trace")
     if sum(tracks["shared_empty"].values()) and "other_reads" not in tracks:
         raise ValueError("missing shared read trace")
+    if [s for s in text.splitlines() if " pending during shared loss: " in s] != pending_lines(tracks):
+        raise ValueError("pending wait report disagrees with packet gaps")
     verify_long_waits(text, tracks)
     verify_short_waits(text, tracks)
     if [s for s in text.splitlines() if " had one earlier ready poll " in s] != ready_lines(tracks):
