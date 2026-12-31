@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from native_external_load import Competition, plans, restart_report
 from pipewire_retry_recording import trial
-from rotation_timing import cut_frame
+from rotation_timing import cut_frame, file_sync_timings
 
 
 def recording():
@@ -15,6 +15,34 @@ def recording():
                 for i, start, frames in ((2, 46528, 48128), (3, 94656, 1344))]
         history[n] = dict(cuts=cuts, weak_positions=[])
     return dict(segments=3, windows=200, weak_positions=[], history=history)
+
+
+class FileSync(unittest.TestCase):
+    active = "MP4 sync during encoding: segments 1, total 0.732 ms, peak 0.732 ms on segment 1"
+    drain = "MP4 sync during drain: segments 2, total 207.400 ms, peak 206.608 ms on segment 2"
+    final = dict(segment=2, sync_ms=206.608, total_ms=207.65)
+
+    def test_delayed_packets_can_finish_more_than_one_file(self):
+        text = self.active + "\n" + self.drain
+        data = file_sync_timings(text, 3, self.final, rotation=dict(segment=1, sync_ns=732499))
+        self.assertEqual(data["drain"]["total_us"], 207400)
+        self.assertEqual(data["encoding"]["peak_us"], 732)
+        for invalid in (text.replace("207.400", "206.607"), text.replace("206.608", "206.609"),
+                        text.replace("segment 2", "segment 1"), text.replace("207.400", "500.000"),
+                        text + "\n" + self.active, self.drain + "\n" + self.active):
+            with self.assertRaises(ValueError):
+                file_sync_timings(invalid, 3, self.final)
+        with self.assertRaisesRegex(ValueError, "rotation"):
+            file_sync_timings(text, 3, self.final, rotation=dict(segment=1, sync_ns=731499))
+
+    def test_no_invented_empty_phase_on_success_or_failure(self):
+        final = dict(segment=1, sync_ms=.732, total_ms=2)
+        self.assertEqual(list(file_sync_timings(self.active.replace("encoding", "drain"), 1, final)), ["drain"])
+        self.assertEqual(list(file_sync_timings(self.active, 1, final, complete=False)), ["encoding"])
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            file_sync_timings(self.active, 1, final)
+        with self.assertRaises(ValueError):
+            file_sync_timings("", 1, final, complete=False)
 
 
 class RotationFrame(unittest.TestCase):

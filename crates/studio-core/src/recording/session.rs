@@ -176,6 +176,12 @@ impl RecordingSession {
         self.progress.clone()
     }
 
+    /// Mark the end of regular frame submissions before writing delayed
+    /// encoder packets. A stop request may precede this by many queued frames.
+    pub fn begin_encoder_drain(&mut self) {
+        self.progress.begin_encoder_drain();
+    }
+
     /// Only for offline tests. A single job must complete both files and
     /// uses one encoder pair. Live outputs require independent workers.
     pub fn diagnostic(directory: &Path) -> io::Result<Self> {

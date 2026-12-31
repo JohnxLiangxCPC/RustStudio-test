@@ -222,7 +222,11 @@ fn disk_full_in_trailer_or_sync_never_publishes_second_segment() {
         let progress = sink.progress.clone();
         let first = progress.slowest_finalization().unwrap();
         assert_eq!(first.segment, 1);
+        progress.begin_encoder_drain();
         let error = sink.finish().unwrap_err();
+        let [active, drain] = progress.file_sync_timings();
+        assert_eq!(active.unwrap().count, 1);
+        assert_eq!(drain, None);
         assert_eq!(progress.slowest_finalization(), Some(first));
         assert_eq!(progress.time_to_finish(stop), None);
         assert_eq!(progress.completed_segments(), 1);

@@ -8,7 +8,8 @@ mod progress;
 mod session;
 use progress::Phase;
 pub use progress::{
-    PublishedAudioSpan, RecordingProgress, SegmentTiming, StorageIssue, StorageShortfall,
+    FileSyncTiming, PublishedAudioSpan, RecordingProgress, SegmentTiming, StorageIssue,
+    StorageShortfall,
 };
 pub use session::{RecordingSession, StorageEstimate};
 pub use studio_media::codec::{RecordingMode, RecordingProfile};

@@ -2407,6 +2407,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             row["standalone" if standalone else "retry"] = inspect(
                 output, fps, row["retry_frames"], gap=row.get("gap"), cut=cut, gaps=row.get("gaps"),
                 retry=not standalone, history=row.get("tail_history", False), edited=edited, shared=shared)
+            if external is not None:
+                from rotation_timing import file_sync_timings
+                row["syncs"] = file_sync_timings(text, row["standalone"]["segments"],
+                                                  row["native"]["timing"]["finalization"],
+                                                  rotation=row["rotation"])
             if standalone and edited:
                 from retry_edits import verify_report
                 row["presented"] = verify_report(text, row["standalone"]["edits"])

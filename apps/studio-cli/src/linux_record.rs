@@ -156,6 +156,7 @@ impl Encoder {
         if self.frames != expected {
             return Err(io::Error::other("incomplete Linux recording"));
         }
+        self.output.begin_encoder_drain();
         // Flush the delayed signal followed by only enough padding to
         // complete the last 1024-sample packet.
         self.samples(&[[0.0; 2]; AAC_DELAY])?;

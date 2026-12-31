@@ -31,6 +31,41 @@ def rotation_peak(output, worker, slow_frames):
                              **{f"{key}_ns": ns for key, ns in parts.items()}))
 
 
+def file_sync_timings(output, segments, finalization, *, rotation=None, complete=True):
+    """Check each phase against published files, including final cuts made during drain."""
+    lines = [s for s in output.splitlines() if s.startswith("MP4 sync during")]
+    phases = {}
+    offset = 0
+    for line in lines:
+        match = re.fullmatch(
+            r"MP4 sync during (encoding|drain): segments ([1-9]\d{0,9}), total (\d{1,23}\.\d{3}) ms, "
+            r"peak (\d{1,23}\.\d{3}) ms on segment ([1-9]\d{0,9})", line)
+        if not match or "drain" in phases or match[1] in phases:
+            raise ValueError("invalid MP4 sync phase")
+        name, count, segment = match[1], int(match[2]), int(match[5])
+        total, peak = [int(ms.replace(".", "")) for ms in (match[3], match[4])]
+        # Each rounded millisecond value has a half-microsecond uncertainty.
+        if (not offset < segment <= offset + count <= segments or peak > total
+                or (count == 1 and peak != total) or 2 * total - 1 > count * (2 * peak + 1)
+                or peak > round(finalization["total_ms"] * 1000)):
+            raise ValueError("inconsistent MP4 sync phase")
+        if offset < finalization["segment"] <= offset + count:
+            measured = round(finalization["sync_ms"] * 1000)
+            if measured > peak or (segment == finalization["segment"] and measured != peak):
+                raise ValueError("MP4 sync disagrees with finalization")
+        if name == "encoding" and rotation is not None:
+            delta = rotation["sync_ns"] - peak * 1000
+            if (rotation["segment"] > count or delta > 500
+                    or (rotation["segment"] == segment and delta < -500)):
+                raise ValueError("MP4 sync disagrees with rotation")
+        phases[name] = dict(segments=count, total_us=total, peak_us=peak, segment=segment)
+        offset += count
+    if (not 0 < segments < 2**32 or offset != segments or not 1 <= finalization["segment"] <= segments
+            or (complete and "drain" not in phases) or (rotation is not None and "encoding" not in phases)):
+        raise ValueError("incomplete MP4 sync coverage")
+    return phases
+
+
 def cut_frame(output, worker):
     """Pair finalization with its own worker stages, even when another frame peaks."""
     peak = rotation_peak(output, worker, ())

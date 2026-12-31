@@ -74,12 +74,49 @@ struct Publication {
     last_audio_edit: Option<Range<u64>>,
 }
 
+/// File synchronization for completed MP4s within one encoder phase.
+/// Equal peak durations retain the first segment in publication order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileSyncTiming {
+    pub count: u32,
+    pub total: Duration,
+    pub peak: Duration,
+    pub segment: u32,
+}
+
+#[derive(Default)]
+struct Finalizations {
+    slowest: Option<SegmentTiming>,
+    draining: bool,
+    syncs: [Option<FileSyncTiming>; 2],
+}
+
+impl Finalizations {
+    fn observe(&mut self, timing: SegmentTiming) {
+        if self.slowest.is_none_or(|old| timing.total() > old.total()) {
+            self.slowest = Some(timing);
+        }
+        let phase = self.syncs[usize::from(self.draining)].get_or_insert(FileSyncTiming {
+            count: 0,
+            total: Duration::ZERO,
+            peak: timing.sync,
+            segment: timing.segment,
+        });
+        phase.count += 1;
+        phase.total += timing.sync;
+        if timing.sync > phase.peak {
+            phase.peak = timing.sync;
+            phase.segment = timing.segment;
+        }
+    }
+}
+
 struct Shared {
     directory: PathBuf,
     completed: AtomicU32,
     video_ticks: AtomicU64,
     publication: Mutex<Publication>,
-    slowest: Mutex<Option<SegmentTiming>>,
+    finalizations: Mutex<Finalizations>,
     finished: OnceLock<Instant>,
 }
 
@@ -110,7 +147,7 @@ impl RecordingProgress {
             completed: AtomicU32::new(0),
             video_ticks: AtomicU64::new(0),
             publication: Mutex::default(),
-            slowest: Mutex::new(None),
+            finalizations: Mutex::default(),
             finished: OnceLock::new(),
         }))
     }
@@ -211,7 +248,24 @@ impl RecordingProgress {
     /// Read after the worker joins. Failed finalization or cleanup does
     /// not replace a completed measurement or change the publication count.
     pub fn slowest_finalization(&self) -> Option<SegmentTiming> {
-        *self.0.slowest.lock().unwrap_or_else(|e| e.into_inner())
+        self.finalizations().slowest
+    }
+
+    fn finalizations(&self) -> std::sync::MutexGuard<'_, Finalizations> {
+        self.0
+            .finalizations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn begin_encoder_drain(&self) {
+        self.finalizations().draining = true;
+    }
+
+    /// Encoding and drain, in that order. Only writers marking the start
+    /// of the drain separate the two phases. Empty phases have no timing.
+    pub fn file_sync_timings(&self) -> [Option<FileSyncTiming>; 2] {
+        self.finalizations().syncs
     }
 
     pub(super) fn finalized(&self, trailer: Duration, sync: Duration, publication: Duration) {
@@ -221,10 +275,7 @@ impl RecordingProgress {
             sync,
             publication,
         };
-        let mut peak = self.0.slowest.lock().unwrap_or_else(|e| e.into_inner());
-        if peak.is_none_or(|old| timing.total() > old.total()) {
-            *peak = Some(timing);
-        }
+        self.finalizations().observe(timing);
     }
 
     pub(super) fn phase(&self, phase: Phase) {
@@ -511,6 +562,37 @@ mod tests {
             (ms(2), ms(8), ms(3))
         );
         assert_eq!(progress.completed_segments(), 4);
+    }
+
+    #[test]
+    fn file_sync_separates_encoding_and_drain_from_total_finalization() {
+        let progress = RecordingProgress::new(Path::new("demo"));
+        assert_eq!(progress.file_sync_timings(), [None, None]);
+        let ms = Duration::from_millis;
+        for (segment, trailer, sync) in [(1, 500, 1), (2, 0, 9), (3, 0, 9), (4, 0, 0), (5, 0, 207)]
+        {
+            if segment >= 4 {
+                progress.begin_encoder_drain();
+            }
+            progress.published([48_000; 2], None);
+            progress.finalized(ms(trailer), ms(sync), ms(1));
+            if segment == 4 {
+                let drain = progress.file_sync_timings()[1].unwrap();
+                assert_eq!((drain.count, drain.peak, drain.segment), (1, ms(0), 4));
+            }
+        }
+        let [Some(active), Some(drain)] = progress.file_sync_timings() else {
+            panic!("missing phase");
+        };
+        assert_eq!(
+            (active.count, active.total, active.peak, active.segment),
+            (3, ms(19), ms(9), 2)
+        );
+        assert_eq!(
+            (drain.count, drain.total, drain.peak, drain.segment),
+            (2, ms(207), ms(207), 5)
+        );
+        assert_eq!(progress.slowest_finalization().unwrap().segment, 1);
     }
 
     #[test]

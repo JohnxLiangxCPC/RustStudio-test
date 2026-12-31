@@ -6,6 +6,7 @@
 ))]
 mod aac_restart;
 mod backlog;
+mod file_sync;
 mod overlay;
 pub use backlog::EncoderBacklog;
 mod interrupted_mix;

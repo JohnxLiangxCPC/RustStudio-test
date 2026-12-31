@@ -1075,6 +1075,9 @@ fn report_interruption(control: &Control) {
     if let Some(pictures) = control.picture_use() {
         eprintln!("{pictures}");
     }
+    if let Some(sync) = control.file_sync_report() {
+        eprintln!("{sync}");
+    }
     if let Some(timing) = control.slowest_finalization() {
         eprintln!("{}", studio_recorder::finalization_report(timing));
     }
@@ -2000,6 +2003,9 @@ fn main() -> ExitCode {
                                     }
                                     if let Some(pictures) = current.picture_use() {
                                         println!("{pictures}");
+                                    }
+                                    if let Some(sync) = current.file_sync_report() {
+                                        println!("{sync}");
                                     }
                                     if let Some(timing) = current.slowest_finalization() {
                                         println!("{}", studio_recorder::finalization_report(timing));
