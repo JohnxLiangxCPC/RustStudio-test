@@ -275,12 +275,17 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
           recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False,
           paired_delay_us=None, encoder_batch=False, capture_slice=None, no_profiler=False,
-          trace_driver_timers=False, player_pause_ms=None):
+          trace_driver_timers=False, player_pause_ms=None, packet_clocks_only=False):
     from cut_pressure import Load
     from native_priority import recorder_error
-    if no_gap_trace and (trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
-                         or aac_edits or temporary_player is not None or recorder_lock or recorder_nice is not None):
-        raise ValueError("ordinary recording cannot use tracing scenarios")
+    if packet_clocks_only:
+        if no_gap_trace or capture_slice is not None:
+            raise ValueError("packet clocks need the recorder gap trace without a time slice experiment")
+        no_profiler = True
+    if (no_gap_trace or packet_clocks_only) and (
+            trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
+            or aac_edits or temporary_player is not None or recorder_lock or recorder_nice is not None):
+        raise ValueError("selected recording mode cannot use additional tracing scenarios")
     if trace_driver_timers and (not trace_cycles or temporary_player is not None
                                 or not (quantum == 128 or quantum is None and player_frames == 128)):
         raise ValueError("driver timers require cycle tracing and a continuous 128-frame period")
@@ -303,9 +308,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         raise ValueError("sampling delay requires paired workers")
     if paired_workers and not trace_cycles:
         raise ValueError("paired workers require cycle tracing")
-    if no_profiler and (not no_gap_trace or quantum is not None or server_pause_ms is not None
+    if no_profiler and (not (no_gap_trace or packet_clocks_only) or quantum is not None or server_pause_ms is not None
                         or paired_workers or gst_aac):
-        raise ValueError("unprofiled recording requires ordinary output and negotiated periods")
+        raise ValueError("unprofiled recording requires ordinary or packet-only output and negotiated periods")
     if capture_slice is not None and (capture_slice not in ("inherited", "short", "native")
                                       or (capture_slice == "native" and not no_profiler
                                           and not (aac_edits and decode_audio_gaps))
@@ -603,6 +608,14 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             raise ValueError("invalid producer counters")
         report["production"] = dict(slots=slots, frames=frames, busy=busy, skipped=slots-frames-busy)
         if no_profiler:
+            if packet_clocks_only:
+                from full_hd_cycles import packet_only
+                from full_hd_dispatch import verify_packet_clocks, verify_recorder
+                report["stage"] = "packet clocks"
+                packets = packet_only(text, SECONDS * RATE)
+                verify_recorder(text, packets)
+                report["packet_clocks"] = verify_packet_clocks(text, packets)
+                report["packets"] = packets
             finish_ordinary(report, folder, points)
             return
         profiler.send_signal(signal.SIGINT)
@@ -896,6 +909,8 @@ if __name__ == "__main__":
                         help="start only the extra test encoder with SCHED_BATCH and nice 0")
     parser.add_argument("--extra-encoder-nice", type=int, choices=(0, 10, 19),
                         help="set and verify only the extra encoder's nice value")
+    parser.add_argument("--packet-clocks-only", action="store_true",
+                        help="check shared packet times from recorder traces without pw-profiler")
     parser.add_argument("--no-profiler", action="store_true",
                         help="skip pw-profiler for ordinary negotiated recordings and read worker counters twice")
     parser.add_argument("--no-gap-trace", action="store_true",
@@ -968,7 +983,8 @@ if __name__ == "__main__":
               recorder_nice=args.recorder_nice, no_gap_trace=args.no_gap_trace, expect_first=args.expect_first,
               server_pause_ms=args.audio_server_pause_ms, player_pause_ms=args.audio_player_pause_ms,
               paired_workers=args.paired_workers,
-              paired_delay_us=args.paired_delay_us, capture_slice=args.capture_slice, no_profiler=args.no_profiler)
+              paired_delay_us=args.paired_delay_us, capture_slice=args.capture_slice, no_profiler=args.no_profiler,
+              packet_clocks_only=args.packet_clocks_only)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

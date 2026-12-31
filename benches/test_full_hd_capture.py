@@ -93,6 +93,12 @@ class MinuteTests(unittest.TestCase):
             hd.finish_ordinary(result, "folder", [before, after])
         self.assertEqual(result["stage"], "decoding")
 
+    def test_recorder_only_clock_check_excludes_profiler_and_untraced_modes(self):
+        for options in (dict(no_gap_trace=True), dict(trace_cycles=True), dict(trace_wakeups=True),
+                        dict(capture_slice="native"), dict(paired_workers=True), dict(reference_pause=True)):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                hd.trial(None, None, None, None, {}, packet_clocks_only=True, **options)
+
     def test_unprofiled_rejects_missing_ordinary_mode_and_graph_claims(self):
         for quantum, options in ((None, {}), (128, dict(no_gap_trace=True)),
                                  (None, dict(no_gap_trace=True, trace_cycles=True)),

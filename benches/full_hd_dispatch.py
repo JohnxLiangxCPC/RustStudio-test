@@ -276,6 +276,41 @@ def shared_packet_lines(tracks):
             f"on one for {one}, on neither for {neither}. Incomplete timing for {unknown} frames."]
 
 
+def verify_packet_clocks(text, tracks):
+    """Compare the recorder's 48 kHz boundaries without using profiler indices."""
+    from recording_xruns import gap_history
+
+    def windows(name):
+        result = {}
+        pairs, _ = gap_history(text, name)
+        for (a, b), gap in zip(pairs, tracks[name]["gaps"], strict=True):
+            size = gap["frames"]
+            if size <= 0 or not size == gap["prior_frames"] == gap["shared_frames"]:
+                continue
+            key = gap["start"], size
+            if key in result:
+                raise ValueError("duplicate shared packet clock")
+            span = int(b)-int(a)
+            result[key] = (int(a), int(b)) if span == gap["driver_step"] == 2*size else None
+        return result
+
+    left, right = windows("system"), windows("microphone")
+    totals = dict(matched=0, different=0, unverified=0)
+    for key in left.keys() & right.keys():
+        if left[key] is None or right[key] is None:
+            group = "unverified"
+        else:
+            group = "matched" if left[key] == right[key] else "different"
+        totals[group] += key[1]
+    expected = []
+    if sum(totals.values()):
+        expected.append(f"Graph timestamps matched for {totals['matched']} shared frames, "
+                        f"differed for {totals['different']} and could not be verified for {totals['unverified']}.")
+    if re.findall(r"^Graph timestamps matched .*$", text, re.M) != expected:
+        raise ValueError("wrong shared packet clocks")
+    return totals
+
+
 def pending_lines(tracks):
     """Recompute wait coverage from raw gap owners of mixed positions."""
     lines = []

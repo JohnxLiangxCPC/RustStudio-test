@@ -673,6 +673,30 @@ class ReferencePause(unittest.TestCase):
 
 
 class SharedPacketReport(unittest.TestCase):
+    def test_packet_clocks_require_raw_driver_and_mix_agreement(self):
+        from full_hd_dispatch import verify_packet_clocks
+        text = ""
+        tracks = {}
+        for name in ("system", "microphone"):
+            text += f"{name} gap trace: 5 intervals, 0 omitted\n"
+            gaps = []
+            for i in range(5):
+                start = 512*i + int(i == 1 and name == "microphone")
+                text += f"{name} gap cycles: {start} to {start+256}, missing 128 input frames\n"
+                gaps.append(dict(start=512*i, frames=128, prior_frames=128, shared_frames=128, driver_step=256))
+            tracks[name] = dict(gaps=gaps)
+        gaps[2]["driver_step"] = None
+        gaps[3]["shared_frames"] = 127
+        gaps[4]["start"] += 1
+        line = "Graph timestamps matched for 128 shared frames, differed for 128 and could not be verified for 128.\n"
+        self.assertEqual(verify_packet_clocks(text+line, tracks), dict(matched=128, different=128, unverified=128))
+        for bad in ("", line*2, line.replace("for 128 shared", "for 256 shared")):
+            with self.assertRaisesRegex(ValueError, "wrong shared"):
+                verify_packet_clocks(text+bad, tracks)
+        gaps[1]["start"] = 0
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            verify_packet_clocks(text+line, tracks)
+
     def test_disjoint_timing_groups_ignore_partial_and_shifted_losses(self):
         from full_hd_dispatch import shared_packet_lines
 
