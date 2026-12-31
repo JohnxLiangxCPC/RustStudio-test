@@ -41,6 +41,31 @@ def observe(log=LOG, *, absent=False, count=1, timed=False, rises=(3, 5), both=F
 
 
 class CycleLoss(unittest.TestCase):
+    def test_return_prefix_matches_packet_identity_late_buckets_and_mixer_losses(self):
+        from full_hd_cycles import late_prefixes
+
+        line = "microphone gap late prefix: 0 packet 1 corrected 470 to 598, mix cursor 480, late 10, ahead 118 frames"
+        report = ("microphone gap native: 0 packet 1 driver 384, available 1 to 1\n"
+                  "microphone gap late: 0 packet 1 prior accepted [0, 0, 0], next accepted [10, 0, 0], dispatch interval 42 ns\n"
+                  + line)
+        track = dict(gaps=[dict(start=214, frames=256)], losses=[dict(start=214, frames=256),
+                     dict(start=470, frames=10), dict(start=598, frames=4)])
+        late_prefixes(report, "microphone", track, 960)
+        self.assertEqual(track["gaps"][0]["late_prefix"], dict(
+            packet=1, start=470, cursor=480, end=598, corrected_minus_raw=0,
+            late_in_mix=10, ahead_in_mix=118, available=118))
+        track["losses"].insert(2, dict(start=554, frames=2))
+        late_prefixes(report, "microphone", track, 560)
+        self.assertEqual(track["gaps"][0]["late_prefix"]["available"], 78)
+        for invalid in (report+"\n"+line, report.replace("next accepted", "next rejected"),
+                        report.replace("10, 0, 0", "0, 10, 0"), report.replace("driver", "clock"),
+                        report.replace("cursor 480", "cursor 481"), report.replace("ahead 118", "ahead 117")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                late_prefixes(invalid, "microphone", track, 960)
+        track["losses"][1]["frames"] -= 1
+        with self.assertRaisesRegex(ValueError, "outside mixer losses"):
+            late_prefixes(report, "microphone", track, 960)
+
     def test_pending_read_counts_use_only_unique_input_gaps_and_sampled_waits(self):
         from full_hd_dispatch import pending_lines
 

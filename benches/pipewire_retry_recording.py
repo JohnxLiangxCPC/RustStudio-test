@@ -255,6 +255,25 @@ def check_recording_waits(text, shared, exclusive, edges):
     return sum("capture wait overlap" in line for line in lines)
 
 
+def gap_decisions(text, source, index, packet):
+    """Older traces report both clock decisions only on the gap pair."""
+    pairs = re.findall(rf"^{source} gap late: {index} (.*)$", text, re.M)
+    if pairs:
+        pair, = pairs
+        if pair != f"packet {packet} unavailable":
+            counts = r"(accepted|rejected) \[(\d+), (\d+), (\d+)\]"
+            match = re.fullmatch(rf"packet {packet} prior {counts}, next {counts}, "
+                                 r"dispatch interval -?\d+ ns", pair)
+            if not match:
+                raise ValueError("unexpected first packet in late trace")
+            for group in (1, 5):
+                bins = [int(match[group+i]) for i in range(1, 4)]
+                if match[group] == "rejected" and any(bins):
+                    raise ValueError("late frames attributed to a rejected packet")
+            return match[1], match[5], bins
+    return None
+
+
 def unilateral_losses(text, take, shared, edges, *, check_waits=False):
     """Separate either input's actual mixer misses from coincident raw timestamp jumps."""
     from audio_gaps import mix_losses

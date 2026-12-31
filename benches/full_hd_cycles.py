@@ -411,6 +411,48 @@ def other_reads(text, mix, total, holes):
     return spans
 
 
+def late_prefixes(text, name, track, total):
+    """Confirm new late positions and count available suffix positions separately."""
+    import re
+    from pipewire_retry_recording import gap_decisions
+
+    header = f"{name} gap late prefix:"
+    last = -1
+    for line in text.splitlines():
+        if not line.startswith(header):
+            continue
+        match = re.fullmatch(
+            rf"{header} (\d{{1,2}}) packet (\d{{1,20}}) corrected (-?\d{{1,20}}) to (-?\d{{1,20}}), "
+            r"mix cursor (\d{1,20}), late (\d{1,5}), ahead (\d{1,5}) frames", line)
+        if not match:
+            raise ValueError("invalid late packet prefix")
+        i, packet, start, end, cursor, late, ahead = map(int, match.groups())
+        if (not last < i < len(track["gaps"]) or not 0 <= start < cursor < end < 2**64
+                or cursor % 480 or cursor-start != late or end-cursor != ahead or late > 9600):
+            raise ValueError("inconsistent late packet boundaries")
+        last = i
+        ids = re.findall(rf"^{name} gap native: {i} packet (\d+) driver ", text, re.M)
+        decisions = gap_decisions(text, name, i, packet)
+        bins = [min(480, late), min(1920, max(0, late-480)), max(0, late-2400)]
+        if ids != [str(packet)] or not decisions or decisions[1:] != ("accepted", bins):
+            raise ValueError("late prefix disagrees with packet clocks")
+
+        def missing(a, b):
+            return sum(max(0, min(b, r["start"]+r["frames"])-max(a, r["start"])) for r in track["losses"])
+
+        # A closing partial block may already have been read beyond the
+        # recorded interval. Only inspect positions in the requested mix.
+        measured = max(0, min(total, cursor)-start)
+        if missing(start, min(total, cursor)) != measured:
+            raise ValueError("late prefix outside mixer losses")
+        tail = max(0, min(total, end)-cursor)
+        gap = track["gaps"][i]
+        gap["late_prefix"] = dict(packet=packet, start=start, cursor=cursor, end=end,
+                                  corrected_minus_raw=start-gap["start"]-gap["frames"],
+                                  late_in_mix=measured, ahead_in_mix=tail,
+                                  available=tail-missing(cursor, min(total, end)))
+
+
 def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
     from lite_mixer_onsets import mix_origin
 
@@ -437,6 +479,7 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
                 data["losses"].extend(split_loss(part, name, data["gaps"], spans, cycles, node, base))
         if sum(r["frames"] for r in data["losses"]) != mix[name+"_only"] + mix["shared"]:
             raise ValueError("incomplete mixer attribution")
+        late_prefixes(text, name, data, total)
         data["empty_mix"] = empty_coverage(data["gaps"], data["losses"])
         if origin is not None:
             pairs, _ = gap_history(text, name)
