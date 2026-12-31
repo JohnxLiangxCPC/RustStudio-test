@@ -109,9 +109,21 @@ def gap_timing_summary(track, result):
 
 def track_summary(track, mixed):
     missing = integer(track, "missing")
-    if missing >= mixed or missing != sum(integer(track, k) for k in ("expired", "holes", "underrun")):
+    loss = {kind: integer(track, kind) for kind in ("expired", "holes", "underrun")}
+    if missing >= mixed or missing != sum(loss.values()):
         raise ValueError("inconsistent missing frames")
-    result = dict(missing=missing, resyncs=integer(track, "resyncs"), clock=None, coverage=None)
+    result = dict(missing=missing, loss=loss, resyncs=integer(track, "resyncs"), clock=None, coverage=None)
+    if "late" in track:
+        # Late arrivals are already part of underrun, including on a fresh take.
+        late = track["late"]
+        fields = ("within_10ms", "through_50ms", "through_200ms")
+        if not isinstance(late, dict) or set(late) != {"total", *fields}:
+            raise ValueError("invalid late frame buckets")
+        total = integer(late, "total")
+        buckets = {key: integer(late, key) for key in fields}
+        if total > loss["underrun"] or total != sum(buckets.values()):
+            raise ValueError("inconsistent late frames")
+        result["late"] = dict(total=total, **buckets)
     if "runnable_waits" in track:
         result["runnable_waits"] = runnable_summary(track)
     if "gap_lateness" in track or "dequeue_phases" in track:
@@ -171,6 +183,8 @@ def capture(report, *, baseline):
     traced = [name for name in INPUTS if "runnable_waits" in tracks[name]]
     if traced and (len(traced) != len(INPUTS) or report.get("report_type") == "offline_clock_replay"):
         raise ValueError("expected a complete dual-input scheduler trace from a live capture")
+    if ("late" in tracks["system"]) != ("late" in tracks["microphone"]):
+        raise ValueError("missing late frames for one input")
     if any("gap_lateness" in t for t in tracks.values()):
         if any(integer(report[k], "timestamp_gaps") and "gap_lateness" not in tracks[k] for k in INPUTS):
             raise ValueError("missing late gap groups for one input")
@@ -190,7 +204,8 @@ def capture(report, *, baseline):
     else:
         needs.append("no_pulse_comparison")
     result = dict(requested_seconds=seconds, mixed_frames=frames, any_missing=system+mic-both,
-                  both_missing=both, tracks=tracks, pulses=pulses, limitations=needs)
+                  both_missing=both, only_missing=dict(system=system-both, microphone=mic-both),
+                  tracks=tracks, pulses=pulses, limitations=needs)
     if "worker" in report:
         if report.get("report_type") is not None:
             raise ValueError("unexpected worker counters in offline replay")
@@ -248,6 +263,9 @@ def stopped(report):
         raise ValueError("shared interruption totals disagree")
     result = dict(requested_seconds=seconds, mixed_frames=frames, missing=missing, markers=markers,
                   both_missing=both if shared else None, ending_frames=ending)
+    if shared:
+        result["only_missing"] = {k: n-both for k, n in missing.items()}
+        result["any_missing"] = sum(missing.values()) - both
     if "interrupted_worker" in report:
         if ending is None or not shared:
             raise ValueError("interrupted worker needs a measured ending and shared loss")

@@ -105,7 +105,30 @@ class DeviceReview(unittest.TestCase):
         row["system"].update(missing=100, holes=100)
         row["microphone"].update(missing=80, expired=80)
         row["both_missing"] = 60
-        self.assertEqual(review(row, "physical")["baseline"]["any_missing"], 120)
+        result = review(row, "physical")["baseline"]
+        self.assertEqual(result["any_missing"], 120)
+        self.assertEqual(result["only_missing"], dict(system=40, microphone=20))
+        self.assertNotIn("late", result["tracks"]["system"])
+
+    def test_arrivals_are_a_subset_of_underruns_on_each_input(self):
+        row = fixture()
+        zeros = dict(total=0, within_10ms=0, through_50ms=0, through_200ms=0)
+        arrivals = dict(total=17, within_10ms=9, through_50ms=5, through_200ms=3)
+        row["system"]["late"] = zeros
+        row["microphone"].update(missing=30, expired=3, holes=5, underrun=22, late=arrivals)
+        base = review(row, "synthetic")["baseline"]
+        self.assertEqual(base["any_missing"], 30)
+        self.assertEqual(base["tracks"]["microphone"]["loss"], dict(expired=3, holes=5, underrun=22))
+        self.assertEqual(base["tracks"]["microphone"]["late"], arrivals)
+        self.assertEqual(base["tracks"]["system"]["late"], zeros)
+        for invalid in (None, {}, dict(arrivals, within_10ms=True), dict(arrivals, total=16),
+                        dict(arrivals, through_200ms=10, total=24), dict(arrivals, other=0)):
+            row["microphone"]["late"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                review(row, "synthetic")
+        del row["microphone"]["late"]
+        with self.assertRaisesRegex(ValueError, "one input"):
+            review(row, "synthetic")
 
     def test_corrupt_clock_loss_or_pulse_is_rejected(self):
         for key in ("pending", "ppm", "pulses", "mix", "bool", "loss", "joint", "interrupted"):
@@ -171,6 +194,9 @@ class RecoveryReview(unittest.TestCase):
         self.assertEqual(pair["interrupted"]["worker"]["wait_ms_per_second"], 3)
         self.assertEqual(pair["restarted"]["worker"]["wait_ms_per_second"], 1.5)
         self.assertEqual(pair["interrupted"]["mixed_frames"], RATE+480)
+        self.assertEqual(pair["interrupted"]["only_missing"], dict(system=0, microphone=360))
+        self.assertEqual(pair["interrupted"]["any_missing"], 600)
+        self.assertEqual(pair["restarted"]["only_missing"], dict(system=0, microphone=0))
         self.assertNotIn("worker", result["baseline"])
         self.assertFalse(result["physical_recovery_for_review"])
 
@@ -359,6 +385,8 @@ class RecoveryReview(unittest.TestCase):
         result = review(fixture(), "unknown", permission=(old, fixture(6)))
         stopped = result["recovery"]["permission"]["interrupted"]
         self.assertIsNone(stopped["both_missing"])
+        self.assertNotIn("only_missing", stopped)
+        self.assertNotIn("any_missing", stopped)
         self.assertIsNone(stopped["ending_frames"])
 
     def test_invalid_partial_second_or_reused_completed_report(self):
