@@ -58,7 +58,7 @@ class SliceSummary(TestCase):
             for key in ("worker", "paired_workers", "cycles", "aac_cuts", "one_packet", "aac_losses"):
                 del row[key]
             row.update(profiler=False, gap_trace=False,
-                       capture_schedule=dict(inner_ns=57_000_000_000, outer_ns=57_000_000_010,
+                       capture_schedule=dict(inner_ns=57_000_000_000, outer_ns=57_000_001_000,
                                              cpu_ns=570_000_000, wait_ns=0, slices=300))
         return self.rows
 

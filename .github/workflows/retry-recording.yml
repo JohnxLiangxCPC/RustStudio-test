@@ -1,7 +1,7 @@
 name: Check paired Linux slice results
 on:
   push:
-    branches: [probe/ordinary-slice-check-20261231]
+    branches: [probe/ordinary-slice-bounds-20261231]
 permissions:
   contents: read
   checks: read
