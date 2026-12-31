@@ -625,20 +625,18 @@ impl PriorTake {
             [egui::OutputCommand::CopyText(text)] if text == &self.audio));
         // Keep the recording directory, failure and absolute clocks out of
         // the archived input comparison. The retry has its own input rows.
+        let pause_retry = std::env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some();
         for row in self.audio.lines() {
-            if row.starts_with("Input timestamp gaps  ·") || row.starts_with("PipeWire dequeue  ·")
+            if row.starts_with("Input timestamp gaps  ·")
+                || row.starts_with("PipeWire dequeue  ·")
+                || (pause_retry
+                    && (row.starts_with("Pause-marked gaps  ·")
+                        || row.starts_with("Pause and EMPTY  ·")
+                        || row.starts_with("PipeWire stream pause  ·")
+                        || row.starts_with("Short PipeWire packets  ·")))
             {
                 println!("Lite archived {row}");
-            } else if (row.starts_with("Pause-marked gaps  ·")
-                || row.starts_with("Pause and EMPTY  ·")
-                || row.starts_with("PipeWire stream pause  ·")
-                || row.starts_with("Short PipeWire packets  ·"))
-                && std::env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some()
-            {
-                println!("Lite archived {row}");
-            } else if row.starts_with("Clock estimate  ·")
-                && std::env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some()
-            {
+            } else if pause_retry && row.starts_with("Clock estimate  ·") {
                 println!("Lite prior clock {row}");
             } else if row.starts_with("Missing through end of mix  ·") {
                 println!("Lite trailing loss {row}");
