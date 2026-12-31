@@ -18,6 +18,8 @@ def snapshot(records, index, graph, target):
     result = {}
     for i in range(index+2, len(records)):
         row = records[i]
+        if row.get("type") == "followerClock":
+            continue
         if row.get("type") != "follower":
             break
         name = row["name"]

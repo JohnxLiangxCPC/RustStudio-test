@@ -27,6 +27,11 @@ class RecoveryTimeline(unittest.TestCase):
                                    next_log_minus_finish_ns=129_000,
                                    before={"pw-play": dict(status="triggered", signal_ns=-2_651_000)}))
 
+    def test_follower_clocks_are_not_block_terminators(self):
+        self.graph["test-output"] = (25, 151)
+        self.rows[3:3] = [dict(type="followerClock"), dict(self.follower, id=25, name="test-output")]
+        self.assertEqual(set(self.read()[0]["before"]), {"pw-play", "test-output"})
+
     def test_profiler_empty_end_marker(self):
         expected = self.read()
         self.rows.append({})
