@@ -1818,7 +1818,15 @@ impl Levels {
                 let state = private_tones::Activity::classify(count, gain, silent);
                 trace.input(i, &pcm, state);
             }
-            if count == FRAMES {
+            if count < FRAMES {
+                let band = match FRAMES - count {
+                    1..=239 => 0,
+                    240..=359 => 1,
+                    360..=479 => 2,
+                    _ => 3,
+                };
+                self.activity[i].missing_blocks[band] += 1;
+            } else {
                 let activity = &mut self.activity[i];
                 if gain == 0.0 {
                     activity.muted_blocks += 1;
@@ -2219,6 +2227,28 @@ fn rms_is_post_gain_stereo_and_independent_of_peak_hold() {
 }
 
 #[test]
+fn incomplete_mix_blocks_ignore_gain_and_keep_exact_band_edges() {
+    use studio_core::audio::{ClockedInput, FRAMES};
+    let pcm = [[0.0; 2]; FRAMES];
+    for (loss, band) in [(1, 0), (239, 0), (240, 1), (359, 1), (360, 2), (479, 2), (480, 3)] {
+        let mut inputs = [ClockedInput::default(), ClockedInput::default()];
+        let mut levels = Levels::default();
+        levels.control.set_volume([0, 100]);
+        if loss < FRAMES {
+            inputs[0].push(0, &pcm[..FRAMES - loss], false).unwrap();
+        }
+        inputs[1].push(0, &pcm, false).unwrap();
+        levels.add(&mut inputs, 0).unwrap();
+        let mut expected = [0; 4];
+        expected[band] = 1;
+        assert_eq!(levels.activity[0].missing_blocks, expected);
+        assert_eq!(levels.activity[0].muted_blocks, 0);
+        assert_eq!(levels.activity[1].missing_blocks, [0; 4]);
+        assert_eq!(levels.activity[1].silent_blocks, 1);
+    }
+}
+
+#[test]
 fn complete_block_activity_does_not_classify_zero_filled_samples_as_silence_or_mute() {
     use studio_core::audio::{ClockedInput, FRAMES};
     let mut inputs = [ClockedInput::default(), ClockedInput::default()];
@@ -2238,6 +2268,7 @@ fn complete_block_activity_does_not_classify_zero_filled_samples_as_silence_or_m
         levels.activity[0],
         crate::InputActivity {
             muted_blocks: 1,
+            missing_blocks: [1, 0, 0, 1],
             ..Default::default()
         }
     );
@@ -2245,6 +2276,7 @@ fn complete_block_activity_does_not_classify_zero_filled_samples_as_silence_or_m
         levels.activity[1],
         crate::InputActivity {
             signal_blocks: 1,
+            missing_blocks: [1, 0, 0, 1],
             ..Default::default()
         }
     );
@@ -2296,6 +2328,7 @@ fn silence_requires_three_seconds_of_valid_enabled_pcm_and_clears_on_signal() {
         system,
         crate::InputActivity {
             signal_blocks: 1,
+            missing_blocks: [1, 0, 0, 0],
             silent_blocks: 601,
             muted_blocks: 0,
         }
@@ -2305,6 +2338,7 @@ fn silence_requires_three_seconds_of_valid_enabled_pcm_and_clears_on_signal() {
         crate::InputActivity {
             signal_blocks: 0,
             silent_blocks: 301,
+            missing_blocks: [0; 4],
             muted_blocks: 302,
         }
     );

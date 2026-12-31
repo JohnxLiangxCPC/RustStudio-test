@@ -191,11 +191,14 @@ pub struct GraphGaps {
     pub unmapped: u64,
 }
 
-/// Fully received 10 ms mixer blocks per input, measured before summing.
-/// A partial block belongs to none of these categories. The mixer can run
-/// ahead of the encoder, including on an interrupted recording.
+/// Input coverage before gain and complete-block activity after gain.
+/// The mixer can run ahead of the encoder, including on interruption.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InputActivity {
+    /// Disjoint 10 ms block counts by missing stereo frames at 48 kHz.
+    /// The four bands are 1–239, 240–359, 360–479 and all 480 frames.
+    /// Incomplete reads never count as signal, silence or mute.
+    pub missing_blocks: [u64; 4],
     /// Enabled with a non-zero peak after gain.
     pub signal_blocks: u64,
     /// Enabled with a zero peak on both channels after gain.

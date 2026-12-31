@@ -1725,6 +1725,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if row.get("draft"):
                 audio["RUSTSTUDIO_PRIVATE_DRAFT"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_TONES", None)
+            if row.get("check_mix_blocks"):
+                audio["RUSTSTUDIO_PRIVATE_MIX_RUNS"] = "1"
             if row.get("tones"):
                 audio["RUSTSTUDIO_PRIVATE_TONES"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_TRACE_GAPS", None)

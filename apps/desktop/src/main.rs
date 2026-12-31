@@ -2454,6 +2454,13 @@ fn lite_session() {
             assert!(!report.contains("Linux AAC edits"));
         }
         audio_report::check_worker_timing(&desktop.audio_report(), &signal);
+        if steady && env::var_os("RUSTSTUDIO_PRIVATE_MIX_RUNS").is_some() {
+            for line in desktop.audio_report().lines() {
+                if line.starts_with("Incomplete 10 ms blocks  ·") {
+                    println!("Lite copied {line}");
+                }
+            }
+        }
         if let Some(n) = signal.audio_cpus_at_open() {
             let first = format!("Audio worker at open  ·  Allowed logical CPUs {n}");
             assert_eq!(desktop.audio_report().lines().filter(|s| *s == first).count(), 1);

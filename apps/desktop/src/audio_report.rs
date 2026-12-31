@@ -288,7 +288,43 @@ pub(super) fn valid_clip(clip: Clipping, length: u64) -> Option<Clipping> {
     (clip.frames > 0 && clip.frames <= length.checked_sub(clip.first)?).then_some(clip)
 }
 
+fn append_missing_blocks(report: &mut String, inputs: &[studio_recorder::InputDiagnostics; 2]) {
+    for (name, input) in ["System audio", "Microphone"].into_iter().zip(inputs) {
+        let [a, b, c, full] = input.activity.missing_blocks;
+        let gaps = input.gaps;
+        let total = u128::from(gaps.expired) + u128::from(gaps.holes) + u128::from(gaps.underrun);
+        let [low, mid, high, all] = [a, b, c, full].map(u128::from);
+        let min = low + 240 * mid + 360 * high + 480 * all;
+        let max = 239 * low + 359 * mid + 479 * high + 480 * all;
+        if total != 0 && (min..=max).contains(&total) {
+            write!(
+                report,
+                "\nIncomplete 10 ms blocks  ·  {name}  ·  {a} missing 1–239 frames, {b} missing 240–359, {c} missing 360–479, {full} entirely missing (before volume, may include unsaved audio)"
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn incomplete_mix_blocks_require_consistent_missing_frame_totals() {
+    let mut inputs = [studio_recorder::InputDiagnostics::default(); 2];
+    inputs[1].activity.missing_blocks = [1, 1, 1, 1];
+    for (total, expected) in [(0, false), (1080, false), (1081, true), (1557, true), (1558, false)] {
+        inputs[1].gaps.holes = total;
+        let mut text = String::new();
+        append_missing_blocks(&mut text, &inputs);
+        assert_eq!(text.contains("Microphone"), expected);
+        assert!(!text.contains("System audio"));
+    }
+    inputs[1].activity.missing_blocks = [u64::MAX; 4];
+    let mut text = String::new();
+    append_missing_blocks(&mut text, &inputs);
+    assert!(text.is_empty());
+}
+
 fn append_activity(report: &mut String, inputs: &[studio_recorder::InputDiagnostics; 2]) {
+    append_missing_blocks(report, inputs);
     report.push_str(
         "\n\nComplete 10 ms input blocks after volume, before mixing\nBlocks with missing samples are excluded. Counts may include audio beyond the saved files.",
     );
@@ -1269,6 +1305,7 @@ mod tests {
         inputs[0].activity = studio_recorder::InputActivity {
             signal_blocks: 27,
             silent_blocks: 5,
+            missing_blocks: [1, 0, 0, 0],
             muted_blocks: 3,
         };
         app.recorder.missing = [1, 480];

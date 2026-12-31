@@ -557,6 +557,9 @@ def review_steady(row, take, text, records, graph, points):
         from lite_steady_tones import tone_path
         row["decoded"] = inspect(take, 30, int(count), on_audio=lambda audio, frames:
                                  tone_path(text, row["returns"], audio, frames))
+        if row.get("check_mix_blocks"):
+            from lite_missing_report import comparison
+            row["block_comparison"] = comparison(text, row["inputs"], row["decoded"]["tone_path"])
     elif row.get("restart"):
         from lite_steady_cuts import summarize
         if int(count) % 3:
@@ -576,9 +579,13 @@ def pressure_case(attempt):
 def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tones=False,
         separate_encoder=False, pause_encoder=None, phases=False, defer_exit=False,
         second_driver=None, second_period=None, encoder_nice=None, wide=False, inherited_load=None,
-        sustained=False, server_hold=None, paired=None):
+        sustained=False, server_hold=None, paired=None, check_mix_blocks=False):
     from pipewire_retry_recording import trial
     row = dict(lite_steady=period, trace=trace, restart=restart)
+    if check_mix_blocks:
+        if not tones:
+            raise ValueError("block comparison needs the private tone trace")
+        row["check_mix_blocks"] = True
     if type(sustained) is not bool or sustained and (
             not wide or (encoder_nice is None and inherited_load != "idle")
             or not tones):
