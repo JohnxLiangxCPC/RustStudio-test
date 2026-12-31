@@ -1,0 +1,128 @@
+"""Compare two PipeWire driver periods across a short, same-stream link change."""
+import argparse
+import json
+import os
+from pathlib import Path
+import time
+
+from daemon_schedule import worker as server_worker
+from probe_drivers import INPUTS, verify
+from probe_schedule import RATE, NS, mix_rows, scheduling
+from worker_trace_pair import NODES, sample
+
+UPSTREAM = (("tone-player", "test-output"), ("tone-mic",))
+
+
+def cases():
+    # Keep the capture and server threads on opposite logical CPUs. Swap
+    # the external encoder, reversing the order on the other CPU assignment.
+    for slot in (0, 1):
+        group = [(source, shared) for source in INPUTS for shared in (False, True)]
+        for source, shared in (reversed(group) if slot else group):
+            yield dict(seconds=7, fixed=True, trace_fixed=True, separate=source, quantum=256,
+                       slot=slot, shared_cpu=shared, cut=source, stall="dual-load")
+
+
+def observe(cli, daemon, load, row, toggle):
+    """Change only test children. Keep the same capture and server tasks throughout."""
+    task, = [p.parent for p in Path(f"/proc/{cli.pid}/task").glob("*/comm")
+             if p.read_bytes().strip() == b"pipewire-audio"]
+    server, born = server_worker(daemon.pid)
+    target = {sorted(load.allowed)[1-row["slot"]]}
+    if os.sched_getaffinity(int(server.name)) != load.allowed:
+        raise ValueError("unexpected initial server placement")
+    os.sched_setaffinity(int(server.name), target)
+    load.begin(cli, task)
+    start = time.monotonic_ns()
+    data = [[], []]
+    with (task / "schedstat").open("rb") as a, (server / "schedstat").open("rb") as b:
+        def collect(deadline):
+            while time.monotonic_ns() < deadline:
+                data[0].append(sample(a))
+                data[1].append(sample(b))
+                time.sleep(.005)
+
+        collect(start + 3_300_000_000)
+        begin = time.monotonic_ns()
+        toggle(True)
+        detached = time.monotonic_ns()
+        collect(detached + 180_000_000)
+        restoring = time.monotonic_ns()
+        toggle(False)
+        end = time.monotonic_ns()
+        collect(start + 6_500_000_000)
+    load.end(cli, task)
+    if (server_worker(daemon.pid) != (server, born) or os.sched_getaffinity(int(server.name)) != target
+            or load.capture & target):
+        raise ValueError("server task or placement changed")
+    row["load"] = load.summary
+    return data, (begin, detached, restoring, end)
+
+
+def phases(start, edges):
+    """Use complete seconds only. Refuse to mix a command into a steady window."""
+    begin, detached, restoring, end = edges
+    if not begin <= detached < restoring <= end:
+        raise ValueError("invalid relink times")
+    positions = [(t*RATE - start*NS)//NS for t in edges]
+    if not 3*RATE <= positions[0] <= positions[-1] < 4*RATE:
+        raise ValueError("relink outside the reserved second")
+    return positions
+
+
+def counters(cycles, names):
+    """Measure only first-to-last observed increments within this window."""
+    if len(cycles) < 2:
+        raise ValueError("short driver sample")
+    if any(b["sequence"] <= a["sequence"] for a, b in zip(cycles, cycles[1:])):
+        raise ValueError("non-advancing driver sequence")
+    result = []
+    for name in names:
+        values = [c["inputs"].get(name) for c in cycles]
+        if any(v is None for v in values) or any(a > b for a, b in zip(values, values[1:])):
+            raise ValueError("missing follower or reset counter")
+        result.append(values[-1] - values[0])
+    return dict(xruns=result, cycles=len(cycles), span_ns=cycles[-1]["stamp"]-cycles[0]["stamp"],
+                skipped=cycles[-1]["sequence"]-cycles[0]["sequence"]+1-len(cycles))
+
+
+def match(output, epoch, row, observations, records, graph):
+    start, series = mix_rows(output, epoch, row)
+    samples, edges = observations
+    if len(series) != 7 or row["separate"] != row["cut"] or row["cut"] not in INPUTS:
+        raise ValueError("invalid dual driver setup")
+    row["change_frames"] = phases(start, edges)
+    row["mix"] = [s[:3] for s in series]
+    if not series[3][INPUTS.index(row["cut"])]:
+        raise ValueError("missing controlled interruption")
+    schedules = [scheduling(values, start, len(series)) for values in samples]
+    row["windows"] = []
+    for first in (1, 4):
+        lower = ((start+first*RATE)*NS + RATE-1)//RATE
+        options = dict(separate=row["separate"], quantum=row["quantum"])
+        ticks = verify(records, lower, lower+2*NS-1, graph, options,
+                       sequence=True, repeated=True, upstream=sum(UPSTREAM, ()))
+        window = dict(second=first, waits_us=[])
+        for schedule in schedules:
+            pair = schedule[first:first+2]
+            window["waits_us"].append(None if any(v[2] is None for v in pair) else sum(v[2] for v in pair))
+        for i, name in enumerate(INPUTS):
+            result = counters(ticks[name], (NODES[i], *UPSTREAM[i]))
+            result["period"] = options["drivers"][name]["step_frames"]
+            result["missing"] = sum(s[i] for s in series[first:first+2])
+            window[name] = result
+        row["windows"].append(window)
+
+
+def collect(binary):
+    from probe_relink import trial
+    for case in cases():
+        trial(binary, case)
+        yield {k: case[k] for k in ("slot", "shared_cpu", "cut", "load", "change_frames", "mix", "windows")}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cli", type=Path)
+    for result in collect(parser.parse_args().cli.resolve()):
+        print(json.dumps(result), flush=True)

@@ -800,9 +800,10 @@ def trial(binary, row):
             from probe_pressure import prepare
             row["stage"] = "prepare-pressure"
             load = prepare(row, stack, root)
-        if row.get("stall") == "series":
+        if row.get("stall") in ("series", "dual-load"):
             from cut_pressure import Load
-            load = Load(stack, row["slot"], row["shared_cpu"], row["pressure_quantum"])
+            period = row["quantum"] if row["stall"] == "dual-load" else row["pressure_quantum"]
+            load = Load(stack, row["slot"], row["shared_cpu"], period)
             epoch = time.monotonic_ns()
             env["RUSTSTUDIO_MIX_EPOCH_NS"] = str(epoch)
         mic = "tone-mic:capture"
@@ -883,6 +884,19 @@ def trial(binary, row):
             options = dict(separate="shared")
             verify(json.load(raw), lower, upper, before, options)
             row["drivers"] = options["drivers"]
+        elif row.get("stall") == "dual-load":
+            from dual_driver_load import observe
+            from probe_drivers import DRIVERS
+            row["stage"] = "dual-load"
+            before = snapshot()
+
+            def toggle(detach):
+                link(*ROUTES[row["cut"]], *(["-d"] if detach else []))
+
+            observations = observe(cli, daemon, load, row, toggle)
+            after = snapshot()
+            if graph() != initial or any(before.get(k) != after.get(k) for k in DRIVERS):
+                raise ValueError("changed driver or stream during relink")
         elif "separate" in row:
             from probe_drivers import DRIVERS, verify, window
             row["stage"] = "drivers"
@@ -1101,7 +1115,14 @@ def trial(binary, row):
             if cli.returncode or row["elapsed_ns"] < seconds * 1_000_000_000:
                 raise ValueError("incomplete timed probe")
             row.update(summarize(output, seconds))
-            if row.get("stall") == "series":
+            if row.get("stall") == "dual-load":
+                from dual_driver_load import match
+                profile.send_signal(signal.SIGINT)
+                if profile.wait(timeout=3):
+                    raise RuntimeError("dual driver profiler exit")
+                raw.seek(0)
+                match(output, epoch, row, observations, json.load(raw), before)
+            elif row.get("stall") == "series":
                 from probe_schedule import match
                 profile.send_signal(signal.SIGINT)
                 if profile.wait(timeout=3):

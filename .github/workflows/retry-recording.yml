@@ -1,7 +1,7 @@
-name: Verify fresh deliveries across access and device changes on calibrated monitors
+name: Measure two driver clocks under encoder load before and after a route interruption
 on:
   push:
-    branches: [probe/calibrated-delivery-restart-20261231]
+    branches: [probe/dual-driver-load-20261231]
 permissions:
   contents: read
 env:
@@ -17,11 +17,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check audio device review
+      - name: Check profiler and schedule accounting
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_delivery_clock test_audio_device_review test_interrupted_worker 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_dual_driver_load test_probe_drivers test_probe_schedule 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -32,7 +32,7 @@ jobs:
         shell: bash
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-pipewire,linux-codecs 2>&1 | tee "$RUNNER_TEMP/build" || { grep -A5 '^error' "$RUNNER_TEMP/build" | cut -c1-196 | sed 's/^/::error::/'; exit 1; }
-      - name: Verify a new client after private access withdrawal or monitor removal
+      - name: Compare shared and separate CPU placement across dual driver interruptions
         shell: bash
         run: |
           failed=0
@@ -46,192 +46,27 @@ jobs:
               failed=0
               cd /project/benches
               python3 -B - <<PYTEST
+          import json, traceback
           from pathlib import Path
-          import json, re, os, subprocess as sp, tempfile
-          from contextlib import ExitStack
-          from worker_trace_pair import NODES, PORTS, REMOTE, stop, wait_for
-          from worker_clock import attach, rates
-          import time
-          from audio_probe_report import interrupted_pulses
-          from audio_device_review import stopped
-          from pipewire_audio import verify_private
-          from pipewire_access import readable_graph, permissions
-          from pulse_pairs import pulse_report
-          import struct, wave, math, delivery_clock
-          burst = [round(16384*math.sin(math.tau*i/48)) for i in range(480)]
-          def trial(source, offset, step):
-              with ExitStack() as stack:
-                  root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
-                  env = dict(os.environ, PIPEWIRE_REMOTE=REMOTE, PIPEWIRE_RUNTIME_DIR=str(root), XDG_RUNTIME_DIR=str(root))
-                  def spawn(*args, inp=None, out=sp.DEVNULL, err=sp.DEVNULL):
-                      child = sp.Popen(args, env=env, cwd=root, stdin=inp, stdout=out, stderr=err)
-                      stack.callback(stop, child)
-                      return child
-
-                  def run(*args):
-                      return sp.check_output(args, env=env, cwd=root, stderr=sp.DEVNULL, timeout=3)
-
-                  def nodes():
-                      return {v["info"]["props"].get("node.name"): v for v in json.loads(run("pw-dump"))
-                              if v["type"]=="PipeWire:Interface:Node"}
-
-                  def streams():
-                      graph = nodes()
-                      return graph if all(k in graph for k in (*NODES,"pw-play")) else None
-
-                  def serial(node):
-                      return node["info"]["props"]["object.serial"]
-
-                  daemon = spawn("pipewire","-c",Path("pipewire-audio.conf").resolve())
-                  wait_for(daemon, (root / REMOTE).is_socket)
-                  verify_private(env,root)
-                  sink = serial(nodes()["test-output"])
-                  env["RUSTSTUDIO_DELIVERY_EPOCH_NS"]=str(time.monotonic_ns())
-                  spare="test-spare"
-                  properties=("{ factory.name = support.null-audio-sink node.name = test-spare media.class = Audio/Sink "
-                              "object.linger = true node.group = pipewire.dummy node.driver = false "
-                              "audio.channels = 2 audio.rate = 48000 audio.position = \"FL,FR\" node.param.PortConfig = "
-                              + PORTS.replace("mode: dsp", "mode: dsp, monitor: true") + " }")
-                  target=NODES[0] if source=="system" else NODES[1]
-                  other="system" if source=="microphone" else "microphone"
-                  def route(key):
-                      return spare if key==target else "test-output"
-                  for attempt in range(2):
-                      verify_private(env,root)
-                      if not attempt or source:
-                          assert spare not in nodes()
-                          run("pw-cli","create-node","adapter",properties)
-                      else:
-                          assert serial(nodes()[spare])==retained
-                      device=nodes()[spare]
-                      assert device["info"]["props"]["factory.name"]=="support.null-audio-sink"
-                      if attempt and source:
-                          assert serial(device)!=removed
-                      seconds = 6
-                      pcm = stack.enter_context(tempfile.TemporaryFile())
-                      with wave.open(pcm,"wb") as wav:
-                          wav.setparams((2,2,48000,0,"NONE","not compressed"))
-                          for i in range(seconds+2):
-                              block = bytearray(48000*4)
-                              for k,value in enumerate(burst):
-                                  struct.pack_into("<h",block,4*(24000+k),value)
-                                  struct.pack_into("<h",block,4*(24000+k+offset+step*i)+2,value)
-                              wav.writeframesraw(block)
-                      pcm.seek(0)
-                      log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
-                      err = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
-                      player = spawn("pw-play","--target","0","-",inp=pcm)
-                      child = spawn("/probe","probe-audio","--system-and-mic","--seconds",str(seconds),"--trace-pulses",out=log,err=err)
-                      try:
-                          graph = wait_for(child,streams)
-                      except RuntimeError:
-                          err.seek(0)
-                          raise RuntimeError((child.poll(),player.poll(),list(nodes()),err.read()[:140]))
-                      assert serial(graph["test-output"])==sink
-                      identities = {serial(graph[key]) for key in NODES}
-                      assert len(identities)==2
-                      if attempt:
-                          assert not identities & previous
-                      else:
-                          previous=identities
-                      run("pw-cli","set-param",str(graph["pw-play"]["id"]),"PortConfig",PORTS.replace("Input","Output"))
-                      for key,channel in zip(NODES,("FL","FR")):
-                          run("pw-cli","set-param",str(graph[key]["id"]),"PortConfig",PORTS)
-                          for side in ("FL","FR"):
-                              run("pw-link",route(key)+":monitor_"+channel,key+":input_"+side)
-                      for side in ("FL","FR"):
-                          for dest in ("test-output",spare):
-                              run("pw-link","pw-play:output_"+side,dest+":playback_"+side)
-                      time.sleep(1.85 if not attempt else 0.12)
-                      verify_private(env,root)
-                      objects = json.loads(run("pw-dump"))
-                      if child.poll() is not None:
-                          err.seek(0)
-                          raise RuntimeError((source,attempt,child.returncode,err.read()[-260:]))
-                      client, = [v for v in objects if v["type"]=="PipeWire:Interface:Client" and v["info"]["props"].get("pipewire.sec.pid")==child.pid]
-                      owner=client["id"]
-                      assert all(graph[key]["info"]["props"]["client.id"]==owner for key in NODES)
-                      assert child.poll() is None
-                      readable_graph(env,str(owner))
-                      links=[v["info"] for v in objects if v["type"]=="PipeWire:Interface:Link"]
-                      for key in NODES:
-                          assert sum(l["output-node-id"]==graph[route(key)]["id"] and l["input-node-id"]==graph[key]["id"] and l["state"]=="active" for l in links)==2
-                      if not attempt:
-                          prior=serial(client)
-                          if not source:
-                              retained=serial(device)
-                              run("pw-cli","--","permissions",str(owner),"-1","-----")
-                              current=permissions(env,str(owner))
-                              assert len(current)==1 and current[0][0]=="default" and not current[0][1].strip("-"),current
-                              revoked=time.monotonic_ns()
-                          else:
-                              removed=serial(device)
-                              assert serial(nodes()[spare])==removed
-                              assert graph[spare]["id"]==device["id"]
-                              run("pw-cli","destroy",str(device["id"]))
-                              revoked=time.monotonic_ns()
-                              gone=nodes()
-                              assert spare not in gone and serial(gone["test-output"])==sink
-                              assert all(serial(gone[k])==serial(graph[k]) for k in (*NODES,"pw-play"))
-                      else:
-                          assert serial(client)!=prior
-                          ready=time.monotonic_ns()-revoked
-                      code=child.wait(timeout=seconds+5)
-                      elapsed=time.monotonic_ns()-revoked
-                      assert player.poll() is None
-                      stop(player)
-                      log.seek(0)
-                      text=log.read()
-                      err.seek(0)
-                      error=err.read()
-                      if not attempt:
-                          assert code==1 and "stopped delivering audio" in error,(code,error[-250:])
-                          row=stopped(interrupted_pulses(text,seconds))
-                          old=delivery_clock.read(error)
-                          assert old is not None
-                          if not source:
-                              assert row["ending_frames"]["both"]>40000, row["ending_frames"]
-                              for name in ("system","microphone"):
-                                  assert row["dispatch_stop"][name]["delivery_to_error_ns"]>=990000000
-                          else:
-                              assert row["ending_frames"][source]>40000 and row["ending_frames"][other]==0,row["ending_frames"]
-                              assert "PipeWire "+source+" stopped delivering audio" in error,error[-250:]
-                              assert row["dispatch_stop"][source]["delivery_to_error_ns"]>=990000000
-                          wait_for(daemon,lambda: not any(k in nodes() for k in (*NODES,"pw-play")))
-                          closed=time.monotonic_ns()-revoked
-                          stall=dict(elapsed_ns=elapsed,closed_ns=closed,prefix=row)
-                          continue
-                      assert code==0,(text[-180:],error[-220:])
-                      new=delivery_clock.read(error)
-                      gaps=delivery_clock.gap(old,new,row["dispatch_stop"])
-                      if source:
-                          assert gaps[source]["lower_ns"]>990000000 and gaps[source]["lower_ns"]>gaps[other]["upper_ns"], gaps
-                      else:
-                          assert gaps["neither"]["lower_ns"]>990000000, gaps
-                      assert daemon.poll() is None and serial(nodes()["test-output"])==sink
-                      data={}
-                      attach(data,text)
-                      fresh=rates(data["worker"])
-                      pairs=[list(map(int,m)) for m in re.findall(r"^Pulse pair ([0-9]+): system ([0-9]+), microphone ([0-9]+)$",text,re.M)]
-                      assert [i for i,a,b in pairs]==list(range(seconds)),pairs
-                      pulses=pulse_report(text,seconds,seconds*48000)
-                      peak=max(abs(b-a-offset-step*i) for i,a,b in pairs)
-                      assert peak<=2 and pulses["pairs"]==seconds,(pairs,peak)
-                      missing={}
-                      for name in ("system","microphone"):
-                          match=re.search("^"+name+r": ([0-9]+)/([0-9]+) aligned frames, missing ([0-9]+),",text,re.M)
-                          assert match,text[:310]
-                          aligned,total,loss=map(int,match.groups())
-                          assert aligned+loss==total==seconds*48000
-                          missing[name]=loss
-                      stall.update(routes_verified_ns=ready,peak_error_frames=peak,fresh_readable=True,new_streams=True,recreated=bool(source),permissions_revoked=not source,source=source or "permission")
-                      print(json.dumps(dict(stage="complete",offset=offset,step=step,stall=stall,before=old,after=new,gaps=gaps,pairs=pairs,pulses=pulses,missing=missing,worker=fresh)),flush=True)
-          for name,n in ((None,1),(None,-1),("system",1),("microphone",-1)):
-              trial(name,96*n,2*n)
+          from dual_driver_load import cases
+          from probe_relink import trial
+          failures=0
+          for case in cases():
+              try:
+                  trial(Path("/probe"),case)
+                  assert case["stage"]=="complete"
+                  data={k:case[k] for k in ("stage","slot","shared_cpu","cut","load","change_frames","mix","windows")}
+                  print(json.dumps(data),flush=True)
+              except Exception as error:
+                  failures+=1
+                  print(json.dumps(dict(stage=case.get("stage"),cut=case["cut"],slot=case["slot"],shared=case["shared_cpu"],
+                      error=type(error).__name__,where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]],
+                      detail=str(error)[:180] if isinstance(error,(ValueError,TypeError,KeyError,RuntimeError)) else "")),flush=True)
+          raise SystemExit(int(failures>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
