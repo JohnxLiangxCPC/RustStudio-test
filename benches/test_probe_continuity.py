@@ -84,7 +84,8 @@ class InterruptionTests(unittest.TestCase):
                 interruptions(bad, 1000, 2)
 
     def test_verify_longest_recovered_wait_across_sources_and_ties(self):
-        prefix = (report(2, 2) + "\n" + counters(2, 0, 2, 1) +
+        base = report(2, 2).replace("missing runs 1, longest 2", "missing runs 2, longest 1")
+        prefix = (base + "\n" + counters(2, 0, 2, 1) +
                   "\nMix brief returns in confirmed waits: 0 frames")
         where = ("\nLongest recovered wait in full mix at 48 kHz: start frame 40, "
                  "stable from frame 41, 1 missing, 0 briefly complete")

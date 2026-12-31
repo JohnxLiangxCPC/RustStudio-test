@@ -1,7 +1,7 @@
 name: Verify full mix recovery positions against both inputs and continuous controls
 on:
   push:
-    branches: [probe/verify-recovered-ranges-20261231]
+    branches: [probe/stable-return-controls-20261231]
 permissions:
   contents: read
 env:
