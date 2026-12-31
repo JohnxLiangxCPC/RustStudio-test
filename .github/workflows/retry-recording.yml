@@ -1,7 +1,7 @@
-name: Measure one hour of mixer recovery at each microphone period
+name: Verify first clean stereo pairs after clipped and erased markers
 on:
   push:
-    branches: [probe/clock-paired-packet-results-20261231]
+    branches: [probe/clock-loss-through-markers-20261231]
 permissions:
   contents: read
 env:
@@ -20,6 +20,10 @@ jobs:
       - name: Run simulated one hour clock recovery tests
         run: |
           set -o pipefail
-          python3 .github/cargo-check.py test --locked --release -p studio-core --test clock_recovery -- replay_one_hour_per_period_with_unmarked_microphone_loss --exact --ignored --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/replay" || { tail -28 "$RUNNER_TEMP/replay" | sed 's/^/::error::/'; exit 1; }
-          sed -n 's/^.*replay \(channel .*\|mic period .*\|[0-9].*pairs,.*\)$/::notice::replay \1/p' "$RUNNER_TEMP/replay"
+          python3 .github/cargo-check.py test --locked --release -p studio-core --test clock_recovery -- replay_one_hour_per_period_with_damaged_pulses --exact --ignored --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/replay" || { tail -28 "$RUNNER_TEMP/replay" | sed 's/^/::error::/'; exit 1; }
+          sed -n 's/^.*replay \(damaged .*\|mic period .*\|[0-9].*pairs,.*\)$/::notice::replay \1/p' "$RUNNER_TEMP/replay"
           grep '^test result: ok. 1 passed' "$RUNNER_TEMP/replay"
+      - name: Exercise short and existing hourly profiles and lint recovery
+        run: |
+          python3 .github/cargo-check.py test --locked --release -p studio-core --test clock_recovery -- --include-ignored --skip replay_one_hour_per_period_with_damaged_pulses --test-threads=1
+          python3 .github/cargo-check.py clippy --locked -p studio-core --test clock_recovery -- -D warnings

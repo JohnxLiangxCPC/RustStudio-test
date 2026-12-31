@@ -101,7 +101,73 @@ impl Input {
     }
 }
 
-fn replay(seconds: u64, mic_period: Option<u64>) {
+// Each group has a clean control, a damaged pulse and a clean recovery.
+fn pulse_losses(period: u64, seconds: u64) -> Vec<Range<u64>> {
+    assert!(matches!(period, 128 | 256));
+    assert!(seconds.is_multiple_of(9));
+    (1..seconds)
+        .step_by(3)
+        .enumerate()
+        .map(|(i, second)| {
+            let pulse = second * HZ + PULSE;
+            let start = match i % 3 {
+                0 => pulse + 128 - 2 * period, // Remove the leading edge.
+                1 => pulse + 240 - period,     // Split or erase the entire marker.
+                _ => pulse + 352,              // Remove the trailing edge.
+            };
+            start..start + 2 * period
+        })
+        .collect()
+}
+
+// Check every surviving fragment before excluding damaged seconds from
+// the skew measurement. A split pulse must not displace all later pairs.
+fn verify_damaged_pulses(period: u64, seconds: u64, spans: &[Range<u64>], losses: &[Range<u64>]) {
+    let mut actual = spans.iter();
+    let mut peak = 0;
+    let mut fragments = 0;
+    for second in 0..seconds {
+        let start = second * HZ + PULSE;
+        let end = start + 480;
+        let hit = second % 3 == 1;
+        let gap = if hit {
+            losses[(second / 3) as usize].clone()
+        } else {
+            end..end
+        };
+        for expected in [start..gap.start.min(end), gap.end.max(start)..end] {
+            if expected.is_empty() {
+                continue;
+            }
+            let found = actual.next().expect("missing pulse fragment");
+            let error = found
+                .start
+                .abs_diff(expected.start)
+                .max(found.end.abs_diff(expected.end));
+            assert!(error <= 16, "unexpected pulse {found:?} near {expected:?}");
+            peak = peak.max(error);
+            fragments += u64::from(hit);
+        }
+    }
+    assert!(actual.next().is_none(), "additional high samples");
+    assert_eq!(fragments, seconds / 9 * if period == 128 { 4 } else { 2 });
+    println!(
+        "replay damaged period {period}, {fragments} fragments, peak edge error {peak} frames"
+    );
+}
+
+enum Pattern {
+    Staggered,
+    Paired(u64),
+    ThroughPulse(u64),
+}
+
+fn replay(seconds: u64, pattern: Pattern) {
+    let mic_period = match pattern {
+        Pattern::Staggered => None,
+        Pattern::Paired(p) | Pattern::ThroughPulse(p) => Some(p),
+    };
+    let damaged = matches!(pattern, Pattern::ThroughPulse(_));
     let mut inputs = [0, 1].map(|channel| Input {
         rate: [1_000_125, 999_825][channel],
         next: 0,
@@ -109,6 +175,7 @@ fn replay(seconds: u64, mic_period: Option<u64>) {
         gaps: match mic_period {
             None => interruptions(channel, seconds),
             Some(_) if channel == 0 => vec![],
+            Some(p) if damaged => pulse_losses(p, seconds),
             Some(p) => paired_losses(p, seconds),
         },
         index: 0,
@@ -119,6 +186,7 @@ fn replay(seconds: u64, mic_period: Option<u64>) {
     let mut shared = SharedGaps::traced();
     let mut edges = [Vec::new(), Vec::new()];
     let mut active = [false; 2];
+    let mut mic_pulses = Vec::new();
     let mut missing = [0_u64; 2];
     let mut observed: Vec<Range<u64>> = vec![];
     for first in (0..seconds * HZ).step_by(FRAMES) {
@@ -170,6 +238,9 @@ fn replay(seconds: u64, mic_period: Option<u64>) {
                 if high && !active[channel] {
                     edges[channel].push(at);
                 }
+                if damaged && channel == 1 && active[channel] && !high {
+                    mic_pulses.push(*edges[channel].last().unwrap()..at);
+                }
                 active[channel] = high;
             }
         }
@@ -177,7 +248,20 @@ fn replay(seconds: u64, mic_period: Option<u64>) {
 
     if let Some(period) = mic_period {
         let expected = &inputs[1].gaps;
-        assert_eq!(expected.len(), (seconds.div_ceil(60) * 15) as usize);
+        if damaged {
+            assert_eq!(expected.len() as u64, seconds / 3);
+            verify_damaged_pulses(period, seconds, &mic_pulses, expected);
+            // The system marker is never damaged. Keep every one as a reference.
+            assert_eq!(edges[0].len() as u64, seconds);
+            for (second, &edge) in edges[0].iter().enumerate() {
+                assert!(edge.abs_diff(second as u64 * HZ + PULSE) <= 16);
+            }
+            for channel in &mut edges {
+                channel.retain(|at| at / HZ % 3 != 1);
+            }
+        } else {
+            assert_eq!(expected.len(), (seconds.div_ceil(60) * 15) as usize);
+        }
         assert_eq!(observed.len(), expected.len());
         let mut peak = [0_u64; 2];
         for (actual, target) in observed.iter().zip(expected) {
@@ -224,9 +308,10 @@ fn replay(seconds: u64, mic_period: Option<u64>) {
             (gaps.current_frames, gaps.underrun, gaps.expired),
             (0, 0, 0)
         );
-        assert_eq!(edges[channel].len() as u64, seconds);
-        for (second, &edge) in edges[channel].iter().enumerate() {
-            worst = worst.max(edge.abs_diff(second as u64 * HZ + PULSE));
+        let clean = (0..seconds).filter(|second| !damaged || second % 3 != 1);
+        assert_eq!(edges[channel].len(), clean.clone().count());
+        for (second, &edge) in clean.zip(&edges[channel]) {
+            worst = worst.max(edge.abs_diff(second * HZ + PULSE));
         }
         let ppm = stats.mean_ppm().unwrap();
         assert!((ppm - [125.0, -175.0][channel]).abs() < 2.0, "{ppm}");
@@ -241,8 +326,9 @@ fn replay(seconds: u64, mic_period: Option<u64>) {
         .map(|(a, b)| a.abs_diff(*b))
         .max()
         .unwrap();
+    let pairs = edges[0].len();
     println!(
-        "replay {seconds} pairs, {} shared gaps, peak error {worst} frames, peak separation {skew} frames",
+        "replay {pairs} pairs, {} shared gaps, peak error {worst} frames, peak separation {skew} frames",
         spans.len()
     );
     assert!(worst <= 16 && skew <= 32);
@@ -250,19 +336,19 @@ fn replay(seconds: u64, mic_period: Option<u64>) {
 
 #[test]
 fn recover_independent_clocks_after_packet_loss_and_staggered_interruptions() {
-    replay(18, None);
+    replay(18, Pattern::Staggered);
 }
 
 #[test]
 #[ignore = "one hour of stereo input, run explicitly in release mode"]
 fn replay_one_hour_of_independent_clocks_with_repeated_interruptions() {
-    replay(3600, None);
+    replay(3600, Pattern::Staggered);
 }
 
 #[test]
 fn two_missing_packets_at_each_mix_phase_keep_independent_clocks_aligned() {
     for period in [128, 256] {
-        replay(30, Some(period));
+        replay(30, Pattern::Paired(period));
     }
 }
 
@@ -270,6 +356,21 @@ fn two_missing_packets_at_each_mix_phase_keep_independent_clocks_aligned() {
 #[ignore = "two one-hour microphone loss profiles, run explicitly in release mode"]
 fn replay_one_hour_per_period_with_unmarked_microphone_loss() {
     for period in [128, 256] {
-        replay(3600, Some(period));
+        replay(3600, Pattern::Paired(period));
+    }
+}
+
+#[test]
+fn verify_pulse_fragments_and_the_first_intact_pair_after_each_loss() {
+    for period in [128, 256] {
+        replay(18, Pattern::ThroughPulse(period));
+    }
+}
+
+#[test]
+#[ignore = "two simulated hours of split and erased markers in release mode"]
+fn replay_one_hour_per_period_with_damaged_pulses() {
+    for period in [128, 256] {
+        replay(3600, Pattern::ThroughPulse(period));
     }
 }
