@@ -26,6 +26,25 @@ def timing(row):
     return result
 
 
+def attach_callback_waits(text, name, gaps):
+    """Older captures can have only the combined callback poll duration."""
+    prefix = f"{name} gap callback waits:"
+    previous = -1
+    for line in text.splitlines():
+        if not line.startswith(prefix):
+            continue
+        row = re.fullmatch(prefix + r" ([0-9]{1,2})((?: [0-9]{1,10}){2,8}) ns", line)
+        if not row or not previous < int(row[1]) < len(gaps):
+            raise ValueError("invalid callback wait sequence")
+        previous = int(row[1])
+        waits = list(map(int, row[2].split()))
+        cb = (gaps[previous]["dispatch"].get("earlier") or {}).get("callback") or {}
+        if (len(waits) != cb.get("count") or len(waits) != len(cb.get("routes", []))
+                or sum(waits) >= 2**32-1 or sum(waits) != cb.get("wait_ns")):
+            raise ValueError("callback waits disagree with route counts or SPA total")
+        cb["waits_ns"] = waits
+
+
 def attach_ready(text, name, gaps):
     """Positive native results are a subset of other returns, excluding EINTR."""
     prefix = f"{name} gap ready: "
@@ -145,6 +164,7 @@ def attach(text, tracks, clocks, intervals, shared):
         for gap, row in zip(gaps, rows, strict=True):
             gap["dispatch"] = timing(row)
         attach_ready(text, name, gaps)
+        attach_callback_waits(text, name, gaps)
         aligned = {i for i, gap in enumerate(gaps) if gap.get("aligned")}
         trace = " contiguous timing:" in text or " contiguous waits:" in text
         if not aligned and not trace:

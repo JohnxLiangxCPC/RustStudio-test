@@ -194,6 +194,8 @@ pub struct EarlierPolls {
     #[cfg(feature = "linux-pipewire-verify")]
     pub callback_clock_ns: Option<u32>,
     skips: [super::CallbackSkips; 8],
+    #[cfg(feature = "linux-wait-trace")]
+    callback_waits: [u32; 8],
 }
 
 impl EarlierPolls {
@@ -216,6 +218,16 @@ impl EarlierPolls {
     pub fn callback_skips(&self) -> Option<&[super::CallbackSkips]> {
         let count = usize::try_from(self.with_callback).ok()?;
         self.skips.get(..count).filter(|items| !items.is_empty())
+    }
+
+    /// SPA event waits in the same order as callback_skips. Never return
+    /// a partial sequence or treat an unmeasured poll as a zero wait.
+    #[cfg(feature = "linux-wait-trace")]
+    pub fn callback_waits_ns(&self) -> Option<&[u32]> {
+        let count = self.callback_skips()?.len();
+        let waits = self.callback_waits.get(..count)?;
+        let total = self.spa_wall_ns()?[0][1];
+        (waits.iter().copied().try_fold(0u32, u32::checked_add) == Some(total)).then_some(waits)
     }
 
     fn record_skips(&mut self, skips: super::CallbackSkips) {
@@ -298,6 +310,12 @@ impl EarlierPolls {
         }
         if let Some((delay, skips)) = callback {
             self.record_skips(skips);
+            #[cfg(feature = "linux-wait-trace")]
+            if let Ok(i) = usize::try_from(self.with_callback)
+                && let Some(slot) = self.callback_waits.get_mut(i)
+            {
+                *slot = phases.map_or(u32::MAX, |p| p.wall_ns[1]);
+            }
             let prefix = u64::try_from(delay.as_nanos())
                 .ok()
                 .filter(|&n| n <= wall_ns)
@@ -4579,6 +4597,34 @@ fn callback_skips_keep_order_without_timeout_slots_or_partial_lists() {
     assert_eq!(totals.callback_skips(), None);
     assert_eq!(totals.timeouts, 9);
     assert_eq!(totals.with_callback, 9);
+}
+
+#[cfg(feature = "linux-wait-trace")]
+#[test]
+fn callback_waits_keep_poll_order_and_require_complete_measurements() {
+    let ns = Duration::from_nanos;
+    let phase = |wait| NativePollPhases {
+        wall_ns: [1, wait, 2],
+        cpu_ns: None,
+        wait_cpu_ns: None,
+    };
+    let mut work = EarlierPolls::default();
+    let callback = Some((ns(10), Default::default()));
+    assert_eq!(work.callback_waits_ns(), None);
+    work.add(callback, 1, Some(ns(2)), 10, Some(phase(7)));
+    work.add(None, 0, Some(ns(1)), 8, Some(phase(5)));
+    work.add(callback, 1, Some(ns(3)), 10, Some(phase(0)));
+    work.add(callback, 1, Some(ns(2)), 10, Some(phase(4)));
+    assert_eq!(work.callback_waits_ns(), Some(&[7, 0, 4][..]));
+    let mut missing = work;
+    missing.add(callback, 1, Some(ns(1)), 10, None);
+    assert_eq!(missing.callback_waits_ns(), None);
+    for _ in 3..8 {
+        work.add(callback, 1, Some(ns(1)), 10, Some(phase(1)));
+    }
+    assert_eq!(work.callback_waits_ns().unwrap().len(), 8);
+    work.add(callback, 1, Some(ns(1)), 10, Some(phase(1)));
+    assert_eq!(work.callback_waits_ns(), None);
 }
 
 #[test]

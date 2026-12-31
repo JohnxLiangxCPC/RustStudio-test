@@ -30,7 +30,16 @@ def waits(gap):
     for value in (earlier, final, runnable):
         if value is not None and (type(value) is not int or value < 0):
             raise ValueError("invalid EMPTY wait")
-    return dict(earlier_ns=earlier, final_ns=final, runnable_ns=runnable)
+    result = dict(earlier_ns=earlier, final_ns=final, runnable_ns=runnable)
+    if "waits_ns" in cb:
+        values = cb["waits_ns"]
+        if (not 2 <= len(values) <= 8 or len(values) != cb["count"]
+                or any(type(ns) is not int or not 0 <= ns < 2**32-1 for ns in values)
+                or sum(values) != cb["wait_ns"]):
+            raise ValueError("invalid archived callback waits")
+        result["callbacks"] = [dict(route=route, wait_ns=ns)
+                               for route, ns in zip(cb["routes"], values, strict=True)]
+    return result
 
 
 def summarize(take):

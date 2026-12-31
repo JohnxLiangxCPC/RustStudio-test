@@ -1,7 +1,7 @@
-name: Bracket 128 frame clock repeats with adjacent full-rate controls
+name: Match individual callback waits on both inputs and test the traced workspace
 on:
   push:
-    branches: [probe/linux-neighbor-service-samples-20261231]
+    branches: [probe/trace-ordered-callback-waits-20261231]
 permissions:
   contents: read
 env:
@@ -31,7 +31,7 @@ jobs:
           grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
           if python3 -B full_hd_capture.py cli portal pattern --extra-encoder-nice 0 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
           grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 100 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
           grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
@@ -105,7 +105,13 @@ jobs:
                   sys.path.insert(0, "benches")
                   from full_hd_dispatch import ready_lines
                   if "cycles" in report or "packets" in report:
-                      report["ready_lines"]=ready_lines(report.get("cycles") or report["packets"])
+                      tracks=report.get("cycles") or report["packets"]
+                      report["ready_lines"]=ready_lines(tracks)
+                      for name in ("system","microphone"):
+                          for gap in tracks[name]["gaps"]:
+                              cb=(gap["dispatch"].get("earlier") or {}).get("callback") or {}
+                              if 2 <= len(cb.get("routes",())) <= 8 and "wait_ns" in cb:
+                                  assert sum(cb["waits_ns"])==cb["wait_ns"]
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
                   parts = [body[i:i+3600] for i in range(0,len(body),3600)]
@@ -139,7 +145,13 @@ jobs:
                   sys.path.insert(0, "benches")
                   from full_hd_dispatch import ready_lines
                   if "cycles" in report or "packets" in report:
-                      report["ready_lines"]=ready_lines(report.get("cycles") or report["packets"])
+                      tracks=report.get("cycles") or report["packets"]
+                      report["ready_lines"]=ready_lines(tracks)
+                      for name in ("system","microphone"):
+                          for gap in tracks[name]["gaps"]:
+                              cb=(gap["dispatch"].get("earlier") or {}).get("callback") or {}
+                              if 2 <= len(cb.get("routes",())) <= 8 and "wait_ns" in cb:
+                                  assert sum(cb["waits_ns"])==cb["wait_ns"]
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
                   parts = [body[i:i+3600] for i in range(0,len(body),3600)]
@@ -173,7 +185,13 @@ jobs:
                   sys.path.insert(0, "benches")
                   from full_hd_dispatch import ready_lines
                   if "cycles" in report or "packets" in report:
-                      report["ready_lines"]=ready_lines(report.get("cycles") or report["packets"])
+                      tracks=report.get("cycles") or report["packets"]
+                      report["ready_lines"]=ready_lines(tracks)
+                      for name in ("system","microphone"):
+                          for gap in tracks[name]["gaps"]:
+                              cb=(gap["dispatch"].get("earlier") or {}).get("callback") or {}
+                              if 2 <= len(cb.get("routes",())) <= 8 and "wait_ns" in cb:
+                                  assert sum(cb["waits_ns"])==cb["wait_ns"]
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
                   parts = [body[i:i+3600] for i in range(0,len(body),3600)]
@@ -207,10 +225,49 @@ jobs:
                   sys.path.insert(0, "benches")
                   from full_hd_dispatch import ready_lines
                   if "cycles" in report or "packets" in report:
-                      report["ready_lines"]=ready_lines(report.get("cycles") or report["packets"])
+                      tracks=report.get("cycles") or report["packets"]
+                      report["ready_lines"]=ready_lines(tracks)
+                      for name in ("system","microphone"):
+                          for gap in tracks[name]["gaps"]:
+                              cb=(gap["dispatch"].get("earlier") or {}).get("callback") or {}
+                              if 2 <= len(cb.get("routes",())) <= 8 and "wait_ns" in cb:
+                                  assert sum(cb["waits_ns"])==cb["wait_ns"]
                   body = json.dumps(report, separators=(",",":"))
                   body = base64.b64encode(gzip.compress(body.encode())).decode()
                   parts = [body[i:i+3600] for i in range(0,len(body),3600)]
                   for i, part in enumerate(parts):
                       print(f"::notice::GZIP {index} {i}/{len(parts)} {part}")
           PYTHON
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
+        run: |
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Verify bounded per-poll measurements
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-wait-trace -- callback_waits_keep_poll_order callback_skips_keep_order earlier_polls_partition
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check Linux desktop lints
+        run: python3 .github/cargo-check.py clippy --locked -p desktop --features linux-recording --no-deps -- -D warnings
+
+      - name: Check Linux recorder lints
+        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-wait-trace,linux-codecs -- -D warnings

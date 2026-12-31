@@ -27,7 +27,7 @@ macos-codecs = ["studio-platform/macos-codecs", "dep:studio-media"]
 macos-capture = ["studio-platform/macos-capture", "dep:studio-media"]
 linux-codecs = ["studio-platform/linux-codecs", "dep:studio-media"]
 linux-portal = ["studio-platform/linux-portal"]
-linux-wait-trace = ["linux-pipewire"]
+linux-wait-trace = ["linux-pipewire", "studio-platform/linux-wait-trace"]
 linux-pipewire = ["linux-portal", "studio-platform/linux-pipewire", "dep:studio-media"]
 
 [lib]

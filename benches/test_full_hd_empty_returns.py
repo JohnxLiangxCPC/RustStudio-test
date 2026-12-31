@@ -46,6 +46,32 @@ class EmptyPair(unittest.TestCase):
         self.assertEqual(report["pairs"], [])
         self.assertEqual(report["candidates"], dict(system=0, microphone=1))
 
+    def test_callback_waits_follow_the_reported_order_on_each_route(self):
+        from full_hd_dispatch import attach_callback_waits
+
+        take = fixture()
+        for name, routes in (("system", ["peer_empty", "empty_sized"]),
+                             ("microphone", ["empty_sized", "peer_empty"])):
+            gaps = take["packets"][name]["gaps"]
+            data = gaps[0]["dispatch"]
+            data["intervening"] = 2
+            cb = data["earlier"]["callback"]
+            cb.update(count=2, routes=routes)
+            line = f"{name} gap callback waits: 0 5000000 0 ns"
+            for invalid in (line.replace("5000000", "4999999"), line+"\n"+line,
+                            line.replace("0 5000000", "1 5000000"), line.replace(" 0 ns", " 0 0 ns")):
+                with self.assertRaises(ValueError):
+                    attach_callback_waits(invalid, name, gaps)
+            attach_callback_waits(line, name, gaps)
+            result = summarize(take)["pairs"][0]["waits"][name]
+            self.assertIsNone(result["earlier_ns"])
+            self.assertEqual(result["callbacks"], [dict(route=routes[0], wait_ns=5_000_000),
+                                                    dict(route=routes[1], wait_ns=0)])
+            cb["waits_ns"][0] -= 1
+            with self.assertRaises(ValueError):
+                summarize(take)
+            cb["waits_ns"][0] += 1
+
     def test_stale_indices_or_ambiguous_clock(self):
         for mode in ("decoded", "repeat", "position", "gap"):
             take = fixture()

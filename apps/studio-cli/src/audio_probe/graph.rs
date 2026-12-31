@@ -1493,6 +1493,17 @@ impl Stats {
                     interval.after,
                     &anchor,
                 )?;
+                #[cfg(feature = "linux-wait-trace")]
+                if let Some(work) = interval.native_poll.and_then(|p| p.intervening_work)
+                    && work.with_callback > 1
+                    && let Some(waits) = work.callback_waits_ns()
+                {
+                    write!(out, "{name} gap callback waits: {index}")?;
+                    for ns in waits {
+                        write!(out, " {ns}")?;
+                    }
+                    writeln!(out, " ns")?;
+                }
                 if let Some(work) = interval.native_poll.and_then(|p| p.intervening_work)
                     && work.max_ready > 0
                 {
