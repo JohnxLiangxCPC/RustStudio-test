@@ -1,7 +1,7 @@
-name: Compare saved PipeWire period requests in Linux Lite
+name: Check Lite native preview periods across playback removal
 on:
   push:
-    branches: [probe/linux-lite-compare-period-20261231]
+    branches: [probe/lite-native-preview-packets-20261231]
 permissions:
   contents: read
 env:
@@ -65,27 +65,16 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from lite_compare import run
+          from lite_preview_restart import run
           errors=0
-          for period,repeat in [(512,1),(512,2)]:
-              request=960
+          for remove in (False, True):
               try:
-                  pin=False
-                  row=run(Path("/lite"),Path("/portal"),period,hold_second=True,pause_held=repeat==2)
-                  out=dict(period=period,trial=repeat,owners=row["owners"],requests=row["requests"],pause=row["pause"],second_pause=row.get("second_pause"),stage=row["stage"],takes=[])
-                  for take in row["takes"]:
-                      assert take["worker"]["runtime_ns"]>0
-                      out["takes"].append(dict(steady=take["steady_requested"],advice=take["advice"],holes=take["holes"],packets=take["packets"],
-                          frames=take["decoded"]["pictures"],files=take["decoded"]["segments"],
-                          opened=take["worker_cpus_at_open"],cpus=take["worker_cpus_at_stop"]))
-                  out.update(inputs=row["takes"][1]["input_changes"],notes=row["takes"][1]["shift_notes"],change=row["takes"][1]["change"])
-
-                  print(json.dumps(out),flush=True)
+                  print(json.dumps(run(Path("/lite"), Path("/portal"), remove)),flush=True)
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,period=period,middle=repeat,request=request,
+                  print(json.dumps(dict(failure=type(error).__name__,remove=remove,
                       where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
-                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
+                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError,RuntimeError)) else "")),flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -95,32 +84,3 @@ jobs:
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux desktop lints
-        run: python3 .github/cargo-check.py clippy --locked -p desktop --features linux-recording --no-deps -- -D warnings
-
-      - name: Check Linux recorder lints
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings

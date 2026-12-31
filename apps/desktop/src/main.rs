@@ -9,6 +9,8 @@ mod fonts;
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 mod live_activity;
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+mod preview_restart;
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 mod live_files;
 mod local_keys;
 mod mix_warning;
@@ -1175,6 +1177,12 @@ fn main() -> eframe::Result {
     )
 }
 
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+fn packet_label(frames: [Option<u64>; 2]) -> String {
+    let [system, mic] = frames.map(|n| n.map_or_else(|| "—".to_owned(), |value| value.to_string()));
+    format!("Packet frames  ·  System {system}  ·  Mic {mic}")
+}
+
 #[cfg(test)]
 fn draw(
     ctx: &egui::Context,
@@ -1659,6 +1667,13 @@ fn lite_session() {
         assert!(!desktop.can_repeat());
     }
     desktop.folder = parent.clone().unwrap_or_else(|| "invalid\0folder".into());
+    if parent.is_some()
+        && scenario == "lite-repeat"
+        && let Some(markers) = env::var_os("RUSTSTUDIO_PRIVATE_PREVIEW_RESTART")
+    {
+        preview_restart::exercise(&ctx, &mut desktop, std::path::Path::new(&markers));
+        return;
+    }
     let parent_move = (parent.is_some() && scenario == "lite-parent-moved").then(|| {
         let sandbox = tempfile::tempdir_in(&desktop.folder).unwrap();
         let selected = sandbox.path().join("selected");

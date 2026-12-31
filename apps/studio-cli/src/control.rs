@@ -370,6 +370,8 @@ struct Shared {
     longest_incomplete: AtomicU64,
     mixed_frames: AtomicU64,
     mix_preroll: AtomicU64,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    packet_frames: [AtomicU64; 2],
     missing: [AtomicU64; 2],
     diagnostics: Mutex<Option<FinishedAudio>>,
 }
@@ -466,6 +468,19 @@ impl Control {
         let shared = Arc::get_mut(&mut self.0)?;
         Arc::get_mut(&mut shared.commands)?.lock_quantum = true;
         Some(self)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn latest_input_packet_frames(&self) -> [Option<u64>; 2] {
+        self.0.packet_frames.each_ref().map(|length| {
+            let frames = length.load(Ordering::Relaxed);
+            (frames != 0).then_some(frames)
+        })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn input_packet_frames(&self, index: usize, frames: u64) {
+        self.0.packet_frames[index].store(frames, Ordering::Relaxed);
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]

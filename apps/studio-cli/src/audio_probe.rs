@@ -1683,6 +1683,10 @@ impl Inputs {
             // Use one arrival instant for handoff and delivery. Diagnostic
             // processing between the two must not look like a late packet.
             let delivered = Instant::now();
+            let frames = packet.samples.len() as u64;
+            if self.stats[i].stamps.previous.is_none_or(|(_, old, _)| old != frames) {
+                self.levels.control.input_packet_frames(i, frames);
+            }
             self.stats[i].dispatch.observe(&packet, delivered);
             observe(i, &packet);
             let rejected = self.stats[i].rejected;

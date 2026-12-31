@@ -1703,6 +1703,24 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             mic_port = replacement_port(run(audio, "pw-link", "-o"))
             return mic
 
+        if "preview_restart" in row:
+            from lite_preview_restart import exercise, join
+
+            if fps != 30 or not profile or set(row) != {"preview_restart", "stage"}:
+                raise ValueError("expected an isolated native preview trial")
+            folder.mkdir()
+            markers = root / "preview-markers"
+            markers.mkdir()
+            audio["RUSTSTUDIO_PRIVATE_PREVIEW_RESTART"] = str(markers)
+            extra = join(start, run, nodes, link, audio, root)
+            time.sleep(.55)
+            log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            proc = launch(2, ["lite-repeat", folder], log)
+            exercise(row, markers, folder, proc, log, connect, wait, lambda: run(audio, "pw-dump"),
+                     portal, cli, extra, player, lambda: nodes(audio))
+            row["stage"] = "complete"
+            return
+
         if "lite_compare" in row:
             from lite_compare import exercise
             period = row["lite_compare"]
