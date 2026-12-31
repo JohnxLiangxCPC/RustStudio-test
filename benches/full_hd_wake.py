@@ -226,12 +226,71 @@ def delivery_summary(take):
     return result
 
 
+def worker_waits(take):
+    """Compare wait *charges* over the recorder's own read intervals, per input."""
+    measured = summarize(take)
+    continuous = "discontinuity" not in take
+    if not continuous and (take["stage"] != "profile" or "cycles" in take):
+        raise ValueError("conflicting clock status")
+    result = dict(continuous_clock=continuous, shared=measured["shared"], unmatched=measured["unmatched"],
+                  events=[], capture_excess_frames=0)
+    for event in measured["events"]:
+        size = event["frames"]
+        if type(size) is not int or size <= 0:
+            raise ValueError("invalid shared packet period")
+        row = dict(start=event["start"], frames=size)
+        for name in INPUTS:
+            sample = event[name]
+            i = sample["index"]
+            gap = take["cycles"][name]["gaps"][i]
+            packet = take["paired_workers"]["packets"][name][i]
+            (a, b), (c, d) = packet["samples_ns"]
+            if any(type(n) is not int for n in (a, b, c, d)) or not a <= b < c <= d:
+                raise ValueError("invalid recorder read boundaries")
+
+            def label(worker):
+                lo, hi = packet["read"][worker]
+                if (any(type(n) is not int or n < 0 for n in (lo, hi) if n is not None)
+                        or None not in (lo, hi) and lo > hi):
+                    raise ValueError("invalid paired wait bounds")
+                if lo is not None and lo*RATE >= size*NS:
+                    return "long"
+                if hi is not None and hi*RATE < size*NS:
+                    return "short"
+                return "unknown"
+
+            if packet["read"]["pair"] != label("server")+"_"+label("capture"):
+                raise ValueError("inconsistent paired read classification")
+            lo, hi = packet["read"]["server"]
+            wait = sample["wait_ns"]
+            minimum = None if hi is None else wait-hi
+            maximum = None if lo is None else wait-lo
+            xrun = gap["xrun_delta"]
+            if xrun is not None and (type(xrun) is not int or xrun < 0):
+                raise ValueError("invalid xrun observation")
+            row[name] = dict(capture_ns=wait, server_ns=[lo, hi], capture_minus_server_ns=[minimum, maximum],
+                             xrun_delta=xrun, after_driver_min_ns=sample["after_driver_min_ns"],
+                             both_driver_signals_inside=sample["both_inside"],
+                             input_residual_ns=sample.get("input_residual_ns"),
+                             exit_to_dequeue_ns=sample["dequeue_minus_exit_ns"])
+        # A shared worker can service both routes in a single poll. Never
+        # add waits or count the same mix frames twice.
+        minima = [row[n]["capture_minus_server_ns"][0] for n in INPUTS]
+        if all(n is not None and n*RATE >= size*NS for n in minima):
+            result["capture_excess_frames"] += size
+        result["events"].append(row)
+    return result
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--summary", action="store_true",
-                        help="group each input by wait length and keep unmatched observations separate")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--summary", action="store_true",
+                         help="group each input by wait length and keep unmatched observations separate")
+    options.add_argument("--worker-waits", action="store_true",
+                         help="bound the worker wait difference over each recorder read interval")
     args = parser.parse_args()
     data = json.loads(args.report.read_text(encoding="utf-8"))
-    analyze = delivery_summary if args.summary else summarize
+    analyze = worker_waits if args.worker_waits else delivery_summary if args.summary else summarize
     print(json.dumps([analyze(take) for take in data["takes"]], separators=(",", ":")))

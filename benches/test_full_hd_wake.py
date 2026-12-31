@@ -20,6 +20,54 @@ def example():
     return dict(stage="complete", capture=dict(both=128), cycles=tracks, paired_workers=dict(packets=pairs))
 
 
+class PairedReads(unittest.TestCase):
+    def setUp(self):
+        from full_hd_wake import worker_waits
+        self.check = worker_waits
+        self.take = example()
+        for name in ("system", "microphone"):
+            gap = self.take["cycles"][name]["gaps"][0]
+            gap.update(wait_ns=2_666_700, xrun_delta=1)
+            gap["dispatch"]["waited_period"] = True
+            p = self.take["paired_workers"]["packets"][name][0]
+            p.update(samples_ns=[[-5_200_000, -5_190_000], [200, 220]],
+                     read=dict(pair="short_unknown", server=[0, 33], capture=[0, 2_700_000]),
+                     through_driver_max_ns=0, after_driver_min_ns=2_666_700)
+        self.packet = p
+
+    def test_threshold_uses_both_upper_bounds_and_counts_a_single_gap(self):
+        r = self.check(self.take)
+        self.assertEqual(r["capture_excess_frames"], 128)
+        event, = r["events"]
+        self.assertEqual(event["microphone"]["capture_minus_server_ns"], [2_666_667, 2_666_700])
+        self.assertEqual(event["system"]["input_residual_ns"], [-2_665_445, -2_665_435])
+        self.packet["read"]["server"][1] += 1
+        self.assertEqual(self.check(self.take)["capture_excess_frames"], 0)
+
+    def test_missing_bound_is_not_a_measured_zero(self):
+        self.packet["read"].update(pair="unknown_unknown", server=[0, None])
+        r = self.check(self.take)
+        self.assertEqual(r["capture_excess_frames"], 0)
+        self.assertIsNone(r["events"][0]["microphone"]["capture_minus_server_ns"][0])
+
+    def test_reject_invalid_windows_and_counters(self):
+        for change in (dict(server=[1, 0]), dict(server=[0, False]), dict(pair="long_long")):
+            with self.assertRaises(ValueError):
+                self.packet["read"].update(change)
+                self.check(self.take)
+            self.packet["read"].update(server=[0, 33], pair="short_unknown")
+        self.packet["samples_ns"][0][1] = 200
+        with self.assertRaises(ValueError):
+            self.check(self.take)
+
+    def test_rejected_clock_never_gets_wait_evidence(self):
+        t = self.take
+        t.pop("cycles")
+        t.update(stage="profile", discontinuity={})
+        self.assertEqual(self.check(t), dict(shared=128, unmatched=128, events=[],
+                                            continuous_clock=False, capture_excess_frames=0))
+
+
 class WakeTiming(unittest.TestCase):
     def test_return_uses_own_callback_and_signed_calibration_bounds(self):
         take = example()
