@@ -207,6 +207,73 @@ class CycleControls(TestCase):
         with self.assertRaisesRegex(ValueError, "endpoint"):
             cycle_controls([row])
 
+    def repeated_return(self):
+        row = cycle_take()
+        row["packets"] = row.pop("cycles")
+        del row["worker"], row["packet_clocks"], row["double_clocks"]
+        broken = rejected_take()["discontinuity"]
+        broken["schedule"] = row["capture_schedule"]
+        data = broken["unaligned"]
+        w, = data["repeat_details"]
+        w["exact"]["system"] = None
+        w["partial"]["system"] = [0]
+        for step in w["steps"]:
+            step["position"] = step["clock"]
+        data["local"] = dict(windows=dict(system=[None], microphone=[None]),
+                             mix_frames=dict(flat=0, two_rises=0, unknown=128, other=0))
+        data["gap_bounds"] = {n: [dict(minimum=0, maximum=x, observations=[1, 2])]
+                              for n, x in w["xruns"].items()}
+        row.update(stage="profile", discontinuity=broken, rejections={})
+        for name, track in row["packets"].items():
+            track["gaps"][0].update(aligned=False, xrun_delta=None, return_window=None)
+            row["rejections"][name] = dict(omitted=0, omitted_frames=0, rows=[])
+            row["input_sizes"][name]["rejected_frames"] = 0
+        row["input_sizes"]["system"]["rejected_frames"] = 128
+        row["rejections"]["system"]["rows"].append(
+            dict(start=628, frames=128, start_step=0, cycle_step=0, reasons=[], mix_overlap=0,
+                 observations=2, neighbors=[dict(gap=0, role="following")]))
+        return row
+
+    def test_two_return_observations_bound_the_rise_without_choosing_a_packet(self):
+        t = self.repeated_return()
+        row, = cycle_controls([t])
+        self.assertFalse(row["continuous_clock"])
+        event, = row["single_returns"]
+        self.assertEqual(event["observation_deltas"], dict(system=[0, 0, 0], microphone=[0, 2, 0]))
+        self.assertEqual(event["gap_bounds"]["microphone"], [0, 2])
+        self.assertEqual(event["rejected_followup"], dict(system=True, microphone=False))
+        self.assertNotIn("returning", event)
+        bound = t["discontinuity"]["unaligned"]["gap_bounds"]["microphone"][0]
+        bound.update(minimum=1, maximum=1)
+        event, = cycle_controls([t])[0]["single_returns"]
+        self.assertEqual(event["observation_deltas"]["microphone"], [1, 0, 1])
+        bound["maximum"] = 3
+        with self.assertRaisesRegex(ValueError, "bounds"):
+            cycle_controls([t])
+
+    def test_partial_returns_keep_unknowns_and_require_matching_clocks(self):
+        t = self.repeated_return()
+        data = t["discontinuity"]["unaligned"]
+        t["rejections"]["system"]["omitted"] = 1
+        event, = cycle_controls([t])[0]["single_returns"]
+        self.assertIsNone(event["rejected_followup"]["system"])
+        data["repeat_details"][0]["steps"][0]["position"] = 255
+        self.assertEqual(cycle_controls([t])[0]["single_returns"], [])
+        t = self.repeated_return()
+        t["packets"]["system"]["gaps"][0].update(driver_minus_raw_start=1, driver_minus_raw_end=1)
+        self.assertEqual(cycle_controls([t])[0]["single_returns"], [])
+
+    def test_inconsistent_rejection_or_observation_counts_are_invalid(self):
+        for change in (dict(observations=1), dict(start=627), dict(mix_overlap=1), dict(frames=127)):
+            t = self.repeated_return()
+            t["rejections"]["system"]["rows"][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                cycle_controls([t])
+        t = self.repeated_return()
+        t["discontinuity"]["unaligned"]["gap_bounds"]["system"][0]["observations"] = [1, 1]
+        with self.assertRaisesRegex(ValueError, "counts disagree"):
+            cycle_controls([t])
+
     def test_repeated_clock_stays_rejected(self):
         t = cycle_take()
         del t["worker"], t["cycles"], t["packet_clocks"], t["double_clocks"]

@@ -212,6 +212,103 @@ def joint_cycles(take):
     return events
 
 
+def single_returns(take):
+    """Bound a shared one-packet return without selecting a repeated driver timestamp."""
+    from full_hd_empty_returns import counter_range
+
+    data = take["discontinuity"]["unaligned"]
+    tracks = take["packets"]
+
+    def candidates(name):
+        route = tracks[name]
+        result = {}
+        for i, gap in enumerate(route["gaps"]):
+            if (gap["frames"] != 128 or gap["prior_frames"] != 128 or gap["shared_frames"] != 128
+                    or gap["driver_step"] != 256):
+                continue
+            offset = gap.get("driver_minus_raw_start")
+            if type(offset) is not int or gap.get("driver_minus_raw_end") != offset:
+                continue
+            start = number(gap["start"])
+            losses = [s for s in route["losses"] if s.get("gap") == i]
+            if len(losses) != 1 or (losses[0]["start"], losses[0]["frames"]) != (start, 128):
+                continue
+            if (start, offset) in result:
+                raise ValueError("duplicate shared return")
+            result[start, offset] = i
+        return result
+
+    def rejection(name, i, start, copies):
+        history = take.get("rejections", {}).get(name)
+        if history is None or history["omitted"]:
+            return None
+        rows = history["rows"]
+        if (history["omitted_frames"] or
+                sum(number(r["frames"]) for r in rows) != take["input_sizes"][name]["rejected_frames"]):
+            raise ValueError("incomplete rejection totals")
+        roles = {}
+        for row in rows:
+            for link in row["neighbors"]:
+                if link["gap"] == i:
+                    role = link["role"]
+                    if role not in ("prior", "returning", "following") or role in roles:
+                        raise ValueError("invalid rejection neighbor")
+                    roles[role] = row
+        if set(roles) != {"following"}:
+            return False
+        row = roles["following"]
+        if row["start_step"] != 0 or row["frames"] != 128 or row["reasons"]:
+            return False
+        if row["start"] != start+128 or row["mix_overlap"]:
+            raise ValueError("inconsistent rejected repeat position")
+        if row["cycle_step"] != 0:
+            return None
+        if row["observations"] != copies:
+            raise ValueError("inconsistent rejected repeat observations")
+        return True
+
+    left, right = map(candidates, TRACKS)
+    result = []
+    for start, offset in sorted(left.keys() & right.keys()):
+        pair = dict(system=left[start, offset], microphone=right[start, offset])
+        bounds = {n: data["gap_bounds"][n][i] for n, i in pair.items()}
+        ranges = {n: counter_range(b) for n, b in bounds.items()}
+        if None in ranges.values():
+            continue
+        observations = bounds["system"]["observations"]
+        if observations != bounds["microphone"]["observations"]:
+            raise ValueError("shared packet observation counts disagree")
+        if observations not in ([1, 1], [1, 2]):
+            continue
+        row = dict(start=start, frames=128, observations=observations, gap_bounds=ranges,
+                   rejected_followup={n: rejection(n, i, start, observations[1]) for n, i in pair.items()})
+        if observations == [1, 2]:
+            windows = [w for w in data["repeat_details"]
+                       if any(i in w["partial"][n] for n, i in pair.items())]
+            if len(windows) != 1:
+                continue
+            w, = windows
+            if (w["unique"] is not True or w["omitted"] or w["span"] != 384 or w["position"] != 384
+                    or any(w["partial"][n] != [i] or w["exact"][n] is not None for n, i in pair.items())
+                    or [(s["clock"], s["position"], s["duration"]) for s in w["steps"]]
+                    != [(256, 256, 128), (0, 0, 128), (128, 128, 128)]
+                    or w["steps"][1]["elapsed_ns"] != 0):
+                continue
+            # The first two readings of the return share a timestamp. Monotonic
+            # counters and a unique start identify their difference, not which
+            # reading belongs to a particular delivered packet.
+            deltas = {}
+            for n, (lo, hi) in ranges.items():
+                if hi > w["xruns"][n] or data["local"]["windows"][n][pair[n]] is not None:
+                    raise ValueError("invalid repeated return bounds")
+                deltas[n] = [lo, hi-lo, w["xruns"][n]-hi]
+            row["observation_deltas"] = deltas
+        result.append(row)
+    if sum(row["frames"] for row in result) > take["capture"]["both"]:
+        raise ValueError("single returns exceed shared losses")
+    return result
+
+
 def repeated_doubles(take):
     """Match both unique endpoints, never any individual repeated transition."""
     from full_hd_empty_returns import counter_range, double_events
@@ -284,6 +381,7 @@ def cycle_controls(takes):
                 if "local" in totals and not totals.get("omitted_windows"):
                     row["repeats"] = audit(take)
                     row["double_windows"] = repeated_doubles(take)
+                    row["single_returns"] = single_returns(take)
         elif take["stage"] == "complete" and "discontinuity" not in take:
             worker = take["worker"]
             if (worker["periods"] != [dict(frames=128, cycles=worker["cycles"])]
