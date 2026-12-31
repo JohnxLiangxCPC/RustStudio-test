@@ -44,25 +44,46 @@ def compare(runs, origin, timeline, load, period, frames):
         last = end
 
     omitted = Counter()
+    selection = {}
+    rank = {"short": 0, "unknown": 1, "long": 2}
+
+    def account(reason, length, labels=None):
+        # Frame counts cover the entire missing run. Wait labels cover
+        # only its three-period onset window, never its complete length.
+        group = selection.setdefault(reason, dict(runs=0, frames=0))
+        group["runs"] += 1
+        group["frames"] += length
+        if labels is not None:
+            for name, label in zip(("server", "capture"), labels["whole"], strict=True):
+                group.setdefault(name, [0, 0, 0])[rank[label]] += 1
+
     reserved = set()
     cases = []
-    for i, (start, _) in enumerate(runs):
+    for i, (start, end) in enumerate(runs):
         if origin is None:
+            account("unanchored", end-start)
             omitted["unanchored"] += 1
             continue
         window = _window(start, origin, timeline, load, period, frames)
         if window is None:
-            omitted["outside"] += 1
+            reason = "outside"
         elif ((i and runs[i-1][1] > start-period)
               or (i+1 < len(runs) and runs[i+1][0] < start+2*period)):
-            omitted["cluster"] += 1
+            reason = "cluster"
         elif not reserved.isdisjoint(window[1]):
-            omitted["shared"] += 1
+            reason = "shared"
         else:
             reserved.update(window[1])
-            cases.append((start, window[0]))
+            cases.append((start, end-start, window[0]))
+            continue
+        omitted[reason] += 1
+        account(reason, end-start)
+
+    used_controls = set()
 
     def control(start):
+        # Report the furthest selection step reached by any candidate.
+        reason = "no_intact"
         for step in range(3, 12000//period+1):
             for sign in ((-1, 1) if earlier <= later else (1, -1)):
                 point = start+sign*step*period
@@ -71,25 +92,32 @@ def compare(runs, origin, timeline, load, period, frames):
                 if i < len(runs) and runs[i][0] < point+2*period:
                     continue
                 other = _window(point, origin, timeline, load, period, frames)
-                if other is not None and reserved.isdisjoint(other[1]):
-                    return point, other
-        return None
+                if other is None:
+                    continue
+                if not reserved.isdisjoint(other[1]):
+                    if reason == "no_intact":
+                        reason = "case_overlap"
+                elif not used_controls.isdisjoint(other[1]):
+                    reason = "control_overlap"
+                else:
+                    return "paired", (point, other)
+        return reason, None
 
     earlier = later = farthest = 0
     # Rows represent the loss window, columns its matched intact window.
-    rank = {"short": 0, "unknown": 1, "long": 2}
     counts = {name: {} for name in ("server", "capture")}
-    for start, edges in cases:
-        match = control(start)
+    for start, length, edges in cases:
+        reason, match = control(start)
+        loss = _labels(edges, timeline, period)
+        account(reason, length, loss)
         if match is None:
             omitted["unmatched"] += 1
             continue
         point, (reference, indexes) = match
-        reserved.update(indexes)
+        used_controls.update(indexes)
         earlier += point < start
         later += point > start
         farthest = max(farthest, abs(point-start))
-        loss = _labels(edges, timeline, period)
         intact = _labels(reference, timeline, period)
         for k, worker in enumerate(counts.values()):
             for phase in loss:
@@ -97,4 +125,4 @@ def compare(runs, origin, timeline, load, period, frames):
                 worker.setdefault(phase, [0]*9)[cell] += 1
 
     return dict(pairs=earlier+later, earlier=earlier, later=later, farthest_frames=farthest,
-                omitted=dict(omitted), counts=counts)
+                omitted=dict(omitted), counts=counts, selection=selection)

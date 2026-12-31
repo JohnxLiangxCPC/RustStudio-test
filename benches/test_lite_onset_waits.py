@@ -51,6 +51,33 @@ class MatchedWaits(TestCase):
         # The tail covers the whole nearest earlier candidate.
         self.assertEqual(trial([(1, 402), (480, 481)])["later"], 1)
 
+    def test_selection_separates_no_intact_window_from_reserved_reads(self):
+        loss = [(480, 500)]
+        narrow = trial(loss, load=(8_500_000, 12_500_000), server=(105,))
+        self.assertEqual(narrow["selection"], {
+            "no_intact": dict(runs=1, frames=20, server=[0, 0, 1], capture=[1, 0, 0])})
+        # Windows at +/-3 periods have intact samples but reuse boundary reads.
+        wider = trial(loss, load=(5_800_000, 15_200_000))
+        self.assertEqual(wider["selection"]["case_overlap"]["frames"], 20)
+        self.assertEqual(narrow["omitted"], wider["omitted"])
+
+    def test_only_one_intact_control_for_two_disjoint_starts(self):
+        result = trial([(480, 500), (864, 935)], load=(8_500_000, 20_500_000), capture=(185,))
+        self.assertEqual(result["pairs"], 1)
+        self.assertEqual(result["omitted"], {"unmatched": 1})
+        self.assertEqual(result["selection"]["paired"]["frames"], 20)
+        self.assertEqual(result["selection"]["control_overlap"], dict(
+            runs=1, frames=71, server=[1, 0, 0], capture=[0, 0, 1]))
+
+    def test_excluded_runs_keep_lengths_without_recounting_scheduling_samples(self):
+        runs = [(1, 12), (480, 490), (500, 514), (960, 968), (1104, 1120)]
+        selection = trial(runs)["selection"]
+        for reason, n, length in (("outside", 1, 11), ("cluster", 2, 24), ("shared", 1, 16)):
+            self.assertEqual(selection[reason], dict(runs=n, frames=length))
+        self.assertEqual(selection["paired"]["frames"], 8)
+        self.assertEqual(trial(runs, origin=None)["selection"], {"unanchored": dict(runs=5, frames=59)})
+        self.assertEqual(trial([])["selection"], {})
+
     def test_bounds_anchor_and_invalid_runs(self):
         self.assertEqual(trial([(480, 500)], origin=None)["omitted"], {"unanchored": 1})
         self.assertEqual(trial([(480, 500)], load=(9_000_000, 20_000_000))["omitted"], {"outside": 1})
