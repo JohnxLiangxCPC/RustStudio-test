@@ -112,8 +112,35 @@ def audio_end(pcm, frames):
     return dict(start=frames - SHORT, end=frames, remainder=tail, tones=tones, remainder_rms=rms or None)
 
 
-def queue_timeout(output, folder, fps):
-    """A deliberate 400 ms stall during frame 61 must preserve all 74 accepted pictures."""
+class UnexpectedQueueTimeout(RuntimeError):
+    """Retain only decoded metrics after the temporary recording is removed."""
+
+    def __init__(self, prefix):
+        super().__init__("encoder queue timed out during a recovery trial")
+        self.prefix = prefix
+
+
+def timeout_snapshot(output, submitted):
+    """A concurrent dequeue can change pending depth or hide the active timer."""
+    rows = [line for line in output.splitlines() if line.startswith("Encoder retry timeout")]
+    if not rows:
+        return None
+    match = re.fullmatch(
+        r"Encoder retry timeout: slot (\d+) waited (\d+\.\d{3}) ms, (\d+)/12 frames pending, "
+        r"(?:frame (\d+) active for (\d+\.\d{3}) ms|active frame unavailable)", rows[0])
+    if len(rows) != 1 or not match:
+        raise ValueError("invalid queue timeout snapshot")
+    slot, wait, pending, active, elapsed = match.groups()
+    active = None if active is None else int(active)
+    if (int(slot) != submitted or int(pending) > min(submitted, 12)
+            or (active is not None and active + 1 + int(pending) != submitted)):
+        raise ValueError("queue snapshot disagrees with published video")
+    return dict(slot=submitted, waited_ms=float(wait), pending=int(pending),
+                active_frame=active, active_ms=None if elapsed is None else float(elapsed))
+
+
+def queue_timeout(output, folder, fps, *, controlled=True):
+    """Verify the accepted prefix even if an ordinary pressure run failed."""
     from linux_encoder import finalization_report, retry_phases
     from pipewire_retry_recording import inspect
 
@@ -123,38 +150,43 @@ def queue_timeout(output, folder, fps):
             raise ValueError("missing or repeated queue timeout evidence")
         return matches[0]
 
-    if fps != 60 or output.count("encoder queue full at playout deadline") != 1:
+    if fps not in (30, 60) or output.count("encoder queue full at playout deadline") != 1:
         raise ValueError("unexpected recording failure")
-    slot, wait, active, elapsed = one(
-        r"^Encoder retry timeout: slot (\d+) waited (\d+\.\d{3}) ms, 12/12 frames pending, "
-        r"frame (\d+) active for (\d+\.\d{3}) ms$")
-    saved = one(r"^Recording stopped early\. Saved all (\d+) submitted frames\.$")
-    segments, duration = one(r"^Published video 720p60 segments=(\d+) duration_ms=(\d+)$")
-    if (slot, active, saved, segments, duration) != ("74", "61", "74", "2", "1266"):
+    saved = int(one(r"^Recording stopped early\. Saved all (\d+) submitted frames\.$"))
+    segments, duration = map(int, one(rf"^Published video 720p{fps} segments=(\d+) duration_ms=(\d+)$"))
+    snapshot = timeout_snapshot(output, saved)
+    if (not 12 <= saved < 2 * fps or duration != (saved + fps // 30) * 1000 // fps
+            or (controlled and (fps != 60 or saved != 74 or segments != 2
+                                or not snapshot or snapshot["active_frame"] != 61))):
         raise ValueError("queue timeout disagrees with submitted or published video")
-    failure = dict(reason="encoder_queue", encoder_retry=dict(slot=int(slot), waited_ms=float(wait)))
+    failure = dict(reason="encoder_queue", encoder_retry=snapshot)
     phases = retry_phases(output, 2 * fps, interrupted=failure)
-    if not phases or set(phases) != {"timeout"}:
+    if not phases or "timeout" not in phases or (controlled and "recovered" in phases):
         raise ValueError("missing isolated timeout")
     blocked = phases["timeout"]
-    if not blocked["polls"] or "thread" not in blocked or "unread" not in blocked:
+    if blocked["slot"] != saved:
+        raise ValueError("queue timeout disagrees with published video")
+    if controlled and (not blocked["polls"] or "thread" not in blocked or "unread" not in blocked):
         raise ValueError("missing timeout audio polls")
-    syncs = file_sync_timings(output, 2, finalization_report(output))
-    if syncs["encoding"]["thread"]["sync_ns"] < 400_000_000 or syncs["encoding"]["segment"] != 1:
+    syncs = file_sync_timings(output, segments, finalization_report(output))
+    if controlled and (syncs["encoding"]["thread"]["sync_ns"] < 400_000_000
+                       or syncs["encoding"]["segment"] != 1):
         raise ValueError("missing extended sync at timeout")
     audio = {}
 
     def verify_end(_segments, _counts, separate, continuous):
-        frames = int(saved) * (48000 // fps)
+        frames = saved * (48000 // fps)
         audio.update(independent=audio_end(separate, frames), continuous=audio_end(continuous, frames))
 
-    decoded = inspect(folder, fps, int(saved), on_decode=verify_end)
+    decoded = inspect(folder, fps, saved, on_decode=verify_end)
     if not audio:
         raise ValueError("missing decoded audio at timeout")
-    if decoded["segments"] != 2 or decoded["pictures"] != int(saved):
+    if decoded["segments"] != segments or decoded["pictures"] != saved:
         raise ValueError("incomplete queue timeout prefix")
-    return dict(timeout=blocked, active_frame=int(active), active_ms=float(elapsed), syncs=syncs,
-                published_ms=int(duration), audio_end=audio, **decoded)
+    state = snapshot or {}
+    return dict(timeout=blocked, recovered=phases.get("recovered"), pending=state.get("pending"),
+                active_frame=state.get("active_frame"), active_ms=state.get("active_ms"), syncs=syncs,
+                published_ms=duration, audio_end=audio, **decoded)
 
 
 def queue_recovery(output, frames):

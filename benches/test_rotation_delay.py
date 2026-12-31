@@ -147,6 +147,31 @@ class RotationDelay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "isolated timeout"):
             queue_timeout(text, None, 60)
 
+    def test_queue_snapshot_allows_dequeue_but_rejects_a_different_slot(self):
+        from rotation_timing import timeout_snapshot
+        row = ("Encoder retry timeout: slot 43 waited 100.004 ms, 11/12 frames pending, "
+               "frame 31 active for 2.120 ms")
+        self.assertIsNone(timeout_snapshot("", 43))
+        self.assertEqual(timeout_snapshot(row, 43)["active_frame"], 31)
+        idle = row.split("frame 31")[0] + "active frame unavailable"
+        self.assertIsNone(timeout_snapshot(idle, 43)["active_ms"])
+        for invalid in (row.replace("slot 43", "slot 42"), row.replace("31 active", "30 active"),
+                        idle.replace("11/12", "13/12"), row + "\n" + row):
+            with self.assertRaises(ValueError):
+                timeout_snapshot(invalid, 43)
+
+    def test_saved_prefix_never_converts_an_unexpected_timeout_to_success(self):
+        import json
+        from rotation_delay import run_cases, UnexpectedQueueTimeout
+        prefix = dict(pictures=43, segments=2)
+        plans = [dict(number=1), dict(number=2)]
+        with patch("rotation_delay.run", side_effect=[UnexpectedQueueTimeout(prefix), dict(stage="complete")]), \
+                patch("builtins.print") as report:
+            self.assertEqual(run_cases(None, None, plans), 1)
+        failed, after = [json.loads(c.args[0]) for c in report.call_args_list]
+        self.assertEqual(failed, dict(number=1, stage="failed", error="queue_timeout", prefix=prefix))
+        self.assertEqual(after, dict(stage="complete"))
+
     def test_capture_failure_restores_control_environment(self):
         with patch.dict(os.environ, {}, clear=True), patch("rotation_delay.capture") as capture:
             def fail(*args):

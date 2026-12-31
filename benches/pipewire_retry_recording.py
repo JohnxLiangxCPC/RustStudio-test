@@ -2360,7 +2360,13 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if native_priority is not None:
                     from native_priority import recorder_error
                     log.seek(0)
-                    raise RuntimeError(recorder_error(status, log.read()))
+                    failure_log = log.read()
+                    if (external is not None and standalone and row.get("sync_pressure") and status == 1
+                            and "encoder queue full at playout deadline" in failure_log):
+                        from rotation_timing import UnexpectedQueueTimeout, queue_timeout
+                        prefix = queue_timeout(failure_log, folder, fps, controlled=False)
+                        raise UnexpectedQueueTimeout(prefix)
+                    raise RuntimeError(recorder_error(status, failure_log))
                 raise RuntimeError("recorder failed")
             if pressure or native_priority is not None:
                 driver_end = time.monotonic_ns()

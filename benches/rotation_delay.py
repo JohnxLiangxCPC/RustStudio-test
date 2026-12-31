@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from native_external_load import run as capture
+from rotation_timing import UnexpectedQueueTimeout
 
 
 VARIABLE = "RUSTSTUDIO_TEST_CUT_PAUSE"
@@ -109,6 +110,18 @@ def run(cli, portal, plan):
     return row
 
 
+def run_cases(cli, portal, cases):
+    failed = False
+    for plan in cases:
+        try:
+            result = run(cli, portal, plan)
+        except UnexpectedQueueTimeout as error:
+            failed = True
+            result = dict(plan, stage="failed", error="queue_timeout", prefix=error.prefix)
+        print(json.dumps(result, allow_nan=False), flush=True)
+    return int(failed)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
@@ -122,5 +135,4 @@ if __name__ == "__main__":
     cases = pressure_plans() if args.sync_pressure else plans(sync_phases=args.sync_phases, sync_thread=args.sync_thread)
     if args.sync_timeout:
         cases = timeout_plans()
-    for plan in cases:
-        print(json.dumps(run(args.cli.resolve(), args.portal.resolve(), plan), allow_nan=False), flush=True)
+    raise SystemExit(run_cases(args.cli.resolve(), args.portal.resolve(), cases))
