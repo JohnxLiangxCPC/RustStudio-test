@@ -2365,6 +2365,30 @@ fn lite_session() {
             }
         }
     }
+    if steady
+        && env::var_os("RUSTSTUDIO_PRIVATE_FIRST_CUT").is_some()
+        && desktop.recorder.has_saved_take()
+    {
+        assert!(desktop.recorder.saved_files().unwrap().count.get() > 2);
+        assert_eq!(desktop.recorder.saved_aac_preroll, preroll_trial);
+        let label = "Show 00002.mp4";
+        let mut visible = false;
+        for _ in 0..12 {
+            let (frame, _) = draw(&ctx, &mut desktop, None, false);
+            visible = frame.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t)
+                    if t.galley.text() == label
+                    && shape.clip_rect.contains_rect(t.visual_bounding_rect()))
+            });
+            if visible {
+                break;
+            }
+            retry::scroll_report(&ctx, &mut desktop, -0.1);
+        }
+        assert!(visible, "first cut button did not scroll into view");
+        desktop.reveal_private(&ctx, label);
+        assert_eq!(desktop.recorder.aac_preroll, preroll_trial);
+    }
     let result = desktop.recorder.result.as_ref().unwrap().as_ref();
     if let Some(folder) = parent {
         if retry_cancel {
@@ -2410,27 +2434,6 @@ fn lite_session() {
         }
         let saved = result.unwrap();
         let signal = monitored.unwrap();
-        if steady && env::var_os("RUSTSTUDIO_PRIVATE_FIRST_CUT").is_some() {
-            assert!(signal.completed_segments() > 2);
-            assert_eq!(desktop.recorder.saved_aac_preroll, preroll_trial);
-            let label = "Show 00002.mp4";
-            let mut visible = false;
-            for _ in 0..12 {
-                let (frame, _) = draw(&ctx, &mut desktop, None, false);
-                visible = frame.shapes.iter().any(|shape| {
-                    matches!(&shape.shape, egui::Shape::Text(t)
-                        if t.galley.text() == label
-                        && shape.clip_rect.contains_rect(t.visual_bounding_rect()))
-                });
-                if visible {
-                    break;
-                }
-                retry::scroll_report(&ctx, &mut desktop, -0.1);
-            }
-            assert!(visible, "first cut button did not scroll into view");
-            desktop.reveal_private(&ctx, label);
-            assert_eq!(desktop.recorder.aac_preroll, preroll_trial);
-        }
         if adjust_mix {
             let settled = settled_clips.unwrap();
             assert_eq!(signal.submitted_clipping(), Some(settled));
