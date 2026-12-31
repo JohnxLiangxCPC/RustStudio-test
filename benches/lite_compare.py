@@ -291,7 +291,8 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             time.sleep(.25)
             set_period(row["lite_compare"])
             time.sleep(.12)
-        row["pause"] = pause_recorder(task, proc, portal, cli, 95)
+        if not row.get("uninterrupted"):
+            row["pause"] = pause_recorder(task, proc, portal, cli, 95)
         second_graph = connect(graph[NODES[1]][1])
         if row.get("short_second"):
             from capture_slice import SHORT_NS
@@ -333,6 +334,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
         if row["requests"] != ["0", "1"]:
             raise ValueError("saved period requests disagree with the two selections")
     row["takes"] = check(text, [first, second], inspect, expected_cpus=cpus,
+                         require_first_gap=not row.get("uninterrupted"),
                          second_request=row.get("second_request", 960), pin_first=row.get("pin_first", False),
                          hold_second=row.get("hold_second", False))
     if row.get("hold_second"):
@@ -354,7 +356,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
 
 
 def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None,
-        hold_second=False, pause_held=False, short_second=False):
+        hold_second=False, pause_held=False, short_second=False, uninterrupted=False):
     from pipewire_retry_recording import trial
 
     if period not in (128, 512):
@@ -362,6 +364,10 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
     if second_request not in (960, 1024, 2048):
         raise ValueError("unsupported PipeWire request")
     row = dict(lite_compare=period, second_request=second_request)
+    if uninterrupted:
+        if not short_second:
+            raise ValueError("uninterrupted comparison requires a time slice change")
+        row["uninterrupted"] = True
     if short_second:
         if (hold_second or pin_first or second_request != 960
                 or repeat_period is not None or middle_period is not None):

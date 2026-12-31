@@ -229,6 +229,12 @@ impl Comparison {
         let (previous, current) = (self.previous?, self.current?);
         let before = previous.distinct()?;
         let after = current.distinct()?;
+        // Compare a deliberate slice change even if neither take lost
+        // samples. Ordinary clean saves keep the compact view.
+        #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+        if previous.short_audio_slice != current.short_audio_slice {
+            return Some((previous, current));
+        }
         (before > 0 || after > 0).then_some((previous, current))
     }
 
