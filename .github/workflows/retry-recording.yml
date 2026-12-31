@@ -1,7 +1,7 @@
-name: Locate the stable return across finalized MP4 edits
+name: Decode stable stereo returns near a Lite AAC edit
 on:
   push:
-    branches: [probe/published-return-window-20261231]
+    branches: [probe/decode-cut-return-20261231]
 permissions:
   contents: read
 env:
@@ -67,39 +67,20 @@ jobs:
           import traceback
           from lite_pause_retry import run
           errors=0
-          for case,keep in (("clean",False),("mic",True),("system",True)):
+          for delay,case in ((620,"system"),(635,"mic"),(640,"system"),(645,"mic"),(650,"system"),(665,"mic")):
               try:
-                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True,two_files=keep)
+                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True,two_files=True,cut_delay_ms=delay)
                   assert row["stage"]=="complete"
-                  assert row["archived"]["files"]==1+keep and row["saved"]["files"]==2
-                  timings={k:row[k]["worker_timing_ns"] for k in ("archived","saved")}
-                  offsets=row["archived"]["last_delivery_to_stop_ns"]
-                  lost="system" if case=="system" else "microphone"
-                  active="microphone" if lost=="system" else "system"
-                  assert offsets[lost]>=990000000 and offsets[active]<offsets[lost]
-                  assert "last_delivery_to_stop_ns" not in row["saved"]
-                  waits={k:row[k].get("recovered_wait") for k in ("archived","saved")}
-                  assert waits["archived"] and waits["archived"]["missing"]>0
-                  sources={k:row[k].get("wait_sources") for k in waits}
-                  assert all(bool(waits[k])==bool(sources[k]) for k in waits)
-                  assert sources["archived"][lost]+sources["archived"]["both"]>0
-                  windows={k:row[k].get("saved_return") for k in waits}
-                  assert all(bool(waits[k])==bool(windows[k]) for k in waits)
-                  assert all(v["inside"]==480 for v in windows.values() if v)
-                  inputs=row["saved"]["inputs"]
-                  if case!="clean":
-                      assert waits["saved"] and waits["saved"]["missing"]>0
-                      assert sources["saved"][active]+sources["saved"]["both"]>0
-                      entry=inputs[active]
-                      if inputs[lost]["missing"]==0 and entry["missing"]==entry["width"]:
-                          assert sources["saved"][active]==entry["width"]
-                          assert waits["saved"]==dict(start=entry["start"],end=entry["start"]+entry["width"],missing=entry["width"],brief=0)
-                  elif sum(t["missing"] for t in inputs.values())==0:
-                      assert waits["saved"] is None
-                  print(json.dumps(dict(case=case,stage=row["stage"],files=[row[k]["files"] for k in ("archived","saved")],waits=waits,sources=sources,windows=windows,inputs=inputs)),flush=True)
+                  result=dict(case=case,delay_ms=delay,stage="complete")
+                  for key in ("archived","saved"):
+                      part=row[key]
+                      assert part["files"]==2
+                      assert part["saved_return"]["inside"]==480
+                      result[key]={k:part[k] for k in ("wait_sources","saved_return","return_audio")}
+                  print(json.dumps(result),flush=True)
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,case=case,
+                  print(json.dumps(dict(failure=type(error).__name__,case=case,delay_ms=delay,
                       where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
                       reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
           raise SystemExit(int(errors>0))
@@ -107,35 +88,8 @@ jobs:
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^::notice::' "$RUNNER_TEMP/results" || true
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 6 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 7
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux recorder lints
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings

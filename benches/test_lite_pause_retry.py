@@ -11,6 +11,41 @@ class LitePauseRetry(unittest.TestCase):
             "system": {"left": [], "right": []},
         }
 
+    def test_return_audio_uses_the_reported_stereo_window_across_an_edit(self):
+        import math
+        from lite_pause_retry import return_audio
+
+        sizes = [48000, 48000]
+        window = dict(inside=480, first_file=1, start=47760, last_file=2, end=240)
+        separate = [0.] * 192000
+        for i in range(480):
+            for ch, hz in enumerate((660, 440)):
+                separate[2*(47760+i)+ch] = .1*math.sin(2*math.pi*i*hz/48000)
+        joined = separate+[0.]*(2048*94-len(separate))
+        levels = return_audio(window, sizes, separate, joined)
+        self.assertEqual((levels["crossing"], levels["cut_delta"]), (True, -240))
+        for ch, side in enumerate(("left", "right")):
+            before, stable, after = levels[side]["mp4"]
+            self.assertEqual(before+after, [0.]*4)
+            self.assertAlmostEqual(stable[ch], .1, places=3)
+            self.assertLess(stable[1-ch], .02)
+            self.assertEqual(levels[side]["mp4"], levels[side]["aac"])
+        joined[2*48000+1] += .002
+        with self.assertRaisesRegex(ValueError, "differs"):
+            return_audio(window, sizes, separate, joined)
+        for bad in (None, dict(window, inside=479), dict(window, end=241), dict(window, first_file=0)):
+            with self.assertRaises(ValueError):
+                return_audio(bad, sizes, separate, joined)
+
+    def test_cut_delay_requires_both_edited_takes(self):
+        from lite_pause_retry import run
+        for amount in (549, 721, 650.5):
+            with self.assertRaisesRegex(ValueError, "cut return"):
+                run(None, None, "mic", cut_delay_ms=amount, aac_edits=True, two_files=True)
+        for case, keep, edited in (("clean", True, True), ("mic", False, True), ("system", True, False)):
+            with self.assertRaisesRegex(ValueError, "cut return"):
+                run(None, None, case, cut_delay_ms=640, aac_edits=edited, two_files=keep)
+
     def test_saved_return_offsets_use_edits_preroll_and_exclusive_end(self):
         from lite_pause_retry import saved_return
 

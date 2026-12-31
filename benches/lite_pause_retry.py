@@ -37,7 +37,7 @@ def fail_first(row, parent, wait, graph, dump, link, source):
     row["stage"] = "record-first"
     folder = first_partial(parent, wait)
     start = time.monotonic_ns()
-    time.sleep(.14)
+    time.sleep(row.get("cut_delay_ms", 140)/1000)
     row["first_link"] = interrupt("relink-"+source, graph, dump, link)
     delay_ns = 1_590_000_000 if row.get("two_files") else 590_000_000
     remaining = start+delay_ns-time.monotonic_ns()
@@ -248,6 +248,38 @@ def saved_return(text, edits):
     return result
 
 
+def return_audio(window, sizes, separate, continuous):
+    """Compare both decodes at the reported 10 ms return, without shifting either one."""
+    from recording_content import tone_window, tone_level
+
+    if (not window or window["inside"] != SHORT or len(sizes) != 2 or min(sizes) < SHORT
+            or len(separate) != 2*sum(sizes) or len(continuous) != 2048*((sum(sizes)+1023)//1024)):
+        raise ValueError("expected a complete stable return in two edited tracks")
+    first, last = window["first_file"], window["last_file"]
+    if (not 1 <= first <= last <= 2 or not 0 <= window["start"] < sizes[first-1]
+            or not 0 < window["end"] <= sizes[last-1]):
+        raise ValueError("invalid stable return location")
+    start = sum(sizes[:first-1])+window["start"]
+    end = sum(sizes[:last-1])+window["end"]
+    if end-start != SHORT or start < LEAD_IN+2*SHORT or end+SHORT > sum(sizes):
+        raise ValueError("missing stable return context")
+    result = dict(cut_delta=start-sizes[0], crossing=first != last)
+    for side, ch in enumerate(("left", "right")):
+        samples = slice(2*start+side, 2*end, 2)
+        peak = max(abs(a-b) for a, b in zip(separate[samples], continuous[samples], strict=True))
+        if peak > .001:
+            raise ValueError("stable return differs between edited MP4 and continuous AAC")
+        channel = dict(peak=peak)
+        for label, pcm in (("mp4", separate), ("aac", continuous)):
+            values = []
+            for shift in (-2, 0, 1):
+                part = tone_window(pcm, start-LEAD_IN+shift*SHORT, side)
+                values.append([tone_level(part, hz) for hz in (660, ORIGINAL_MIC)])
+            channel[label] = values
+        result[ch] = channel
+    return result
+
+
 def review(row, text, first, saved, inspect):
     scenario, source, retry = CASES[row["lite_pause_retry"]]
     access = scenario == "lite-retry-source-hidden"
@@ -288,6 +320,10 @@ def review(row, text, first, saved, inspect):
             length = (sum(s["video_packets"] for s in segments)-1)*1600
             windows = length//SHORT
             if edited:
+                if row.get("cut_delay_ms"):
+                    text_part = first_report if failed else retry_report
+                    window = saved_return(text_part, [dict(frames=n) for n in counts])
+                    result["return_audio"] = return_audio(window, counts, separate, continuous)
                 if row.get("players"):
                     result["players"] = players(path, segments, counts, continuous, marker)
                 separate = edited_window_pcm(separate, continuous, length)
@@ -386,9 +422,15 @@ def review(row, text, first, saved, inspect):
 
 def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None,
         system_hz=660, retry_delay_ms=300, first_delay_ms=200, input_marker=False, aac_edits=False,
-        players=False, two_files=False):
+        players=False, two_files=False, cut_delay_ms=None):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
+    if cut_delay_ms is not None:
+        if (case not in ("mic", "system") or not two_files or not aac_edits
+                or type(cut_delay_ms) is not int or not 550 <= cut_delay_ms <= 720
+                or retry_delay_ms != 300 or first_delay_ms != 200):
+            raise ValueError("cut return needs two edited files on each attempt and a 550-720 ms delay")
+        row.update(cut_delay_ms=cut_delay_ms, retry_delay_ms=cut_delay_ms)
     if two_files:
         if not aac_edits or case not in ("clean", "mic", "system"):
             raise ValueError("two published files require an edited link interruption")
@@ -448,6 +490,7 @@ if __name__ == "__main__":
     parser.add_argument("--system-hz", type=int, choices=(660, 2640), default=660)
     parser.add_argument("--input-marker", action="store_true")
     parser.add_argument("--two-files", action="store_true", help="retain two edited MP4s before retry")
+    parser.add_argument("--cut-delay-ms", type=int, help="time a relink near the first edit on both attempts")
     parser.add_argument("--players", action="store_true", help="compare edited audio in mpv and GStreamer")
     parser.add_argument("--aac-edits", action="store_true", help="check edited MP4s and both Lite reports")
     parser.add_argument("--first-delay-ms", type=int, choices=(100, 200), default=200)
@@ -457,4 +500,5 @@ if __name__ == "__main__":
                          packet_edges=args.packet_edges, right_first=args.right_first, repeat=args.repeat,
                          system_hz=args.system_hz, retry_delay_ms=args.retry_delay_ms,
                          first_delay_ms=args.first_delay_ms, input_marker=args.input_marker,
-                         aac_edits=args.aac_edits, players=args.players, two_files=args.two_files)))
+                         aac_edits=args.aac_edits, players=args.players, two_files=args.two_files,
+                         cut_delay_ms=args.cut_delay_ms)))
