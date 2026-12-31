@@ -88,7 +88,7 @@ def _gap_windows(rows, count, evidence=None, events=None):
                 wait_class = ("U" if wait is None else
                               "L" if wait*48000 >= row["prior_frames"]*10**9 else "S")
         if events is not None and label == "rise" and wait_class == "S":
-            event = (_event_class(row), _peer_class(row))
+            event = (_event_class(row), _peer_class(row), row.get("direct_phase", "U"))
         start = max(0, row["start"])
         end = min(count*SHORT, row["start"]+row["frames"])
         if start < end:
@@ -183,6 +183,7 @@ def _short_events(missing, rises, events, joined, expected):
     weak = Counter()
     peers = Counter()
     other = Counter()
+    direct = Counter()
     for i, gap in enumerate(missing):
         if not gap or rises.get(i) != {"S"}:
             continue
@@ -200,9 +201,19 @@ def _short_events(missing, rises, events, joined, expected):
             peers[group] += 1
             if group == "other":
                 other[_other_poll_name(unresolved)] += 1
+            elif group == "none":
+                codes = {pair[2] if len(pair) == 3 else "U" for pair in events[i]}
+                code = "U" if "U" in codes else "X" if len(codes) > 1 else codes.pop()
+                direct[{"B": "before_poll", "T": "transfer", "N": "notify", "R": "resume",
+                        "P": "publication_sum", "F": "setup", "A": "after_wait",
+                        "M": "multiple", "G": "sum", "S": "short", "U": "unknown",
+                        "X": "mixed"}[code]] += 1
     if sum(counts.values()) != expected:
         raise ValueError("inconsistent short wait windows")
-    return dict(windows=dict(counts), weak_channels=dict(weak), other_polls=dict(other)), dict(peers)
+    result = dict(windows=dict(counts), weak_channels=dict(weak), other_polls=dict(other))
+    if direct:
+        result["direct"] = dict(direct)
+    return result, dict(peers)
 
 
 def _repeated_edges(rows):

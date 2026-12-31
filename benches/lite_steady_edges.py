@@ -157,7 +157,7 @@ def _unpaired(row, reason, ticks, node, by_frame, before, after):
 
 def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame):
     """Match compact overflow edges only for the opt-in private tone analysis."""
-    if "Private gap tail " not in text and "Private edge " not in text:
+    if not any(tag in text for tag in ("Private gap tail ", "Private edge ", "Private direct ")):
         return None
     headers = [line for line in text.splitlines() if line.startswith(f"Private gap tail {name}")]
     if len(headers) != 1 or not (m := re.fullmatch(
@@ -195,6 +195,19 @@ def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame):
                 raise ValueError("decreasing private xrun counter")
             edge.update(scope="matched", xruns=right-left, next_xruns=following-right)
         edges.append(edge)
+    tracked = rows + edges
+    previous = -1
+    for line in text.splitlines():
+        if not line.startswith(f"Private direct {name}"):
+            continue
+        match = re.fullmatch(rf"Private direct {name}: (\d+) ([BTPNRFAMGS])", line)
+        if not match or not previous < int(match[1]) < len(tracked):
+            raise ValueError("invalid private direct phase")
+        previous = int(match[1])
+        row = tracked[previous]
+        if previous >= 64 and (row.get("event_class"), row.get("peer_class")) != ("S", "N"):
+            raise ValueError("inconsistent private direct phase")
+        row["direct_phase"] = match[2]
     return dict(rows=edges, omitted=remaining)
 
 

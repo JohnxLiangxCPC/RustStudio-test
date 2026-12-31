@@ -1,6 +1,6 @@
 //! Private tone fixture only. Keep enough metadata to align later gaps with
 //! the profiler without extending the full scheduler and delivery history.
-use super::{Boundary, MAX_GAPS, NativePollTiming, Stats, recording_wait};
+use super::{Boundary, Interval, MAX_GAPS, NativePollTiming, Stats, recording_wait};
 use std::io::{self, Write};
 
 const LIMIT: usize = 4096;
@@ -15,6 +15,7 @@ struct Edge {
     event: char,
     peer: char,
     earlier_wait: Option<char>,
+    direct: Option<char>,
 }
 
 pub(super) struct Tail(Vec<Edge>);
@@ -61,6 +62,55 @@ fn earlier(
     (kind, Some(classify(wait)))
 }
 
+// Wall time runs from the previous dispatch through this input's dequeue.
+// Runnable wait overlaps those phases and must never be added to them.
+fn direct(poll: Option<&NativePollTiming>, frames: u64) -> Option<char> {
+    let poll = poll?;
+    let long = |ns: u128| {
+        ns * u128::from(studio_media::SAMPLE_RATE) >= u128::from(frames) * 1_000_000_000
+    };
+    let (event, after) = recording_wait::final_event_ns(poll)?;
+    if poll.intervening_polls != 0 || long(event.into()) {
+        return None;
+    }
+    let before = poll.before_final_poll.as_nanos();
+    let setup = u128::from(poll.phases?.wall_ns[0]);
+    Some(match (long(before), long(setup), long(after)) {
+        (false, false, false) if long(before + poll.until_dequeue.as_nanos()) => 'G',
+        (false, false, false) => 'S',
+        (false, true, false) => 'F',
+        (false, false, true) => 'A',
+        (true, false, false) => {
+            let Some(p) = poll.previous_publication else {
+                return Some('B');
+            };
+            publication(
+                before,
+                [
+                    p.transfer_and_unlock.as_nanos(),
+                    p.notify.unwrap_or_default().as_nanos(),
+                    p.return_to_poll.as_nanos(),
+                ],
+                long,
+            )
+        }
+        _ => 'M',
+    })
+}
+
+fn publication(before: u128, parts: [u128; 3], long: impl Fn(u128) -> bool) -> char {
+    if parts.iter().sum::<u128>() != before {
+        return 'B';
+    }
+    match parts.map(long) {
+        [true, false, false] => 'T',
+        [false, true, false] => 'N',
+        [false, false, true] => 'R',
+        [false, false, false] => 'P',
+        _ => 'M',
+    }
+}
+
 impl Tail {
     pub(super) fn record(
         &mut self,
@@ -99,6 +149,7 @@ impl Tail {
             event: classify(event_ns),
             peer,
             earlier_wait,
+            direct: direct(poll, prior.frames),
         });
     }
 
@@ -108,6 +159,7 @@ impl Tail {
         name: &str,
         origin: u64,
         gaps: u64,
+        trace: &[Interval],
     ) -> io::Result<()> {
         let remaining = gaps.saturating_sub(MAX_GAPS as u64 + self.0.len() as u64);
         writeln!(
@@ -133,6 +185,19 @@ impl Tail {
                 write!(out, "{wait}")?;
             }
             writeln!(out)?;
+        }
+        let prefix = trace
+            .iter()
+            .map(|row| direct(row.native_poll.as_ref(), row.prior_frames));
+        let overflow = self
+            .0
+            .iter()
+            .zip(MAX_GAPS..)
+            .map(|(edge, i)| (i, edge.direct));
+        for (i, code) in prefix.enumerate().chain(overflow) {
+            if let Some(code) = code {
+                writeln!(out, "Private direct {name}: {i} {code}")?;
+            }
         }
         Ok(())
     }
@@ -206,6 +271,47 @@ mod tests {
     }
 
     #[test]
+    fn direct_return_uses_disjoint_wall_intervals_and_the_previous_period() {
+        use std::time::Duration;
+        let read = |prior, setup, wait, callback, dequeue, intervening| {
+            let poll = NativePollTiming {
+                poll_request_ms: 10,
+                intervening_polls: intervening,
+                intervening_time: None,
+                intervening_work: None,
+                previous_publication: None,
+                before_final_poll: Duration::from_nanos(prior),
+                until_dequeue: Duration::from_nanos(dequeue),
+                until_first_process: Some(Duration::from_nanos(callback)),
+                first_process_cpu: None,
+                input_after_first: None,
+                phases: Some(studio_platform::linux::audio::NativePollPhases {
+                    wall_ns: [setup, wait, 0],
+                    cpu_ns: None,
+                    wait_cpu_ns: None,
+                }),
+            };
+            direct(Some(&poll), 128)
+        };
+        assert_eq!(read(0, 0, 1, 1, 2_666_666, 0), Some('S'));
+        assert_eq!(read(1, 0, 1, 1, 2_666_666, 0), Some('G'));
+        assert_eq!(read(0, 0, 1, 1, 2_666_668, 0), Some('A'));
+        assert_eq!(read(2_666_667, 0, 1, 1, 1, 0), Some('B'));
+        assert_eq!(read(0, 2_666_667, 0, 2_666_667, 2_666_667, 0), Some('F'));
+        assert_eq!(read(2_666_667, 0, 0, 0, 2_666_667, 0), Some('M'));
+        assert_eq!(read(0, 0, 2_666_667, 2_666_667, 2_666_667, 0), None);
+        assert_eq!(read(0, 0, 0, 0, 0, 1), None);
+        assert_eq!(read(0, 0, 1, 0, 1, 0), None);
+        let split = |parts| publication(10, parts, |n| n >= 5);
+        assert_eq!(split([5, 2, 3]), 'T');
+        assert_eq!(split([2, 5, 3]), 'N');
+        assert_eq!(split([3, 0, 7]), 'R');
+        assert_eq!(split([4, 2, 4]), 'P');
+        assert_eq!(split([5, 5, 0]), 'M');
+        assert_eq!(split([9, 0, 0]), 'B');
+    }
+
+    #[test]
     fn tail_bounds_storage_and_compares_wait_to_the_prior_period() {
         let mut stats = Stats::default();
         stats.enable_tone_tail();
@@ -249,8 +355,14 @@ mod tests {
         assert_eq!(tail.0[1].peer, 'W');
         assert_eq!(tail.0[2].peer, 'M');
         let mut out = Vec::new();
-        tail.write(&mut out, "microphone", 0, (MAX_GAPS + LIMIT + 1) as u64)
-            .unwrap();
+        tail.write(
+            &mut out,
+            "microphone",
+            0,
+            (MAX_GAPS + LIMIT + 1) as u64,
+            &[],
+        )
+        .unwrap();
         assert!(out.starts_with(b"Private gap tail microphone: 4096 intervals, 1 omitted\nPrivate edge microphone: 64 65 128 128 0 256 S L N\n"));
     }
 }

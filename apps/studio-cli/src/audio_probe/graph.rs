@@ -1245,7 +1245,7 @@ impl Stats {
             )?;
             writeln!(out, "{name} gap positions: {} from mix start", trace.len())?;
             if let Some(tail) = &self.tone_tail {
-                tail.write(out, name, origin, gaps)?;
+                tail.write(out, name, origin, gaps, trace)?;
             }
             self.raw_wait.write(out, name, gaps)?;
             self.rejections.write(out, name, origin)?;

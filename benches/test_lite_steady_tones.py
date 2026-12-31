@@ -192,6 +192,19 @@ class TailOverlap(unittest.TestCase):
         self.assertEqual(short["windows"], dict(short=5, long=1, unknown=1))
         self.assertEqual(peers, dict(none=1, short=1, other=1, unknown=1, long=1))
 
+    def test_direct_bins_preserve_uncertainty_across_overlapping_rises(self):
+        from lite_steady_tones import _gap_windows, _short_events
+
+        rows = [dict(scope="matched", start=i*480, frames=128, xruns=1,
+                     wait_class="S", event_class="S", peer_class="N", direct_phase=code)
+                for i, codes in enumerate(("G", "AA", "ST", "NU", "B", "P")) for code in codes]
+        del rows[6]["direct_phase"]
+        events = {}
+        _, rises = _gap_windows(rows, 6, events=events)
+        result, peers = _short_events([1]*5+[0], rises, events, [0]*6, 5)
+        self.assertEqual(peers, dict(none=5))
+        self.assertEqual(result["direct"], dict(sum=1, after_wait=1, mixed=1, unknown=1, before_poll=1))
+
     def test_other_poll_route_and_duration_are_independent(self):
         from lite_steady_tones import _peer_class, _short_events
         from unittest.mock import patch

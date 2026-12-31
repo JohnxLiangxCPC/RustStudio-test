@@ -150,6 +150,26 @@ class ToneTail(unittest.TestCase):
                 index=64, start=450, frames=128, skipped=[1, 1],
                 xruns=[values[2]-values[1], values[3]-values[0]]))
 
+    def test_direct_phase_spans_the_trace_boundary(self):
+        from lite_steady_edges import tone_tail
+
+        text = ("Private gap tail system: 1 intervals, 0 omitted\n"
+                "Private edge system: 64 65 -1 128 480 960 S S N\n"
+                "Private direct system: 63 A\nPrivate direct system: 64 G")
+        source = dict(gaps=65, packets=66, widest=128)
+
+        def read(value):
+            rows = [dict(packet_index=i+1) for i in range(64)]
+            tail = tone_tail(value, "system", source, rows, 1, cycles(), NODES[0],
+                             {i*480: [i] for i in range(4)})
+            return rows[-1]["direct_phase"], tail["rows"][0]["direct_phase"]
+
+        self.assertEqual(read(text), ("A", "G"))
+        for bad in (text[:-1]+"X", text.replace("64 G", "63 G"), text.replace("64 G", "65 G"),
+                    text.replace("S S N", "S S M"), text.replace("S S N", "S L N")):
+            with self.assertRaisesRegex(ValueError, "direct phase"):
+                read(bad)
+
     def test_late_edges_keep_order_and_do_not_interpolate_outside_observations(self):
         from lite_steady_edges import tone_tail
 
