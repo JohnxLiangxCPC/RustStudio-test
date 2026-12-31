@@ -410,6 +410,41 @@ class ReferencePause(unittest.TestCase):
         self.assertEqual(result["xruns"], dict(confirmed=1, boundary=0, outside=2, unassigned=3))
 
 
+class LongWaitReport(unittest.TestCase):
+    def test_only_long_waits_with_unique_loss_and_measured_phases(self):
+        from full_hd_dispatch import verify_long_waits
+
+        def gap(phases, shared, waited=True):
+            return dict(prior_frames=128, shared_frames=shared,
+                        dispatch=dict(poll_ns=phases, waited_period=waited))
+
+        after = dict(wait=2_666_667, after=1, first_to_input=2_666_664, input_to_dequeue=1)
+        gaps = [gap(after, 5), gap(dict(after, input_to_dequeue=2), 0),
+                gap(dict(wait=2_666_666, after=1, callback_to_dequeue=0), 0),
+                gap(None, 4), gap(after, 3, False), gap(after, 3, None)]
+        losses = [dict(gap=i, frames=n) for i, n in enumerate((8, 1, 2, 4, 3, 3))]
+        losses.extend([dict(gap=0, frames=1), dict(frames=100)])
+        tracks = dict(system=dict(gaps=gaps, losses=losses), microphone=dict(gaps=[], losses=[]))
+        tail = " measured frames the final event wait lasted at least one packet period and dequeue followed in less than one period."
+        a = "System audio long runnable wait covered 7 single-input missing frames. For 4 of 7"+tail
+        b = "System audio long runnable wait covered 9 shared missing frames. For 5 of 5"+tail
+        text = a+"\n"+b
+        verify_long_waits(text, tracks)
+        for wrong in (a, b, text.replace("4 of 7", "5 of 7"), text.replace("5 of 5", "5 of 9"),
+                      text+"\n"+b, b+"\n"+a):
+            with self.assertRaises(ValueError):
+                verify_long_waits(wrong, tracks)
+        gaps[0]["shared_frames"] = 10
+        with self.assertRaisesRegex(ValueError, "outside mixer"):
+            verify_long_waits(text, tracks)
+
+    def test_unmeasured_final_wait_does_not_claim_quick_dequeue(self):
+        from full_hd_dispatch import verify_long_waits
+        g = dict(prior_frames=512, shared_frames=0, dispatch=dict(waited_period=True, poll_ns=None))
+        tracks = dict(system=dict(gaps=[], losses=[]), microphone=dict(gaps=[g], losses=[dict(gap=0, frames=8)]))
+        verify_long_waits("", tracks)
+
+
 class ShortWaitReport(unittest.TestCase):
     def test_intervening_period_uses_each_packet_and_includes_measured_zero(self):
         from full_hd_dispatch import verify_short_waits
