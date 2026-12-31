@@ -398,6 +398,18 @@ impl AudioReport {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn print_av(&self) {
+        self.print();
+        // The audio-only probe already includes this advice in its own summary.
+        let _ = advice::playback_hints(
+            &mut std::io::stderr().lock(),
+            self.levels.control.audio_latency(),
+            &self.stats,
+            &self.gaps,
+        );
+    }
+
     pub fn print(&self) {
         let Self {
             expected,
@@ -550,7 +562,6 @@ impl AudioReport {
         if levels.control.trace_recording_gaps() {
             let mut out = std::io::stderr().lock();
             let _ = graph::recording_waits(&mut out, self);
-            let _ = advice::playback_hints(&mut out, levels.control.audio_latency(), stats, gaps);
         }
         println!("limited mix peak {:.4}", levels.master);
     }

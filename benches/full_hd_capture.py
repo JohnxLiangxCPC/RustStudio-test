@@ -85,7 +85,15 @@ def verify_files(folder, *, decoded=None, edited=False):
     return segments
 
 
-def recording(text):
+def verify_gap_trace(text, expected):
+    for name in ("system", "microphone"):
+        headers = re.findall(rf"^{name} gap trace:", text, re.M)
+        if len(headers) != int(expected):
+            raise ValueError("unexpected recorder gap trace")
+    return expected
+
+
+def recording(text, *, traced=True):
     timing = take_report(text, FPS, SECONDS)
     report, = re.findall(r"^PipeWire 1080p30: (\d+) output frames, (\d+) repeated, "
                          r"(\d+) capture queue drops,", text, re.M)
@@ -95,7 +103,7 @@ def recording(text):
     if (not int(count) or frames != FPS*SECONDS or repeats != timing["repeats"]
             or not 0 <= missing <= SECONDS*RATE):
         raise ValueError("inconsistent Full HD capture counters")
-    worker = verify_worker(text, SECONDS, fps=FPS)
+    worker = verify_worker(text, SECONDS, fps=FPS, allow_missing_probe=not traced)
     return dict(conversions=int(count), drops=drops, repeats=repeats, frames=frames,
                 missing=missing, system=timing["system"], microphone=timing["microphone"],
                 both=timing["both"], peak_wake_ms=timing["peak_ms"], late_slots=timing["over"],
@@ -255,9 +263,13 @@ def checkpoints(reference_pause, advance_ms):
 def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_cycles=False,
           reference_pause=False, player_frames=None, encoder_fps=30, trace_encoder=False, encoder_nice=None,
           trace_wakeups=False, decode_audio_gaps=False, pause_advance_ms=0, aac_edits=False, gst_aac=False,
-          temporary_player=None, lock_period=False, recorder_lock=False, player_first=False, recorder_nice=None):
+          temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
+          recorder_nice=None, no_gap_trace=False):
     from cut_pressure import Load
     from native_priority import recorder_error
+    if no_gap_trace and (trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
+                         or aac_edits or temporary_player is not None or recorder_lock or recorder_nice is not None):
+        raise ValueError("ordinary recording cannot use tracing scenarios")
     schedule = checkpoints(reference_pause, pause_advance_ms)
     if recorder_nice is not None and (type(recorder_nice) is not int or recorder_nice not in (0, 5)
                                      or not trace_cycles or temporary_player is not None
@@ -369,7 +381,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         from full_hd_lock import locked_client, verify_locks
         capture = locked_client(root, client) if lock_period else client
         scenario = "trace-edits" if aac_edits else "trace-segments"
-        if recorder_lock:
+        if no_gap_trace:
+            scenario = "segments"
+        elif recorder_lock:
             scenario = "trace-lock-edits"
         priority_args = []
         if recorder_nice is not None:
@@ -483,7 +497,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         errors.seek(0)
         output, diagnostics = log.read(), errors.read()
         text = output+"\n"+diagnostics
-        report["capture"] = recording(text)
+        report["gap_trace"] = verify_gap_trace(text, not no_gap_trace)
+        report["capture"] = recording(text, traced=report["gap_trace"])
         if recorder_nice is not None:
             from linux_encoder import verify_nice
             from video_modes import MODES
@@ -716,6 +731,8 @@ if __name__ == "__main__":
                       help="enable the extra x264 workload at this frame rate, keeping capture at 30 fps")
     parser.add_argument("--extra-encoder-nice", type=int, choices=(0, 10, 19),
                         help="set and verify only the extra encoder's nice value")
+    parser.add_argument("--no-gap-trace", action="store_true",
+                        help="record without --trace-gaps and verify the ordinary summary")
     parser.add_argument("--trace-cycles", action="store_true",
                         help="match individual mixer gaps to packet dispatch and driver cycles")
     parser.add_argument("--trace-wakeups", action="store_true",
@@ -764,7 +781,7 @@ if __name__ == "__main__":
               decode_audio_gaps=args.decode_audio_gaps, pause_advance_ms=args.pause_advance_ms,
               aac_edits=args.aac_edits, gst_aac=args.gst_aac, temporary_player=args.temporary_player,
               lock_period=args.lock_period, recorder_lock=args.recorder_lock, player_first=args.player_first,
-              recorder_nice=args.recorder_nice)
+              recorder_nice=args.recorder_nice, no_gap_trace=args.no_gap_trace)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:

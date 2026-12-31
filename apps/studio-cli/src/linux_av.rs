@@ -791,7 +791,7 @@ impl Report {
             println!("{line}");
         }
         println!("{}", self.timing);
-        self.audio.print();
+        self.audio.print_av();
         if let Some(poll) = self.timing.peak_poll() {
             self.audio.print_clock_trace(poll);
         }

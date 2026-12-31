@@ -9,6 +9,18 @@ import full_hd_capture as hd
 
 
 class MinuteTests(unittest.TestCase):
+    def test_ordinary_summary_requires_both_trace_headers_absent(self):
+        system = "system gap trace: 0 intervals, 0 omitted\n"
+        both = system + system.replace("system", "microphone")
+        self.assertFalse(hd.verify_gap_trace("", False))
+        self.assertTrue(hd.verify_gap_trace(both, True))
+        for text, traced in ((system, False), (system, True), (both, False), (both+system, True), ("", True)):
+            with self.assertRaises(ValueError):
+                hd.verify_gap_trace(text, traced)
+        for option in (dict(trace_cycles=True), dict(recorder_nice=0), dict(aac_edits=True)):
+            with self.assertRaisesRegex(ValueError, "ordinary recording"):
+                hd.trial(None, None, None, None, {}, no_gap_trace=True, **option)
+
     def test_priority_prefix_requires_a_normal_controller_and_never_raises_priority(self):
         from cut_pressure import Load, priority_prefix
         with (patch("cut_pressure.os.getpriority", return_value=0) as nice,
