@@ -81,6 +81,7 @@ class CaptureSliceTests(TestCase):
                        capture_slice="inherited")
         for invalid in (dict(extra_encoder=False), dict(encoder_batch=True), dict(encoder_nice=5),
                         dict(server_pause_ms=6), dict(paired_workers=False), dict(capture_slice="other"),
-                        dict(capture_slice="native")):
+                        dict(capture_slice="native"), dict(capture_slice="native", aac_edits=True),
+                        dict(capture_slice="native", decode_audio_gaps=True)):
             with self.assertRaisesRegex(ValueError, "slice comparison"):
                 trial(None, None, None, None, {}, **(options | invalid))

@@ -56,8 +56,8 @@ def measure(take, *, ordinary=False):
     # The CLI changes the slice before any external read. Use the process
     # leader only as a cross-check against the unmodified control workers.
     if mode == "native":
-        if not ordinary or "baseline_ns" in config:
-            raise ValueError("expected ordinary CLI startup without an external change")
+        if "baseline_ns" in config:
+            raise ValueError("expected CLI startup without an external change")
         base = config.get("leader_ns")
     else:
         if mode not in ("short", "inherited") or "leader_ns" in config:

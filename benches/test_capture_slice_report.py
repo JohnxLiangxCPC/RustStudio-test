@@ -77,6 +77,19 @@ class SliceSummary(TestCase):
         for row in (result["inherited"], result["short"]):
             self.assertTrue({"system_xruns", "mic_xruns", "paired", "sampler_cpu_ns"}.isdisjoint(row))
 
+    def test_profiled_startup_keeps_worker_counters_and_packet_evidence(self):
+        for index in (1, 2):
+            self.rows[index]["capture_slice"] = dict(mode="native", leader_ns=2100000, active_ns=500000)
+        for order in (self.rows, self.rows[2:]+self.rows[:2]):
+            result = compare(order)
+            self.assertNotIn("short", result)
+            self.assertEqual(result["native"]["mic_xruns"], 0)
+            self.assertEqual(result["native"]["sampler_cpu_ns"], 2000)
+            self.assertEqual(result["inherited"]["return_outside"], 128)
+        self.rows[2]["worker"]["xruns"][1] += 1
+        with self.assertRaisesRegex(ValueError, "inconsistent worker counters"):
+            compare(self.rows)
+
     def test_cli_startup_is_distinct_from_external_changes(self):
         rows = self.ordinary_rows()
         native = dict(mode="native", active_ns=500000, leader_ns=2100000)

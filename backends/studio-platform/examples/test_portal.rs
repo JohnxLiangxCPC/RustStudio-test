@@ -441,7 +441,7 @@ fn main() -> std::process::ExitCode {
         if lock_retry {
             command.arg("--lock-quantum");
         }
-        if scenario == "short-audio-slice" {
+        if scenario == "short-audio-slice" || scenario == "trace-short-audio-edits" {
             assert!(destination.is_some(), "audio slice requires a recording");
             command.arg("--short-audio-slice");
         }
@@ -469,6 +469,7 @@ fn main() -> std::process::ExitCode {
                 "trace-segments"
                     | "trace-edits"
                     | "trace-lock-edits"
+                    | "trace-short-audio-edits"
                     | "trace-slices"
                     | "trace-hardware"
                     | "trace-nice"
@@ -483,6 +484,7 @@ fn main() -> std::process::ExitCode {
             if scenario == "trace-edits"
                 || scenario == "trace-nice-edits"
                 || scenario == "trace-lock-edits"
+                || scenario == "trace-short-audio-edits"
             {
                 command.arg("--aac-edits");
             }

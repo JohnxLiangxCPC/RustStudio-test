@@ -303,7 +303,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                         or paired_workers or gst_aac):
         raise ValueError("unprofiled recording requires ordinary output and negotiated periods")
     if capture_slice is not None and (capture_slice not in ("inherited", "short", "native")
-                                      or (capture_slice == "native" and not no_profiler)
+                                      or (capture_slice == "native" and not no_profiler
+                                          and not (aac_edits and decode_audio_gaps))
                                       or not (paired_workers or no_profiler)
                                       or not extra_encoder or encoder_nice != 0 or encoder_batch
                                       or server_pause_ms is not None or reference_pause
@@ -418,6 +419,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         scenario = "trace-edits" if aac_edits else "trace-segments"
         if no_gap_trace:
             scenario = "short-audio-slice" if capture_slice == "native" else "segments"
+        elif capture_slice == "native":
+            scenario = "trace-short-audio-edits"
         elif recorder_lock:
             scenario = "trace-lock-edits"
         priority_args = []
