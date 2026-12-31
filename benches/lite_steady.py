@@ -632,9 +632,10 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
             raise ValueError("server control requires sustained inherited load")
         row["server_hold"] = server_hold
     if inherited_load is not None:
-        # The sustained pair verifies nice 0 on every external encoder
-        # thread in both takes. No encoder exists in the idle control.
-        matched = sustained and inherited_load == "active" and encoder_nice == 0
+        # Only the paired server experiment varies FFmpeg priority while
+        # keeping capture unpinned. Preserve nice 0 in the affinity control.
+        matched = (sustained and inherited_load == "active"
+                   and (encoder_nice == 0 or (paired == "shared" and encoder_nice == 10)))
         if (inherited_load not in ("active", "idle") or not wide or pressure not in (3, 6)
                 or separate_encoder or pause_encoder is not None
                 or (encoder_nice is not None and not matched)):

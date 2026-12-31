@@ -119,6 +119,23 @@ class PairedSchedule(unittest.TestCase):
                     raise RuntimeError("trial")
             self.assertEqual([c.args for c in place.call_args_list], [(100, {2}), (100, {1, 2})])
 
+    def test_encoder_priority_control_preserves_unpinned_capture(self):
+        from pathlib import Path
+
+        args = dict(pressure=3, trace=True, tones=True, second_driver="microphone",
+                    second_period=256, wide=True, sustained=True, encoder_nice=10,
+                    inherited_load="active", paired="shared", server_hold=False)
+        with patch("pipewire_retry_recording.trial") as trial:
+            row = run(Path("."), Path("."), 512, **args)
+            trial.assert_called_once()
+            self.assertEqual((row["encoder_nice"], row["worker_nice"]), (10, 0))
+            self.assertFalse(row["pause_encoder"])
+            for change in (dict(paired="inherited"), dict(paired="separate"), dict(paired=None),
+                           dict(encoder_nice=19), dict(inherited_load="idle"), dict(pressure=4)):
+                with self.assertRaises(ValueError):
+                    run(Path("."), Path("."), 512, **dict(args, **change))
+            trial.assert_called_once()
+
     def test_pairing_requires_a_controlled_trial(self):
         for mode in ("inherited", "shared", "other"):
             with self.assertRaises(ValueError):
