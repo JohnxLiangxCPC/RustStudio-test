@@ -472,6 +472,17 @@ impl Control {
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn linux_audio_probe(audio_latency: AudioLatency) -> Self {
+        Self(Arc::new(Shared {
+            commands: Arc::new(Commands {
+                audio_latency,
+                ..Default::default()
+            }),
+            ..Shared::default()
+        }))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub fn audio_latency(&self) -> AudioLatency {
         self.0.commands.audio_latency
     }

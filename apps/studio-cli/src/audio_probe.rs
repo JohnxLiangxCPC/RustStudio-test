@@ -35,6 +35,55 @@ pub fn run(seconds: u32) -> std::io::Result<()> {
     run_with(seconds, &crate::Control::default(), |_| {}, None)
 }
 
+/// Run the dual-input diagnostic with the same verified worker slice as recording.
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+pub fn run_short_slice(
+    seconds: u32,
+    latency: studio_platform::linux::audio::AudioLatency,
+    fixed: bool,
+    trace_pulses: bool,
+    trace_gaps: bool,
+) -> std::io::Result<()> {
+    if !(1..=28_800).contains(&seconds) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "audio probe requires 1 through 28800 seconds",
+        ));
+    }
+    let pulses = trace_pulses
+        .then(|| pulses::Comparison::traced(seconds))
+        .transpose()?;
+    let control = if fixed {
+        eprintln!("Keeping the first microphone for this probe only. A new probe selects again.");
+        crate::Control::fixed_microphone_probe(latency)
+    } else {
+        crate::Control::linux_audio_probe(latency)
+    }
+    .with_short_audio_slice()
+    .ok_or_else(|| std::io::Error::other("cannot configure a shared audio probe"))?;
+    run_with(
+        seconds,
+        &control,
+        |inputs| {
+            if trace_gaps {
+                inputs.enable_gap_trace();
+            }
+        },
+        pulses,
+    )
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+fn short_audio_slice_probe_checks_duration_before_capture() {
+    for (seconds, pulses) in [(0, false), (2, true), (28_801, false), (u32::MAX, true)] {
+        for fixed in [false, true] {
+            let result = run_short_slice(seconds, Default::default(), fixed, pulses, true);
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        }
+    }
+}
+
 /// Pin the first directly connected microphone for this probe alone.
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 pub fn run_fixed_microphone(seconds: u32) -> std::io::Result<()> {
@@ -183,6 +232,10 @@ fn run_with(
         "Checking default system audio and microphone for {seconds} s. No file will be saved."
     );
     let mut inputs = Inputs::open(control)?;
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    if control.short_audio_slice() {
+        println!("PipeWire audio worker CPU time slice: 500 us");
+    }
     configure(&mut inputs);
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     let mut series = if inputs.levels.shared.trace().is_some() {
