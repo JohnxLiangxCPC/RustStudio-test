@@ -47,6 +47,8 @@ def attach_profile(prefix, profiler, raw, graph, start, output, points, extra, *
         else:
             prefix["profile_error"] = type(error).__name__
         raise UnexpectedQueueTimeout(prefix) from error
+    if prefix.get("tone_failures"):
+        raise UnexpectedQueueTimeout(prefix)
     return prefix
 
 

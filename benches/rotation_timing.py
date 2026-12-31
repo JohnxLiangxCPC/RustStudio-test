@@ -246,9 +246,18 @@ def retry_clock(output, blocked):
     return lower, upper
 
 
+class InterruptedToneMismatch(ValueError):
+    """Keep the failed windows for comparison with the other decode of the same AAC packets."""
+
+    def __init__(self, evidence):
+        super().__init__("decoded tones disagree with the interrupted input")
+        self.evidence = evidence
+
+
 def timeout_tones(pcm, frames, packets, loss, cut):
     """Check an isolated input cut and the first stable return on both speakers."""
-    from recording_content import SHORT, decoded_recovery, stereo_windows
+    from audio_gaps import file_ranges
+    from recording_content import LEAD_IN, SHORT, decoded_recovery, stereo_windows, tone_level, tone_window
 
     if not loss:
         raise ValueError("no reported loss during timeout interruption")
@@ -264,14 +273,26 @@ def timeout_tones(pcm, frames, packets, loss, cut):
     # Stay away from AAC transitions at both edges of the gap.
     offsets = range(start + SHORT, end - 2*SHORT + 1, SHORT)
     inside = stereo_windows(pcm, offsets)
-    for channel in inside.values():
-        for name in ("system", "microphone"):
-            if channel[name] != ("0" if name == cut else "1") * len(offsets):
-                raise ValueError("decoded tones disagree with the interrupted input")
+    mismatches = []
+    for i, offset in enumerate(offsets):
+        errors = {}
+        for index, (side, channel) in enumerate(inside.items()):
+            for name, hz in (("system", 660), ("microphone", 440)):
+                if channel[name][i] != ("0" if name == cut else "1"):
+                    level = tone_level(tone_window(pcm, offset, index), hz)
+                    errors[f"{name}_{side}"] = round(level, 7)
+        if errors:
+            files = file_ranges([n*1024 for n in packets], LEAD_IN+offset, SHORT)
+            restart = sum(max(0, min(f["frames"], 1024-f["start"]))
+                          for f in files if f["file"] != "00001.mp4")
+            mismatches.append(dict(start=offset, files=files, restart_frames=restart, levels=errors))
     recovered = decoded_recovery(pcm, end, frames, packets)
     if recovered["delay"]["both"] is None:
         raise ValueError("missing stereo recovery before queue timeout")
-    return dict(interior=inside, recovered=recovered)
+    evidence = dict(interior=inside, recovered=recovered)
+    if mismatches:
+        raise InterruptedToneMismatch(dict(evidence, mismatches=mismatches))
+    return evidence
 
 
 def queue_timeout(output, folder, fps, *, controlled=True, cut=None):
@@ -320,7 +341,12 @@ def queue_timeout(output, folder, fps, *, controlled=True, cut=None):
         audio.update(independent=audio_end(separate, frames), continuous=audio_end(continuous, frames))
         if cut:
             for mode, pcm in (("independent", separate), ("continuous", continuous)):
-                audio[mode]["interruption"] = timeout_tones(pcm, frames, packets, mix["loss"], cut)
+                try:
+                    evidence = timeout_tones(pcm, frames, packets, mix["loss"], cut)
+                except InterruptedToneMismatch as error:
+                    # Defer rejection until the other decode and scheduler trace have been read.
+                    evidence = error.evidence
+                audio[mode]["interruption"] = evidence
 
     decoded = inspect(folder, fps, saved, on_decode=verify_end)
     if not audio:
@@ -328,7 +354,8 @@ def queue_timeout(output, folder, fps, *, controlled=True, cut=None):
     if decoded["segments"] != segments or decoded["pictures"] != saved:
         raise ValueError("incomplete queue timeout prefix")
     state = snapshot or {}
-    return dict(timeout=blocked, recovered=phases.get("recovered"), pending=state.get("pending"),
+    failed = [mode for mode, track in audio.items() if "mismatches" in track.get("interruption", {})]
+    return dict(timeout=blocked, tone_failures=failed, recovered=phases.get("recovered"), pending=state.get("pending"),
                 active_frame=state.get("active_frame"), active_ms=state.get("active_ms"), syncs=syncs,
                 published_ms=duration, audio_end=audio, sync_overlap=overlap, mix=mix, **decoded)
 

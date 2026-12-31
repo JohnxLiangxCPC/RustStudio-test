@@ -49,6 +49,38 @@ class CutProfile(unittest.TestCase):
         self.assertEqual([c.args for c in link.call_args_list], [("source", "sink", "-d"), ("source", "sink")])
 
 
+class DecoderMismatch(unittest.TestCase):
+    def test_mismatch_stays_failed_with_per_channel_offsets_and_both_files(self):
+        import io
+        import math
+        from recording_content import LEAD_IN, SHORT
+        from rotation_timing import InterruptedToneMismatch, UnexpectedQueueTimeout, timeout_tones
+        from timeout_profile import attach_profile
+
+        frames = 13*SHORT
+        pcm = [0.0] * (LEAD_IN * 2)
+        for n in range(frames):
+            system = .15 * math.sin(2*math.pi*660*n/48000)
+            mic = .15 * math.sin(2*math.pi*440*n/48000) if n >= 7*SHORT else 0
+            pcm.extend([mic + (0 if 2*SHORT <= n < 4*SHORT else system), mic + system])
+        loss = dict(inputs=dict(microphone={}), longest=dict(start=SHORT, frames=6*SHORT, saved=6*SHORT))
+        with self.assertRaises(InterruptedToneMismatch) as caught:
+            timeout_tones(pcm, frames, [3, 5], loss, "microphone")
+        a, b = caught.exception.evidence["mismatches"]
+        self.assertEqual((a["start"], a["restart_frames"]), (960, 0))
+        self.assertEqual((b["start"], b["restart_frames"]), (1440, 448))
+        self.assertEqual(len(b["files"]), 2)
+        self.assertEqual(b["levels"], {"system_left": 0.0})
+        profiler = Mock()
+        profiler.wait.return_value = 0
+        prefix = dict(timeout={}, tone_failures=["independent"])
+        with patch("timeout_profile.deadline_profile", return_value={"cycles": 17}), \
+                self.assertRaises(UnexpectedQueueTimeout) as failure:
+            attach_profile(prefix, profiler, io.StringIO("[]"), {}, 0, "", [], [])
+        self.assertEqual(failure.exception.prefix["profile"], dict(cycles=17))
+        self.assertEqual(failure.exception.prefix["tone_failures"], ["independent"])
+
+
 class DeliveryTest(unittest.TestCase):
     report = """Interrupted deliveries: 74 submitted pictures
 system gap trace: 1 intervals, 0 omitted
