@@ -57,10 +57,17 @@ def measure(separate, joined, counts, frames, ranges, *, presented=None, cut_rep
         # suffix from preceding missing audio. Decode on the same timeline,
         # including any decoder restart that falls within one of the parts.
         if tracks is not None and len(inputs) == 2:
+            def holes(a, b):
+                spans = tracks.get("buffered_holes")
+                if spans is None:
+                    return None
+                return sum(max(0, min(b, s["start"]+s["frames"])-max(a, s["start"])) for s in spans)
+
+            result[-1]["buffered_holes"] = holes(start, end)
             pieces = list(shared_parts(tracks, start, end, inputs))
             if len(pieces) > 1:
                 result[-1]["empty_windows"] = [
-                    dict(start=a, frames=b-a, marked=label, **window(a, b))
+                    dict(start=a, frames=b-a, marked=label, buffered_holes=holes(a, b), **window(a, b))
                     for label, a, b in pieces
                 ]
         previous = end

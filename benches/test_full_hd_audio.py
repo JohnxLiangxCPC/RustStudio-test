@@ -104,7 +104,14 @@ class DecodedLosses(unittest.TestCase):
             return row
 
         row = read()
+        self.assertIsNone(row["buffered_holes"])
+        self.assertTrue(all(w["buffered_holes"] is None for w in row["empty_windows"]))
+        tracks["buffered_holes"] = []
+        self.assertEqual(read()["buffered_holes"], 0)
+        tracks["buffered_holes"] = [dict(start=1400, frames=200)]
+        row = read()
         a, b = row["empty_windows"]
+        self.assertEqual((row["buffered_holes"], a["buffered_holes"], b["buffered_holes"]), (200, 72, 128))
         self.assertEqual([(x["marked"], x["start"], x["frames"], x["restart_frames"]) for x in (a, b)],
                          [("neither", 1344, 128, 72), ("both", 1472, 128, 128)])
         self.assertEqual(a["continuous"]["rms"], [.25, .125])

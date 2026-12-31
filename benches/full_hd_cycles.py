@@ -321,6 +321,43 @@ def clock_partition(mix, tracks):
     return {key: dict(row) for key, row in result.items()}
 
 
+def buffered_holes(text, mix, total):
+    """Intersect actual paired read states with shared mix losses, independent of packet clocks."""
+    import re
+    from audio_gaps import shared_gap, shared_loss_totals
+
+    lines = [s for s in text.splitlines() if s.startswith("Simultaneous buffer hole")]
+    if not lines:
+        return None
+    count = mix["shared"]
+    peak = shared_gap(text, count, total)
+    missing = {name: count + mix[name+"_only"] for name in TRACKS}
+    totals = shared_loss_totals(text, count, peak, missing=missing)
+    if totals is None:
+        raise ValueError("missing joint read counts")
+    if lines == ["Simultaneous buffer hole trace: unavailable"]:
+        return None
+    if len(lines) > 65 or lines[0] != f"Simultaneous buffer hole trace: {len(lines)-1} intervals":
+        raise ValueError("invalid simultaneous hole count")
+    shared = [(r["start"], r["start"]+r["frames"]) for r in mix["ranges"] if all(n in r for n in TRACKS)]
+    previous = -1
+    spans = []
+    for i, line in enumerate(lines[1:]):
+        row = re.fullmatch(rf"Simultaneous buffer hole: {i} starts ([0-9]{{1,20}}) for ([0-9]{{1,20}}) mix frames", line)
+        if not row:
+            raise ValueError("invalid simultaneous hole range")
+        start, size = map(int, row.groups())
+        end = start+size
+        if (not size or start <= previous or end > total
+                or sum(max(0, min(b, end)-max(a, start)) for a, b in shared) != size):
+            raise ValueError("invalid simultaneous hole overlap")
+        spans.append(dict(start=start, frames=size))
+        previous = end
+    if sum(s["frames"] for s in spans) != totals["holes"]["holes"]:
+        raise ValueError("simultaneous hole trace disagrees with read totals")
+    return spans
+
+
 def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
     from lite_mixer_onsets import mix_origin
 
@@ -351,6 +388,8 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
         if origin is not None:
             pairs, _ = gap_history(text, name)
             data["clock_overlap"] = clock_overlap(pairs, data["gaps"], data["losses"], origin)
+    if "Simultaneous buffer hole" in text:
+        tracks["buffered_holes"] = buffered_holes(text, mix, total)
     tracks["shared_empty"] = coverage(tracks, mix)
     tracks["clock_partition"] = clock_partition(mix, tracks)
     attach(text, tracks, clocks, intervals, shared)

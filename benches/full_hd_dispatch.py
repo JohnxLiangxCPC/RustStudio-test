@@ -265,6 +265,8 @@ def verify_recorder(text, tracks):
     if [s for s in text.splitlines() if s.startswith("Both inputs lost one full packet ")] != shared_packet_lines(tracks):
         raise ValueError("shared packet waits disagree with mixed frames")
     verify_shared(text, tracks["shared_empty"])
+    if sum(tracks["shared_empty"].values()) and "buffered_holes" not in tracks:
+        raise ValueError("missing simultaneous buffer hole trace")
     verify_long_waits(text, tracks)
     verify_short_waits(text, tracks)
     if [s for s in text.splitlines() if " had one earlier ready poll " in s] != ready_lines(tracks):

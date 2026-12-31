@@ -41,6 +41,32 @@ def observe(log=LOG, *, absent=False, count=1, timed=False, rises=(3, 5), both=F
 
 
 class CycleLoss(unittest.TestCase):
+    def test_simultaneous_holes_require_shared_positions_and_joint_totals(self):
+        from full_hd_cycles import buffered_holes
+
+        summary = """Longest shared gap: 256 stereo frames from 10 at 48000 Hz
+Shared gap system: expired 0, holes 256, underrun 0
+Shared gap microphone: expired 1, holes 200, underrun 55
+Shared loss totals (system expired): microphone expired 0, holes 0, underrun 0
+Shared loss totals (system holes): microphone expired 1, holes 200, underrun 55
+Shared loss totals (system underrun): microphone expired 0, holes 0, underrun 0
+"""
+        trace = """Simultaneous buffer hole trace: 2 intervals
+Simultaneous buffer hole: 0 starts 11 for 150 mix frames
+Simultaneous buffer hole: 1 starts 180 for 50 mix frames"""
+        both = dict(system={}, microphone={})
+        mix = dict(shared=256, system_only=8, microphone_only=0,
+                   ranges=[dict(start=2, frames=8, system={}), dict(start=10, frames=128, **both),
+                           dict(start=138, frames=128, **both)])
+        self.assertEqual(buffered_holes(summary+trace, mix, 480),
+                         [dict(start=11, frames=150), dict(start=180, frames=50)])
+        self.assertIsNone(buffered_holes(summary, mix, 480))
+        self.assertIsNone(buffered_holes(summary+"Simultaneous buffer hole trace: unavailable", mix, 480))
+        for old, new in (("2 intervals", "1 intervals"), ("11 for", "9 for"), ("180 for", "161 for"),
+                         ("50 mix frames", "49 mix frames"), ("1 starts 180", "0 starts 180")):
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, "simultaneous hole"):
+                buffered_holes(summary+trace.replace(old, new), mix, 480)
+
     def test_joint_empty_coverage_clips_both_routes_and_checks_output(self):
         from empty_mix import coverage, verify_shared
 
