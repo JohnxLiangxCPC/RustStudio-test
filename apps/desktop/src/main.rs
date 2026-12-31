@@ -746,7 +746,10 @@ impl Desktop {
                     }
                 });
                 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-                aac_preroll::choose(ui, &mut self.recorder, editable && !self.confirm && !self.picker.busy());
+                {
+                    aac_preroll::choose(ui, &mut self.recorder, editable && !self.confirm && !self.picker.busy());
+                    self.viewer.first_cut(ui, &self.recorder);
+                }
                 if self.shorter_split().is_some() {
                     ui.label(
                         RichText::new("A crash could lose the whole take until the first MP4 is saved.")

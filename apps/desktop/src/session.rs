@@ -828,6 +828,65 @@ mod tests {
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    fn cut_text(recorder: &Recorder) -> String {
+        let mut viewer = crate::folder::Viewer::default();
+        eframe::egui::Context::default()
+            .run_ui(Default::default(), |ui| {
+                ui.set_width(212.0);
+                viewer.first_cut(ui, recorder);
+            })
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                eframe::egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn aac_first_cut_uses_original_setting_even_after_a_toggle() {
+        let mut recorder = Recorder::default();
+        for (enabled, segments) in [(false, 2), (true, 9)] {
+            recorder.aac_preroll = enabled;
+            recorder.launch("private-take".into(), [100; 2], move |_| {
+                Ok(Outcome::Saved { segments })
+            });
+            assert!(cut_text(&recorder).is_empty());
+            finish(&mut recorder);
+            recorder.aac_preroll = !enabled;
+            let text = cut_text(&recorder);
+            assert!(text.contains("Show 00002.mp4"));
+            assert_eq!(text.contains("64 ms"), enabled);
+            assert_eq!(text.contains("MP4 edit lists"), enabled);
+            assert_eq!(text.contains("first sound"), !enabled);
+            assert!(!text.contains("private-take"));
+            recorder.published.as_mut().unwrap().folder = None;
+            assert!(cut_text(&recorder).is_empty());
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn aac_first_cut_requires_multiple_files_and_success() {
+        let mut recorder = Recorder::default();
+        assert!(cut_text(&recorder).is_empty());
+        for outcome in [
+            Ok(Outcome::Saved { segments: 1 }),
+            Ok(Outcome::Saved { segments: 3 }),
+            Ok(Outcome::Cancelled),
+            Err(io::Error::other("interrupted")),
+        ] {
+            let multiple = matches!(outcome, Ok(Outcome::Saved { segments: 3 }));
+            recorder.launch("private-take".into(), [100; 2], move |_| outcome);
+            finish(&mut recorder);
+            assert_eq!(cut_text(&recorder).is_empty(), !multiple);
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     #[test]
     fn aac_preroll_report_follows_confirmed_files_and_their_original_setting() {
         let mut app = crate::Desktop::new(false);

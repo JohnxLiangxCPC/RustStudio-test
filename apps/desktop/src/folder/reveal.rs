@@ -61,7 +61,7 @@ impl Viewer {
         } else {
             "Show in folder"
         };
-        self.show_button(ui, files, files.count, label, false);
+        self.show_button(ui, files, files.count, label, None);
     }
 
     pub(crate) fn input_gap(&mut self, ui: &mut Ui, files: &Published, earlier: bool) {
@@ -80,7 +80,30 @@ impl Viewer {
         } else {
             "Show gap file"
         };
-        self.show_button(ui, files, gap.first, label, true);
+        self.show_button(ui, files, gap.first, label, Some("gap"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(crate) fn first_cut(&mut self, ui: &mut Ui, recorder: &crate::Recorder) {
+        let Some(files) = recorder.saved_files() else {
+            return;
+        };
+        if files.count.get() < 2 || files.folder.is_none() {
+            return;
+        }
+        let tip = if recorder.saved_aac_preroll {
+            "This file contains 64 ms from the previous segment. Check it before sharing. Use a player that supports MP4 edit lists."
+        } else {
+            "Play this file alone. If the first sound is faint, try Include AAC preroll for the next recording."
+        };
+        self.show_button(
+            ui,
+            files,
+            std::num::NonZeroU32::new(2).unwrap(),
+            "Show 00002.mp4",
+            Some("first-cut"),
+        );
+        ui.add(egui::Label::new(RichText::new(tip).size(12.0)).wrap());
     }
 
     fn show_button(
@@ -89,14 +112,14 @@ impl Viewer {
         files: &Published,
         number: std::num::NonZeroU32,
         label: &str,
-        gap: bool,
+        role: Option<&str>,
     ) {
         let Some(folder) = files.folder.as_ref() else {
             return;
         };
         let file = Id::unique((folder, number));
-        // The same segment can be both the latest file and the first affected one.
-        let id = if gap { file.with("gap") } else { file };
+        // Attach progress and failures to the action that started the request.
+        let id = role.map_or(file, |role| file.with(role));
         let label = if self
             .pending
             .as_ref()
