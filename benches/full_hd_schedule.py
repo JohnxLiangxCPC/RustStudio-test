@@ -67,8 +67,9 @@ def attach(report, timeline, points, text):
     lower, upper = first[1], last[0]
     data = timeline.summary((lower, upper))
     if "driver_deadlines" in report:
-        from driver_service import observe
+        from driver_service import observe, recovery_reads
         data["timer_charges"] = observe(report["driver_deadlines"], timeline, lower, upper)
+        data["recovery_reads"] = recovery_reads(report["driver_deadlines"], timeline, lower, upper)
     # The existing recorder-only samples come from a separate open handle.
     # Cross-check only deltas over fully nested observation intervals.
     inside = data["control"]["inner"]

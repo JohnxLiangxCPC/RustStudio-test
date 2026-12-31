@@ -29,6 +29,32 @@ def bracket(samples, lower, upper, origin, start, end):
     return result
 
 
+def recovery_reads(trace, samples, lower, upper):
+    """Retain the actual sample identities bracketing each driver recovery."""
+    rows = samples.rows
+    first = rows[0]
+    result = []
+    for event in trace.get("timeline", ()):
+        # Keep one slot per event even if its ready time is missing.
+        result.append(None)
+        if "ready_ns" not in event:
+            continue
+        ready = lower + event["offset_ns"] + event["ready_ns"]
+        if not lower <= ready <= upper:
+            continue
+        left = bisect_right(rows, ready, key=lambda r: r[1])-1
+        right = bisect_left(rows, ready, key=lambda r: r[0])
+        if not 0 <= left < right < len(rows):
+            continue
+        # Preserve a straddling read as well. Two recoveries may share
+        # only one of its two adjacent counter increments.
+        result[-1] = [
+            dict(index=i, start_ns=rows[i][0]-lower, end_ns=rows[i][1]-lower,
+                 server_ns=rows[i][2][1]-first[2][1], capture_ns=rows[i][3][1]-first[3][1])
+            for i in range(left, right+1)]
+    return result
+
+
 def observe(trace, samples, lower, upper):
     """Separate repeated and missing profiler stamps. Export only relative times."""
     rows = []

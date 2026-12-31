@@ -1,6 +1,6 @@
 import unittest
 
-from driver_service import bracket, observe
+from driver_service import bracket, observe, recovery_reads
 from lite_paired_schedule import Timeline
 
 
@@ -28,6 +28,19 @@ class DriverService(unittest.TestCase):
         self.assertEqual(row["to_ready"]["server"], [800, 1300])
         self.assertIsNone(row["from_ready"]["server"][0])
         self.assertNotIn("peak", row["from_ready"])
+
+    def test_recovery_pairs_are_relative_and_keep_straddling_reads(self):
+        events = [dict(offset_ns=3000, ready_ns=t) for t in (100, 600, 1010, 1020, -2999, 6100)]
+        events.append(dict(offset_ns=200))
+        readings = recovery_reads(dict(timeline=events), self.timeline, 1000, 10000)
+        self.assertEqual([[r["index"] for r in pair] if pair else None for pair in readings],
+                         [[3, 4], [4, 5], [4, 5, 6], [5, 6], [0, 1, 2], None, None])
+        self.assertEqual(readings[1][0], dict(index=4, start_ns=3200, end_ns=3220,
+                                               server_ns=900, capture_ns=0))
+        self.assertEqual(readings[2][:2], readings[1])
+        self.assertEqual(readings[2][1:], readings[3])
+        self.assertIsNone(recovery_reads(dict(timeline=[dict(offset_ns=0, ready_ns=0)]),
+                                         self.timeline, 0, 10000)[0])
 
     def test_missing_and_duplicate_ready_entries_cannot_be_used(self):
         self.trace["timeline"] *= 2
