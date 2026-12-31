@@ -512,6 +512,106 @@ fn fitted_image_keeps_shared_pixels_until_the_last_placement_is_removed() {
 }
 
 #[test]
+fn caption_replacement_detaches_only_the_edited_copy_and_reuses_exclusive_storage() {
+    let mut editor = SceneEditor::new(project(), 0).unwrap();
+    let scene = SceneId(1);
+    let image = |color| StaticImage::new(Canvas::new(2, 1).unwrap(), vec![color; 2]).unwrap();
+    let id = editor.place_caption(scene, image(RED)).unwrap();
+    let before = editor.snapshot();
+    let item = editor.draft().scenes[1].items[2].clone();
+    let original = item.source.unwrap();
+    editor.duplicate_active("Copy".into()).unwrap();
+    let fresh = editor
+        .replace_caption(scene, id, original, image(BLUE))
+        .unwrap();
+    assert_ne!(fresh, original);
+    assert_eq!(editor.draft().images.pixel_count(), 4);
+    assert_eq!(
+        editor.draft().scenes[1].items[2],
+        SceneItem {
+            source: Some(fresh),
+            ..item
+        }
+    );
+    let changed = editor.snapshot();
+    assert_eq!(changed.render_reference().unwrap().pixels, [BLUE; 2]);
+    assert_eq!(before.render_reference().unwrap().pixels, [RED; 2]);
+    assert_eq!(
+        editor.replace_caption(scene, id, original, image(RED)),
+        Err(EditError::MissingSource(original))
+    );
+    assert!(Arc::ptr_eq(&changed, &editor.snapshot()));
+    assert_eq!(
+        editor.replace_caption(scene, id, fresh, image(RED)),
+        Ok(fresh)
+    );
+    assert_eq!(editor.draft().images.pixel_count(), 4);
+    assert_eq!(changed.render_reference().unwrap().pixels, [BLUE; 2]);
+    editor.cut_to(2).unwrap();
+    assert_eq!(editor.draft().scenes[2].items[2].source, Some(original));
+    assert_eq!(
+        editor.snapshot().render_reference().unwrap().pixels,
+        [RED; 2]
+    );
+    assert_eq!(
+        editor.replace_caption(scene, id, fresh, image(RED)),
+        Err(EditError::InactiveScene(scene))
+    );
+}
+
+#[test]
+fn caption_replacement_respects_lock_hidden_crop_and_layer_order() {
+    let mut editor = SceneEditor::new(project(), 0).unwrap();
+    let scene = SceneId(1);
+    let image = |w| StaticImage::new(Canvas::new(w, 1).unwrap(), vec![RED; w as usize]).unwrap();
+    let id = editor.place_caption(scene, image(2)).unwrap();
+    let mut transform = placement();
+    transform.crop.left = 1;
+    editor
+        .edit(
+            scene,
+            id,
+            LayerEdit {
+                opacity: Some(90),
+                transform: Some(transform),
+                visible: Some(false),
+                position: Some(0),
+                locked: Some(true),
+            },
+        )
+        .unwrap();
+    let source = editor.draft().scenes[1].items[0].source.unwrap();
+    assert_eq!(
+        editor.replace_caption(scene, id, source, image(3)),
+        Err(EditError::Locked(id))
+    );
+    editor
+        .edit(
+            scene,
+            id,
+            LayerEdit {
+                locked: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let plan = editor.snapshot();
+    let item = editor.draft().scenes[1].items[0].clone();
+    assert_eq!(
+        editor.replace_caption(scene, id, source, image(1)),
+        Err(EditError::Geometry(GeometryError::EmptyCrop))
+    );
+    assert!(Arc::ptr_eq(&plan, &editor.snapshot()));
+    assert_eq!(editor.draft().images.pixel_count(), 2);
+    assert_eq!(
+        editor.replace_caption(scene, id, source, image(3)),
+        Ok(source)
+    );
+    assert_eq!(editor.draft().images.pixel_count(), 3);
+    assert_eq!(editor.draft().scenes[1].items[0], item);
+}
+
+#[test]
 fn rejected_image_never_repairs_a_dangling_reference_or_leaks_a_binding() {
     let image = || StaticImage::new(Canvas::new(1, 1).unwrap(), vec![RED]).unwrap();
     let mut draft = project();

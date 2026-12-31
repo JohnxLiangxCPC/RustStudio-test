@@ -154,6 +154,20 @@ impl SceneEditor {
         if active.scene != scene {
             return Err(EditError::InactiveScene(scene));
         }
+        let size = image.size();
+        let scale = 1.0_f32
+            .min(active.canvas.width.get() as f32 / size.width.get() as f32)
+            .min(active.canvas.height.get() as f32 / size.height.get() as f32);
+        let source = self.insert_static(image, label)?;
+        let result = self.place_scaled(scene, source, scale);
+        if result.is_err() {
+            self.draft.unbind_image(source);
+            self.draft.sources.pop();
+        }
+        result
+    }
+
+    fn insert_static(&mut self, image: StaticImage, label: &str) -> Result<SourceId, EditError> {
         let source = SourceId(self.draft.sources.len());
         if self
             .draft
@@ -163,10 +177,6 @@ impl SceneEditor {
         {
             return Err(EditError::DanglingSource(source));
         }
-        let size = image.size();
-        let scale = 1.0_f32
-            .min(active.canvas.width.get() as f32 / size.width.get() as f32)
-            .min(active.canvas.height.get() as f32 / size.height.get() as f32);
         self.draft.sources.push(DraftSource {
             name: Some(label.into()),
             kind: SourceKind::Image {
@@ -174,16 +184,74 @@ impl SceneEditor {
                 linear_alpha: false,
             },
         });
-        let result = self
-            .draft
-            .bind_image(source, image)
-            .map_err(EditError::Image)
-            .and_then(|()| self.place_scaled(scene, source, scale));
-        if result.is_err() {
-            self.draft.unbind_image(source);
+        if let Err(error) = self.draft.bind_image(source, image) {
             self.draft.sources.pop();
+            return Err(EditError::Image(error));
         }
-        result
+        Ok(source)
+    }
+
+    /// Update a local caption placement without altering the pixels in a
+    /// duplicate scene or an earlier snapshot. Return its resulting binding.
+    pub fn replace_caption(
+        &mut self,
+        scene: SceneId,
+        id: SceneItemId,
+        source: SourceId,
+        image: StaticImage,
+    ) -> Result<SourceId, EditError> {
+        let index = self.item_position(scene, id)?;
+        let mut layer = self.draft.scenes[scene.0].items[index].clone();
+        if layer.locked {
+            return Err(EditError::Locked(id));
+        }
+        if layer.source != Some(source) {
+            return Err(EditError::MissingSource(source));
+        }
+        let old = self
+            .draft
+            .images
+            .get(source)
+            .cloned()
+            .ok_or(EditError::MissingSource(source))?;
+        let LayerLayout::Placed(transform) = layer.layout else {
+            return Err(EditError::UnknownDimensions(id));
+        };
+        // A shorter label may no longer fit the crop, even on a hidden layer.
+        transform.quad(image.size()).map_err(EditError::Geometry)?;
+        let shared = self
+            .draft
+            .scenes
+            .iter()
+            .flat_map(|s| &s.items)
+            .filter(|item| item.source == Some(source))
+            .nth(1)
+            .is_some();
+        if shared {
+            let fresh = self.insert_static(image, "Text")?;
+            layer.source = Some(fresh);
+            if let Err(error) = self.replace(scene, Some(index), Some((index, layer))) {
+                self.draft.unbind_image(fresh);
+                self.draft.sources.pop();
+                return Err(error);
+            }
+            return Ok(fresh);
+        }
+
+        // Reuse an exclusive binding so the old image is not double-charged.
+        self.draft
+            .bind_image(source, image)
+            .map_err(EditError::Image)?;
+        match self.draft.render_plan(self.position) {
+            Ok(plan) => self.plan = Arc::new(plan),
+            Err(error) => {
+                self.draft
+                    .bind_image(source, old)
+                    .expect("restore previously bound caption");
+                return Err(EditError::Plan(error));
+            }
+        }
+        Ok(source)
     }
 
     /// Explicitly release an unused binding. Keep the source ID reserved.
