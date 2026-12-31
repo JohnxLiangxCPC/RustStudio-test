@@ -67,6 +67,27 @@ fn buffer_gap_summary(take: &crate::Recorder) -> Option<String> {
                 " Within saved video  ·  {saved} of {distinct} (system only {left}, microphone only {right}, both {shared})."
             )
             .unwrap();
+            // One affected input can have gaps even when capture xruns
+            // stay flat. Suggest a separate workload comparison only for
+            // measured holes in the saved video, never infer their cause.
+            #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+            if frames == 0 && (left > 0) != (right > 0) {
+                let index = usize::from(right > 0);
+                if let Some(timing) = inputs[index].timing
+                    && let Some(graph) = timing.graph
+                    && timing.gaps > 0
+                    && graph.unmarked == timing.gaps
+                    && graph.pause_marked == 0
+                    && graph.empty_marked == 0
+                {
+                    let name = PAUSE_ROUTES[index].0;
+                    write!(
+                        text,
+                        "\n{name}  ·  If another app is encoding video, pause that job for a separate take. Keep playback unchanged and compare buffer gaps per minute."
+                    )
+                    .unwrap();
+                }
+            }
         }
         if frames == 0 {
             return Some(text);
@@ -1518,6 +1539,61 @@ mod tests {
         assert!(buffer_gap_summary(take).unwrap().contains("0 of 720 (system only 0"));
         take.select("", true, 1, 1, [100; 2]);
         assert_eq!(take.published_input_holes, None);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn saved_gap_hover_suggests_an_encoder_comparison_for_one_published_input() {
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
+
+        let mut app = Desktop::new(false);
+        finish_take(&mut app.recorder, 1);
+        let mut input = InputDiagnostics {
+            timing: Some(InputTiming {
+                gaps: 2,
+                graph: Some(GraphGaps {
+                    unmarked: 2,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        input.gaps.holes = 480;
+        app.recorder.saved_inputs = Some([input; 2]);
+        app.recorder.missing = [480; 2];
+        app.recorder.saved_shared_holes = Some(0);
+        app.recorder.published_shared_holes = Some(0);
+        app.recorder.published_input_holes = Some([0, 128]);
+        let labels = hover_input_gaps(&mut app, egui::vec2(900.0, 600.0));
+        let summary = buffer_gap_summary(&app.recorder).unwrap();
+        let hint = "If another app is encoding video";
+        assert!(summary.contains(&format!("Microphone  ·  {hint}")));
+        assert!(labels(&mut app, 1.1).contains(&summary));
+        assert_eq!(app.audio_report().matches(hint).count(), 1);
+        app.recorder.published_input_holes = Some([480, 0]);
+        assert!(app.audio_report().contains(&format!("System audio  ·  {hint}")));
+        for pair in [None, Some([0, 0]), Some([1, 1]), Some([481, 0])] {
+            app.recorder.published_input_holes = pair;
+            assert!(!app.audio_report().contains(hint));
+        }
+        app.recorder.published_input_holes = Some([0, 128]);
+        app.recorder.published_shared_holes = None;
+        assert!(!app.audio_report().contains(hint));
+        app.recorder.published_shared_holes = Some(0);
+        for (unmarked, pause_marked, empty_marked) in [(1, 0, 0), (2, 1, 0), (2, 0, 1)] {
+            input.timing.as_mut().unwrap().graph = Some(GraphGaps {
+                unmarked,
+                pause_marked,
+                empty_marked,
+                ..Default::default()
+            });
+            app.recorder.saved_inputs = Some([input; 2]);
+            assert!(!app.audio_report().contains(hint));
+        }
+        input.timing = None;
+        app.recorder.saved_inputs = Some([input; 2]);
+        assert!(!app.audio_report().contains(hint));
     }
 
     #[test]
