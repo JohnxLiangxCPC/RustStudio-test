@@ -1,7 +1,7 @@
 name: Compare signed return timing at two playback periods
 on:
   push:
-    branches: [probe/returned-packet-timing-20261231]
+    branches: [probe/compare-split-return-timing-20261231]
 permissions:
   contents: read
 env:
@@ -25,7 +25,7 @@ jobs:
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
-          if python3 -B full_hd_capture.py cli portal pattern --player-frames "$mode" --quantum 256 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          if python3 -B full_hd_capture.py cli portal pattern --player-frames 128 --quantum 256 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
           grep -F -- '--player-frames requires --negotiated-quantum' "$RUNNER_TEMP/invalid"
           if python3 -B full_hd_capture.py cli portal pattern --trace-encoder --trace-cycles 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
           grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
@@ -48,6 +48,7 @@ jobs:
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
       - name: Check private capture and every MP4
+        id: record
         shell: bash
         run: |
           failed=0
@@ -65,7 +66,7 @@ jobs:
               dpkg-query -W pipewire-bin
               for mode in 256 512; do
                 extra="--audio-server-pause-ms 90"
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --paired-delay-us 100 --decode-audio-gaps --aac-edits $extra --negotiated-quantum --player-frames 128 --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --paired-workers --trace-cycles --paired-delay-us 100 --decode-audio-gaps --aac-edits $extra --negotiated-quantum --player-frames "$mode" --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -75,7 +76,7 @@ jobs:
             exit 1
           fi
       - name: Retain capture 1
-        if: always()
+        if: always() && steps.record.outcome != 'skipped'
         run: |
           python3 - "$RUNNER_TEMP/results" 1 <<'PYTHON'
           import base64, gzip, json, sys
@@ -100,19 +101,19 @@ jobs:
                           print(f"::notice::GZIP {index} {i}/{len(parts)} {part}",file=f)
           PYTHON
       - name: Export measurement 1 part 1
-        if: always()
+        if: always() && steps.record.outcome != 'skipped'
         run: sed -n '1,9p' "$RUNNER_TEMP/results1.txt"
       - name: Export measurement 1 part 2
-        if: always()
+        if: always() && steps.record.outcome != 'skipped'
         run: sed -n '10,18p' "$RUNNER_TEMP/results1.txt"
       - name: Export measurement 1 part 3
-        if: always()
+        if: always() && steps.record.outcome != 'skipped'
         run: sed -n '19,27p' "$RUNNER_TEMP/results1.txt"
       - name: Export measurement 1 part 4
-        if: always()
+        if: always() && steps.record.outcome != 'skipped'
         run: sed -n '28,36p' "$RUNNER_TEMP/results1.txt"
       - name: Retain capture 2
-        if: always()
+        if: always() && steps.record.outcome != 'skipped'
         run: |
           python3 - "$RUNNER_TEMP/results" 2 <<'PYTHON'
           import base64, gzip, json, sys
@@ -137,19 +138,19 @@ jobs:
                           print(f"::notice::GZIP {index} {i}/{len(parts)} {part}",file=f)
           PYTHON
       - name: Export measurement 2 part 1
-        if: always()
+        if: always() && steps.record.outcome != 'skipped'
         run: sed -n '1,9p' "$RUNNER_TEMP/results2.txt"
       - name: Export measurement 2 part 2
-        if: always()
+        if: always() && steps.record.outcome != 'skipped'
         run: sed -n '10,18p' "$RUNNER_TEMP/results2.txt"
       - name: Export measurement 2 part 3
-        if: always()
+        if: always() && steps.record.outcome != 'skipped'
         run: sed -n '19,27p' "$RUNNER_TEMP/results2.txt"
       - name: Export measurement 2 part 4
-        if: always()
+        if: always() && steps.record.outcome != 'skipped'
         run: sed -n '28,36p' "$RUNNER_TEMP/results2.txt"
       - name: Check each decoded partition independently
-        if: always()
+        if: always() && steps.record.outcome != 'skipped'
         run: |
           python3 -B - "$RUNNER_TEMP/results" <<'PY'
           import json, sys, traceback, math
