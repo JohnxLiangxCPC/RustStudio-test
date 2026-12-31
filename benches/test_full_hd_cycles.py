@@ -66,6 +66,23 @@ class CycleLoss(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside mixer losses"):
             late_prefixes(report, "microphone", track, 960)
 
+    def test_prefix_read_matches_handoff_even_when_dequeue_precedes_the_read(self):
+        from full_hd_cycles import prefix_timing
+
+        report = ("system prefix timing: 0 block 0 due -12, dequeue -4, dispatch 3, delivery 12 ns from read start\n"
+                  "system gap handoff: 0 prior producer 1 ns consumer 2 ns, next held 5 ns producer 2 ns consumer 9 ns")
+        split = dict(cursor=480)
+        track = dict(gaps=[dict(late_prefix=split)])
+        prefix_timing("", "system", track)
+        self.assertNotIn("timing", split)
+        prefix_timing(report, "system", track)
+        self.assertEqual(split["timing"], dict(block=0, due_ns=-12, dequeue_ns=-4, dispatch_ns=3, delivery_ns=12))
+        for bad in ("block 0", "due -12", "dispatch 3", "delivery 12", "held 5", "producer 2"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                prefix_timing(report.replace(bad, bad.split()[0]+" 8"), "system", track)
+        with self.assertRaisesRegex(ValueError, "wrong prefix read"):
+            prefix_timing(report, "system", dict(gaps=[{}]))
+
     def test_pending_read_counts_use_only_unique_input_gaps_and_sampled_waits(self):
         from full_hd_dispatch import pending_lines
 

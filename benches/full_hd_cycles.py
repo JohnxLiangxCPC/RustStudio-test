@@ -453,6 +453,38 @@ def late_prefixes(text, name, track, total):
                                   available=tail-missing(cursor, min(total, end)))
 
 
+def prefix_timing(text, name, track):
+    """The observed fetch is the last block consumed before the return."""
+    import re
+
+    header = f"{name} prefix timing:"
+    previous = -1
+    for line in text.splitlines():
+        if not line.startswith(header):
+            continue
+        row = re.fullmatch(
+            rf"{header} (\d{{1,2}}) block (\d{{1,20}}) due (-?\d{{1,30}}), dequeue (-?\d{{1,30}}), "
+            r"dispatch (-?\d{1,30}), delivery (\d{1,30}) ns from read start", line)
+        if not row:
+            raise ValueError("invalid prefix timing")
+        i, block, due, dequeue, dispatch, delivery = map(int, row.groups())
+        if not previous < i < len(track["gaps"]):
+            raise ValueError("invalid prefix timing index")
+        previous = i
+        split = track["gaps"][i].get("late_prefix")
+        if not split or block + 480 != split["cursor"] or due > 0:
+            raise ValueError("wrong prefix read")
+        handoff = re.findall(rf"^{name} gap handoff: {i} prior producer \d+ ns consumer \d+ ns, "
+                             r"next held (\d+) ns producer (\d+) ns consumer (\d+) ns$", text, re.M)
+        if len(handoff) != 1:
+            raise ValueError("missing prefix handoff")
+        hold, producer, consumer = map(int, handoff[0])
+        if dispatch-dequeue != hold+producer or delivery-dispatch != consumer:
+            raise ValueError("inconsistent prefix handoff")
+        split["timing"] = dict(block=block, due_ns=due, dequeue_ns=dequeue,
+                               dispatch_ns=dispatch, delivery_ns=delivery)
+
+
 def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
     from lite_mixer_onsets import mix_origin
 
@@ -480,6 +512,7 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
         if sum(r["frames"] for r in data["losses"]) != mix[name+"_only"] + mix["shared"]:
             raise ValueError("incomplete mixer attribution")
         late_prefixes(text, name, data, total)
+        prefix_timing(text, name, data)
         data["empty_mix"] = empty_coverage(data["gaps"], data["losses"])
         if origin is not None:
             pairs, _ = gap_history(text, name)
