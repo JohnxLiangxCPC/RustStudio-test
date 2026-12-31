@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from full_hd_empty_returns import summarize
+from full_hd_empty_returns import paired_empty_poll, summarize
 from full_hd_schedule import ROUNDING_NS, empty_callback_bounds
 from lite_paired_schedule import wait_pair
 
@@ -216,6 +216,31 @@ def shared_charges(events, charges):
     return out
 
 
+def repeat_poll(rows, window, period):
+    """Place the first duplicated driver timestamp against one shared wait."""
+    steps = [step.get("elapsed_ns") for step in window["steps"]]
+    if any(x is None for x in steps):
+        return None
+    if (len(steps) < 3 or any(type(x) is not int or x < 0 for x in steps)
+            or not steps[0] or steps[1] or not steps[-1] or sum(steps) != window["span_ns"]):
+        raise ValueError("invalid repeated driver steps")
+    poll = paired_empty_poll(rows, period)
+    if poll is None:
+        return None
+    # The repeated timestamp and final timestamp are measured in ns.
+    # Only the recorder's reference to the latter was rounded to 48 kHz.
+    distance = window["span_ns"] - steps[0]
+    a, b = poll["exit_ns"]
+    lo, hi = a+distance-ROUNDING_NS, b+distance+ROUNDING_NS
+    if lo > 0 and hi < poll["wait_ns"]:
+        state = "inside"
+    elif hi < 0 or lo > poll["wait_ns"]:
+        state = "outside"
+    else:
+        state = "uncertain"
+    return dict(poll, exit_from_repeat_ns=[lo, hi], first_repeat=state)
+
+
 def analyze(take):
     data = summarize(take)
     windows = take.get("discontinuity", {}).get("unaligned", {}).get("repeat_details", [])
@@ -247,6 +272,8 @@ def analyze(take):
         if (period <= 0 or w["span"] != 3*period or w["span_ns"] <= 0
                 or any(step["duration"] != period for step in w["steps"])):
             raise ValueError("wrong EMPTY period")
+        rows = {name: tracks[name]["gaps"][idx] for name, idx in pair["indices"].items()}
+        pair["empty_poll"] = repeat_poll(rows, w, period)
         whole = pair["whole"] = bounds(sample["whole"], period)
         first = pair["initial"] = bounds(sample["initial"], period)
         if "packets" in take["paired_workers"]:

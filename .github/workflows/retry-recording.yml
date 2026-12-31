@@ -1,47 +1,139 @@
-name: Verify paired two-period EMPTY markers and locked workspace builds
+name: Check the first duplicate clock stamp against the measured EMPTY wait
 on:
   push:
-    branches: [probe/build-trailing-gap-clocks-20261231]
+    branches: [probe/first-repeated-tick-and-empty-poll-20261231]
 permissions:
   contents: read
+  checks: read
+  actions: read
 env:
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  linux:
+  retry:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Identify locked workspace
+      - name: Check strict recording and scheduling evidence
+        shell: bash
         run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
+          cd benches
+          python3 -B -m unittest test_worker_trace_pair test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
+            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Read synthetic measurements 164144795272
+        id: source164144795272
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Run the opt-in worker isolation check
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164144795272" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'c1e703b25dde1b7453b9ca15f6fca8de5715628f failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164144795272/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164144795272
+        if: always() && steps.source164144795272.outcome == 'success'
         run: |
-          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- short_audio_slice_is_thread_local --ignored --test-threads=1
-      - name: Verify default workspace
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,3):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          from full_hd_empty_schedule import analyze
+          import traceback
+          try:
+              for i,t in enumerate(rows):
+                  data=analyze(t)
+                  assert data["continuous_clock"]==("discontinuity" not in t)
+                  subset=[(p["start"],p["empty_poll"]) for p in data["pairs"] if p.get("empty_poll") is not None]
+                  print("::notice::returns "+str((i,t["stage"],len(data["pairs"]),len(subset),[(start,p["wait_ns"],p["exit_from_repeat_ns"],p["first_repeat"],p["first"],p["second"]) for start,p in subset]))[:790])
+                  if 164144795272==164144795272 and i==1:
+                      assert len(subset)==1 and subset[0][1]["first_repeat"]=="inside"
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-7:]:
+                  print("::error::"+line[:210])
+              raise
+          PY
+      - name: Read synthetic measurements 164140004435
+        id: source164140004435
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164140004435" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '1613107c49d5776b519f004bfb25d076f61933a7 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164140004435/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164140004435
+        if: always() && steps.source164140004435.outcome == 'success'
         run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Verify shared packet cycle matching
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,3):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          from full_hd_empty_schedule import analyze
+          import traceback
+          try:
+              for i,t in enumerate(rows):
+                  data=analyze(t)
+                  assert data["continuous_clock"]==("discontinuity" not in t)
+                  subset=[(p["start"],p["empty_poll"]) for p in data["pairs"] if p.get("empty_poll") is not None]
+                  print("::notice::returns "+str((i,t["stage"],len(data["pairs"]),len(subset),[(start,p["wait_ns"],p["exit_from_repeat_ns"],p["first_repeat"],p["first"],p["second"]) for start,p in subset]))[:790])
+                  if 164140004435==164144795272 and i==1:
+                      assert len(subset)==1 and subset[0][1]["first_repeat"]=="inside"
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-7:]:
+                  print("::error::"+line[:210])
+              raise
+          PY
+      - name: Read synthetic measurements 164135240025
+        id: source164135240025
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python3 .github/cargo-check.py test --locked -p studio-cli --all-features -- shared_packet_
-          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-wait-trace,linux-codecs -- shared_packet_
-      - name: Check example portal and recording code
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164135240025" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'be45eb2f0b4cde885598158a8a4b71188420a830 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164135240025/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164135240025
+        if: always() && steps.source164135240025.outcome == 'success'
         run: |
-          python3 .github/cargo-check.py clippy --locked -p studio-platform --example test_portal --features linux-pipewire,linux-codecs --no-deps -- -D warnings
-          python3 .github/cargo-check.py clippy --locked -p studio-cli --bin studio-cli --features linux-wait-trace,linux-codecs -- -D warnings
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,3):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          from full_hd_empty_schedule import analyze
+          import traceback
+          try:
+              for i,t in enumerate(rows):
+                  data=analyze(t)
+                  assert data["continuous_clock"]==("discontinuity" not in t)
+                  subset=[(p["start"],p["empty_poll"]) for p in data["pairs"] if p.get("empty_poll") is not None]
+                  print("::notice::returns "+str((i,t["stage"],len(data["pairs"]),len(subset),[(start,p["wait_ns"],p["exit_from_repeat_ns"],p["first_repeat"],p["first"],p["second"]) for start,p in subset]))[:790])
+                  if 164135240025==164144795272 and i==1:
+                      assert len(subset)==1 and subset[0][1]["first_repeat"]=="inside"
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-7:]:
+                  print("::error::"+line[:210])
+              raise
+          PY

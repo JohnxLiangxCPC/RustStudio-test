@@ -382,7 +382,7 @@ def first_empty_poll(gap):
         durations = [c["wait_ns"] for c in times["callbacks"]]
     else:
         return None
-    if None in durations:
+    if None in durations or cb.get("before_ns") is None or cb.get("after_ns") is None:
         return None
     parts = data["poll_ns"]
     first = next(i for i, v in enumerate(routes) if v != "peer_pcm")

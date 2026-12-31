@@ -27,6 +27,25 @@ def trial():
 
 
 class RepeatSchedule(unittest.TestCase):
+    def test_first_repeated_tick_is_separate_from_nominal_packet_times(self):
+        from test_full_hd_empty_returns import recorder_pair
+
+        take = trial()
+        take["packets"] = recorder_pair()["packets"]
+        w, = take["discontinuity"]["unaligned"]["repeat_details"]
+        self.assertIsNone(analyze(take)["pairs"][0]["empty_poll"])
+
+        def locate(distance):
+            w["steps"] = [dict(duration=128, elapsed_ns=t) for t in (8_000_000-distance, 0, 0, distance)]
+            return analyze(take)["pairs"][0]["empty_poll"]
+
+        poll = locate(2_666_666)
+        self.assertEqual(poll["exit_from_repeat_ns"], [656248, 709134])
+        self.assertEqual((poll["first_repeat"], poll["first"], poll["second"]), ("inside", "inside", "inside"))
+        self.assertEqual(locate(1_000_000)["first_repeat"], "outside")
+        self.assertEqual(locate(2_000_000)["first_repeat"], "uncertain")
+        self.assertEqual(locate(7_700_000)["first_repeat"], "outside")
+
     def test_split_wait_does_not_sum_shared_upper_bounds(self):
         from full_hd_empty_schedule import split_wait
 
