@@ -11,6 +11,18 @@ class LitePauseRetry(unittest.TestCase):
             "system": {"left": [], "right": []},
         }
 
+    def test_after_preview_wait_does_not_use_saved_video_or_cap_charged_time(self):
+        from lite_pause_report import worker_timing
+
+        line = "Lite worker timing ns 2000 190 4000 1000 150 2200"
+        self.assertIsNone(worker_timing("Lite saved 12 frames"))
+        self.assertEqual(worker_timing(line), dict(lifetime=[2000, 190, 4000], recording=[1000, 150, 2200]))
+        self.assertEqual(worker_timing(line.replace("2200", "0"))["recording"][2], 0)
+        for bad in (line+"\n"+line, line+" 0", line[:-5], line.replace("2200", "4001"),
+                    line.replace("150", "191"), line.replace("1000", "2000"), line.replace("1000", "0")):
+            with self.assertRaisesRegex(ValueError, "worker timing"):
+                worker_timing(bad)
+
     def test_edited_windows_keep_the_cut_and_only_fill_the_unpresented_tail(self):
         from array import array
         from lite_pause_retry import edited_window_pcm, paired_marker

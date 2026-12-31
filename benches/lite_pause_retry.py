@@ -7,7 +7,7 @@ import re
 import time
 
 from linux_cut_relink import check_detached, interrupt
-from lite_pause_report import LABELS, copied, decoded, marker_counts
+from lite_pause_report import LABELS, copied, decoded, marker_counts, worker_timing
 from probe_relink import ROUTES
 from recording_content import (ALTERNATE_MIC, LEAD_IN, ORIGINAL_MIC, SHORT, MarkerExcess,
                                marker_context, weak_stereo_windows)
@@ -209,7 +209,7 @@ def review(row, text, first, saved, inspect):
     row["stage"] = "compare-reports"
     system_hz = row.get("system_hz", 660)
     edited = row.get("aac_edits", False)
-    if edited:
+    if edited or "Lite worker timing ns" in text:
         first_report, retry_report = text.split("Lite finished first attempt.")
     repeat = row.get("repeat")
     traced = row.get("packet_edges", False) or bool(repeat)
@@ -300,6 +300,11 @@ def review(row, text, first, saved, inspect):
 
     row["archived"] = verify(first, True, frames, before)
     row["saved"] = verify(saved, False, int(pictures), after)
+    if "Lite worker timing ns" in text:
+        for key, part in (("archived", first_report), ("saved", retry_report)):
+            if (timing := worker_timing(part)) is None:
+                raise ValueError("missing worker timing for one attempt")
+            row[key]["worker_timing_ns"] = timing
 
 
 def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None,

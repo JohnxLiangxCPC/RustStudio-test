@@ -17,6 +17,22 @@ CASES = {
 }
 
 
+def worker_timing(text):
+    """Keep optional dispatch counters separate for each side of a retry."""
+    prefix = "Lite worker timing ns"
+    rows = [line for line in text.splitlines() if line.startswith(prefix)]
+    if not rows:
+        return None
+    if len(rows) != 1 or not re.fullmatch(prefix+r"(?: [0-9]{1,20}){6}", rows[0]):
+        raise ValueError("invalid worker timing row")
+    values = list(map(int, rows[0][len(prefix):].split()))
+    lifetime, recording = values[:3], values[3:]
+    if (not 0 < recording[0] < lifetime[0] or not recording[1]
+            or any(a > b for a, b in zip(recording, lifetime, strict=True))):
+        raise ValueError("inconsistent worker timing counters")
+    return dict(lifetime=lifetime, recording=recording)
+
+
 def marker_counts(text, order, action, *, traced=False):
     prefix = f"Lite {action} Input timestamp gaps"
     rows = [line for line in text.splitlines() if line.startswith(prefix)]

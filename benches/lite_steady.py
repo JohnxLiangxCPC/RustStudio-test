@@ -6,7 +6,7 @@ import time
 
 from lite_connected import sample_connected
 from lite_pause_access import read_clock, routing_hint
-from lite_pause_report import copied
+from lite_pause_report import copied, worker_timing
 from probe_drivers import verify
 from worker_trace_pair import NODES, sample
 
@@ -408,11 +408,8 @@ def review_steady(row, take, text, records, graph, points):
     from pipewire_retry_recording import inspect
 
     row["stage"] = "steady-reports"
-    timing = re.findall(r"^Lite worker timing ns ((?:[0-9]+ ){5}[0-9]+)$", text, re.M)
-    if timing:
-        values, = timing
-        numbers = list(map(int, values.split()))
-        row["worker_timing_ns"] = dict(lifetime=numbers[:3], recording=numbers[3:])
+    if (timing := worker_timing(text)) is not None:
+        row["worker_timing_ns"] = timing
     if "allowed_cpus" in row or "capture_cpus" in row:
         opened, = re.findall(r"^Lite audio worker CPUs at open (\d+)$", text, re.M)
         initial = row.get("allowed_cpus", row.get("capture_cpus"))

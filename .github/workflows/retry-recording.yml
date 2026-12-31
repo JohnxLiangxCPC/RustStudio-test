@@ -1,7 +1,7 @@
-name: Verify Linux worker counters after preview and locked workspace builds
+name: Check after-preview counters across a Linux interruption and a fresh retry
 on:
   push:
-    branches: [probe/worker-after-preview-20261231]
+    branches: [probe/worker-reset-retry-20261231]
 permissions:
   contents: read
 env:
@@ -17,17 +17,17 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check matched worker boundaries and controlled server placement
-        working-directory: benches
-        shell: bash
-        run: |
-          python3 -B -m unittest test_lite_missing_report test_lite_missing_runs test_lite_paired_schedule test_lite_paired_loss test_lite_mixer_onsets test_lite_onset_waits test_lite_driver_steps test_lite_steady_poll test_lite_steady_tones test_lite_steady_order test_lite_steady_load test_lite_steady_placement test_lite_steady_encoder test_lite_steady test_lite_steady_window test_lite_steady_edges test_recording_xrun_windows 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Check retry accounting and steady readings
+        working-directory: benches
+        run: |
+          set -o pipefail
+          python3 -B -m unittest test_lite_pause_retry test_lite_steady 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
       - name: Build the release Lite session fixture
         run: |
           cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
@@ -55,7 +55,7 @@ jobs:
             -v "$PWD/benches:/project/benches:ro" \
             -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
             debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
+              export DEBIAN_FRONTEND=noninteractive RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING=1
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
@@ -64,151 +64,28 @@ jobs:
               python3 -B - <<PYTEST
           from pathlib import Path
           import json
-          import traceback, os
-          os.environ["RUSTSTUDIO_PRIVATE_NATIVE_TONES"]="1"
-          os.environ["RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING"]="1"
-          os.environ["RUSTSTUDIO_PRIVATE_GAP_TAIL"]="1"
-          from lite_steady import run
+          import traceback
+          from lite_pause_retry import run
           errors=0
-          for attempt in (6,):
-              route="microphone"
-              period,hold=128,False
-              trials=[("shared",0),("separate",0)]
-              for mode,nice in (trials if attempt==6 else reversed(trials)):
-                  try:
-                      r=run(Path("/lite"),Path("/portal"),512,trace=True,pressure=attempt,tones=True,
-                            second_driver=route,second_period=period,wide=True,sustained=True,
-                            encoder_nice=nice,inherited_load="active",server_hold=hold,paired=mode,check_mix_blocks=True)
-                      assert r["encoder_nice"]==nice and r["worker_nice"]==0 and r["mode"]=="inherited"
-                      assert r["encoder"]["cpu_ns"]>0 and r["encoder"]["inner_ns"]>=18_000_000_000
-                      paired=r["paired_schedule"]
-                      assert r["worker_cpus_at_open"]==r["worker_cpus_at_stop"]==len(r["allowed_cpus"])
-                      assert paired["control"]["outer"] and paired["total"]["capture"][0]>0 and paired["total"]["server"][0]>0
-                      assert r["capture_cpu"] is None and r["encoder_frames"]>0
-                      slot=int(attempt==6)
-                      assert r["slots"]==dict(encoder=slot,server=slot if mode=="shared" else 1-slot)
-                      assert paired["load"]["span_ns"][0]>17_000_000_000
-                      sample=paired["load"]
-                      assert r["periods"]["microphone"][0]==period and r["periods"]["system"][0]==512
-                      for name,bins in sample["wait_bins"].items():
-                          assert sum(bins["counts"])==sample["intervals"] and sum(bins["ns"])==sample[name][1]
-                      out=dict(attempt=attempt,period=period,stage=r["stage"],slots=r["slots"],mode=mode,
-                               load={k:sample[k] for k in ("server","capture","span_ns")},
-                               frames=r["decoded"]["pictures"],segments=r["decoded"]["segments"],
-                               encoder_frames=r["encoder_frames"],nice=nice,encoder=r["encoder"],inputs={})
-                      out["worker_timing_ns"]=r["worker_timing_ns"]
-                      lifetime,recording=out["worker_timing_ns"]["lifetime"],out["worker_timing_ns"]["recording"]
-                      assert all(b<=a for a,b in zip(lifetime,recording,strict=True))
-                      assert lifetime[0]>recording[0]>=sample["span_ns"][0] and recording[1]>0
-                      for name,src in r["inputs"].items():
-                          t=r["decoded"]["tone_path"][name]
-                          data=r["returns"][name]
-                          info=t["loss_positions"]
-                          bins=info["bins"]
-                          sums=[sum(v) for v in zip(*bins.values())]
-                          assert 0<=info["frames"]<=src["missing"]
-                          assert sums==[out["frames"]*1600//480,info["frames"],t["input"],t["limited"],t["aac"],t["aac_input"]]
-                          assert sums[0]-bins.get("intact",[0])[0]==t["partial_input"]
-                          out["inputs"][name]=dict(missing=src["missing"],types=src["loss"],gaps=src["gaps"],
-                              period=r["periods"][name],xruns=data["wide"]["xruns"],weak=t["aac"],
-                              submitted=info["frames"],upstream=data["wide"]["upstream"],onsets=data["onsets"])
-                          starts=data["onsets"]
-                          assert starts["runs"]==info["runs"]
-                          for when in ("previous","current","next"):
-                              assert sum(starts[when].values())==starts["runs"]
-                          from collections import Counter
-                          whole=Counter()
-                          keys=list(data["wide"]["upstream"])
-                          assert keys==(["tone-mic"] if name=="microphone" else ["pw-play","test-output"])
-                          expected=[sum(data["wide"]["xruns"])]+[sum(data["wide"]["upstream"][k]) for k in keys]
-                          assert list(map(sum,zip(*starts["deltas"].values(),strict=True)))==expected
-                          coarse=Counter()
-                          for region,n in starts["regions"].items():
-                              label=region
-                              if "/" in region:
-                                  label="".join("R" if "C" in z else "F" if z=="-" else "P" for z in region.split("/"))
-                              coarse[label]+=n
-                          assert dict(coarse)==starts["current"]
-                          for key,n in data["paired_path"].items():
-                              label,*signals=key.split(":")
-                              whole[label]+=n
-                              if label.startswith(("load_","other_")):
-                                  assert len(signals)==len(keys)
-                                  for node,signal in zip(keys,signals):
-                                      if sum(data["wide"]["upstream"][node])==0:
-                                          assert signal=="flat"
-                                  if sum(data["wide"]["xruns"])==0:
-                                      assert label.split("_")[1]=="flat"
-                          assert dict(whole)==data["paired_loss"] and sum(whole.values())==info["frames"]
-                          exposure=starts["exposure"]
-                          groups=list(exposure["groups"].values())
-                          assert sum(map(sum,groups))+sum(exposure["omitted"].values())==exposure["total"]
-                          assert sum(g[2] for g in groups)<=starts["intervals"]<=starts["runs"]
-                          if not info["frames"]:
-                              assert all(g[1:]==[0,0] for g in groups)
-                          matches=data["matched_waits"]
-                          pairs=matches["pairs"]
-                          assert pairs+sum(matches["omitted"].values())==info["runs"]
-                          assert pairs==matches["earlier"]+matches["later"]
-                          assert 0<=matches["farthest_frames"]<=12000
-                          for counts in matches["counts"].values():
-                              assert len(counts)==(4 if pairs else 0)
-                              assert all(len(v)==9 and sum(v)==pairs for v in counts.values())
-                          out["inputs"][name]=dict(submitted=info["frames"],runs=starts["runs"],matches=matches)
-                      line=json.dumps(out,separators=(",",":"))
-                      assert len(line)<3900
-                      print(line,flush=True)
-                  except Exception as error:
-                      errors+=1
-                      print(json.dumps(dict(failure=type(error).__name__,attempt=attempt,period=period,nice=nice,mode=mode,hold=hold,
-                          where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
-                          reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
+          for case,keep in (("clean",False),("mic",True),("system",True)):
+              try:
+                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True,two_files=keep)
+                  assert row["stage"]=="complete"
+                  assert row["archived"]["files"]==1+keep and row["saved"]["files"]==2
+                  timings={k:row[k]["worker_timing_ns"] for k in ("archived","saved")}
+                  print(json.dumps(dict(case=case,stage=row["stage"],files=[row[k]["files"] for k in ("archived","saved")],timings=timings)),flush=True)
+              except Exception as error:
+                  errors+=1
+                  print(json.dumps(dict(failure=type(error).__name__,case=case,
+                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
+                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          grep '^::notice::' "$RUNNER_TEMP/results" || true
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 7
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Check recording rates after preview
-        run: |
-          export RUSTSTUDIO_REQUIRE_TC_FONT=1
-          set -o pipefail
-          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording -- recording_worker_rates_keep_each_takes_own_time_base 2>&1 | tee "$RUNNER_TEMP/ui" || { grep -A5 -E '^error|panicked at' "$RUNNER_TEMP/ui" | cut -c1-250 | sed 's/^/::error::/'; exit 1; }
-          grep '^test result: ok. 1 passed' "$RUNNER_TEMP/ui" | sed 's/^/::notice::Selected /'
-      - name: Exercise remaining Lite interactions
-        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording
-
-      - name: Check reset, missing counters and fresh attempts
-        run: |
-          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- recording_timing_requires_the_latest_reset_and_checked_counters
-          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib -- audio_worker_timing_is_optional_and_local_to_the_attempt
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux recorder lints
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings
