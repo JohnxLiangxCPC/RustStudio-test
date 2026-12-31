@@ -6,22 +6,22 @@ import re
 from pipewire_cycles import ticks as frame
 
 
-def mix_origin(text, names):
+def mix_origin(text, names, *, private=True):
     """Recover the common mix origin only in memory, from a raw graph cycle."""
     value = None
     for name in names:
         cycles = re.findall(rf"^{name} gap cycles: (\d+) to \d+, missing \d+ input frames$", text, re.M)
-        prefix = f"Private mix anchor {name}: "
+        prefix = f"Private mix anchor {name}: " if private else f"Mix anchor {name}: "
         lines = [line for line in text.splitlines() if line.startswith(prefix)]
         if not cycles and not lines:
             continue
         if not cycles or len(lines) != 1 or not (match := re.fullmatch(
                 r"(-?[0-9]{1,20}) frames from first gap cycle", lines[0][len(prefix):])):
-            raise ValueError("missing or invalid private mix anchor")
+            raise ValueError("missing or invalid mix anchor")
         cycle = int(cycles[0])
         candidate = cycle+int(match[1])
         if not (0 < cycle < 2**64 and 0 < candidate < 2**64 and value in (None, candidate)):
-            raise ValueError("inconsistent private mix anchors")
+            raise ValueError("inconsistent mix anchors")
         value = candidate
     return value
 

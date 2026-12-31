@@ -7,6 +7,7 @@ import re
 
 from linux_encoder import verify_nice, verify_worker
 from lite_gap_callbacks import gap_callbacks
+from lite_mixer_onsets import mix_origin
 from native_external_load import Competition
 from native_priority import positions
 from pipewire_cycles import ticks
@@ -15,7 +16,7 @@ from probe_drivers import INPUTS, verify
 from retry_edits import presentation
 from rotation_timing import timeout_tones
 from stall_profile import shared_frames
-from timeout_cut import CutRoute, native_edges
+from timeout_cut import CutRoute, native_edges, profile_cut
 from timeout_wakes import capture_wakes
 from video_modes import MODES
 
@@ -51,16 +52,19 @@ def profile(row, text, records, graph, start, end, points, pairs, spans):
     missed = [b["sequence"]-a["sequence"]-1 for a, b in zip(cycles, cycles[1:])]
     if min(missed) < 0 or not first <= points[0][0] < points[-1][1] <= end:
         raise ValueError("invalid capture profile")
-    # Successful recordings have no interrupted mix anchor. Keep driver offsets
-    # relative to the first capture cycle and mixer positions relative to frame 0.
-    origin = ticks(first)
-    route = CutRoute(cycles, origin)
+    origin = mix_origin(text, INPUTS, private=False)
+    route = CutRoute(cycles, origin) if origin is not None else None
     deliveries = {}
     for name in INPUTS:
         trace = gap_callbacks(text, points, name, spans[name], route=route, interrupted=False)
         native_edges(text, name, trace, cycles, records, origin)
+        for gap in trace["gaps"]:
+            edge = gap["route"]
+            gap["driver_minus_raw_start"] = edge["prior_cycle"] + gap["prior_frames"] - gap["start"]
+            gap["driver_minus_raw_end"] = edge["return_cycle"] - gap["start"] - gap["frames"]
         deliveries[name] = trace
     result = dict(startup=startup, cycles=len(cycles), skipped=sum(missed),
+                  first_cycle_from_mix=ticks(first)-origin if origin is not None else None,
                   xruns={k: options["drivers"][k]["xruns"] for k in INPUTS},
                   worker=worker_intervals(points), wakes=capture_wakes(cycles), deliveries=deliveries)
     if pairs is not None:
@@ -69,6 +73,12 @@ def profile(row, text, records, graph, start, end, points, pairs, spans):
                 or any(a[1] > b[0] for a, b in pairs)):
             raise ValueError("unbracketed route change")
         result["link"] = dict(capture=worker_intervals(capture), service=worker_intervals(service))
+        losses = spans[row["full_hd_cut"]]
+        if origin is not None and len(losses) == 1:
+            left, right = losses[0]
+            overlap = profile_cut(pairs, cycles, origin, dict(start=left, frames=right-left), points[2][0])
+            overlap["before_next_sample_ns"] = overlap.pop("before_retry_ns")
+            result["link"]["timing"] = overlap
     if bool(pairs) != bool(row["full_hd_cut"]):
         raise ValueError("unexpected link intervention")
     return result

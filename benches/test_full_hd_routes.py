@@ -2,6 +2,7 @@ import unittest
 
 from full_hd_routes import intervals, plans
 from lite_gap_callbacks import gap_callbacks
+from lite_mixer_onsets import mix_origin
 
 
 class FullHdRoutes(unittest.TestCase):
@@ -12,6 +13,21 @@ class FullHdRoutes(unittest.TestCase):
             self.assertEqual({p["full_hd_cut"] for p in cases if p["external_nice"] == load},
                              {None, "system", "microphone"})
         self.assertTrue(all(p["draft_height"] == 1080 and p["fps"] == 30 for p in cases))
+
+    def test_normal_capture_clock_matches_both_sources(self):
+        def anchor(text):
+            return mix_origin(text, ("system", "microphone"), private=False)
+        system = ("Mix anchor system: -300 frames from first gap cycle\n"
+                  "system gap cycles: 500 to 900, missing 128 input frames\n")
+        mic = ("Mix anchor microphone: 100 frames from first gap cycle\n"
+               "microphone gap cycles: 100 to 800, missing 256 input frames\n")
+        self.assertIsNone(anchor(""))
+        self.assertEqual(anchor(system+mic), 200)
+        self.assertEqual(anchor(mic), 200)
+        for bad in (system+system, system+mic.replace(": 100 frames", ": 101 frames"),
+                    mic.splitlines()[1], system.replace("Mix anchor", "Private mix anchor")):
+            with self.assertRaisesRegex(ValueError, "anchor"):
+                anchor(bad)
 
     def test_only_adjacent_losses_join(self):
         def ranges(*spans):

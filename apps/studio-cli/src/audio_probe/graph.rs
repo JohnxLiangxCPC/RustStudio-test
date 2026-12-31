@@ -1320,6 +1320,13 @@ impl Stats {
             writeln!(out, "{name} gap positions: {} from mix start", trace.len())?;
             if let Some(tail) = &self.tone_tail {
                 tail.write(out, name, origin, gaps, trace)?;
+            } else if let Some(first) = trace.first() {
+                // Packet corrections can move a gap relative to its graph cycle.
+                writeln!(
+                    out,
+                    "Mix anchor {name}: {} frames from first gap cycle",
+                    i128::from(origin) - i128::from(first.before)
+                )?;
             }
             self.raw_wait.write(out, name, gaps)?;
             self.rejections.write(out, name, origin)?;
@@ -2785,6 +2792,23 @@ mod tests {
                 text.contains("system gap widths: prior packet 128 to 512 frames, one length 1, multiple lengths 1, other 1"),
                 traced
             );
+        }
+    }
+
+    #[test]
+    fn traced_mix_origin_uses_the_first_graph_cycle_before_packet_correction() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        stats.observe(time(1000, 2000), 900, 480);
+        let mut out = Vec::new();
+        stats.write_report(&mut out, "microphone", 1, 500).unwrap();
+        assert!(!String::from_utf8(out).unwrap().contains("Mix anchor"));
+        stats.observe(time(1960, 3920), 1860, 480);
+        for (origin, expected) in [(500, -500), (1200, 200)] {
+            let mut out = Vec::new();
+            stats.write_report(&mut out, "microphone", 1, origin).unwrap();
+            let line = format!("Mix anchor microphone: {expected} frames from first gap cycle");
+            assert!(String::from_utf8(out).unwrap().lines().any(|s| s == line));
         }
     }
 
