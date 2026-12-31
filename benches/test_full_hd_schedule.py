@@ -43,6 +43,16 @@ class PairedRecording(unittest.TestCase):
         self.assertEqual(data["gaps"]["system"][0]["pair"], "long_short")
         self.assertEqual(data["gaps"]["microphone"], [])
 
+    def test_adjacent_controls_use_the_measured_clock_endpoints(self):
+        self.window.update(span=384, adjacent=dict(
+            before=dict(offset_ns=21*MS, span_ns=8*MS, periods=3), after=None))
+        row, = self.inspect()["repeats"]
+        self.assertEqual(row["adjacent"]["before"], interval(self.timeline, MS, 79*MS, 22*MS, 30*MS, 128))
+        self.assertIsNone(row["adjacent"]["after"])
+        self.window["adjacent"]["before"]["offset_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "adjacent"):
+            self.inspect()
+
     def test_exclude_overlapping_control_or_incomplete_history(self):
         self.tracks["microphone"]["gaps"].append(dict(prior_frames=128, wait_ns=0))
         self.text = self.text.replace("0 intervals", "1 intervals") + (

@@ -113,6 +113,19 @@ def attach(report, timeline, points, text):
                 entry[label] = None
                 if not broken["omitted_windows"] and not any(a <= y and x <= b for a, b in blocked):
                     entry[label] = interval(timeline, lower, upper, x, y, period)
+            if "adjacent" in w:
+                entry["adjacent"] = {}
+                for label in ("before", "after"):
+                    control = w["adjacent"][label]
+                    measured = None
+                    if control is not None:
+                        x = lower+control["offset_ns"]
+                        y = x+control["span_ns"]
+                        if ((y != left if label == "before" else x != right)
+                                or control["periods"]*period != w["span"]):
+                            raise ValueError("inconsistent adjacent clock interval")
+                        measured = interval(timeline, lower, upper, x, y, period)
+                    entry["adjacent"][label] = measured
             windows.append(entry)
         data["repeats"] = windows
     report["paired_workers"] = data

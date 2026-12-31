@@ -17,6 +17,31 @@ def _step(a, b):
                 cycle=delta("cycle"), duration=a.get("duration"))
 
 
+def adjacent(clocks, rows, counts, names, pairs, lower, upper, first, last, period):
+    """Require ordinary driver steps and flat input counters at both ends."""
+    if first < 0 or last >= len(rows):
+        return None
+    start, stop = rows[first][0], rows[last][0]
+    a, b = ticks(start), ticks(stop)
+    if not ticks(lower) < a < b < ticks(upper):
+        return None
+    for i in range(first, last+1):
+        if counts[ticks(rows[i][0])] != 1 or clocks[i].get("duration") != period:
+            return None
+        if i != first:
+            step = _step(clocks[i-1], clocks[i])
+            if (step["clock"], step["position"], step["cycle"]) != (period, period, 1):
+                return None
+    for name, node in names.items():
+        if rows[first][3][node] != rows[last][3][node]:
+            return None
+        # The gap itself shares a boundary with this control. Exclude
+        # overlap with a gap on either input, including a clock reversal.
+        if any(x >= y or (x < b and a < y) for x, y in pairs[name]):
+            return None
+    return dict(offset_ns=start-lower, span_ns=stop-start, periods=last-first)
+
+
 def repeat_details(records, lower, upper, indices, rows, names, pairs, packets):
     """Use the same bracketing indices as the validated, unsorted xrun counters."""
     clocks = [r for r in records if r.get("type") == "clock" and lower <= r["nsec"] <= upper]
@@ -50,5 +75,16 @@ def repeat_details(records, lower, upper, indices, rows, names, pairs, packets):
                     index = k
                     window["partial"][name] = []
             window["exact"][name] = index
+        period = steps[0]["duration"]
+        if (all(index is not None for index in window["exact"].values())
+                and type(period) is int and period > 0 and (b-a) % period == 0
+                and 0 < (b-a)//period <= STEP_LIMIT and not window["omitted"]
+                and all(step["duration"] == period for step in steps)
+                and all(packets[n]["gaps"][i]["prior_frames"] == period
+                        for n, i in window["exact"].items())):
+            length = (b-a)//period
+            window["adjacent"] = {
+                label: adjacent(clocks, rows, counts, names, pairs, lower, upper, i, i+length, period)
+                for label, i in (("before", left-length), ("after", right))}
         result.append(window)
     return result

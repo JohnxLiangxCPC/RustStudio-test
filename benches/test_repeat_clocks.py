@@ -51,6 +51,28 @@ class RepeatClocks(unittest.TestCase):
         self.assertFalse(w["unique"])
         self.assertIsNone(w["exact"]["system"])
 
+    def test_adjacent_controls_require_both_tracks_and_continuous_steps(self):
+        def trial(*, extra=(), changed=-1, jump=-1, duration=-1):
+            records = []
+            for i, ms in enumerate([10, 20, 30, 40, 60, 60, 60, 70, 80, 90, 100]):
+                block = cycle(i, (0, int(0 <= changed <= i)))
+                block[1].update(nsec=ms*10**6, position=ms*48+int(i == jump),
+                                cycle=i, duration=480 if i != duration else 240)
+                records.extend(block)
+            pairs = dict(system=[(1920, 3360)], microphone=[(1920, 3360), *extra])
+            tracks = {name: dict(gaps=[dict(prior_frames=480, frames=b-a-480, driver_step=b-a)
+                                       for a, b in edges]) for name, edges in pairs.items()}
+            report = unaligned_xruns(records, 0, 110*10**6, gap_pairs=pairs, packets=tracks)
+            return report["repeat_details"][0]["adjacent"]
+
+        windows = trial()
+        self.assertEqual(windows["before"], dict(offset_ns=10**7, span_ns=30*10**6, periods=3))
+        self.assertEqual(windows["after"]["offset_ns"], 70*10**6)
+        for option in [dict(jump=1), dict(changed=2), dict(duration=2)]:
+            self.assertEqual(trial(**option), dict(windows, before=None))
+        self.assertEqual(trial(extra=[(3360, 4320)]), dict(windows, after=None))
+        self.assertEqual(trial(changed=8), dict(windows, after=None))
+
     def test_limits_do_not_truncate_totals(self):
         stamps = [1, 10] + [30]*(STEP_LIMIT+3) + [40]
         for k in range(WINDOW_LIMIT):
