@@ -207,6 +207,8 @@ def tone_tail(text, name, source, rows, omitted, ticks, node, by_frame, server_w
             if not left <= right <= following:
                 raise ValueError("decreasing private xrun counter")
             edge.update(scope="matched", xruns=right-left, next_xruns=following-right)
+            if server_window is not None:
+                edge["ticks"] = [a, b]
         edges.append(edge)
     tracked = rows + edges
     previous = -1

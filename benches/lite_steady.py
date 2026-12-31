@@ -580,6 +580,16 @@ def review_steady(row, take, text, records, graph, points):
         if row.get("check_mix_blocks"):
             from lite_missing_report import comparison
             row["block_comparison"] = comparison(text, row["inputs"], row["decoded"]["tone_path"])
+            if "paired_schedule" in row:
+                from lite_missing_runs import positions
+                from lite_paired_loss import partition as paired_loss
+
+                for name, source in row["returns"].items():
+                    runs = positions(text, name, int(count)*(48000//fps))
+                    submitted = row["decoded"]["tone_path"][name]["loss_positions"]["frames"]
+                    period = row["second_period"] if name == row["second_driver"] else row["lite_steady"]
+                    source["paired_loss"] = paired_loss(source, runs, submitted, clocks[name],
+                                                          timeline, window, interval, period)
     elif row.get("restart"):
         from lite_steady_cuts import summarize
         if int(count) % 3:

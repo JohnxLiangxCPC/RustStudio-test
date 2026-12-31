@@ -69,6 +69,20 @@ def observe(daemon, capture, cpu):
             os.sched_setaffinity(tid, original)
 
 
+def wait_pair(bounds, period):
+    """Compare each worker's runnable wait change to this input's period."""
+    lower, upper = bounds["inner"], bounds["outer"]
+
+    def label(key):
+        if lower and lower[key][1]*48000 >= period*10**9:
+            return "long"
+        if upper and upper[key][1]*48000 < period*10**9:
+            return "short"
+        return "unknown"
+
+    return label("server")+"_"+label("capture")
+
+
 class Timeline:
     """Samples share a bracket, never a presumed simultaneous timestamp."""
 
@@ -151,14 +165,7 @@ class Timeline:
             latest, earliest = clock["core_ns"]
             bounds = self.bounds(a+start, a+latest, b+earliest, b+end)
             phase = "before" if b+end <= a else "after" if a+start >= b else "overlap"
-            lower, upper = bounds["inner"], bounds["outer"]
-            def label(key):
-                if lower and lower[key][1]*48000 >= period*10**9:
-                    return "long"
-                if upper and upper[key][1]*48000 < period*10**9:
-                    return "short"
-                return "unknown"
-            pair = label("server")+"_"+label("capture")
+            pair = wait_pair(bounds, period)
             counts[phase+"_"+pair] += 1
             if interval is not None and interval[0] <= a+start and b+end <= interval[1]:
                 # Every candidate pair is contained, including repeated ticks.
