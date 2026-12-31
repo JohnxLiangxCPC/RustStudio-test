@@ -92,7 +92,7 @@ class MatchedWaits(TestCase):
     def test_order_can_change_a_control_while_preserving_the_same_onsets(self):
         # The first visited start uses the earlier side of a tie. The
         # second uses the later side. Only the 6 ms control has a wait.
-        groups = trial([(480, 496), (960, 980)], server=(60,))["order"]
+        groups = trial([(480, 496), (1152, 1172)], server=(60,))["order"]
         self.assertEqual(set(groups), {"changed"})
         changed = groups["changed"]
         self.assertEqual((changed["runs"], changed["frames"]), (2, 36))

@@ -1,7 +1,7 @@
 name: Check nearest control allocation in both directions on identical scheduling reads
 on:
   push:
-    branches: [probe/paired-control-direction-20261231]
+    branches: [probe/paired-control-spacing-20261231]
 permissions:
   contents: read
 env:
