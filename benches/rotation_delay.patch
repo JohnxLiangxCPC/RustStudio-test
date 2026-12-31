@@ -8,7 +8,7 @@
 +            std::thread::sleep(std::time::Duration::from_millis(189));
 +        }
          let mut file = self.writer.into_writer();
-@@ -264,2 +269,16 @@
+@@ -264,2 +269,23 @@
          file.sync_all()?;
 +        if progress.completed_segments() == 0
 +            && std::env::var("RUSTSTUDIO_TEST_CUT_PAUSE").as_deref() == Ok("sync")
@@ -24,8 +24,15 @@
 +        if target != "none" && std::env::var("RUSTSTUDIO_TEST_CUT_PAUSE").as_deref() == Ok(target) {
 +            std::thread::sleep(std::time::Duration::from_micros(206_608));
 +        }
++        let mode = std::env::var("RUSTSTUDIO_TEST_CUT_PAUSE").unwrap_or_default();
++        if target != "none" && mode.strip_prefix("cpu-") == Some(target) {
++            let start = std::time::Instant::now();
++            while start.elapsed() < std::time::Duration::from_micros(206_608) {
++                std::hint::spin_loop();
++            }
++        }
          let synced = std::time::Instant::now();
-@@ -274,3 +293,8 @@
+@@ -274,3 +300,8 @@
              delta,
          });
 +        if progress.completed_segments() == 0
@@ -34,7 +41,7 @@
 +            std::thread::sleep(std::time::Duration::from_millis(189));
 +        }
          #[cfg(test)]
-@@ -429,2 +453,7 @@
+@@ -429,2 +460,7 @@
              self.segment_leading = next_leading;
 +            if self.completed_segments() == 1
 +                && std::env::var("RUSTSTUDIO_TEST_CUT_PAUSE").as_deref() == Ok("other_output")

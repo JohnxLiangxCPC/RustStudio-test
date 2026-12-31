@@ -12,14 +12,17 @@ STAGES = ("trailer", "sync", "publication", "other_output")
 DELAY_NS = 189_000_000
 
 
+THREAD_CASES = ("sync1", "cpu-sync1", "sync3", "cpu-sync3")
 SYNC_PAUSES = ("sync1", "sync2", "sync3")
 SYNC_DELAY_US = 206_608
 
 
-def plans(*, sync_phases=False):
-    order = (None, *(SYNC_PAUSES if sync_phases else STAGES))
+def plans(*, sync_phases=False, sync_thread=False):
+    cases = SYNC_PAUSES if sync_phases else STAGES
+    order = (None, *(THREAD_CASES if sync_thread else cases))
     for number, pause in enumerate(order + order[::-1], 1):
-        yield dict(number=number, fps=30, nice=0, external_nice=0, worker_nice=0, period=256, pause=pause)
+        yield dict(number=number, fps=30, nice=0, external_nice=0, worker_nice=0, period=256, pause=pause,
+                   **(dict(sync_thread=True) if sync_thread else {}))
 
 
 def check(row):
@@ -31,14 +34,24 @@ def check(row):
     pause = row["pause"]
     if pause is None:
         return
-    if pause in SYNC_PAUSES:
-        target = SYNC_PAUSES.index(pause) + 1
+    sync = pause.removeprefix("cpu-") if row.get("sync_thread") else pause
+    if sync in SYNC_PAUSES:
+        target = SYNC_PAUSES.index(sync) + 1
         phases = row["syncs"]
         if phases["encoding"]["segments"] != 1 or phases["drain"]["segments"] != 2:
             raise ValueError("expected one encoding sync and two drain syncs")
         phase = phases["encoding" if target == 1 else "drain"]
         if phase["segment"] != target or phase["peak_us"] < SYNC_DELAY_US:
             raise ValueError("wrong sync phase, segment or duration")
+        if row.get("sync_thread"):
+            cost = phase["thread"]
+            if cost["cpu_ns"] is None or cost["unexplained_ns"] is None:
+                raise ValueError("missing sync counters")
+            if pause.startswith("cpu-"):
+                if cost["cpu_ns"] < 20_000_000:
+                    raise ValueError("missing spin CPU")
+            elif cost["unexplained_ns"] < 180_000_000:
+                raise ValueError("sleep not visible in sync residual")
         if target > 1:
             return
         if rotation["sync_ns"] < SYNC_DELAY_US * 1000:
@@ -54,7 +67,8 @@ def run(cli, portal, plan):
         raise ValueError("unexpected inherited pause")
     pause = plan["pause"]
     if pause is not None:
-        if pause not in STAGES + SYNC_PAUSES:
+        allowed = THREAD_CASES if plan.get("sync_thread") else STAGES + SYNC_PAUSES
+        if pause not in allowed:
             raise ValueError("unknown pause")
         os.environ[VARIABLE] = pause
     try:
@@ -69,7 +83,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("portal", type=Path)
-    parser.add_argument("--sync-phases", action="store_true", help="delay sync in each of the three MP4 files")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--sync-thread", action="store_true", help="compare sleep and CPU time in encoding and drain")
+    group.add_argument("--sync-phases", action="store_true", help="delay sync in each of the three MP4 files")
     args = parser.parse_args()
-    for plan in plans(sync_phases=args.sync_phases):
+    for plan in plans(sync_phases=args.sync_phases, sync_thread=args.sync_thread):
         print(json.dumps(run(args.cli.resolve(), args.portal.resolve(), plan), allow_nan=False), flush=True)

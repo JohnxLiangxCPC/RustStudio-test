@@ -45,6 +45,26 @@ class RotationDelay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "in-frame"):
             check(dict(row, pause="sync1"))
 
+    def test_sleep_and_spin_need_different_evidence(self):
+        cases = list(plans(sync_thread=True))
+        order = [None, "sync1", "cpu-sync1", "sync3", "cpu-sync3"]
+        self.assertEqual([p["pause"] for p in cases], order + order[::-1])
+        rotation = dict(segment=1, next_queue_ns=1, output_ns=1000, trailer_ns=0,
+                        sync_ns=1000, publication_ns=0, other_output_ns=0)
+        cost = dict(cpu_ns=0, unexplained_ns=206608000)
+        phases = dict(encoding=dict(segments=1), drain=dict(segments=2, segment=3, peak_us=206608, thread=cost))
+        row = dict(rotation=rotation, syncs=phases)
+        check(dict(row, **cases[3]))
+        with self.assertRaisesRegex(ValueError, "spin CPU"):
+            check(dict(row, **cases[4]))
+        cost.update(cpu_ns=200000000, unexplained_ns=6608000)
+        check(dict(row, **cases[4]))
+        with self.assertRaisesRegex(ValueError, "residual"):
+            check(dict(row, **cases[3]))
+        cost["unexplained_ns"] = None
+        with self.assertRaisesRegex(ValueError, "missing sync counters"):
+            check(dict(row, **cases[3]))
+
     def test_capture_failure_restores_control_environment(self):
         with patch.dict(os.environ, {}, clear=True), patch("rotation_delay.capture") as capture:
             def fail(*args):
