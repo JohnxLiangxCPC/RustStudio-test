@@ -5,6 +5,14 @@ import pipewire_manual_recovery as manual
 
 
 class Recovery(unittest.TestCase):
+    def test_one_sustained_repeat_is_one_run(self):
+        row = "Picture cadence  ·  1 new selection in 90 submitted frames (0.33/s at 30 fps)  ·  Repeat runs 1"
+        mix = dict(retry_frames=90, repeats=89)
+        self.assertEqual(manual.picture_cadence(row, mix), dict(new_selections=1, runs=1, spacing=None))
+        for suffix in (", starts 6 frames apart", "0"):
+            with self.assertRaises(ValueError):
+                manual.picture_cadence(row+suffix, mix)
+
     def test_reported_picture_spacing_and_selection_rate(self):
         row = ("Picture cadence  ·  75 new selections in 90 submitted frames "
                "(25.00/s at 30 fps)  ·  Repeat runs 15, starts 6 frames apart")

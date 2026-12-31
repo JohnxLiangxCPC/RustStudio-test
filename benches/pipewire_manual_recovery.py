@@ -182,7 +182,8 @@ def picture_cadence(text, mix):
     rows = [s for s in text.splitlines() if s.startswith("Picture cadence")]
     if not repeats and not rows:
         return None
-    prefix = (f"Picture cadence  ·  {n-repeats} new selections in {n} submitted frames "
+    unit = "selection" if n-repeats == 1 else "selections"
+    prefix = (f"Picture cadence  ·  {n-repeats} new {unit} in {n} submitted frames "
               f"({(n-repeats)*30/n:.2f}/s at 30 fps)  ·  Repeat runs ")
     if len(rows) != 1 or not rows[0].startswith(prefix):
         raise ValueError("inconsistent picture cadence")
