@@ -1,0 +1,77 @@
+"""Compare confirmed test holds to packet boundaries and actual driver entry."""
+import argparse
+import json
+from pathlib import Path
+
+from full_hd_repeat_report import audit, count
+
+
+def overlap(pause, tracks):
+    """Compare 48 kHz packet *brackets*, not inferred mixer loss intervals."""
+    span = count(pause["confirmed_ticks"])
+    elapsed = count(pause["observed_ns"])
+    requested = count(pause["requested_ms"])
+    if (not 1 <= requested <= 100 or elapsed < requested*10**6
+            or abs(span*10**9-elapsed*48000) >= 10**9):
+        raise ValueError("invalid confirmed pause duration")
+    result = {}
+    for name in ("system", "microphone"):
+        edges = pause["packet_offsets"][name]
+        gaps = tracks[name]["gaps"]
+        hits = result[name] = []
+        for i, ((a, b), gap) in enumerate(zip(edges, gaps, strict=True)):
+            if type(a) is not int or type(b) is not int or b+span-a != count(gap["driver_step"]) or b+span <= a:
+                raise ValueError("packet boundaries and driver distance disagree")
+            ticks = min(span, b+span)-max(0, a)
+            if ticks > 0:
+                hits.append(dict(index=i, ticks=ticks, gap_frames=count(gap["frames"])))
+    return result
+
+
+def compare(take):
+    continuous = take["stage"] == "complete"
+    if continuous:
+        if "discontinuity" in take:
+            raise ValueError("conflicting profile state")
+    else:
+        audit(take)
+    trace = take["driver_deadlines"]
+    events = trace["timeline"]
+    if len(events) != count(trace["recovery"]["flagged"]):
+        raise ValueError("incomplete recovery timeline")
+    result = dict(continuous_clock=continuous, recoveries=len(events))
+    modes = [m for m in ("player", "server") if "audio_"+m+"_pause" in take]
+    if len(modes) > 1 or ("server" in modes) != ("pause" in trace):
+        raise ValueError("conflicting test pauses")
+    if not modes:
+        return result
+    mode, = modes
+    pause = take["audio_"+mode+"_pause"]
+    gaps = overlap(pause, take["cycles" if continuous else "packets"])
+    start = count(pause["offset_ns"])
+    end = start+pause["observed_ns"]
+    targets, ready, unknown = [], [], []
+    for i, event in enumerate(events):
+        t = count(event["offset_ns"])
+        if start <= t < end:
+            targets.append(i)
+        if "ready_ns" not in event:
+            unknown.append(i)
+            continue
+        delta = event["ready_ns"]
+        if type(delta) is not int or not event["start_ns"] <= delta <= event["finish_ns"]:
+            raise ValueError("inconsistent driver entry time")
+        if start <= t+delta < end:
+            ready.append(i)
+    return dict(**result, child=mode, confirmed_ticks=pause["confirmed_ticks"], packet_brackets=gaps,
+                targets_inside=targets, ready_inside=ready, ready_unknown=unknown)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path)
+    args = parser.parse_args()
+    try:
+        print(json.dumps([compare(t) for t in json.loads(args.report.read_bytes())["takes"]], indent=2))
+    except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
+        parser.error(str(exc))
