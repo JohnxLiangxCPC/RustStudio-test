@@ -1,7 +1,7 @@
 name: Verify baseline preview report against the original job log
 on:
   push:
-    branches: [probe/lite-preview-replay-533-20261231]
+    branches: [probe/lite-preview-replay-534-20261231]
 permissions:
   contents: read
   checks: read
@@ -37,7 +37,12 @@ jobs:
             sleep 12
           done
           test "$(gh api repos/$GITHUB_REPOSITORY/actions/jobs/$id --jq '.head_sha')" = "19da8d96b8a12be7ce91ff1abf06d59ef5e7480a"
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" > "$out/original" 2>/dev/null || { echo "::error::Unable to read original job log"; exit 1; }
+          if gh api "repos/$GITHUB_REPOSITORY/actions/runs/52957206445/logs" > "$out/archive.zip" 2>"$out/err"; then
+            unzip -p "$out/archive.zip" > "$out/original"
+          else
+            echo "::warning::Archive unavailable $(grep -Eo 'HTTP [0-9]{3}' "$out/err" || true)"
+            curl --fail -sSL -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" -o "$out/original" > "$out/status" || { echo "::error::Unable to read job log HTTP $(cat "$out/status")"; exit 1; }
+          fi
           python3 - "$out" <<'PY'
           import re,json,base64,hashlib,gzip,sys
           from pathlib import Path
