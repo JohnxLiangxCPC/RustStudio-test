@@ -128,6 +128,22 @@ class RotationDelay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fractional"):
             audio_end(pcm, 1120)
 
+    def test_timeout_can_overlap_a_nonpeak_sync_or_only_part_of_a_retry(self):
+        from rotation_timing import sync_overlap
+        phases = dict(encoding=dict(segments=2, segment=2, peak_us=401000))
+        row = ("MP4 sync at queue timeout: segment 1, 54.000 ms elapsed of 100.000 ms, "
+               "54.000 ms of retry overlapped")
+        blocked = dict(elapsed_ns=99999450)
+        self.assertIsNone(sync_overlap("", phases, blocked))
+        self.assertEqual(sync_overlap(row, phases, blocked)["retry_overlap_us"], 54000)
+        full = row.replace("54.000 ms elapsed", "100.000 ms elapsed").replace("54.000", "99.999")
+        self.assertEqual(sync_overlap(full, phases, blocked)["retry_overlap_us"], 99999)
+        for bad in ("", row + "\n" + row, row.replace("segment 1", "segment 2"),
+                    row.replace("segment 1", "segment 3"), row.replace("100.000", "53.999"),
+                    full.replace("99.999", "99.998")):
+            with self.assertRaises(ValueError):
+                sync_overlap(bad, phases, blocked, required=True)
+
     def test_timeout_needs_the_exact_drained_prefix(self):
         from rotation_delay import timeout_plans
         from rotation_timing import queue_timeout

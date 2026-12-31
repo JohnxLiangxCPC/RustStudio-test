@@ -110,8 +110,19 @@ pub struct FileSyncTiming {
     pub probe: Option<FileSyncProbe>,
 }
 
+/// A completed file sync that was in progress when a queue retry timed out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyncAtTimeout {
+    pub segment: u32,
+    pub elapsed: Duration,
+    pub total: Duration,
+    pub retry_overlap: Duration,
+}
+
 #[derive(Default)]
 struct Finalizations {
+    timeout: Option<Range<Instant>>,
+    last_sync: Option<(u32, Range<Instant>)>,
     slowest: Option<SegmentTiming>,
     draining: bool,
     syncs: [Option<FileSyncTiming>; 2],
@@ -307,20 +318,52 @@ impl RecordingProgress {
         self.0.sync_sampler.get().copied()
     }
 
+    /// Capture the original producer timestamps before the worker drains.
+    /// A timeout is terminal for this attempt, so only the first one applies.
+    pub fn record_queue_timeout(&self, at: Instant, waited: Duration) {
+        if let Some(start) = at.checked_sub(waited) {
+            self.finalizations().timeout.get_or_insert(start..at);
+        }
+    }
+
+    /// Read after joining the worker. Failed syncs and subsequent drain
+    /// segments cannot establish an overlap with the rejected submission.
+    pub fn sync_at_queue_timeout(&self) -> Option<SyncAtTimeout> {
+        let state = self.finalizations();
+        let retry = state.timeout.as_ref()?;
+        let (segment, sync) = state.last_sync.as_ref()?;
+        sync.contains(&retry.end).then(|| SyncAtTimeout {
+            segment: *segment,
+            elapsed: retry.end - sync.start,
+            total: sync.end - sync.start,
+            retry_overlap: retry.end - retry.start.max(sync.start),
+        })
+    }
+
     pub(super) fn finalized(
         &self,
         trailer: Duration,
-        sync: Duration,
+        sync: Range<Instant>,
         publication: Duration,
         probe: Option<FileSyncProbe>,
     ) {
         let timing = SegmentTiming {
             segment: self.completed_segments(),
             trailer,
-            sync,
+            sync: sync.end - sync.start,
             publication,
         };
-        self.finalizations().observe(timing, probe);
+        let mut state = self.finalizations();
+        // The producer can report the timeout before or after this file
+        // completes. Retain the last sync starting at or before that instant.
+        if state
+            .timeout
+            .as_ref()
+            .is_none_or(|retry| sync.start <= retry.end)
+        {
+            state.last_sync = Some((timing.segment, sync));
+        }
+        state.observe(timing, probe);
     }
 
     pub(super) fn phase(&self, phase: Phase) {
@@ -591,13 +634,54 @@ mod tests {
     }
 
     #[test]
+    fn timeout_matches_the_actual_sync_even_when_a_later_segment_is_slower() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        for mark_first in [true, false] {
+            for (at, overlap) in [
+                (9, None),
+                (10, Some(0)),
+                (12, Some(2)),
+                (19, Some(5)),
+                (20, None),
+            ] {
+                let progress = RecordingProgress::new(Path::new("take"));
+                let mark = || progress.record_queue_timeout(start + ms(at), ms(5));
+                if mark_first {
+                    mark();
+                }
+                assert_eq!(progress.sync_at_queue_timeout(), None);
+                progress.published([48_000; 2], None);
+                progress.finalized(ms(3), start + ms(10)..start + ms(20), ms(1), None);
+                if !mark_first {
+                    mark();
+                }
+                progress.begin_encoder_drain();
+                progress.published([48_000; 2], None);
+                progress.finalized(ms(2), start + ms(30)..start + ms(100), ms(2), None);
+                progress.record_queue_timeout(start + ms(50), ms(8));
+                assert_eq!(
+                    progress.sync_at_queue_timeout(),
+                    overlap.map(|n| SyncAtTimeout {
+                        segment: 1,
+                        elapsed: ms(at - 10),
+                        total: ms(10),
+                        retry_overlap: ms(n),
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
     fn slowest_finalization_keeps_one_complete_segment_and_first_tie() {
         let progress = RecordingProgress::new(Path::new("demo"));
         assert_eq!(progress.slowest_finalization(), None);
         let ms = Duration::from_millis;
         for (trailer, sync, publication) in [(9, 1, 1), (2, 8, 3), (1, 1, 10), (3, 1, 9)] {
             progress.published([48_000; 2], None);
-            progress.finalized(ms(trailer), ms(sync), ms(publication), None);
+            let start = Instant::now();
+            progress.finalized(ms(trailer), start..start + ms(sync), ms(publication), None);
         }
         let peak = progress.slowest_finalization().unwrap();
         assert_eq!(peak.segment, 2);
@@ -620,9 +704,10 @@ mod tests {
                 progress.begin_encoder_drain();
             }
             progress.published([48_000; 2], None);
+            let start = Instant::now();
             progress.finalized(
                 ms(trailer),
-                ms(sync),
+                start..start + ms(sync),
                 ms(1),
                 Some(FileSyncProbe {
                     window: ms(sync + segment),

@@ -139,6 +139,29 @@ def timeout_snapshot(output, submitted):
                 active_frame=active, active_ms=None if elapsed is None else float(elapsed))
 
 
+def sync_overlap(output, syncs, blocked, *, required=False):
+    """A deadline can be inside a sync even if another file has the phase peak."""
+    rows = [line for line in output.splitlines() if line.startswith("MP4 sync at queue timeout")]
+    if not rows and not required:
+        return None
+    if len(rows) != 1:
+        raise ValueError("missing or repeated sync at queue timeout")
+    match = re.fullmatch(
+        r"MP4 sync at queue timeout: segment ([1-9]\d{0,9}), (\d{1,23}\.\d{3}) ms elapsed of "
+        r"(\d{1,23}\.\d{3}) ms, (\d{1,23}\.\d{3}) ms of retry overlapped", rows[0])
+    if not match or "encoding" not in syncs:
+        raise ValueError("invalid sync at queue timeout")
+    segment = int(match[1])
+    elapsed, total, overlap = (int(v.replace(".", "")) for v in match.groups()[1:])
+    active = syncs["encoding"]
+    expected = min(elapsed * 1000, blocked["elapsed_ns"])
+    if (segment > active["segments"] or elapsed > total or total > active["peak_us"]
+            or (segment == active["segment"] and total != active["peak_us"])
+            or abs(overlap * 1000 - expected) > 500):
+        raise ValueError("inconsistent queue retry overlap")
+    return dict(segment=segment, elapsed_us=elapsed, total_us=total, retry_overlap_us=overlap)
+
+
 def queue_timeout(output, folder, fps, *, controlled=True):
     """Verify the accepted prefix even if an ordinary pressure run failed."""
     from linux_encoder import finalization_report, retry_phases
@@ -172,6 +195,7 @@ def queue_timeout(output, folder, fps, *, controlled=True):
     if controlled and (syncs["encoding"]["thread"]["sync_ns"] < 400_000_000
                        or syncs["encoding"]["segment"] != 1):
         raise ValueError("missing extended sync at timeout")
+    overlap = sync_overlap(output, syncs, blocked, required=controlled)
     audio = {}
 
     def verify_end(_segments, _counts, separate, continuous):
@@ -186,7 +210,7 @@ def queue_timeout(output, folder, fps, *, controlled=True):
     state = snapshot or {}
     return dict(timeout=blocked, recovered=phases.get("recovered"), pending=state.get("pending"),
                 active_frame=state.get("active_frame"), active_ms=state.get("active_ms"), syncs=syncs,
-                published_ms=duration, audio_end=audio, **decoded)
+                published_ms=duration, audio_end=audio, sync_overlap=overlap, **decoded)
 
 
 def queue_recovery(output, frames):

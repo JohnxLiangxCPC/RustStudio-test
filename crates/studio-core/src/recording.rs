@@ -9,7 +9,7 @@ mod session;
 use progress::Phase;
 pub use progress::{
     FileSyncProbe, FileSyncTiming, PublishedAudioSpan, RecordingProgress, SegmentTiming,
-    StorageIssue, StorageShortfall, ThreadCounters,
+    StorageIssue, StorageShortfall, SyncAtTimeout, ThreadCounters,
 };
 pub use session::{RecordingSession, StorageEstimate};
 pub use studio_media::codec::{RecordingMode, RecordingProfile};
@@ -285,7 +285,7 @@ impl Segment {
                 leading: priming,
             }),
         )?;
-        progress.finalized(ready - start, synced - syncing, publishing.elapsed(), probe);
+        progress.finalized(ready - start, syncing..synced, publishing.elapsed(), probe);
         Ok(())
     }
 }

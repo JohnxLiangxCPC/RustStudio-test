@@ -102,6 +102,9 @@ impl Control {
     /// timer before taking another interval. Never mix two worker frames.
     pub(crate) fn queue_timeout_detail(&self, at: Instant, retry: Duration) -> Option<String> {
         let queue = self.0.queue.get()?;
+        if let Some(publication) = self.0.publication.get() {
+            publication.record_queue_timeout(at, retry);
+        }
         let slot = self.frames();
         let received = queue.received.load(Ordering::Acquire);
         let start = queue.active_ns.load(Ordering::Acquire).checked_sub(1);

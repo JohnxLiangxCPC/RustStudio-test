@@ -11,7 +11,18 @@ impl Control {
         ) {
             return None;
         }
-        report(self.0.publication.get()?.file_sync_timings())
+        let progress = self.0.publication.get()?;
+        let mut text = report(progress.file_sync_timings())?;
+        if let Some(sync) = progress.sync_at_queue_timeout() {
+            use std::fmt::Write;
+            write!(
+                text,
+                "\nMP4 sync at queue timeout: segment {}, {:.3} ms elapsed of {:.3} ms, {:.3} ms of retry overlapped",
+                sync.segment, sync.elapsed.as_secs_f64() * 1000.0, sync.total.as_secs_f64() * 1000.0,
+                sync.retry_overlap.as_secs_f64() * 1000.0,
+            ).unwrap();
+        }
+        Some(text)
     }
 }
 

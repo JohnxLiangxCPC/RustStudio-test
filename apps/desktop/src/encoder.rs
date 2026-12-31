@@ -199,7 +199,7 @@ pub(super) fn report(ui: &mut Ui, text: &str, previous: bool) {
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 pub(super) fn check_file_sync(control: &studio_recorder::Control, report: &str) {
     let sync = control.file_sync_report().expect("completed MP4 sync");
-    let lines = report.lines().filter(|line| line.starts_with("MP4 sync during "));
+    let lines = report.lines().filter(|line| line.starts_with("MP4 sync "));
     assert!(lines.eq(sync.lines()));
     for line in sync.lines() {
         println!("Lite {line}");
