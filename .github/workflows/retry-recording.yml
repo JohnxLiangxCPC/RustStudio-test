@@ -1,7 +1,7 @@
-name: Verify driver windows and event order across reversed playback pairs
+name: Verify signal and worker timings across both playback orders
 on:
   push:
-    branches: [probe/replay-reverse-periods-20261231]
+    branches: [probe/check-reversed-signal-spans-20261231]
 permissions:
   contents: read
   checks: read
@@ -98,7 +98,13 @@ jobs:
                           assert sample["compressed"]==(2*sample["spacing_ns"]*48000<e["frames"]*10**9)
                           if sample.get("input_spacing_ns") is not None:
                               assert sample["wait_minus_input_spacing_ns"]==sample["wait_ns"]-sample["input_spacing_ns"]
-                  print("::notice::signals "+str((i, len(ev), sum(e["driver_delay"]["prior_minus_return_ns"][0]>0 for e in ev),sum(e["driver_delay"]["prior_ns"][0]*2*48000>e["frames"]*10**9 for e in ev),Counter((e["system"]["long"],e["microphone"]["long"]) for e in ev),[(min(arr,default=None),max(arr,default=None)) for arr in [[e["driver_delay"]["prior_ns"][0] for e in ev],[e["driver_delay"]["prior_ns"][1] for e in ev],[e["driver_delay"]["return_ns"] for e in ev]]))))
+                  prior=[e["driver_delay"]["prior_ns"] for e in ev]
+                  later=[e["driver_delay"]["return_ns"] for e in ev]
+                  earlier=sum(e["driver_delay"]["prior_minus_return_ns"][0]>0 for e in ev)
+                  delayed=sum(e["driver_delay"]["prior_ns"][0]*2*48000>e["frames"]*10**9 for e in ev)
+                  waits=Counter((e["system"]["long"],e["microphone"]["long"]) for e in ev)
+                  span=(min((a for a,b in prior),default=None),max((b for a,b in prior),default=None))
+                  print("::notice::signals "+str((i,len(ev),earlier,delayed,waits,span,min(later,default=None),max(later,default=None))))
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
                   print("::error::"+line[:230])
@@ -176,7 +182,13 @@ jobs:
                           assert sample["compressed"]==(2*sample["spacing_ns"]*48000<e["frames"]*10**9)
                           if sample.get("input_spacing_ns") is not None:
                               assert sample["wait_minus_input_spacing_ns"]==sample["wait_ns"]-sample["input_spacing_ns"]
-                  print("::notice::signals "+str((i, len(ev), sum(e["driver_delay"]["prior_minus_return_ns"][0]>0 for e in ev),sum(e["driver_delay"]["prior_ns"][0]*2*48000>e["frames"]*10**9 for e in ev),Counter((e["system"]["long"],e["microphone"]["long"]) for e in ev),[(min(arr,default=None),max(arr,default=None)) for arr in [[e["driver_delay"]["prior_ns"][0] for e in ev],[e["driver_delay"]["prior_ns"][1] for e in ev],[e["driver_delay"]["return_ns"] for e in ev]]))))
+                  prior=[e["driver_delay"]["prior_ns"] for e in ev]
+                  later=[e["driver_delay"]["return_ns"] for e in ev]
+                  earlier=sum(e["driver_delay"]["prior_minus_return_ns"][0]>0 for e in ev)
+                  delayed=sum(e["driver_delay"]["prior_ns"][0]*2*48000>e["frames"]*10**9 for e in ev)
+                  waits=Counter((e["system"]["long"],e["microphone"]["long"]) for e in ev)
+                  span=(min((a for a,b in prior),default=None),max((b for a,b in prior),default=None))
+                  print("::notice::signals "+str((i,len(ev),earlier,delayed,waits,span,min(later,default=None),max(later,default=None))))
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
                   print("::error::"+line[:230])
