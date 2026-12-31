@@ -17,21 +17,30 @@ def _step(a, b):
                 cycle=delta("cycle"), duration=a.get("duration"))
 
 
-def adjacent(clocks, rows, counts, names, pairs, lower, upper, first, last, period):
-    """Require ordinary driver steps and flat input counters at both ends."""
+def regular_steps(clocks, rows, counts, lower, upper, first, last, period):
+    """Require unique observation times and continuous driver cycles."""
     if first < 0 or last >= len(rows):
-        return None
+        return False
     start, stop = rows[first][0], rows[last][0]
     a, b = ticks(start), ticks(stop)
     if not ticks(lower) < a < b < ticks(upper):
-        return None
+        return False
     for i in range(first, last+1):
         if counts[ticks(rows[i][0])] != 1 or clocks[i].get("duration") != period:
-            return None
+            return False
         if i != first:
             step = _step(clocks[i-1], clocks[i])
             if (step["clock"], step["position"], step["cycle"]) != (period, period, 1):
-                return None
+                return False
+    return True
+
+
+def adjacent(clocks, rows, counts, names, pairs, lower, upper, first, last, period):
+    """Require ordinary driver steps and flat input counters at both ends."""
+    if not regular_steps(clocks, rows, counts, lower, upper, first, last, period):
+        return None
+    start, stop = rows[first][0], rows[last][0]
+    a, b = ticks(start), ticks(stop)
     for name, node in names.items():
         if rows[first][3][node] != rows[last][3][node]:
             return None

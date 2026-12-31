@@ -561,7 +561,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause,
                    logs=logs, decode_audio_gaps=decode_audio_gaps, aac_edits=aac_edits, gst_aac=gst_aac,
                    temporary_player=temporary_player, phase_points=phase_points, release=release,
-                   initial=initial)
+                   initial=initial, paired=paired)
         except ProfileBreak:
             if paired is not None and "packets" in report:
                 from full_hd_schedule import attach
@@ -638,7 +638,7 @@ def clock_context(records, lower, upper, error):
 
 def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause, *, logs=None,
            decode_audio_gaps=False, aac_edits=False, gst_aac=False, temporary_player=None, phase_points=None,
-           release=None, initial=None):
+           release=None, initial=None, paired=None):
     """Check the files even when the profiler cannot prove cycle continuity."""
     report["stage"] = "profile"
     try:
@@ -674,7 +674,8 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                 from clock_rejections import correlate
                 report["rejections"] = correlate(text, report["input_sizes"], report["cycles"],
                                                  records, points[0][1], points[1][0])
-        del records
+        if paired is None or not decode_audio_gaps:
+            del records
     except ProfileBreak as error:
         # The input samples delimit the inner interval, independent of
         # whether the graph clock or the profiler sequence went backwards.
@@ -752,6 +753,10 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                 from full_hd_player import transition_audio
                 transition_audio(report["temporary"], decoded, tracks, SECONDS * RATE)
                 compare(report["temporary"], decoded, tracks, SECONDS * RATE)
+            if paired is not None and ("cycles" in report or "unaligned" in report.get("discontinuity", {})):
+                from full_hd_one_packet import one_packet
+                report["stage"] = "one packet controls"
+                report["one_packet"] = one_packet(report, records, paired["timeline"], points[0][1], points[1][0], text)
         report["stage"] = stage
     report["stage"] = "complete"
 
