@@ -38,7 +38,12 @@ def driver_comparison(event):
         raise ValueError("expected positive driver spacing")
     nominal, xrun = classify(event)
     capture = [event[n]["capture_ns"] for n in TRACKS]
+    # Runnable charges can include time outside the final poll. Check
+    # signal placement separately, even if that charge exceeds their spacing.
     return dict(start=event["start"], frames=event["frames"], xrun=xrun, nominal=nominal,
+                capture_reaches_spacing=None if spacing is None else min(capture) >= spacing,
+                signals_inside=[event[n]["both_driver_signals_inside"] for n in TRACKS],
+                exit_to_dequeue_ns=[event[n]["exit_to_dequeue_ns"] for n in TRACKS],
                 capture_both_long=min(capture)*RATE >= target, capture_ns=capture,
                 difference_ns=[event[n]["capture_minus_server_ns"] for n in TRACKS],
                 driver_spacing_ns=spacing,

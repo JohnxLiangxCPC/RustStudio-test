@@ -40,9 +40,13 @@ class MatchedLoad(TestCase):
         e = event(1_100_000, 1_200_000)
         e.update(start=4000, driver_spacing_ns=1_100_000)
         for name in ("system", "microphone"):
-            e[name]["capture_ns"] = 2_700_000
+            e[name].update(capture_ns=2_700_000, both_driver_signals_inside=None, exit_to_dequeue_ns=4000)
         r = driver_comparison(e)
         self.assertEqual((r["nominal"], r["actual"], r["capture_both_long"]), ("below", "both_long", True))
+        self.assertTrue(r["capture_reaches_spacing"])
+        self.assertEqual(r["signals_inside"], [None, None])
+        self.assertIsNone(driver_comparison(e | dict(driver_spacing_ns=None))["capture_reaches_spacing"])
+        self.assertFalse(driver_comparison(e | dict(driver_spacing_ns=2_700_001))["capture_reaches_spacing"])
         e["microphone"]["capture_ns"] = 2_666_666
         for spacing, expected in ((1_100_001, "unknown"), (1_200_001, "below"), (None, "unavailable")):
             r = driver_comparison(e | dict(driver_spacing_ns=spacing))
