@@ -1,7 +1,7 @@
 name: Compare runnable wait charges over matched capture observations
 on:
   push:
-    branches: [probe/paired-read-waits-20261231]
+    branches: [probe/independent-read-waits-20261231]
 permissions:
   contents: read
   checks: read

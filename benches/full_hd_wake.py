@@ -98,15 +98,14 @@ def delivery(gap, exit_time, dequeue):
     return dict(state=state, **result)
 
 
-def timing(gap, packet):
-    """All times are relative to the rounded clock of the returning packet."""
+def read_timing(gap, packet):
+    """Validate the worker interval independently of driver signal placement."""
     dispatch = gap["dispatch"]
     order = dispatch["order"]
-    a, b = order.get("prior_driver_ns"), order.get("return_driver_ns")
     exit_time = bounds(order, "exit_ns")
     dequeue = bounds(order, "dequeue_ns")
     wait = gap["wait_ns"]
-    if None in (a, b, exit_time, dequeue, wait) or packet["read"] is None:
+    if None in (exit_time, dequeue, wait) or packet["read"] is None:
         return None
     size = gap["prior_frames"]
     if type(wait) is not int or wait < 0 or dispatch["waited_period"] != (wait*RATE >= size*NS):
@@ -120,13 +119,6 @@ def timing(gap, packet):
     if (offsets(dequeue, delay) != bounds(dispatch, "callback_cycle_ns")
             or offsets(dequeue, delay+parts["after"]) != exit_time):
         raise ValueError("event exit and packet clocks disagree")
-    if type(a) is not int or type(b) is not int or a >= b:
-        raise ValueError("invalid driver order")
-    # Only accept signals demonstrably inside adjacent cycles. Each edge
-    # may be half a 48 kHz tick away from its rounded reference.
-    if not (a < order["scheduled_ns"] <= b
-            and max(-a, b)*RATE < size*NS-500_024_000):
-        return None
     lo, hi = packet["read"]["capture"]
     if (lo is not None and wait < lo) or (hi is not None and wait > hi):
         raise ValueError("worker wait outside measurement")
@@ -136,12 +128,33 @@ def timing(gap, packet):
             limit < 0 or after != max(0, wait-limit)):
         raise ValueError("inconsistent later charge")
 
+    return dict(wait_ns=wait, long=dispatch["waited_period"], after_driver_min_ns=after,
+                dequeue_minus_exit_ns=delay+parts["after"])
+
+
+def timing(gap, packet):
+    """Only accept signals demonstrably inside adjacent cycles of the rounded clock."""
+    dispatch = gap["dispatch"]
+    order = dispatch["order"]
+    a, b = order.get("prior_driver_ns"), order.get("return_driver_ns")
+    if a is None or b is None:
+        return None
+    row = read_timing(gap, packet)
+    if row is None:
+        return None
+    if type(a) is not int or type(b) is not int or a >= b:
+        raise ValueError("invalid driver order")
+    size = gap["prior_frames"]
+    # Each edge may be half a 48 kHz tick away from its rounded reference.
+    if not (a < order["scheduled_ns"] <= b and max(-a, b)*RATE < size*NS-500_024_000):
+        return None
+    exit_time = order["exit_ns"]
+    dequeue = order["dequeue_ns"]
+    wait = row["wait_ns"]
     span = b-a
-    row = dict(spacing_ns=span, return_driver_ns=b, compressed=2*span*RATE < size*NS,
-               wait_ns=wait, long=dispatch["waited_period"], after_driver_min_ns=after,
-               both_inside=both_inside(exit_time, parts["wait"], a, b),
-               exit_minus_return_ns=offsets(exit_time, b), dequeue_minus_exit_ns=delay+parts["after"],
-               driver_residual_ns=offsets(exit_time, a+wait))
+    row.update(spacing_ns=span, return_driver_ns=b, compressed=2*span*RATE < size*NS,
+               both_inside=both_inside(exit_time, dispatch["poll_ns"]["wait"], a, b),
+               exit_minus_return_ns=offsets(exit_time, b), driver_residual_ns=offsets(exit_time, a+wait))
     row["delivery"] = delivery(gap, exit_time, dequeue)
     ready = earlier_ready(dispatch, exit_time, a, b)
     if ready is not None:
@@ -158,7 +171,7 @@ def timing(gap, packet):
     return row
 
 
-def summarize(take):
+def summarize(take, *, include_reads=False):
     linked = shared_order(take)
     result = dict(shared=linked["shared"], unmatched=linked["shared"], events=[])
     if not linked["matched"]:
@@ -182,12 +195,20 @@ def summarize(take):
         for name in INPUTS:
             index, gap, packet = by_start[name][start, width]
             row = timing(gap, packet)
+            if row is None and include_reads:
+                row = read_timing(gap, packet)
             if row is None:
                 break
             event[name] = dict(index=index, **row)
         else:
-            if any(event["system"][k] != event["microphone"][k] for k in ("spacing_ns", "return_driver_ns")):
-                raise ValueError("shared driver signals disagree")
+            if all("spacing_ns" in event[n] for n in INPUTS):
+                if any(event["system"][k] != event["microphone"][k] for k in ("spacing_ns", "return_driver_ns")):
+                    raise ValueError("shared driver signals disagree")
+            elif include_reads:
+                # A missing signal on one route cannot be inferred from its peer.
+                for name in INPUTS:
+                    event[name].pop("both_inside", None)
+                    event[name].pop("input_residual_ns", None)
             result["events"].append(event)
             result["unmatched"] -= width
     return result
@@ -228,7 +249,7 @@ def delivery_summary(take):
 
 def worker_waits(take):
     """Compare wait *charges* over the recorder's own read intervals, per input."""
-    measured = summarize(take)
+    measured = summarize(take, include_reads=True)
     continuous = "discontinuity" not in take
     if not continuous and (take["stage"] != "profile" or "cycles" in take):
         raise ValueError("conflicting clock status")
@@ -270,7 +291,7 @@ def worker_waits(take):
                 raise ValueError("invalid xrun observation")
             row[name] = dict(capture_ns=wait, server_ns=[lo, hi], capture_minus_server_ns=[minimum, maximum],
                              xrun_delta=xrun, after_driver_min_ns=sample["after_driver_min_ns"],
-                             both_driver_signals_inside=sample["both_inside"],
+                             both_driver_signals_inside=sample.get("both_inside"),
                              input_residual_ns=sample.get("input_residual_ns"),
                              exit_to_dequeue_ns=sample["dequeue_minus_exit_ns"])
         # A shared worker can service both routes in a single poll. Never

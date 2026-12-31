@@ -44,6 +44,17 @@ class PairedReads(unittest.TestCase):
         self.packet["read"]["server"][1] += 1
         self.assertEqual(self.check(self.take)["capture_excess_frames"], 0)
 
+    def test_worker_counters_survive_ambiguous_driver_edges_without_borrowing_signals(self):
+        self.take["cycles"]["system"]["gaps"][0]["dispatch"]["order"]["prior_driver_ns"] = -2_666_665
+        self.assertEqual(summarize(self.take)["unmatched"], 128)
+        r = self.check(self.take)
+        self.assertEqual(r["capture_excess_frames"], 128)
+        for n in ("system", "microphone"):
+            self.assertIsNone(r["events"][0][n]["both_driver_signals_inside"])
+            self.assertIsNone(r["events"][0][n]["input_residual_ns"])
+        self.packet["read"] = None
+        self.assertEqual(self.check(self.take)["unmatched"], 128)
+
     def test_missing_bound_is_not_a_measured_zero(self):
         self.packet["read"].update(pair="unknown_unknown", server=[0, None])
         r = self.check(self.take)
