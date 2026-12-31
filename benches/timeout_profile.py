@@ -90,6 +90,7 @@ def retry_worker(readings, start, end):
 
 def deadline_profile(records, graph, start, output, blocked, points, *, extra=(), cut_pairs=None, loss=None):
     from native_external_load import Competition
+    from timeout_wakes import capture_wakes
     from pipewire_retry_recording import worker_intervals
 
     end, upper = retry_clock(output, blocked)
@@ -101,7 +102,7 @@ def deadline_profile(records, graph, start, output, blocked, points, *, extra=()
     if not capture < first or len(points) < 2 or not capture <= points[0][0] < points[-1][1] <= end:
         raise ValueError("missing capture period before queue timeout")
     selection = dict(separate="shared", switch=True)
-    ticks = verify(records, capture, end, graph, selection, sequence=True, driver_counts=True,
+    ticks = verify(records, capture, end, graph, selection, sequence=True, driver_counts=True, capture_wakes=True,
                    upstream=("test-output", "tone-mic"))["system"]
     periods = [b["sequence"] - a["sequence"] for a, b in zip(ticks, ticks[1:])]
     if min(periods) < 1:
@@ -135,5 +136,5 @@ def deadline_profile(records, graph, start, output, blocked, points, *, extra=()
     return dict(startup=startup, observed_ns=end-capture, cycles=len(ticks), missed_cycles=sum(periods)-len(periods),
                 retry_cycles=sum(last <= t["stamp"] <= end for t in ticks),
                 uncertain_cycles=sum(first <= t["stamp"] < last for t in ticks),
-                last_cycle_before_ns=end-ticks[-1]["stamp"], counters=counters, worker=worker,
+                last_cycle_before_ns=end-ticks[-1]["stamp"], counters=counters, worker=worker, wakes=capture_wakes(ticks),
                 retry_worker=retry_worker(extra, last, end), **cut)

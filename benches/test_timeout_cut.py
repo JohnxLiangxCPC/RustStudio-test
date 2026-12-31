@@ -99,6 +99,48 @@ class DecoderMismatch(unittest.TestCase):
         self.assertEqual(failure.exception.prefix["tone_failures"], ["independent"])
 
 
+class WakeAge(unittest.TestCase):
+    def cycle(self, i, signal=None, delay=0, *, sequence=None):
+        stamp = 1_000_000_000 + i * 10_000_000
+        followers = {}
+        for k, node in enumerate(NODES):
+            if not k and signal is None:
+                continue
+            start = stamp if k else 1_000_000_000 + signal
+            wake = start + (0 if k else delay)
+            followers[node] = dict(status="finished", signal=start, awake=wake, finish=wake+1)
+        return dict(stamp=stamp, duration=480, sequence=i if sequence is None else sequence,
+                    followers=followers, inputs={key: i for key in followers})
+
+    def test_old_or_repeated_notification_does_not_measure_a_reconnect(self):
+        from timeout_wakes import capture_wakes
+        for value, kind in [(10, "repeated"), (5, "reversed"), (20, "early"), (15_000_000, "early")]:
+            result = capture_wakes([self.cycle(0, 10), self.cycle(1), self.cycle(2, value, 999)])
+            edge, = result["returns"]
+            self.assertEqual((edge["absent"], edge["skipped"], edge["xruns"]), (1, 0, 2))
+            self.assertEqual(edge["pair"]["system"]["signal"], kind)
+            self.assertIsNone(edge["pair"]["system"]["wake_ns"])
+            self.assertEqual(edge["pair"]["microphone"]["wake_ns"], 0)
+            self.assertEqual(result["inputs"]["system"]["peak_ns"], 0)
+            self.assertNotIn("1000000010", str(result))
+
+    def test_previous_notification_needs_an_adjacent_visible_period(self):
+        from timeout_wakes import capture_wakes
+        for seq, kind in [(1, "previous"), (2, "early")]:
+            result = capture_wakes([self.cycle(0, 10), self.cycle(1, 11, 6, sequence=seq)])
+            self.assertEqual(result["inputs"]["system"]["signals"], {"current": 1, kind: 1})
+            self.assertEqual(result["inputs"]["system"]["measured"], 2 if seq == 1 else 1)
+            self.assertFalse(result["returns"])
+
+    def test_staggered_start_and_bounded_return_samples(self):
+        from timeout_wakes import capture_wakes
+        rows = [self.cycle(i, i*10_000_000 if i%2 else None) for i in range(37)]
+        report = capture_wakes(rows)
+        self.assertEqual((len(report["returns"]), report["omitted"]), (16, 1))
+        self.assertEqual(report["returns"][0]["cycle"], 3)
+        self.assertEqual(report["inputs"]["system"]["measured"], 18)
+
+
 class DeliveryTest(unittest.TestCase):
     report = """Interrupted deliveries: 74 submitted pictures
 system gap trace: 1 intervals, 0 omitted

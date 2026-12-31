@@ -1,7 +1,7 @@
-name: Verify route recovery with runtime packages confined to Debian
+name: Compare PipeWire wake age with and without a route interruption
 on:
   push:
-    branches: [probe/linux-native-cut-minimal-20261231]
+    branches: [probe/linux-capture-wake-age-20261231]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_rotation_delay test_native_external_load test_timeout_cut 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_rotation_delay test_native_external_load test_timeout_cut test_recording_xruns 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 4
@@ -61,19 +61,17 @@ jobs:
           import traceback
           from rotation_delay import timeout_plans, run, UnexpectedQueueTimeout
           errors=0
-          for plan in timeout_plans(interrupt=True, edits=True):
+          for plan in [*timeout_plans(), *timeout_plans(interrupt=True, edits=True)]:
               try:
                   result=run(Path("/probe"),Path("/portal"),plan)
                   if plan.get("timeout_edits"):
                       assert result["presented"]["frames"]==60800 and result["presented"]["seeks"]>0
-                  held=result["profile"]["interruption"]["phases"]["hold"]
-                  assert held["longest_overlap"]>0 and held["cycles"]>0
-                  delivery=result["profile"]["delivery"]
-                  assert not delivery["omitted"] and any(g["overlap"]>0 for g in delivery["gaps"])
-                  for g in delivery["gaps"]:
-                      assert "native" in g and g["followers"]
-                      if g["coverage"] is not None:
-                          assert sum(g["coverage"].values())==g["frames"]
+                  wakes=result["profile"]["wakes"]
+                  for info in wakes["inputs"].values():
+                      assert sum(info["signals"].values())==result["profile"]["cycles"]
+                  if plan.get("timeout_cut"):
+                      assert result["profile"]["interruption"]["phases"]["hold"]["longest_overlap"]>0
+                      assert any(g["overlap"]>0 for g in result["profile"]["delivery"]["gaps"])
                   observed=result["profile"]["retry_worker"]
                   assert observed["observations"]>=2 and observed["sample"]["span_ns"]>0
                   print(json.dumps(result,separators=(",",":"), allow_nan=False), flush=True)
@@ -98,7 +96,7 @@ jobs:
               assert len(data)<4000
               print(f"::notice::take-{number} "+data)
           SPLIT
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 8 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1

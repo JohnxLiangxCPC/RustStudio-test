@@ -105,7 +105,7 @@ class DriverClockError(ValueError):
 
 
 def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=(), repeated=False,
-           driver_counts=False):
+           driver_counts=False, capture_wakes=False):
     upstream_ids = {nodes[name][0]: name for name in upstream}
     if len(upstream_ids) != len(upstream) or set(upstream).intersection(NODES):
         raise ValueError("ambiguous upstream selection")
@@ -127,6 +127,8 @@ def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=(), re
                 if item.get("rate") != "1/48000" or not unsigned(item, "duration"):
                     raise ValueError("unexpected clock format")
                 current = dict(clock=unsigned(item, "id"), stamp=stamp, duration=item["duration"], inputs={})
+                if capture_wakes:
+                    current["followers"] = {}
                 if sequence:
                     current["sequence"] = unsigned(header or {}, "count")
                 observations.setdefault(current["clock"], []).append(
@@ -143,6 +145,8 @@ def verify(records, lower, upper, nodes, row, *, sequence=False, upstream=(), re
             if name in current["inputs"] or unsigned(item, "id") != nodes[name][0]:
                 raise ValueError("ambiguous capture input")
             current["inputs"][name] = unsigned(item, "xrun_count")
+            if capture_wakes:
+                current["followers"][name] = item
         elif current is not None and kind == "follower" and upstream_ids:
             name = item.get("name")
             if name in upstream or item.get("id") in upstream_ids:
