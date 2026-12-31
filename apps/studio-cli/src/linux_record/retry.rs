@@ -4,6 +4,7 @@ use super::{Duration, Instant, io, queue};
 use crate::audio_probe::Inputs;
 use std::sync::mpsc::SyncSender;
 use studio_platform::linux::audio::PollTiming;
+use studio_platform::linux::{ThreadCost, ThreadMeter};
 
 /// A dequeue hint buys exactly one immediate send attempt. On success
 /// play_active polls both inputs before mixing the next interval. On Full
@@ -19,46 +20,125 @@ impl Retry {
         deadline: Instant,
         vacancies: &queue::Vacancies,
         devices: &mut Inputs,
-        activity: Option<&mut Activity>,
+        trace: Option<(&ThreadMeter, &mut Activity)>,
     ) -> io::Result<()> {
-        self.service(
+        let wait = || vacancies.receive(deadline);
+        let mut poll = |now| devices.poll_until(Some(now)).map(|(_, timing)| timing);
+        let Some((meter, activity)) = trace else {
+            return self.service(deadline, Instant::now, wait, poll, None);
+        };
+        let mut costs = std::mem::take(&mut activity.costs);
+        let result = self.service(
             deadline,
-            || vacancies.receive(deadline),
-            |now| devices.poll_until(Some(now)).map(|(_, timing)| timing),
-            activity,
-        )
+            Instant::now,
+            || costs.vacancy.measure(meter, wait),
+            |now| costs.audio.measure(meter, || poll(now)),
+            Some(activity),
+        );
+        activity.costs = costs;
+        result
     }
 
     pub(super) fn service(
         &mut self,
         deadline: Instant,
+        mut now: impl FnMut() -> Instant,
         wait: impl FnOnce() -> io::Result<bool>,
         poll: impl FnOnce(Instant) -> io::Result<PollTiming>,
         mut activity: Option<&mut Activity>,
     ) -> io::Result<()> {
         if !std::mem::take(&mut self.pending_audio) {
-            let before = activity.as_ref().map(|_| Instant::now());
+            let before = activity.as_ref().map(|_| now());
             self.pending_audio = wait()?;
             if let (Some(a), Some(start)) = (activity.as_deref_mut(), before) {
-                a.wait(deadline, start, Instant::now(), self.pending_audio);
+                a.wait(deadline, start, now(), self.pending_audio);
             }
             if self.pending_audio {
                 return Ok(());
             }
         }
-        let awake = Instant::now();
+        let awake = now();
+        // An expired 10 ms wait still needs an audio drain while we can
+        // retry. Past the hard deadline, no later interval can use it.
+        // Let Pressure report the missed send before a new poll can block
+        // or replace that failure with an unrelated input error.
+        if awake > deadline {
+            if let Some(a) = activity {
+                a.skipped_poll = true;
+            }
+            return Ok(());
+        }
         let timing = poll(awake)?;
         if let Some(a) = activity {
-            a.poll(deadline, awake, Instant::now(), timing);
+            a.poll(deadline, awake, now(), timing);
         }
         Ok(())
     }
 }
 
-#[derive(Default)]
 pub(super) struct Trace {
+    meter: ThreadMeter,
+    late_first: Option<(u32, Duration)>,
     recovered: Option<Sample>,
     timeout: Option<Sample>,
+}
+
+impl Default for Trace {
+    fn default() -> Self {
+        Self {
+            meter: ThreadMeter::current(),
+            late_first: None,
+            recovered: None,
+            timeout: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Costs {
+    vacancy: Counter,
+    audio: Counter,
+}
+
+// No reading means the phase never ran. Missing CPU and scheduler samples
+// invalidate only their respective totals, including on later retries.
+#[derive(Default)]
+struct Counter(Option<ThreadCost>);
+
+impl Counter {
+    fn measure<T>(&mut self, meter: &ThreadMeter, work: impl FnOnce() -> T) -> T {
+        let (result, cost) = meter.measure(work);
+        self.add(cost);
+        result
+    }
+
+    fn add(&mut self, cost: ThreadCost) {
+        let sum = |a: Option<Duration>, b: Option<Duration>| a?.checked_add(b?);
+        self.0 = Some(match self.0 {
+            None => cost,
+            Some(prior) => ThreadCost {
+                cpu: sum(prior.cpu, cost.cpu),
+                runnable_wait: sum(prior.runnable_wait, cost.runnable_wait),
+            },
+        });
+    }
+}
+
+impl std::fmt::Display for Counter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(cost) = self.0 else {
+            return f.write_str("skipped");
+        };
+        let ns = |value: Option<Duration>| {
+            value.map_or_else(|| "unavailable".to_string(), |d| d.as_nanos().to_string())
+        };
+        write!(
+            f,
+            "CPU {} ns, runnable wait {} ns",
+            ns(cost.cpu),
+            ns(cost.runnable_wait)
+        )
+    }
 }
 
 // Compare only the next unread 10 ms. During a full-queue retry we can
@@ -113,8 +193,10 @@ struct Sample {
 pub(super) struct Activity {
     unread: Option<[Unread; 2]>,
     next_mix: Option<[Unread; 2]>,
+    costs: Costs,
     waits: u32,
     polls: u32,
+    skipped_poll: bool,
     signals: u32,
     waiting: Duration,
     audio: Duration,
@@ -183,9 +265,21 @@ impl Trace {
             || {
                 counts
                     .get_or_insert_with(|| (devices.delivery_counts(), devices.unread_coverage()));
-                retry.service_inputs(deadline, vacancies, devices, Some(&mut activity))
+                retry.service_inputs(
+                    deadline,
+                    vacancies,
+                    devices,
+                    Some((&self.meter, &mut activity)),
+                )
             },
         );
+        // A late initial attempt never touches the channel. Use exactly
+        // the clock checked by Pressure, even if error formatting is slow.
+        if let (Some(start), Some(control)) = (first, pressure.control)
+            && start > deadline
+        {
+            self.late_first = Some((control.frames(), start.duration_since(deadline)));
+        }
         // A failed poll or broken channel is not a queue timeout. Those
         // errors return without another producer timestamp past the limit.
         if let (Some(start), Some((initial, before)), Some(control)) =
@@ -245,6 +339,13 @@ impl Trace {
     }
 
     pub(super) fn write(&self, out: &mut impl io::Write) -> io::Result<()> {
+        if let Some((slot, excess)) = self.late_first {
+            writeln!(
+                out,
+                "Interrupted first submission: slot {slot}, {} ns past deadline",
+                excess.as_nanos()
+            )?;
+        }
         for (kind, sample) in [("recovered", &self.recovered), ("timeout", &self.timeout)] {
             let Some(sample) = sample else { continue };
             let a = &sample.activity;
@@ -268,9 +369,14 @@ impl Trace {
             } else {
                 "none"
             });
+            let skipped = if a.skipped_poll {
+                ", skipped expired poll"
+            } else {
+                ""
+            };
             writeln!(
                 out,
-                "Encoder retry phases: {kind} slot {}, elapsed {} ns, budget {} ns, {} waits, {} polls, {} signals, vacancy {} ns, audio {} ns (lock {}, drain {}), system {system} packets {system_gaps} gaps, microphone {mic} packets {mic_gaps} gaps, crossed {crossing}",
+                "Encoder retry phases: {kind} slot {}, elapsed {} ns, budget {} ns, {} waits, {} polls, {} signals, vacancy {} ns, audio {} ns (lock {}, drain {}), system {system} packets {system_gaps} gaps, microphone {mic} packets {mic_gaps} gaps, crossed {crossing}{skipped}",
                 sample.slot,
                 sample.elapsed.as_nanos(),
                 sample.budget.as_nanos(),
@@ -282,6 +388,13 @@ impl Trace {
                 a.lock.as_nanos(),
                 a.drain.as_nanos()
             )?;
+            if a.costs.vacancy.0.is_some() {
+                writeln!(
+                    out,
+                    "Encoder retry thread: {kind} slot {}, vacancy {}, audio {}",
+                    sample.slot, a.costs.vacancy, a.costs.audio
+                )?;
+            }
         }
         Ok(())
     }
@@ -291,6 +404,37 @@ impl Trace {
 mod tests {
     use super::*;
     use std::{cell::Cell, sync::mpsc::sync_channel};
+
+    #[test]
+    fn retry_counters_distinguish_skipped_missing_and_zero() {
+        let mut costs = Costs::default();
+        let ns = Duration::from_nanos;
+        let cost = ThreadCost {
+            cpu: Some(ns(20)),
+            runnable_wait: Some(ns(0)),
+        };
+        costs.vacancy.add(cost);
+        costs.vacancy.add(ThreadCost {
+            cpu: None,
+            runnable_wait: Some(ns(8)),
+        });
+        costs.vacancy.add(cost);
+        assert_eq!(
+            costs.vacancy.to_string(),
+            "CPU unavailable ns, runnable wait 8 ns"
+        );
+        assert_eq!(costs.audio.to_string(), "skipped");
+        costs.audio.add(cost);
+        assert_eq!(costs.audio.to_string(), "CPU 20 ns, runnable wait 0 ns");
+        costs.audio.add(ThreadCost {
+            cpu: Some(ns(5)),
+            runnable_wait: None,
+        });
+        assert_eq!(
+            costs.audio.to_string(),
+            "CPU 25 ns, runnable wait unavailable ns"
+        );
+    }
 
     #[test]
     fn vacancy_at_limit_can_preserve_the_pending_interval() {
@@ -313,6 +457,7 @@ mod tests {
                 || {
                     retry.service(
                         limit,
+                        || clock.get(),
                         || {
                             assert_eq!(*rx.try_recv().unwrap().1, 1);
                             clock.set(limit + Duration::from_nanos(u64::from(late)));
@@ -363,6 +508,7 @@ mod tests {
                 || {
                     retry.service(
                         limit,
+                        || start,
                         || {
                             assert_eq!(polls.get(), waits);
                             waits += 1;
@@ -392,10 +538,11 @@ mod tests {
         let deadline = Instant::now();
         let mut retry = Retry::default();
         retry
-            .service(deadline, || Ok(true), |_| unreachable!(), None)
+            .service(deadline, || deadline, || Ok(true), |_| unreachable!(), None)
             .unwrap();
         let input = retry.service(
             deadline,
+            || deadline,
             || unreachable!(),
             |_| Err(io::Error::other("input")),
             None,
@@ -403,11 +550,98 @@ mod tests {
         assert_eq!(input.unwrap_err().to_string(), "input");
         let worker = retry.service(
             deadline,
+            || deadline,
             || Err(io::ErrorKind::BrokenPipe.into()),
             |_| unreachable!(),
             None,
         );
         assert_eq!(worker.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn expired_admission_preserves_the_queue_failure_without_an_extra_poll() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(10);
+        let expired = deadline + Duration::from_nanos(1);
+        for stale in [false, true] {
+            for traced in [false, true] {
+                let clock = Cell::new(start);
+                let (tx, _rx) = sync_channel(0);
+                let mut activity = Activity::default();
+                let mut retry = Retry::default();
+                let mut pressure = queue::Pressure::default();
+                let mut attempts = 0;
+                let error = pressure
+                    .submit(
+                        &tx,
+                        (),
+                        deadline,
+                        || clock.get(),
+                        || {
+                            attempts += 1;
+                            if attempts == 2 {
+                                assert!(stale);
+                                clock.set(expired);
+                            }
+                            retry.service(
+                                deadline,
+                                || clock.get(),
+                                || {
+                                    assert_eq!(attempts, 1);
+                                    clock.set(if stale { deadline } else { expired });
+                                    Ok(stale)
+                                },
+                                |_| panic!("expired admission must not poll"),
+                                traced.then_some(&mut activity),
+                            )
+                        },
+                    )
+                    .unwrap_err();
+                assert!(error.to_string().contains("queue full"));
+                assert_eq!(pressure.recovered, 0);
+                assert_eq!(attempts, if stale { 2 } else { 1 });
+                if traced {
+                    assert_eq!((activity.waits, activity.polls), (1, 0));
+                    assert!(activity.skipped_poll);
+                    let mut trace = Trace::default();
+                    trace.record(Sample {
+                        slot: 12,
+                        elapsed: expired.duration_since(start),
+                        budget: deadline.duration_since(start),
+                        activity,
+                        delivered: [(0, 0); 2],
+                    });
+                    let mut out = Vec::new();
+                    trace.write(&mut out).unwrap();
+                    let phase = if stale { "retry" } else { "vacancy" };
+                    assert!(
+                        String::from_utf8(out)
+                            .unwrap()
+                            .ends_with(&format!("crossed {phase}, skipped expired poll\n"))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wait_at_the_hard_limit_still_drains_audio() {
+        let limit = Instant::now();
+        let mut activity = Activity::default();
+        Retry::default()
+            .service(
+                limit,
+                || limit,
+                || Ok(false),
+                |at| {
+                    assert_eq!(at, limit);
+                    Ok(PollTiming::default())
+                },
+                Some(&mut activity),
+            )
+            .unwrap();
+        assert_eq!((activity.waits, activity.polls), (1, 1));
+        assert!(!activity.skipped_poll);
     }
 
     #[test]
@@ -426,6 +660,20 @@ mod tests {
             assert_eq!(a.crossing, expected);
             assert_eq!(a.waiting + a.audio, ms(done).duration_since(ms(before)));
         }
+    }
+
+    #[test]
+    fn late_initial_check_is_independent_of_full_channel_retries() {
+        let trace = Trace {
+            late_first: Some((12, Duration::from_nanos(1))),
+            ..Trace::default()
+        };
+        let mut out = Vec::new();
+        trace.write(&mut out).unwrap();
+        assert_eq!(
+            out,
+            b"Interrupted first submission: slot 12, 1 ns past deadline\n"
+        );
     }
 
     #[test]

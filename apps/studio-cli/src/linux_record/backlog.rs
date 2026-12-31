@@ -51,6 +51,7 @@ fn saturated_queue_yields_only_the_preview() -> io::Result<()> {
                 || {
                     retry.service(
                         due + crate::playout::MAX_LATENESS,
+                        || due,
                         || consume().map(|()| true),
                         |_| panic!("fresh vacancy should admit this interval"),
                         None,

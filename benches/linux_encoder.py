@@ -265,6 +265,9 @@ def _retry_unread(rows, phases, *, following=False):
 def retry_phases(output, limit, *, interrupted=None):
     """Check producer wall time independently of overlapping encoder work."""
     rows = [line for line in output.splitlines() if line.startswith("Encoder retry phases")]
+    counters = [line for line in output.splitlines() if line.startswith("Encoder retry thread")]
+    if counters and len(counters) != len(rows):
+        raise ValueError("incomplete retry thread readings")
     unread = [line for line in output.splitlines() if line.startswith("Encoder retry unread")]
     next_mix = [line for line in output.splitlines() if line.startswith("Encoder retry next mix")]
     if not rows:
@@ -275,22 +278,25 @@ def retry_phases(output, limit, *, interrupted=None):
     pattern = (rf"Encoder retry phases: (recovered|timeout) slot {number}, elapsed {number} ns, "
                rf"budget {number} ns, (?:{number} waits, )?{number} polls, {number} signals, vacancy {number} ns, "
                rf"audio {number} ns \(lock {number}, drain {number}\), system {number} packets "
-               rf"{number} gaps, microphone {number} packets {number} gaps, crossed (none|retry|vacancy|audio)")
+               rf"{number} gaps, microphone {number} packets {number} gaps, crossed (none|retry|vacancy|audio)(, skipped expired poll)?")
     result = {}
     for line in rows:
         match = re.fullmatch(pattern, line)
         if not match or match[1] in result:
             raise ValueError("malformed or repeated retry phases")
-        kind, slot, elapsed, budget, reported, *values, crossed = match.groups()
+        kind, slot, elapsed, budget, reported, *values, crossed, skipped = match.groups()
         slot, elapsed, budget = map(int, (slot, elapsed, budget))
         polls, signals, vacancy, audio, lock, drain, system, system_gaps, mic, mic_gaps = map(int, values)
         timeout = kind == "timeout"
         other = elapsed - vacancy - audio
         # Legacy traces always polled once per wait, even after a notification.
         waits = int(reported) if reported is not None else polls
-        direct = waits == polls + 1
+        # The last wait can also end without a poll when the hard deadline
+        # has already passed. Earlier notifications were all stale then.
+        direct = waits == polls + 1 and not skipped
         if (not 12 <= slot < limit or budget > 100_000_000 or not 1 <= waits <= 0xffffffff
                 or polls not in (waits, waits - 1) or signals > waits
+                or (skipped and (not timeout or waits != polls + 1 or crossed == "audio"))
                 or (direct and (not signals or crossed == "audio"))
                 or (reported is not None and not direct and crossed == "vacancy" and signals == waits)
                 or (not polls and (audio or system or mic))
@@ -306,7 +312,21 @@ def retry_phases(output, limit, *, interrupted=None):
                             microphone_gaps=mic_gaps, crossed=crossed, overrun_ns=max(0, elapsed - budget))
         if reported is not None:
             result[kind].update(waits=waits, direct_retry=direct, stale_signals=signals - int(direct))
+            if skipped:
+                result[kind]["skipped_expired_poll"] = True
 
+    if counters:
+        for (kind, row), line in zip(result.items(), counters, strict=True):
+            prefix = f"Encoder retry thread: {kind} slot {row['slot']}, vacancy "
+            sample = r"CPU (unavailable|\d{1,20}) ns, runnable wait (unavailable|\d{1,20}) ns"
+            reading = re.fullmatch(re.escape(prefix) + sample + rf", audio (?:skipped|{sample})", line)
+            if not reading or (reading[3] is None) != (row["polls"] == 0):
+                raise ValueError("invalid retry thread phase")
+            values = [None if field in (None, "unavailable") else int(field) for field in reading.groups()]
+            if any(n is not None and n >= 2**64 for n in values):
+                raise ValueError("out-of-range retry thread cost")
+            row["thread"] = dict(vacancy=dict(cpu_ns=values[0], runnable_wait_ns=values[1]),
+                                 audio=dict(cpu_ns=values[2], runnable_wait_ns=values[3]) if row["polls"] else None)
     _retry_unread(unread, result)
     _retry_unread(next_mix, result, following=True)
     failure = interrupted or {}
