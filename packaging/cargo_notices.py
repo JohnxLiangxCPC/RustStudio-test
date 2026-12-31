@@ -27,28 +27,58 @@ def documents(item, review):
     return paths
 
 
-def notices(platform, normal, evidence, reviewed):
+def notice_parts(platform, normal, evidence, reviewed):
     """Index every source separately even when the file contents are identical."""
     lines = [f"RustStudio Lite ({platform})", "Third-party Rust package notices", "",
              "This index covers normal Cargo dependencies. Relative paths refer to",
              "the published crate. Nested files can apply to individual components.",
              "License expressions are package declarations. See FONT-NOTICES.txt",
              "for additional font terms. Identical documents are printed once."]
+    yield "header", (), ("\n".join(lines) + "\n").encode()
     bodies = {}
+    owners = {}
     for key in sorted(normal):
         status = reviewed[key][0]
-        lines.extend(["", f"{key[0]} {key[1]}  ({normal[key]})"])
+        lines = ["", f"{key[0]} {key[1]}  ({normal[key]})"]
         if status in ("guidance", "missing"):
             lines.append(f"  Review required ({status}). Full license text unavailable.")
         for path, body in documents(evidence[key], reviewed[key]).items():
             number = bodies.setdefault(body, len(bodies) + 1)
             lines.append(f"  [{number}] {path}")
-    output = bytearray(("\n".join(lines) + "\n").encode())
+            owners.setdefault(number, set()).add(key)
+        yield "index", (key,), ("\n".join(lines) + "\n").encode()
     for body, number in bodies.items():
-        output.extend(f"\n----- Document [{number}] -----\n\n".encode())
-        output.extend(body)
-        output.extend(b"\n")
-    return bytes(output)
+        part = f"\n----- Document [{number}] -----\n\n".encode() + body + b"\n"
+        yield "document", tuple(sorted(owners[number])), part
+
+
+def notices(platform, normal, evidence, reviewed):
+    parts = notice_parts(platform, normal, evidence, reviewed)
+    return b"".join(chunk for _, _, chunk in parts)
+
+
+def sizes(platform, normal, evidence, reviewed):
+    """Assign each byte once. A shared document has no unique package owner."""
+    def label(key):
+        return "@".join(key)
+
+    packages = {label(k): dict(index=0, documents=0) for k in sorted(normal)}
+    result = dict(platform=platform, header=0, packages=packages, shared=[])
+    total = 0
+    sha = hashlib.sha256()
+    for kind, keys, data in notice_parts(platform, normal, evidence, reviewed):
+        count = len(data)
+        total += count
+        sha.update(data)
+        if kind == "header":
+            result["header"] = count
+        elif kind == "index":
+            packages[label(keys[0])]["index"] = count
+        elif len(keys) == 1:
+            packages[label(keys[0])]["documents"] += count
+        else:
+            result["shared"].append(dict(bytes=count, packages=[label(k) for k in keys]))
+    return dict(result, notice_bytes=total, notices_sha256=sha.hexdigest())
 
 
 def report(graphs, evidence, reviewed):
@@ -92,17 +122,23 @@ def check(saved, current, profile):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", type=Path, help="verify evidence against a saved JSON report")
-    parser.add_argument("--notices", choices=PROFILES, help="write notices for this profile only")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--notices", choices=PROFILES, help="write notices for this profile only")
+    output.add_argument("--sizes", choices=PROFILES, help="count exclusive and shared notice bytes by crate")
     args = parser.parse_args()
     try:
-        graphs, checksums, _ = locked_graphs(profile=args.notices)
+        profile = args.notices or args.sizes
+        graphs, checksums, _ = locked_graphs(profile=profile)
         evidence = load_evidence(graphs, checksums, archives())
-        reviewed = reconcile(evidence, complete=args.notices is None)
+        reviewed = reconcile(evidence, complete=profile is None)
         current = report(graphs, evidence, reviewed)
         if args.check:
-            check(json.loads(args.check.read_bytes()), current, args.notices)
+            check(json.loads(args.check.read_bytes()), current, profile)
         if args.notices:
             sys.stdout.buffer.write(notices(args.notices, graphs[args.notices][0], evidence, reviewed))
+        elif args.sizes:
+            counts = sizes(profile, graphs[profile][0], evidence, reviewed)
+            sys.stdout.buffer.write((json.dumps(counts, indent=2) + "\n").encode())
         elif not args.check:
             sys.stdout.buffer.write((json.dumps(current, indent=2) + "\n").encode())
     except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
