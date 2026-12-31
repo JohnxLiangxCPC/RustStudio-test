@@ -25,8 +25,18 @@ def inspect(recorder, worker):
     return worker.stat().st_ino, read_slice((worker/"sched").read_text())
 
 
+def leader_slice(recorder):
+    return read_slice(Path(f"/proc/{recorder.pid}/sched").read_text())
+
+
 def begin(recorder, worker, mode):
     """Only the private child is changed. Its thread exits when recording ends."""
+    if mode == "native":
+        identity, actual = inspect(recorder, worker)
+        leader = leader_slice(recorder)
+        if actual != SHORT_NS or leader <= SHORT_NS:
+            raise ValueError("expected only the capture worker to request the short slice")
+        return identity, dict(mode=mode, leader_ns=leader, active_ns=actual)
     if mode not in ("inherited", "short"):
         raise ValueError("invalid capture slice comparison")
     identity, baseline = inspect(recorder, worker)
@@ -46,4 +56,6 @@ def finish(recorder, worker, token):
     identity, result = token
     if inspect(recorder, worker) != (identity, result["active_ns"]):
         raise ValueError("capture slice or task changed during observation")
+    if result["mode"] == "native" and leader_slice(recorder) != result["leader_ns"]:
+        raise ValueError("recorder leader slice changed")
     return result

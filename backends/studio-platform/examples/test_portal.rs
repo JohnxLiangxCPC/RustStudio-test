@@ -441,6 +441,10 @@ fn main() -> std::process::ExitCode {
         if lock_retry {
             command.arg("--lock-quantum");
         }
+        if scenario == "short-audio-slice" {
+            assert!(destination.is_some(), "audio slice requires a recording");
+            command.arg("--short-audio-slice");
+        }
         if scenario == "trace-stop" || scenario == "trace-stop-edits" {
             assert!(destination.is_some(), "traced stop requires a recording");
             command.args(["--trace-gaps", "--stop-on-enter"]);

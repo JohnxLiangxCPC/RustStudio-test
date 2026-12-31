@@ -49,6 +49,24 @@ class CaptureSliceTests(TestCase):
         with self.assertRaisesRegex(ValueError, "not applied"):
             begin(self.child, self.task, "short")
 
+    @patch("capture_slice.sp.run")
+    @patch("capture_slice.inspect", return_value=(11, 500000))
+    @patch("capture_slice.leader_slice", return_value=2100000)
+    def test_native_only_observes_worker_and_leader(self, leader, read, run):
+        token = begin(self.child, self.task, "native")
+        self.assertEqual(finish(self.child, self.task, token),
+                         dict(mode="native", leader_ns=2100000, active_ns=500000))
+        leader.return_value = 500000
+        with self.assertRaises(ValueError):
+            finish(self.child, self.task, token)
+        with self.assertRaises(ValueError):
+            begin(self.child, self.task, "native")
+        leader.return_value = 2100000
+        read.return_value = (11, 2100000)
+        with self.assertRaises(ValueError):
+            begin(self.child, self.task, "native")
+        run.assert_not_called()
+
     def test_not_a_recorder_worker(self):
         for task in (Path("/proc/300/task/300"), Path("/proc/301/task/302")):
             with self.assertRaises(ValueError):
@@ -62,6 +80,7 @@ class CaptureSliceTests(TestCase):
         options = dict(extra_encoder=True, encoder_nice=0, paired_workers=True, trace_cycles=True,
                        capture_slice="inherited")
         for invalid in (dict(extra_encoder=False), dict(encoder_batch=True), dict(encoder_nice=5),
-                        dict(server_pause_ms=6), dict(paired_workers=False), dict(capture_slice="other")):
+                        dict(server_pause_ms=6), dict(paired_workers=False), dict(capture_slice="other"),
+                        dict(capture_slice="native")):
             with self.assertRaisesRegex(ValueError, "slice comparison"):
                 trial(None, None, None, None, {}, **(options | invalid))
