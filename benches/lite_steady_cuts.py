@@ -85,13 +85,15 @@ def boundary_replay(decoded):
     return decoded
 
 
-def trial_60(lite, portal, *, draft, edited, period=512):
+def trial_60(lite, portal, *, draft, edited, period=512, review_cut=False):
     from pipewire_retry_recording import trial
 
+    if type(review_cut) is not bool or review_cut and draft:
+        raise ValueError("check the first cut in the Lite view")
     if type(draft) is not bool or type(edited) is not bool or period not in (128, 512):
         raise ValueError("invalid 60 fps comparison")
     row = dict(lite_steady=period, trace=True, restart=False, draft=draft,
-               restart_60=True, aac_edits=edited)
+               restart_60=True, aac_edits=edited, review_cut=review_cut)
     trial(lite, portal, 60, row, profile=True)
     return row
 

@@ -1710,6 +1710,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     str(period))
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_STEADY"] = "1"
+            audio.pop("RUSTSTUDIO_PRIVATE_FIRST_CUT", None)
+            if row.get("review_cut"):
+                audio["RUSTSTUDIO_PRIVATE_FIRST_CUT"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_AAC_PREROLL", None)
             if edited:
                 if not (row.get("loud_mix") or replay) or row.get("restart"):
@@ -1762,6 +1765,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if row.get("draft"):
                 if text.splitlines().count("Lite stopped from an open Studio draft") != 1:
                     raise ValueError("missing live draft check")
+            if row.get("review_cut"):
+                selections = re.findall(r"^Lite revealed (\d+)\.mp4 through OpenDirectory\.$", text, re.M)
+                if selections != ["00002"]:
+                    raise ValueError("expected exactly one first-cut file selection")
+                row["revealed"] = int(selections[0])
             review_steady(row, take, text, json.load(raw), graph, points)
             row["stage"] = "complete"
             return

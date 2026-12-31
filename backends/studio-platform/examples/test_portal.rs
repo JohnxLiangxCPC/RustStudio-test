@@ -329,6 +329,9 @@ fn main() -> std::process::ExitCode {
         scenario.to_str(),
         Some("lite" | "lite-replaced" | "lite-retry-cancel" | "lite-file-limit" | "lite-cut-gap")
     );
+    let first_cut = matches!(scenario.to_str(), Some("lite-paced" | "lite-720p60"))
+        && std::env::var_os("RUSTSTUDIO_PRIVATE_FIRST_CUT").is_some();
+    let viewer = viewer || first_cut;
     let (shown, files) = std::sync::mpsc::channel();
     if viewer {
         let desktop = reveal::Viewer {
@@ -595,7 +598,9 @@ fn main() -> std::process::ExitCode {
             })
             .max()
             .unwrap();
-        if scenario == "lite" || scenario == "lite-cut-gap" {
+        if first_cut {
+            assert!(count > 2);
+        } else if scenario == "lite" || scenario == "lite-cut-gap" {
             assert!(count >= 2);
         } else {
             assert_eq!(count, 1);
@@ -608,7 +613,9 @@ fn main() -> std::process::ExitCode {
             .find(|number| path == take.join(format!("{number:05}.mp4")))
             .expect("expected a numbered MP4 in the saved take");
         assert!(path.is_file());
-        if scenario != "lite-cut-gap" {
+        if first_cut {
+            assert_eq!(selected, 2);
+        } else if scenario != "lite-cut-gap" {
             assert_eq!(selected, count);
         }
         println!("Lite revealed {selected:05}.mp4 through OpenDirectory.");
