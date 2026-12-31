@@ -271,6 +271,47 @@ def clock_overlap(pairs, gaps, losses, origin):
     return totals
 
 
+def clock_partition(mix, tracks):
+    """Count each lost mix frame once, even if the two graph windows only partly overlap."""
+    from collections import Counter
+
+    result = {key: Counter() for key in ("system_only", "microphone_only", "shared")}
+    for part in mix["ranges"]:
+        names = [n for n in TRACKS if n in part]
+        counts = result["shared" if len(names) == 2 else names[0]+"_only"]
+        owners = [part[n]["gaps"] for n in names]
+        size = part["frames"]
+        if any(len(ids) > 1 for ids in owners):
+            counts["ambiguous"] += size
+            continue
+        if not all(owners):
+            counts["unmatched"] += size
+            continue
+        windows = {}
+        for name, (index,) in zip(names, owners, strict=True):
+            gap = tracks[name]["gaps"][index]
+            if "driver_minus_raw_start" not in gap:
+                break
+            left = gap["start"] + gap["driver_minus_raw_start"]
+            right = gap["start"] + gap["frames"] + gap["driver_minus_raw_end"]
+            if right < left:
+                break
+            windows[name] = (left, right)
+        if len(windows) != len(names):
+            counts["unknown"] += size
+            continue
+        start = part["start"]
+        stop = start + size
+        cuts = sorted({start, stop} | {t for pair in windows.values() for t in pair if start < t < stop})
+        for a, b in zip(cuts, cuts[1:]):
+            active = [n for n, (left, right) in windows.items() if left <= a < right]
+            key = "both" if len(active) == 2 else active[0] if active else "neither"
+            counts[key] += b-a
+    if any(sum(row.values()) != mix[key] for key, row in result.items()):
+        raise ValueError("incomplete joint driver window accounting")
+    return {key: dict(row) for key, row in result.items()}
+
+
 def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
     from lite_mixer_onsets import mix_origin
 
@@ -301,6 +342,7 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
         if origin is not None:
             pairs, _ = gap_history(text, name)
             data["clock_overlap"] = clock_overlap(pairs, data["gaps"], data["losses"], origin)
+    tracks["clock_partition"] = clock_partition(mix, tracks)
     attach(text, tracks, clocks, intervals, shared)
     if clocks:
         counts = {key: dict(two_rises=0, other=0, unknown=0)

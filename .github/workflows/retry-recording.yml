@@ -1,7 +1,7 @@
-name: Compare graph and mixer gaps in three minute-long Linux recordings
+name: Compare joint mixer losses at negotiated PipeWire periods
 on:
   push:
-    branches: [probe/linux-minute-gap-clocks-20261231]
+    branches: [probe/linux-negotiated-loss-coverage-20261231]
 permissions:
   contents: read
 env:
@@ -59,9 +59,10 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --quantum 256 --decode-audio-gaps --aac-edits || failed=1
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --quantum 256 --decode-audio-gaps --aac-edits --extra-encoder --extra-encoder-nice 0 || failed=1
-              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --quantum 256 --decode-audio-gaps --aac-edits --reference-pause || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --extra-encoder --extra-encoder-nice 0 || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 128 --extra-encoder --extra-encoder-nice 0 || failed=1
+              python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 128 || failed=1
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           python3 - "$RUNNER_TEMP/results" <<'PYTHON'
@@ -82,7 +83,7 @@ jobs:
                   for i, part in enumerate(parts):
                       print(f"::notice::GZIP {index} {i}/{len(parts)} {part}")
           PYTHON
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
