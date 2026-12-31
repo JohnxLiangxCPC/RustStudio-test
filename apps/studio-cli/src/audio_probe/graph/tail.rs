@@ -167,6 +167,15 @@ impl Tail {
             "Private gap tail {name}: {} intervals, {remaining} omitted",
             self.0.len()
         )?;
+        // The corrected packet position can differ from the driver's
+        // cycle. Only report the signed distance to an existing trace point.
+        if let Some(gap) = trace.first() {
+            writeln!(
+                out,
+                "Private mix anchor {name}: {} frames from first gap cycle",
+                i128::from(origin) - i128::from(gap.before)
+            )?;
+        }
         for (i, edge) in self.0.iter().enumerate() {
             write!(
                 out,
@@ -231,6 +240,7 @@ mod tests {
         let report = String::from_utf8(out).unwrap();
         assert!(report.contains("system gap trace: 64 intervals, 2 omitted"));
         assert!(report.contains("Private gap tail system: 2 intervals, 0 omitted"));
+        assert!(report.contains("Private mix anchor system: 16640 frames from first gap cycle"));
         assert!(report.contains("Private edge system: 64 65 -128 128 16384 16640 U U U\n"));
         assert!(report.contains("Private edge system: 65 66 128 128 16640 16896 U U U\n"));
         stats.enable_trace();
