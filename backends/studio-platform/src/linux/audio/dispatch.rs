@@ -2140,10 +2140,22 @@ impl DualInput {
         pin: Option<Arc<MicrophonePin>>,
         latency: AudioLatency,
     ) -> io::Result<Self> {
+        Self::open_with_period_policy(pin, latency, false)
+    }
+
+    /// When requested, ask PipeWire to retain the current graph period while
+    /// either input is active. This can delay other clients' latency changes.
+    /// The server still chooses the actual period.
+    pub fn open_with_period_policy(
+        pin: Option<Arc<MicrophonePin>>,
+        latency: AudioLatency,
+        lock_quantum: bool,
+    ) -> io::Result<Self> {
         Self::start(
             pin,
             InputRequest {
                 latency,
+                lock_quantum,
                 #[cfg(feature = "linux-pipewire-verify")]
                 buffers: None,
                 #[cfg(feature = "linux-pipewire-verify")]

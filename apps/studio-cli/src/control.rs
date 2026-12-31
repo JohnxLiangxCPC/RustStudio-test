@@ -282,6 +282,8 @@ impl From<Option<Arc<MicrophonePin>>> for LinuxAudio {
 struct Commands {
     overlay: Mutex<overlay::Track>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    lock_quantum: bool,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     audio_latency: AudioLatency,
     #[cfg(all(
         target_os = "linux",
@@ -400,6 +402,20 @@ impl Shared {
     }
 }
 
+#[cfg(all(test, target_os = "linux", feature = "linux-pipewire"))]
+#[test]
+fn quantum_lock_is_scoped_to_one_session_including_retries() {
+    let fresh = || Control::with_profile(crate::RecordingProfile::FullHd30);
+    let shared = fresh();
+    assert!(shared.clone().with_linux_quantum_lock().is_none());
+    assert!(!shared.linux_quantum_lock());
+    let first = fresh().with_linux_quantum_lock().unwrap();
+    let retry = first.next_attempt();
+    assert!(first.linux_quantum_lock() && retry.linux_quantum_lock());
+    assert_eq!(retry.audio_latency(), shared.audio_latency());
+    assert!(!fresh().linux_quantum_lock());
+}
+
 impl Control {
     /// Oldest thumbnail the UI may take, including its RGB conversion time.
     pub const PREVIEW_MAX_AGE: Duration = Duration::from_millis(200);
@@ -442,6 +458,19 @@ impl Control {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub fn audio_latency(&self) -> AudioLatency {
         self.0.commands.audio_latency
+    }
+
+    /// Opt in before sharing the recording session. Retries keep this request.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn with_linux_quantum_lock(mut self) -> Option<Self> {
+        let shared = Arc::get_mut(&mut self.0)?;
+        Arc::get_mut(&mut shared.commands)?.lock_quantum = true;
+        Some(self)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn linux_quantum_lock(&self) -> bool {
+        self.0.commands.lock_quantum
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]

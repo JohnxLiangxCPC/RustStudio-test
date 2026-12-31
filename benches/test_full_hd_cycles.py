@@ -41,6 +41,35 @@ def observe(log=LOG, *, absent=False, count=1, timed=False, rises=(3, 5), both=F
 
 
 class CycleLoss(unittest.TestCase):
+    def test_clock_partition_splits_shared_loss_at_both_edges(self):
+        from full_hd_cycles import clock_partition
+        def track(left, right):
+            return dict(gaps=[dict(start=0, frames=100, driver_minus_raw_start=left,
+                                   driver_minus_raw_end=right-100)])
+        item = dict(start=5, frames=90, system=dict(gaps=[0]), microphone=dict(gaps=[0]))
+        mix = dict(system_only=0, microphone_only=0, shared=90, ranges=[item])
+        tracks = dict(system=track(10, 65), microphone=track(40, 90))
+        self.assertEqual(clock_partition(mix, tracks)["shared"],
+                         dict(neither=10, system=30, both=25, microphone=25))
+        for window in ((65, 90), (65, 65)):
+            tracks["microphone"] = track(*window)
+            self.assertNotIn("both", clock_partition(mix, tracks)["shared"])
+        tracks["microphone"] = track(15, 12)
+        self.assertEqual(clock_partition(mix, tracks)["shared"], dict(unknown=90))
+        item["microphone"]["gaps"] = []
+        self.assertEqual(clock_partition(mix, tracks)["shared"], dict(unmatched=90))
+        item["system"]["gaps"] = [0, 1]
+        self.assertEqual(clock_partition(mix, tracks)["shared"], dict(ambiguous=90))
+        with self.assertRaisesRegex(ValueError, "accounting"):
+            clock_partition(dict(mix, shared=89), tracks)
+
+    def test_driver_clock_partition_never_assumes_a_legacy_origin(self):
+        from full_hd_cycles import packet_only
+        self.assertEqual(packet_only(LOG, 2000)["clock_partition"]["microphone_only"], dict(unknown=520))
+        text = LOG+"\nMix anchor microphone: -20 frames from first gap cycle"
+        self.assertEqual(packet_only(text, 2000)["clock_partition"]["microphone_only"],
+                         dict(microphone=220, neither=300))
+
     def test_anchor_compares_graph_window_with_mixer_positions(self):
         self.assertNotIn("clock_overlap", observe())
         mic = observe(LOG+"\nMix anchor microphone: -20 frames from first gap cycle")

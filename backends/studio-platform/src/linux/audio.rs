@@ -65,6 +65,7 @@ pub enum AudioLatency {
 #[derive(Clone, Copy, Default)]
 struct InputRequest {
     latency: AudioLatency,
+    lock_quantum: bool,
     #[cfg(feature = "linux-pipewire-verify")]
     buffers: Option<u8>,
     #[cfg(feature = "linux-pipewire-verify")]
@@ -561,6 +562,9 @@ impl Input {
             *pw::keys::NODE_LATENCY => request.latency.node_latency(),
             "node.dont-fallback" => "true",
         };
+        if request.lock_quantum {
+            props.insert("node.lock-quantum", "true");
+        }
         if endpoint == Endpoint::System {
             props.insert(*pw::keys::STREAM_CAPTURE_SINK, "true");
         } else if let Some(watch) = watch {

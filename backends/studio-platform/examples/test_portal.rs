@@ -456,6 +456,7 @@ fn main() -> std::process::ExitCode {
             Some(
                 "trace-segments"
                     | "trace-edits"
+                    | "trace-lock-edits"
                     | "trace-slices"
                     | "trace-hardware"
                     | "trace-nice"
@@ -464,7 +465,13 @@ fn main() -> std::process::ExitCode {
         ) {
             assert!(destination.is_some(), "gap tracing requires a recording");
             command.arg("--trace-gaps");
-            if scenario == "trace-edits" || scenario == "trace-nice-edits" {
+            if scenario == "trace-lock-edits" {
+                command.arg("--lock-quantum");
+            }
+            if scenario == "trace-edits"
+                || scenario == "trace-nice-edits"
+                || scenario == "trace-lock-edits"
+            {
                 command.arg("--aac-edits");
             }
         }
