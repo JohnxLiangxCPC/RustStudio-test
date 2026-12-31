@@ -120,6 +120,57 @@ def edited_window_pcm(separate, continuous, frames):
     return padded
 
 
+def player_windows(parts, segments, lengths, continuous, *, exact=False, microphone_marker=None):
+    """Keep file-tail padding out of the comparison, without moving the cuts."""
+    from array import array
+    import math
+    from linux_cut_players import differences, peaks
+    from retry_edits import trim
+
+    frames = sum(lengths)-LEAD_IN
+    if (not lengths or frames < SHORT or min(lengths) < SHORT or
+            len(continuous) != 2048*((sum(lengths)+1023)//1024) or not all(map(math.isfinite, continuous))):
+        raise ValueError("invalid player reference")
+    played = array("f")
+    raw = array("f")
+    files = []
+    for samples, segment, size in zip(parts, segments, lengths, strict=True):
+        if not all(map(math.isfinite, samples)):
+            raise ValueError("nonfinite player output")
+        start = len(played)//2
+        offset = len(raw)//2-start
+        raw.extend(samples)
+        presented = trim(samples, size, 0 if exact else segment["padding"])
+        played.extend(presented)
+        change = differences(presented, continuous[2*start:2*(start+size)])
+        files.append(dict(frames=len(samples)//2, offset=offset,
+                          raw_peak=max(peaks(raw, continuous, start, SHORT)),
+                          peak=max(peaks(played, continuous, start, size)), **change))
+    padded = edited_window_pcm(played, continuous, frames)
+    reference = weak_stereo_windows(continuous, frames, microphone_marker=microphone_marker)
+    actual = weak_stereo_windows(padded, frames, microphone_marker=microphone_marker)
+    changed = {}
+    for name in LABELS:
+        for side in ("left", "right"):
+            old, new = set(reference[name][side]), set(actual[name][side])
+            if old != new:
+                changed[name+"_"+side] = dict(added=sorted(new-old), removed=sorted(old-new))
+    return dict(files=files, changed=changed)
+
+
+def players(folder, segments, lengths, continuous, marker):
+    from full_hd_gst import play
+    from linux_cut_players import mpv
+
+    paths = [folder/f"{n+1:05d}.mp4" for n in range(len(segments))]
+    results = {name: player_windows(map(reader, paths), segments, lengths, continuous, microphone_marker=marker)
+               for name, reader in (("mpv", mpv), ("gst", play))}
+    trimmed = (mpv(path, edit=(s["leading"], length))
+               for path, s, length in zip(paths, segments, lengths, strict=True))
+    results["mpv_trim"] = player_windows(trimmed, segments, lengths, continuous, exact=True, microphone_marker=marker)
+    return results
+
+
 def paired_marker(separate, continuous, sizes, frames, offset, channel, *, system_hz=660, edited=False):
     """Compare the same unpadded channel window, including partial overlaps with AAC starts."""
     end = frames+LEAD_IN
@@ -181,6 +232,8 @@ def review(row, text, first, saved, inspect):
             length = (sum(s["video_packets"] for s in segments)-1)*1600
             windows = length//SHORT
             if edited:
+                if row.get("players"):
+                    result["players"] = players(path, segments, counts, continuous, marker)
                 separate = edited_window_pcm(separate, continuous, length)
             if row.get("input_marker"):
                 from lite_input_marker import check_input, original_marker
@@ -240,9 +293,14 @@ def review(row, text, first, saved, inspect):
 
 
 def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=False, repeat=None,
-        system_hz=660, retry_delay_ms=300, first_delay_ms=200, input_marker=False, aac_edits=False):
+        system_hz=660, retry_delay_ms=300, first_delay_ms=200, input_marker=False, aac_edits=False,
+        players=False):
     from pipewire_retry_recording import trial
     row = dict(lite_pause_retry=case)
+    if players:
+        if not aac_edits:
+            raise ValueError("players require --aac-edits")
+        row["players"] = True
     if aac_edits:
         if system_hz != 660:
             raise ValueError("edited AAC retry analysis expects the 660 Hz system tone")
@@ -293,6 +351,7 @@ if __name__ == "__main__":
     parser.add_argument("--repeat", choices=("first", "retry", "both"), help="repeat the selected temporary outage")
     parser.add_argument("--system-hz", type=int, choices=(660, 2640), default=660)
     parser.add_argument("--input-marker", action="store_true")
+    parser.add_argument("--players", action="store_true", help="compare edited audio in mpv and GStreamer")
     parser.add_argument("--aac-edits", action="store_true", help="check edited MP4s and both Lite reports")
     parser.add_argument("--first-delay-ms", type=int, choices=(100, 200), default=200)
     parser.add_argument("--retry-delay-ms", type=int, choices=(140, 300), default=300)
@@ -301,4 +360,4 @@ if __name__ == "__main__":
                          packet_edges=args.packet_edges, right_first=args.right_first, repeat=args.repeat,
                          system_hz=args.system_hz, retry_delay_ms=args.retry_delay_ms,
                          first_delay_ms=args.first_delay_ms, input_marker=args.input_marker,
-                         aac_edits=args.aac_edits)))
+                         aac_edits=args.aac_edits, players=args.players)))

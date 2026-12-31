@@ -34,6 +34,40 @@ class LitePauseRetry(unittest.TestCase):
             with self.assertRaises(ValueError):
                 edited_window_pcm(short, raw, frames)
 
+    def test_playback_uses_file_local_edits_without_realigning_a_shift(self):
+        from array import array
+        from lite_pause_retry import player_windows
+
+        blank = array("f", [0.])
+        ref = blank * (6*2048)
+        ref[9601] = 0.75
+        lengths = [4800, 960]
+        segments = [dict(padding=320), dict(padding=384)]
+        first, second = ref[:9600], ref[9600:11520]
+        raw = first + blank*640
+
+        def check(parts, **options):
+            return player_windows(parts, segments, lengths, ref, **options)
+
+        measured = check([raw, second])
+        self.assertEqual(measured["changed"], {})
+        a, b = measured["files"]
+        self.assertEqual([a["frames"], b["offset"], b["raw_peak"], b["peak"]], [5120, 320, .75, 0.])
+        second[1] = 0.
+        b = check([first, second], exact=True)["files"][1]
+        self.assertEqual([b["count"], b["first"], b["last"], b["peak"]], [1, 0, 0, .75])
+        with self.assertRaises(ValueError):
+            check([raw, second], exact=True)
+        for parts in ([first], [first, second, second], [first, second[:-2]],
+                      [raw+blank*2, second], [first, second+array("f", [float("nan"), 0.])]):
+            with self.assertRaises(ValueError):
+                check(parts)
+
+    def test_players_require_edited_audio(self):
+        from lite_pause_retry import run
+        with self.assertRaisesRegex(ValueError, "players require"):
+            run(None, None, "mic", players=True)
+
     def test_original_needs_a_return_before_the_terminal_loss(self):
         self.assertEqual(interrupted(self.weak, 96, "microphone"), [[26, 44], [72, 96]])
         self.weak["microphone"]["right"] = list(range(26, 44))
