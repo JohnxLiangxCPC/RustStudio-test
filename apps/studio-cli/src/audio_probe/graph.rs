@@ -291,7 +291,7 @@ fn write_native_poll(
                     for skip in skips {
                         write!(out, " {skip}")?;
                     }
-                    #[cfg(any(feature = "linux-pipewire-verify", feature = "linux-wait-trace"))]
+                    #[cfg(feature = "linux-wait-trace")]
                     if let Some((index, lead)) = work.last_route_entry {
                         write!(
                             out,
