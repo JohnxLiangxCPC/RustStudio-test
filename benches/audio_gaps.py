@@ -361,6 +361,10 @@ def interrupted_coverage(report, *, require_classes=False):
         if details.keys() != totals.keys() - {"Both inputs"}:
             raise ValueError("incomplete interrupted loss counters")
     result = dict(missing=totals, breakdown=details)
+    if inputs := input_publications(lines, totals):
+        result["input_publication"] = inputs
+    if shared := shared_publication(lines, totals.get("Both inputs", 0)):
+        result["shared_publication"] = shared
     if not ranges:
         return result
     position = start + len(totals) + len(loss_rows)

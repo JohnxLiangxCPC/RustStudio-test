@@ -164,6 +164,39 @@ class RotationDelay(unittest.TestCase):
         with self.assertRaises(ValueError):
             timeout_mix(report(59200, 60000), 60, 74, 73)
 
+    def test_timeout_loss_crosses_saved_end_then_rejection_and_carry(self):
+        from rotation_timing import timeout_mix
+
+        def report(start=68720, length=1800):
+            ms = (length + 47) // 48
+            saved = max(0, 68800-start)
+            location = (f"Published gap range: 00002.mp4 frame {start+1600-49152} to "
+                        "00002.mp4 frame 21248 (end excluded)\n" if saved else "")
+            return ("Published mix (48000 Hz, end excluded): 0..68800 of 70560 stereo frames, "
+                    "1760 after the published range\n"
+                    "Interrupted mix (48 kHz, before volume). May include unsaved audio.\n"
+                    f"Microphone missing {length} frames ({ms} ms), longest {ms} ms at 0:00:01.{start//48-1000:03}\n"
+                    f"Microphone loss in frames: expired 0, holes {length}, underrun 0 (0 arrived late)\n"
+                    f"Interrupted input coverage: 70560 mixed, 0 preroll, {length} incomplete, "
+                    f"longest {length} from {start} at 48000 Hz\n"
+                    f"Longest input gap (stereo frames): {saved} in published MP4s, {length-saved} outside\n"
+                    f"{location}Microphone input loss (stereo frames): {saved} in published MP4s, "
+                    f"{length-saved} outside")
+
+        def read(text):
+            return timeout_mix(text, 30, 43, 43, [48, 21])["loss"]
+
+        loss = read(report())
+        gap = loss["longest"]
+        self.assertEqual((gap["saved"], gap["rejected"], gap["carry"]), (80, 1600, 120))
+        self.assertEqual(loss["inputs"]["microphone"]["outside"], dict(minimum=1720, maximum=1720))
+        self.assertEqual(read(report(70410, 100))["longest"]["files"], [])
+        for bad in (report().replace("21248", "21249"), report().replace("80 in", "79 in"),
+                    report().replace("80 in published MP4s, 1720 outside", "79 in published MP4s, 1721 outside"),
+                    report().split("Microphone input loss")[0]):
+            with self.assertRaises(ValueError):
+                read(bad)
+
     def test_rejection_clock_must_match_slot_and_cover_the_retry(self):
         from rotation_timing import retry_clock
         blocked = dict(slot=74, elapsed_ns=101)

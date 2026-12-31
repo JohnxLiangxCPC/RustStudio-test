@@ -2295,6 +2295,13 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 if split is not None:
                     split.append(sample(handle))
                 clients = restore_links(routes, row, reconnect)
+            elif external is not None and row.get("sync_timeout") and row.get("timeout_cut"):
+                route = ROUTES[row["timeout_cut"]]
+                link(*route, "-d")
+                try:
+                    time.sleep(.065)
+                finally:
+                    link(*route)
             elif native_priority is not None and row.get("reference_ms"):
                 row["stage"] = "reference-pause"
                 row["pause"] = pause_recorder(task, proc, portal, cli, row["reference_ms"])

@@ -26,10 +26,11 @@ def plans(*, sync_phases=False, sync_thread=False):
                    **(dict(sync_thread=True) if sync_thread else {}))
 
 
-def timeout_plans():
+def timeout_plans(*, interrupt=False):
     for number, load in enumerate((None, 0, 0, None), 1):
         yield dict(number=number, fps=60, nice=0, external_nice=load, worker_nice=0, period=256,
-                   pause="timeout", sync_timeout=True)
+                   pause="timeout", sync_timeout=True,
+                   **(dict(timeout_cut="microphone" if number in (1, 3) else "system") if interrupt else {}))
 
 
 def pressure_plans():
@@ -45,6 +46,10 @@ def check(row):
     if row.get("sync_timeout"):
         if row.get("pause") != "timeout" or row.get("timeout", {}).get("slot") != 74:
             raise ValueError("missing controlled queue timeout")
+        if cut := row.get("timeout_cut"):
+            loss = row["mix"]["loss"]
+            if not loss or loss["inputs"].get(cut, {}).get("saved", {}).get("minimum", 0) < 480:
+                raise ValueError("missing published input interruption")
         return
     rotation = row["rotation"]
     if rotation["segment"] != 1 or rotation["next_queue_ns"] is None:
@@ -127,12 +132,13 @@ if __name__ == "__main__":
     parser.add_argument("cli", type=Path)
     parser.add_argument("portal", type=Path)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--timeout-loss", action="store_true", help="interrupt one input before a sync timeout")
     group.add_argument("--sync-timeout", action="store_true", help="verify the accepted prefix at a queue timeout")
     group.add_argument("--sync-pressure", action="store_true", help="compare producer retries at 30 and 60 fps")
     group.add_argument("--sync-thread", action="store_true", help="compare sleep and CPU time in encoding and drain")
     group.add_argument("--sync-phases", action="store_true", help="delay sync in each of the three MP4 files")
     args = parser.parse_args()
     cases = pressure_plans() if args.sync_pressure else plans(sync_phases=args.sync_phases, sync_thread=args.sync_thread)
-    if args.sync_timeout:
-        cases = timeout_plans()
+    if args.sync_timeout or args.timeout_loss:
+        cases = timeout_plans(interrupt=args.timeout_loss)
     raise SystemExit(run_cases(args.cli.resolve(), args.portal.resolve(), cases))

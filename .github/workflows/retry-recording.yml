@@ -1,7 +1,7 @@
-name: Measure shared PipeWire xrun counts up to Linux queue rejection
+name: Locate one interrupted PipeWire input before the Linux queue timeout
 on:
   push:
-    branches: [probe/linux-queue-xrun-window-20261231]
+    branches: [probe/linux-timeout-input-loss-20261231]
 permissions:
   contents: read
 env:
@@ -59,27 +59,11 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from rotation_delay import VARIABLE, UnexpectedQueueTimeout
-          from native_external_load import run
-          import os
+          from rotation_delay import timeout_plans, run
           errors=0
-          for n,(fps,load) in enumerate(((30,None),(60,0),(60,None),(30,0)),1):
-              plan=dict(number=n,fps=fps,period=256,nice=0,worker_nice=0,external_nice=load,sync_pressure=True,pause="overload")
+          for plan in timeout_plans(interrupt=True):
               try:
-                  os.environ[VARIABLE]="overload"
-                  try:
-                      run(Path("/probe"),Path("/portal"),plan)
-                  except UnexpectedQueueTimeout as event:
-                      prefix=event.prefix
-                      assert prefix["pictures"]==(43 if fps==30 else 74)
-                      assert prefix["timeout"]["slot"]==prefix["pictures"] and prefix["segments"]==2
-                      assert prefix["sync_overlap"]["segment"]==1
-                      assert prefix["syncs"]["encoding"]["thread"]["sync_ns"]>=600000000
-                      result=dict(plan,stage="complete",recorder_exit=1,recovery="failed",**prefix)
-                  else:
-                      raise ValueError("expected a failed pressure take")
-                  finally:
-                      os.environ.pop(VARIABLE,None)
+                  result=run(Path("/probe"),Path("/portal"),plan)
                   print(json.dumps(result,separators=(",",":"), allow_nan=False), flush=True)
               except Exception as error:
                   errors+=1

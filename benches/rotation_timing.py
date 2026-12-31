@@ -162,7 +162,53 @@ def sync_overlap(output, syncs, blocked, *, required=False):
     return dict(segment=segment, elapsed_us=elapsed, total_us=total, retry_overlap_us=overlap)
 
 
-def timeout_mix(output, fps, submitted, decoded):
+def timeout_loss(measured, interval, rejected_end, packets):
+    """Intersect the longest loss with the decoded prefix and both unsaved regions."""
+    from audio_gaps import check_gap_publication, file_ranges
+    from recording_content import LEAD_IN
+
+    if not measured:
+        return None
+    coverage = measured.get("coverage")
+    if not coverage or not packets:
+        raise ValueError("missing timeout loss coverage")
+    gap = coverage["longest_incomplete_gap"]
+    begin = gap["start"]
+    stop = begin + gap["frames"]
+    end, mixed = interval["end"], interval["mixed_frames"]
+    lengths = [n * 1024 for n in packets]
+    if not 0 <= sum(lengths) - LEAD_IN - end < 1024:
+        raise ValueError("invalid timeout AAC duration")
+    saved = max(0, min(stop, end) - begin)
+    rejected = max(0, min(stop, rejected_end) - max(begin, end))
+    carry = max(0, stop - max(begin, rejected_end))
+    files = file_ranges(lengths, LEAD_IN + begin, saved) if saved else []
+    check_gap_publication(measured.get("publication"), gap["frames"], files)
+    longest = dict(gap, saved=saved, rejected=rejected, carry=carry, files=files)
+
+    # Never infer the location of additional gaps from the longest one.
+    inputs = {}
+    for label, total in measured["missing"].items():
+        if label == "Both inputs":
+            name, bounds = "shared", measured.get("shared_publication")
+        else:
+            name = label.lower()
+            bounds = measured.get("input_publication", {}).get(name)
+        if not bounds:
+            raise ValueError("missing timeout loss bounds")
+        low, high = bounds["minimum"], bounds["maximum"]
+        # Each loss is a subset of the incomplete union. At least the
+        # longest gap's known portions have to fit on their respective sides.
+        extra = coverage["incomplete_frames"] - total
+        if (low < max(0, total - (mixed - end)) or high > min(total, end)
+                or high < saved - extra or low > total - (rejected + carry - extra)):
+            raise ValueError("inconsistent timeout loss bounds")
+        inputs[name] = dict(saved=bounds, outside=dict(minimum=total-high, maximum=total-low))
+    return dict(incomplete=coverage["incomplete_frames"], longest=longest, inputs=inputs,
+                breakdown=measured["breakdown"])
+
+
+def timeout_mix(output, fps, submitted, decoded, packets=None):
     """Keep the rejected interval and any mixer carry outside saved audio."""
     from audio_gaps import interrupted_coverage
     from segment_tools import published_mix_range
@@ -181,7 +227,8 @@ def timeout_mix(output, fps, submitted, decoded):
     if not 0 <= carry < 480:
         raise ValueError("queue timeout needs exactly one rejected interval")
     return dict(interval, rejected_end=rejected_end, carry_frames=carry,
-                reported_missing=measured["missing"] if measured else None)
+                reported_missing=measured["missing"] if measured else None,
+                loss=timeout_loss(measured, interval, rejected_end, packets))
 
 
 def retry_clock(output, blocked):
@@ -237,7 +284,10 @@ def queue_timeout(output, folder, fps, *, controlled=True):
     overlap = sync_overlap(output, syncs, blocked, required=controlled)
     audio = {}
 
+    packets = []
+
     def verify_end(_segments, _counts, separate, continuous):
+        packets.extend(s["audio_packets"] for s in _segments)
         frames = saved * (48000 // fps)
         audio.update(independent=audio_end(separate, frames), continuous=audio_end(continuous, frames))
 
@@ -246,7 +296,7 @@ def queue_timeout(output, folder, fps, *, controlled=True):
         raise ValueError("missing decoded audio at timeout")
     if decoded["segments"] != segments or decoded["pictures"] != saved:
         raise ValueError("incomplete queue timeout prefix")
-    mix = timeout_mix(output, fps, saved, decoded["pictures"])
+    mix = timeout_mix(output, fps, saved, decoded["pictures"], packets)
     state = snapshot or {}
     return dict(timeout=blocked, recovered=phases.get("recovered"), pending=state.get("pending"),
                 active_frame=state.get("active_frame"), active_ms=state.get("active_ms"), syncs=syncs,
