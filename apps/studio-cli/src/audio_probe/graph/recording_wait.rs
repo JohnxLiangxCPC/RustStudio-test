@@ -562,7 +562,58 @@ fn classify(
     (counts.each_ref().map(Counts::total) == totals).then_some(counts)
 }
 
-fn input(report: &AudioReport, index: usize, missing: u64, both: u64) -> Option<[Counts; 2]> {
+struct PendingReads {
+    frames: u64,
+    matched: u64,
+    long: u64,
+    timed: u64,
+}
+
+impl PendingReads {
+    // Classify only pending reads within joint misses. Even a packet that
+    // returned after the mix deadline may have skipped these positions.
+    fn measure(
+        reads: &[studio_core::audio::SharedRead],
+        index: usize,
+        jumps: &[Jump],
+        timeline: Range<u64>,
+    ) -> Option<Self> {
+        let ranges: Vec<_> = reads
+            .iter()
+            .filter(|row| row.states[index] == studio_core::audio::GapState::Underrun)
+            .map(|row| row.range.clone())
+            .collect();
+        if ranges.is_empty() {
+            return None;
+        }
+        let frames = ranges.iter().try_fold(0u64, |total, r| {
+            total.checked_add(r.end.checked_sub(r.start)?)
+        })?;
+        let [loss, _] = classify(&ranges, &[], jumps, timeline, [frames, 0])?;
+        let timed = loss.long + loss.shorter;
+        Some(Self {
+            frames,
+            matched: timed + loss.unknown,
+            long: loss.long,
+            timed,
+        })
+    }
+
+    fn write(&self, out: &mut impl Write, name: &str) -> io::Result<()> {
+        writeln!(
+            out,
+            "{name} pending during shared loss: {} of {} mix frames also fall inside a unique packet timestamp gap. Capture runnable wait reached one packet period for {} of {} frames with timing.",
+            self.matched, self.frames, self.long, self.timed
+        )
+    }
+}
+
+fn input(
+    report: &AudioReport,
+    index: usize,
+    missing: u64,
+    both: u64,
+) -> Option<([Counts; 2], Option<PendingReads>)> {
     let levels = &report.levels;
     let origin = levels.origin?;
     let (shared, omitted) = levels.shared.trace()?;
@@ -589,13 +640,19 @@ fn input(report: &AudioReport, index: usize, missing: u64, both: u64) -> Option<
     let (ranges, 0) = levels.input_masks.as_ref()?[index].trace()? else {
         return None;
     };
-    classify(
+    let timeline = origin..origin.checked_add(report.expected)?;
+    let counts = classify(
         ranges,
         shared,
         &jumps,
-        origin..origin.checked_add(report.expected)?,
+        timeline.clone(),
         [missing.checked_sub(both)?, both],
-    )
+    )?;
+    let pending = levels
+        .shared
+        .shared_reads_outside_holes()
+        .and_then(|reads| PendingReads::measure(reads, index, &jumps, timeline));
+    Some((counts, pending))
 }
 
 // A single timestamp jump may span both loss classes and several disjoint
@@ -812,7 +869,7 @@ pub(in crate::audio_probe) fn recording_waits(
         if let Some(pairs) = &source.dispatch.graph.ready_pairs {
             pairs.write_comparison(out, name, source.stamps.packets, gaps)?;
         }
-        let Some(mut counts) = input(report, i, missing, both) else {
+        let Some((mut counts, pending)) = input(report, i, missing, both) else {
             writeln!(
                 out,
                 "{name} capture wait overlap unavailable (incomplete trace)."
@@ -822,6 +879,9 @@ pub(in crate::audio_probe) fn recording_waits(
             raw.write_last_pause(out, name, gaps, report.levels.origin, report.expected)?;
             continue;
         };
+        if let Some(pending) = pending {
+            pending.write(out, name)?;
+        }
         packets[i] = std::mem::take(&mut counts[1].packets);
         if let Some(trace) = &source.dispatch.graph.trace {
             write_adjacent(out, name, trace)?;
@@ -983,6 +1043,41 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "Microphone EMPTY declarations for 13 missing mix frames. Covered 4, outside 4, unknown 5.\n"
+        );
+    }
+
+    #[test]
+    fn pending_reads_count_unique_packet_gaps_even_without_scheduler_samples() {
+        use studio_core::audio::{GapState::*, SharedRead};
+        let row = |range, states| SharedRead { range, states };
+        let reads = [
+            row(100..110, [Underrun, Hole]),
+            row(110..120, [Underrun, Underrun]),
+            row(120..130, [Expired, Underrun]),
+        ];
+        let jumps = [
+            jump(100..115, None),
+            jump(108..110, Some(0)),
+            jump(115..123, Some(10_666_667)),
+            jump(125..130, Some(10_666_666)),
+        ];
+        let system = PendingReads::measure(&reads, 0, &jumps, 100..130).unwrap();
+        let mic = PendingReads::measure(&reads, 1, &jumps, 100..130).unwrap();
+        assert_eq!(
+            (system.frames, system.matched, system.long, system.timed),
+            (20, 18, 5, 5)
+        );
+        assert_eq!(
+            (mic.frames, mic.matched, mic.long, mic.timed),
+            (20, 18, 8, 13)
+        );
+        assert!(PendingReads::measure(&reads, 1, &jumps, 100..129).is_none());
+        assert!(PendingReads::measure(&reads[..1], 1, &jumps, 100..130).is_none());
+        let mut out = Vec::new();
+        system.write(&mut out, "System audio").unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "System audio pending during shared loss: 18 of 20 mix frames also fall inside a unique packet timestamp gap. Capture runnable wait reached one packet period for 5 of 5 frames with timing.\n"
         );
     }
 
