@@ -1,7 +1,7 @@
-name: Check uncovered audio losses near recording boundaries
+name: Check normal scheduling slice support for private workloads
 on:
   push:
-    branches: [probe/worker-coverage-20261231]
+    branches: [probe/fair-slice-capability-20261231]
 permissions:
   contents: read
 env:
@@ -15,12 +15,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify driver intervals and counter bounds
-        shell: bash
+      - name: Confirm slice readback on an isolated sleep process
         run: |
-          cd benches
-          python3 -B -m unittest test_full_hd_one_packet test_full_hd_preceding test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_empty_schedule test_recording_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
-            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
+          docker run --rm debian:trixie-slim sh -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends util-linux
+            uname -r
+            chrt --version
+            sleep 8 &
+            child=$!
+            grep -E "^(se.slice|policy|prio)" /proc/$child/sched
+            chrt -p "$child"
+            chrt --other --sched-runtime 500000 --pid 0 "$child"
+            grep -E "^(se.slice|policy|prio)" /proc/$child/sched
+            chrt -p "$child"
+          ' 2>&1 | tail -18 | sed 's/^/::notice::/'
