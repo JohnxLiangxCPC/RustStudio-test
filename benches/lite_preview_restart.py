@@ -40,7 +40,7 @@ def lengths(text, removed):
             raise ValueError(f"unexpected native packet lengths or absent gap on preview {index}: {selected[-1]}")
         if any(ds > s2 or dm > m2 for (_, _, ds, dm), (_, _, s2, m2) in zip(selected, selected[1:])):
             raise ValueError("missing frame totals decreased during preview")
-        result.append(dict(system=period, microphone=period, readings=len(selected),
+        result.append(dict(system=selected[-1][0], microphone=selected[-1][1], readings=len(selected),
                            last_missing=list(selected[-1][2:])))
     return result
 

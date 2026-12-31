@@ -9,14 +9,14 @@ mod fonts;
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 mod live_activity;
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
-mod preview_restart;
-#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 mod live_files;
 mod local_keys;
 mod mix_warning;
 mod preferences;
 mod preview_latency;
 mod preview_poll;
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+mod preview_restart;
 mod preview_upload;
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 mod repeat;

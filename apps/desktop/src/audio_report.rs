@@ -2675,3 +2675,53 @@ mod tests {
         assert!(!visible(&mut app));
     }
 }
+
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+fn preview_periods(
+    lengths: [Option<u64>; 2],
+    missing: [u64; 2],
+    request: studio_platform::linux::audio::AudioLatency,
+    steady: bool,
+) -> String {
+    let setting = if steady { "on" } else { "off" };
+    let mut text = format!("Keep audio period steady  ·  {setting} (preview request)");
+    let mut short = false;
+    for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+        if let Some(frames) = lengths[i].filter(|&n| n > 0) {
+            write!(
+                text,
+                "\n{name}  ·  Latest packet duration {:.2} ms",
+                frames as f64 / 48.0
+            )
+            .unwrap();
+            short |= missing[i] != 0 && frames < request as u64;
+        }
+    }
+    if short {
+        text.push_str("\nAn input with gaps had a shorter latest packet than requested. Packet sizes can change.");
+        if steady {
+            text.push_str(" Try pausing other low-latency playback before reopening preview.");
+        } else {
+            text.push_str(" Compare gaps with other low-latency playback paused.");
+        }
+    }
+    text
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+pub(super) fn preview_hover_periods(
+    lengths: [Option<u64>; 2],
+    missing: [u64; 2],
+    request: studio_platform::linux::audio::AudioLatency,
+    steady: bool,
+) -> String {
+    // Latest lengths may have changed since the gap. Avoid displaying
+    // a healthy peer's shorter packet beside the affected input's loss.
+    let affected = std::array::from_fn(|i| lengths[i].filter(|_| missing[i] > 0));
+    let periods = preview_periods(affected, missing, request, steady);
+    format!(
+        "Requested per input  ·  {} frames ({:.2} ms)\n{periods}",
+        request as u32,
+        f64::from(request as u32) / 48.0
+    )
+}

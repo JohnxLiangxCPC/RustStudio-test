@@ -35,6 +35,21 @@ pub(super) fn exercise(ctx: &egui::Context, app: &mut Desktop, markers: &Path) {
                     label,
                     format!("Packet frames  ·  System {system}  ·  Mic {mic}")
                 );
+                let hover = super::audio_report::preview_hover_periods(
+                    [Some(system), Some(mic)],
+                    [s, m],
+                    signal.audio_latency(),
+                    signal.linux_quantum_lock(),
+                );
+                assert!(hover.contains("960 frames (20.00 ms)"));
+                assert!(hover.contains("on (preview request)"));
+                assert!(hover.contains("before reopening preview"));
+                for (name, frames, missing) in [("System audio", system, s), ("Microphone", mic, m)]
+                {
+                    let duration = frames as f64 / 48.0;
+                    let line = format!("{name}  ·  Latest packet duration {duration:.2} ms");
+                    assert_eq!(hover.contains(&line), missing > 0);
+                }
                 println!("Preview lengths {attempt} {system} {mic} {s} {m}");
                 observed += 1;
             }
