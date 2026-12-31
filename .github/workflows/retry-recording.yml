@@ -1,7 +1,7 @@
 name: Compare input signals and packet retrieval across shared gaps
 on:
   push:
-    branches: [probe/linux-shared-return-order-20261231]
+    branches: [probe/linux-shared-return-replay-20261231]
 permissions:
   contents: read
   checks: read
@@ -24,7 +24,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
-          for job in 163910960986 163911150982; do
+          for job in 163903770415 163905132147 163914777747; do
             gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/parts"
             python3 - "$RUNNER_TEMP/parts" > "$RUNNER_TEMP/takes" <<'PY'
           import base64, gzip, json, sys
