@@ -1,7 +1,7 @@
 name: Verify Linux Lite advice for a single affected input
 on:
   push:
-    branches: [probe/single-input-workload-20261231]
+    branches: [probe/verify-single-input-empty-20261231]
 permissions:
   contents: read
 env:

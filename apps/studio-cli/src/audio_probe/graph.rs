@@ -517,6 +517,7 @@ pub(super) struct Stats {
     unmarked_gap_frames: u128,
     widest_unmarked_frames: u64,
     pause_marked: u64,
+    empty_marked: u64,
     pause_gap_frames: u128,
     pause_empty_marked: u64,
     pause_empty_positioned: u128,
@@ -580,6 +581,7 @@ impl Stats {
             unmarked_gap_frames: self.unmarked_gap_frames,
             widest_unmarked_frames: self.widest_unmarked_frames,
             pause_marked: self.pause_marked,
+            empty_marked: self.empty_marked,
             pause_gap_frames: self.pause_gap_frames,
             pause_empty_marked: self.pause_empty_marked,
             pause_empty_positioned: self.pause_empty_positioned,
@@ -1030,6 +1032,7 @@ impl Stats {
             self.pause_gap_frames += u128::from(timestamp - length);
         }
         if current.native.reasons.has_empty_chunk() {
+            self.empty_marked += 1;
             let _ = self.observe_empty_span(
                 first,
                 timestamp - length,

@@ -176,6 +176,7 @@ pub struct GraphGaps {
     pub widest_unmarked_frames: u64,
     /// Forward gaps with a stream pause marker, possibly overlapping EMPTY.
     pub pause_marked: u64,
+    pub empty_marked: u64,
     /// Full widths of those raw gaps, including any overlapping EMPTY markers.
     /// A pause need not account for the entire gap or survive mixing.
     pub pause_gap_frames: u128,
