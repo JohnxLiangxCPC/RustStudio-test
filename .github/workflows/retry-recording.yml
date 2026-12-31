@@ -1,7 +1,7 @@
-name: Audit repeated timestamps without repairing failed profiles
+name: Verify CLI capture evidence separately after clock rejection
 on:
   push:
-    branches: [probe/review-repeated-profiles-20261231]
+    branches: [probe/linux-profile-audit-both-orders-20261231]
 permissions:
   contents: read
   checks: read
@@ -20,11 +20,56 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
+          python3 -B -m unittest test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
             tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Read only synthetic measurements from the completed test job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164039373908" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '6da1c84e9af27f9701ec2c1410d3e2338beadc80 failure'
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164039373908/annotations?per_page=100" > "$RUNNER_TEMP/notes"
+      - name: Check four real capture reports together
+        run: |
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,5):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          (folder/"recordings.json").write_text(json.dumps(dict(takes=rows)))
+          PY
+          python3 -B benches/full_hd_repeat_report.py "$RUNNER_TEMP/recordings.json" > "$RUNNER_TEMP/report" 2>"$RUNNER_TEMP/err" || {
+            tail -5 "$RUNNER_TEMP/err" | cut -c1-160 | sed 's/^/::error::/'
+            exit 1
+          }
+          jq -c '.[]' "$RUNNER_TEMP/report" | sed 's/^/::notice::/'
+          python3 -B - "$RUNNER_TEMP/recordings.json" <<'PY'
+          import json,sys
+          sys.path.insert(0,"benches")
+          from capture_slice_report import compare,measure
+          from capture_slice_xruns import partition
+          rows=json.load(open(sys.argv[1]))["takes"]
+          try:
+              compare(rows)
+          except ValueError as exc:
+              assert "broken clock" in str(exc)
+          else:
+              raise AssertionError("accepted rejected order")
+          for i,t in enumerate(rows,1):
+              assert len(t["files"])==7 and len(t["aac_cuts"]["cuts"])==6
+              assert t["capture"]["frames"]==1800 and t["gap_trace"]
+              if t["stage"]!="complete":continue
+              mode,settings,totals=measure(t)
+              report={n:partition(t["cycles"][n]) for n in ("system","microphone")}
+              print("::notice::"+json.dumps(dict(take=i,mode=mode,missing=totals["missing"],**report),separators=(",",":")))
+          PY
       - name: Read only synthetic measurements from the completed test job
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,3 +95,23 @@ jobs:
             exit 1
           }
           jq -c '.[]' "$RUNNER_TEMP/report" | sed 's/^/::notice::/'
+          python3 -B - "$RUNNER_TEMP/recordings.json" <<'PY'
+          import json,sys
+          sys.path.insert(0,"benches")
+          from capture_slice_report import compare,measure
+          from capture_slice_xruns import partition
+          rows=json.load(open(sys.argv[1]))["takes"]
+          try:
+              compare(rows)
+          except ValueError as exc:
+              assert "broken clock" in str(exc)
+          else:
+              raise AssertionError("accepted rejected order")
+          for i,t in enumerate(rows,1):
+              assert len(t["files"])==7 and len(t["aac_cuts"]["cuts"])==6
+              assert t["capture"]["frames"]==1800 and t["gap_trace"]
+              if t["stage"]!="complete":continue
+              mode,settings,totals=measure(t)
+              report={n:partition(t["cycles"][n]) for n in ("system","microphone")}
+              print("::notice::"+json.dumps(dict(take=i,mode=mode,missing=totals["missing"],**report),separators=(",",":")))
+          PY
