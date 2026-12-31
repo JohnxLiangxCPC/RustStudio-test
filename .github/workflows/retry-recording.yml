@@ -1,7 +1,7 @@
-name: Check shared loss using observed single and double packet intervals
+name: Verify ready poll ordering against the other input clock
 on:
   push:
-    branches: [probe/check-clock-slices-768-20261231]
+    branches: [probe/observed-ready-order-20261231]
 permissions:
   contents: read
   checks: read
@@ -48,29 +48,48 @@ jobs:
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
           sys.path.insert(0,"benches")
-          from capture_slice_report import compare,measure
-          from full_hd_wake import recorder_peer_returns
+          from capture_slice_report import compare
+          from full_hd_wake import recorder_peer_polls
+          from full_hd_empty_returns import recorder_clocks
           import traceback
           try:
               result=compare(rows,packet_clocks=True)
-              print("::notice::run "+str((164173627841,result["first"],result["inherited_ns"])))
-              for i,t in enumerate(rows):
-                  mode,settings,v=measure(t,packet_clocks=True)
-                  keys=["missing","shared","system_only","mic_only","single_matched","single_wait_both","single_wait_one","single_wait_neither","single_wait_unknown","double_matched","other_shared","system_peer_pcm","microphone_peer_pcm","repeats","drops","late_slots","over_budget","load_frames"]
-                  peers=recorder_peer_returns(t)
-                  if peers:
-                      print("::notice::peers "+str([(e["start"],e["input"],e["final"]["return_inside"],[(c.get("ready_first"), c["peer"]["missing_inside"], c["peer"]["return_inside"],c["callback_delay_ns"]) for c in e["cases"]]) for e in peers])[:580])
-                  from full_hd_empty_returns import recorder_clocks
-                  doubles=recorder_clocks(t)["events"]
-                  both=sum(e["frames"] for e in doubles if e["poll"] and e["poll"]["first"]==e["poll"]["second"]=="inside")
-                  print("::notice::same-wait "+str((i,both,len(doubles))))
-                  print("::notice::take "+str((164173627841,i+1,mode,[v[k] for k in keys],round(v["wait_ns"]*1000/v["inner_ns"],4))))
               for mode in ("inherited","native"):
                   got=result[mode]
-                  print("::notice::group "+str((164173627841,mode,got["missing"],got["shared"],got["wait_ms_per_second"],got["cpu_ms_per_second"],got["load_frames"],{k:v for k,v in got.items() if v and k.startswith(("single_","double_"))})))
-                  assert got["missing"]==got["system_only"]+got["mic_only"]+got["shared"]
-                  assert got["single_matched"]==sum(v for k,v in got.items() if k.startswith("single_wait_"))
-                  assert got["shared"]==got["other_shared"]+sum(got[n+"_"+s] for n in ("single","double") for s in ("matched","different","unverified"))
+                  print("::notice::group "+str((164173627841,mode,got["missing"],got["shared"],got["wait_ms_per_second"],got["cpu_ms_per_second"],got["load_frames"])))
+              ordered=[]
+              for i,t in enumerate(rows):
+                  for e in recorder_clocks(t)["events"]:
+                      if not (e["poll"] and e["poll"]["first"]==e["poll"]["second"]=="inside"):
+                          print("::notice::excluded "+str((i,e))[:470])
+                  for gap in t["packets"]["system"]["gaps"]:
+                      d=gap["dispatch"]
+                      earlier=d.get("earlier") or {}
+                      ready=earlier.get("other",{}).get("ready",{})
+                      if "before_callback" not in ready:
+                          continue
+                      assert ready["before_callback"] and gap["shared_frames"]==gap["frames"]==128
+                      mic,=[g for g in t["packets"]["microphone"]["gaps"] if g["start"]==gap["start"]]
+                      assert mic["shared_frames"]==mic["frames"]==128
+                      for g in (mic,gap):
+                          assert g["driver_step"]==256 and g["driver_minus_raw_start"]==g["driver_minus_raw_end"]==0
+                      m=mic["dispatch"]
+                      assert m["intervening"]==1 and m["earlier"]["other"]["ready"]=={k:v for k,v in ready.items() if k!="before_callback"}
+                      cb=earlier["callback"]
+                      assert cb["routes"]==["peer_pcm"]
+                      assert cb["wait_ns"]==m["poll_ns"]["wait"] and cb["before_ns"]==m["poll_ns"]["before"]
+                      assert cb["before_first_ns"]==sum(m["poll_ns"][k] for k in ("before","wait","after"))
+                      case,=recorder_peer_polls(d,128)["cases"]
+                      assert case["ready_first"] and case["ready"]["return_inside"] and case["ready"]["missing_inside"]
+                      assert m["poll_ns"]["first_to_input"]==d["poll_ns"]["first_to_input"]==0
+                      u,v=m["callback_cycle_ns"]
+                      a,b=d["callback_cycle_ns"]
+                      lower,upper=case["callback_delay_ns"]
+                      assert lower<=a-v<=b-u<=upper
+                      ordered.append([gap["start"],ready["wait_ns"],a-v,b-u])
+              print("::notice::ordered "+str(ordered))
+              if 164173627841==164175591599:
+                  assert [r[0] for r in ordered]==[980695,1009495]
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
                   print("::error::"+line[:220])
@@ -98,29 +117,48 @@ jobs:
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
           sys.path.insert(0,"benches")
-          from capture_slice_report import compare,measure
-          from full_hd_wake import recorder_peer_returns
+          from capture_slice_report import compare
+          from full_hd_wake import recorder_peer_polls
+          from full_hd_empty_returns import recorder_clocks
           import traceback
           try:
               result=compare(rows,packet_clocks=True)
-              print("::notice::run "+str((164175591599,result["first"],result["inherited_ns"])))
-              for i,t in enumerate(rows):
-                  mode,settings,v=measure(t,packet_clocks=True)
-                  keys=["missing","shared","system_only","mic_only","single_matched","single_wait_both","single_wait_one","single_wait_neither","single_wait_unknown","double_matched","other_shared","system_peer_pcm","microphone_peer_pcm","repeats","drops","late_slots","over_budget","load_frames"]
-                  peers=recorder_peer_returns(t)
-                  if peers:
-                      print("::notice::peers "+str([(e["start"],e["input"],e["final"]["return_inside"],[(c.get("ready_first"), c["peer"]["missing_inside"], c["peer"]["return_inside"],c["callback_delay_ns"]) for c in e["cases"]]) for e in peers])[:580])
-                  from full_hd_empty_returns import recorder_clocks
-                  doubles=recorder_clocks(t)["events"]
-                  both=sum(e["frames"] for e in doubles if e["poll"] and e["poll"]["first"]==e["poll"]["second"]=="inside")
-                  print("::notice::same-wait "+str((i,both,len(doubles))))
-                  print("::notice::take "+str((164175591599,i+1,mode,[v[k] for k in keys],round(v["wait_ns"]*1000/v["inner_ns"],4))))
               for mode in ("inherited","native"):
                   got=result[mode]
-                  print("::notice::group "+str((164175591599,mode,got["missing"],got["shared"],got["wait_ms_per_second"],got["cpu_ms_per_second"],got["load_frames"],{k:v for k,v in got.items() if v and k.startswith(("single_","double_"))})))
-                  assert got["missing"]==got["system_only"]+got["mic_only"]+got["shared"]
-                  assert got["single_matched"]==sum(v for k,v in got.items() if k.startswith("single_wait_"))
-                  assert got["shared"]==got["other_shared"]+sum(got[n+"_"+s] for n in ("single","double") for s in ("matched","different","unverified"))
+                  print("::notice::group "+str((164175591599,mode,got["missing"],got["shared"],got["wait_ms_per_second"],got["cpu_ms_per_second"],got["load_frames"])))
+              ordered=[]
+              for i,t in enumerate(rows):
+                  for e in recorder_clocks(t)["events"]:
+                      if not (e["poll"] and e["poll"]["first"]==e["poll"]["second"]=="inside"):
+                          print("::notice::excluded "+str((i,e))[:470])
+                  for gap in t["packets"]["system"]["gaps"]:
+                      d=gap["dispatch"]
+                      earlier=d.get("earlier") or {}
+                      ready=earlier.get("other",{}).get("ready",{})
+                      if "before_callback" not in ready:
+                          continue
+                      assert ready["before_callback"] and gap["shared_frames"]==gap["frames"]==128
+                      mic,=[g for g in t["packets"]["microphone"]["gaps"] if g["start"]==gap["start"]]
+                      assert mic["shared_frames"]==mic["frames"]==128
+                      for g in (mic,gap):
+                          assert g["driver_step"]==256 and g["driver_minus_raw_start"]==g["driver_minus_raw_end"]==0
+                      m=mic["dispatch"]
+                      assert m["intervening"]==1 and m["earlier"]["other"]["ready"]=={k:v for k,v in ready.items() if k!="before_callback"}
+                      cb=earlier["callback"]
+                      assert cb["routes"]==["peer_pcm"]
+                      assert cb["wait_ns"]==m["poll_ns"]["wait"] and cb["before_ns"]==m["poll_ns"]["before"]
+                      assert cb["before_first_ns"]==sum(m["poll_ns"][k] for k in ("before","wait","after"))
+                      case,=recorder_peer_polls(d,128)["cases"]
+                      assert case["ready_first"] and case["ready"]["return_inside"] and case["ready"]["missing_inside"]
+                      assert m["poll_ns"]["first_to_input"]==d["poll_ns"]["first_to_input"]==0
+                      u,v=m["callback_cycle_ns"]
+                      a,b=d["callback_cycle_ns"]
+                      lower,upper=case["callback_delay_ns"]
+                      assert lower<=a-v<=b-u<=upper
+                      ordered.append([gap["start"],ready["wait_ns"],a-v,b-u])
+              print("::notice::ordered "+str(ordered))
+              if 164175591599==164175591599:
+                  assert [r[0] for r in ordered]==[980695,1009495]
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
                   print("::error::"+line[:220])
