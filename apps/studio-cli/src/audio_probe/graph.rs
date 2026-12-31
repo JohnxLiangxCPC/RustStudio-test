@@ -559,7 +559,7 @@ pub(super) fn interrupted_stop(
         }
         Some((
             stop.checked_duration_since(packet.dispatch)?.as_nanos(),
-            relative_ns(stop, packet.delivered),
+            stats.delivery_to_stop_ns(stop)?,
         ))
     };
     let (system, left) = offsets(inputs[0])?;
@@ -818,6 +818,12 @@ impl Stats {
                 gap.following_late = Some(current);
             }
         }
+    }
+
+    pub(super) fn delivery_to_stop_ns(&self, stop: Instant) -> Option<i128> {
+        let packet = self.previous.as_ref()?;
+        (packet.dispatch <= stop && packet.dispatch <= packet.delivered)
+            .then(|| relative_ns(stop, packet.delivered))
     }
 
     pub(super) fn interrupted_waits(&self, gaps: u64) -> Option<String> {

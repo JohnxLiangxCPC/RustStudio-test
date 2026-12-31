@@ -1422,6 +1422,13 @@ impl Inputs {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     pub fn shutdown(&mut self) -> std::io::Result<()> {
         let result = self.stop_dispatch();
+        if let Some(stop) = self.devices.dispatch_stopped_at() {
+            self.levels.control.finish_last_deliveries(
+                self.stats
+                    .each_ref()
+                    .map(|s| s.dispatch.graph.delivery_to_stop_ns(stop)),
+            );
+        }
         self.levels
             .control
             .finish_audio_cpus(self.devices.worker_cpus_at_stop());

@@ -309,6 +309,8 @@ struct Shared {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     audio_worker_timing: OnceLock<DispatchTiming>,
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    last_delivery_to_stop_ns: OnceLock<[i128; 2]>,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     recording_worker_timing: OnceLock<DispatchTiming>,
     mode: crate::RecordingMode,
     #[cfg(all(
@@ -468,6 +470,20 @@ impl Control {
         if let Some(timing) = recording {
             let _ = self.0.recording_worker_timing.set(timing);
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub(crate) fn finish_last_deliveries(&self, offsets: [Option<i128>; 2]) {
+        if let [Some(system), Some(mic)] = offsets {
+            let _ = self.0.last_delivery_to_stop_ns.set([system, mic]);
+        }
+    }
+
+    /// System and microphone, measured from the last raw packet delivery
+    /// to dispatch stop. Negative when a queued packet arrived after stop.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn last_delivery_to_stop_ns(&self) -> Option<[i128; 2]> {
+        self.0.last_delivery_to_stop_ns.get().copied()
     }
 
     /// Audio worker counters from the preview handoff through shutdown.
@@ -2647,6 +2663,12 @@ fn audio_worker_timing_is_optional_and_local_to_the_attempt() {
         elapsed: Duration::from_secs(1),
         ..timing
     };
+    control.finish_last_deliveries([Some(10), None]);
+    assert_eq!(control.last_delivery_to_stop_ns(), None);
+    control.finish_last_deliveries([Some(-4), Some(0)]);
+    control.finish_last_deliveries([Some(3), Some(9)]);
+    assert_eq!(control.clone().last_delivery_to_stop_ns(), Some([-4, 0]));
+    assert_eq!(control.next_attempt().last_delivery_to_stop_ns(), None);
     control.finish_audio_worker_timing(None, None);
     assert_eq!(control.audio_worker_timing(), None);
     assert_eq!(control.recording_worker_timing(), None);

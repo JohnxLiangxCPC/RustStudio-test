@@ -300,6 +300,12 @@ def review(row, text, first, saved, inspect):
 
     row["archived"] = verify(first, True, frames, before)
     row["saved"] = verify(saved, False, int(pictures), after)
+    if "Lite last packets ns" in text:
+        original, replacement = text.split("Lite finished first attempt.")
+        offsets = re.findall(r"^Lite last packets ns (-?[0-9]{1,20}) (-?[0-9]{1,20})$", original, re.M)
+        if len(offsets) != 1 or "Lite last packets ns" in replacement:
+            raise ValueError("expected last packet timings only on the interrupted attempt")
+        row["archived"]["last_delivery_to_stop_ns"] = dict(zip(LABELS, map(int, offsets[0]), strict=True))
     if "Lite worker timing ns" in text:
         for key, part in (("archived", first_report), ("saved", retry_report)):
             if (timing := worker_timing(part)) is None:

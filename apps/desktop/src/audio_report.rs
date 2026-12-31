@@ -460,6 +460,41 @@ fn preview_cpu_hint_only_appears_before_start_for_one_cpu() {
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn append_last_packets(report: &mut String, offsets: Option<[i128; 2]>) {
+    let Some(offsets) = offsets else { return };
+    for (name, ns) in ["System audio", "Microphone"].into_iter().zip(offsets) {
+        write!(report, "\nLast packet  ·  {name}  ·  Received ").unwrap();
+        if ns == 0 {
+            report.push_str("as audio capture stopped.");
+            continue;
+        }
+        let direction = if ns > 0 { "before" } else { "after" };
+        let distance = ns.unsigned_abs();
+        if distance < 1000 {
+            report.push_str("less than 0.001");
+        } else {
+            write!(report, "{:.3}", distance as f64 / 1_000_000.0).unwrap();
+        }
+        write!(report, " ms {direction} audio capture stopped.").unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
+#[test]
+fn interrupted_packets_keep_delivery_order_and_missing_values() {
+    let mut report = String::new();
+    append_last_packets(&mut report, None);
+    assert!(report.is_empty());
+    append_last_packets(&mut report, Some([1_000_500_000, -1_250_000]));
+    assert!(report.contains("System audio  ·  Received 1000.500 ms before"));
+    assert!(report.contains("Microphone  ·  Received 1.250 ms after"));
+    report.clear();
+    append_last_packets(&mut report, Some([0, -10]));
+    assert!(report.contains("Received as audio capture stopped."));
+    assert!(report.contains("less than 0.001 ms after"));
+}
+
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
 fn append_worker_timing(
     report: &mut String,
     lifetime: Option<studio_platform::linux::audio::DispatchTiming>,
@@ -531,6 +566,20 @@ pub(super) fn check_worker_timing(report: &str, signal: &studio_recorder::Contro
             r.runnable_wait_ns
         );
     }
+    let mut packets = String::new();
+    if report.starts_with("Interrupted take audio  ·") {
+        let offsets = signal.last_delivery_to_stop_ns();
+        if std::env::var_os("RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING").is_some() {
+            let [left, right] = offsets.expect("both final audio packet times");
+            println!("Lite last packets ns {left} {right}");
+        }
+        append_last_packets(&mut packets, offsets);
+    }
+    assert_eq!(
+        report.matches("Last packet  ·").count(),
+        if packets.is_empty() { 0 } else { 2 }
+    );
+    assert!(report.contains(&packets));
     let mut expected = String::new();
     append_worker_timing(&mut expected, timing, recording);
     assert_eq!(
@@ -604,6 +653,8 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
         control.audio_worker_timing(),
         control.recording_worker_timing(),
     );
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    append_last_packets(&mut report, control.last_delivery_to_stop_ns());
     let Some(inputs) = inputs else {
         return Some(report);
     };
