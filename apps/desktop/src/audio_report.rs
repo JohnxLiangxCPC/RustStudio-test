@@ -95,6 +95,36 @@ fn joint_continuity(run: studio_recorder::PreviewRun) -> String {
     )
 }
 
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+fn preview_periods(
+    lengths: [Option<u64>; 2],
+    missing: [u64; 2],
+    request: studio_platform::linux::audio::AudioLatency,
+    steady: bool,
+) -> String {
+    let setting = if steady { "on" } else { "off" };
+    let mut text = format!("Keep audio period steady  ·  {setting} (preview request)");
+    let mut short = false;
+    for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+        if let Some(frames) = lengths[i].filter(|&n| n > 0) {
+            write!(
+                text,
+                "\n{name}  ·  Latest packet duration {:.2} ms",
+                frames as f64 / 48.0
+            )
+            .unwrap();
+            short |= missing[i] != 0 && frames < request as u64;
+        }
+    }
+    if short {
+        text.push_str("\nAn input with gaps had a shorter latest packet than requested. Packet sizes can change.");
+        if steady {
+            text.push_str(" Try pausing other low-latency playback before reopening preview.");
+        }
+    }
+    text
+}
+
 #[derive(Clone, Copy)]
 enum PreviewState {
     Live,
@@ -174,12 +204,14 @@ impl Desktop {
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         {
             append_latency(&mut report, _signal.audio_latency());
-            write!(
-                report,
-                "\nLatest input  ·  {}",
-                super::packet_label(_signal.latest_input_packet_frames())
-            )
-            .unwrap();
+            let latest = _signal.latest_input_packet_frames();
+            writeln!(report, "\nLatest input  ·  {}", super::packet_label(latest)).unwrap();
+            report.push_str(&preview_periods(
+                latest,
+                snapshot.missing,
+                _signal.audio_latency(),
+                _signal.linux_quantum_lock(),
+            ));
         }
         write!(
             report,
@@ -839,6 +871,58 @@ mod tests {
         }
     }
     use crate::{draw, egui, retry::click_text};
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn preview_periods_follow_the_affected_input_and_its_own_request() {
+        use studio_platform::linux::audio::AudioLatency::Frames960;
+        let latest = [Some(128), Some(960)];
+        let text = preview_periods(latest, [1, 0], Frames960, true);
+        assert!(text.contains("System audio  ·  Latest packet duration 2.67 ms"));
+        assert!(text.contains("Microphone  ·  Latest packet duration 20.00 ms"));
+        assert_eq!(text.matches("before reopening preview").count(), 1);
+        let ordinary = preview_periods(latest, [1, 0], Frames960, false);
+        assert!(ordinary.contains("shorter latest packet"));
+        assert!(!ordinary.contains("before reopening preview"));
+        for lengths in [latest, [Some(128), None], [None, Some(1024)]] {
+            let text = preview_periods(lengths, [0, 1], Frames960, true);
+            assert!(!text.contains("shorter latest packet"));
+            assert!(!text.contains("before reopening preview"));
+        }
+        let mic = preview_periods([None, Some(256)], [0, 1], Frames960, true);
+        assert!(mic.contains("5.33 ms") && !mic.contains("System audio"));
+        assert!(mic.contains("before reopening preview"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn preview_period_request_survives_cancellation_and_failure() {
+        let snapshot = studio_recorder::PreviewLoss {
+            through: 480,
+            missing: [1, 0],
+            ..Default::default()
+        };
+        for steady in [true, false] {
+            let mut signal = studio_recorder::Control::with_preview();
+            if steady {
+                signal = signal.with_linux_quantum_lock().unwrap();
+            }
+            let state = if steady { "on" } else { "off" };
+            let expected = format!("Keep audio period steady  ·  {state} (preview request)");
+            let live = Desktop::preview_gap_report(snapshot, &signal, PreviewState::Live);
+            assert!(live.contains(&expected));
+            for result in [
+                Ok(studio_recorder::Outcome::Cancelled),
+                Err(std::io::Error::other("private failure")),
+            ] {
+                let copy = Desktop::last_preview_report(snapshot, &signal, &result).unwrap();
+                assert_eq!(copy.matches(expected.as_str()).count(), 1);
+                assert!(!copy.contains("private failure"));
+                assert!(!copy.contains("Latest packet duration"));
+                assert!(!copy.contains("before reopening preview"));
+            }
+        }
+    }
 
     #[test]
     fn preview_gap_copy_requires_a_live_preview_and_stays_separate_from_saved_audio() {

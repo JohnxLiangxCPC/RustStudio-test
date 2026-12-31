@@ -231,6 +231,8 @@ pub struct Control(Arc<Shared>);
 struct Commands {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     audio_latency: AudioLatency,
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    lock_quantum: bool,
     #[cfg(all(
         target_os = "linux",
         feature = "linux-codecs",
@@ -445,6 +447,19 @@ impl Control {
     ))]
     pub(crate) fn microphone_pin(&self) -> Option<&Arc<MicrophonePin>> {
         self.0.commands.microphone.as_ref()
+    }
+
+    /// Opt in before sharing the recording session. Retries keep this request.
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn with_linux_quantum_lock(mut self) -> Option<Self> {
+        let shared = Arc::get_mut(&mut self.0)?;
+        Arc::get_mut(&mut shared.commands)?.lock_quantum = true;
+        Some(self)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+    pub fn linux_quantum_lock(&self) -> bool {
+        self.0.commands.lock_quantum
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]

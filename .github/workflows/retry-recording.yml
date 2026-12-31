@@ -1,28 +1,34 @@
-name: Hover over active preview gaps without accessing the clipboard
+name: Verify Lite preview packet durations and saved period requests
 on:
   push:
-    branches: [probe/lite-hover-preview-loss-20261230]
+    branches: [probe/linux-lite-preview-period-20261231]
 permissions:
   contents: read
 env:
-  PYTHONUTF8: '1'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  workspace:
-    env:
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
+  lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Install desktop dependencies
+      - name: Identify locked workspace
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libxkbcommon0 libfontconfig1 fonts-dejavu-core
-      - name: Hover over each preview gap and then start recording
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 9
         run: |
-          python3 .github/cargo-check.py test --locked -p desktop --bin desktop -- hover_preview_gaps preview_longest_input_gap preview_gap_copy_requires failed_preview_gaps
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Check ordinary preview copies
+        run: python3 .github/cargo-check.py test --locked -p desktop --bin desktop -- preview_gap cancelled_preview_copy failed_preview_gaps
+      - name: Check Linux preview periods and copies
+        run: |
+          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording -- preview_period preview_gap cancelled_preview_copy failed_preview_gaps
+          python3 .github/cargo-check.py test --locked -p desktop --bin desktop --features linux-recording
