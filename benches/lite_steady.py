@@ -582,14 +582,16 @@ def review_steady(row, take, text, records, graph, points):
             row["block_comparison"] = comparison(text, row["inputs"], row["decoded"]["tone_path"])
             if "paired_schedule" in row:
                 from lite_missing_runs import positions
-                from lite_paired_loss import partition as paired_loss
+                from lite_paired_loss import capture_totals, partition as paired_loss
 
                 for name, source in row["returns"].items():
                     runs = positions(text, name, int(count)*(48000//fps))
                     submitted = row["decoded"]["tone_path"][name]["loss_positions"]["frames"]
                     period = row["second_period"] if name == row["second_driver"] else row["lite_steady"]
-                    source["paired_loss"] = paired_loss(source, runs, submitted, clocks[name],
-                                                          timeline, window, interval, period)
+                    source["paired_path"] = paired_loss(
+                        source, runs, submitted, clocks[name], timeline, window, interval, period,
+                        upstream=tuple(source["wide"]["upstream"]))
+                    source["paired_loss"] = capture_totals(source["paired_path"])
     elif row.get("restart"):
         from lite_steady_cuts import summarize
         if int(count) % 3:
@@ -632,10 +634,10 @@ def run(lite, portal, period, *, trace=False, restart=False, pressure=None, tone
             raise ValueError("server control requires sustained inherited load")
         row["server_hold"] = server_hold
     if inherited_load is not None:
-        # Only the paired server experiment varies FFmpeg priority while
-        # keeping capture unpinned. Preserve nice 0 in the affinity control.
+        # Vary FFmpeg priority only with a known server CPU, leaving
+        # capture unpinned. Preserve nice 0 in the affinity control.
         matched = (sustained and inherited_load == "active"
-                   and (encoder_nice == 0 or (paired == "shared" and encoder_nice == 10)))
+                   and (encoder_nice == 0 or (paired in ("shared", "separate") and encoder_nice == 10)))
         if (inherited_load not in ("active", "idle") or not wide or pressure not in (3, 6)
                 or separate_encoder or pause_encoder is not None
                 or (encoder_nice is not None and not matched)):

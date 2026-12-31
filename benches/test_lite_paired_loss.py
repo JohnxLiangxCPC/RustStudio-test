@@ -34,6 +34,38 @@ class PairedLoss(TestCase):
         with self.assertRaisesRegex(ValueError, "xrun"):
             self.read(source, [(0, 1)], 1)
 
+    def test_two_upstream_nodes_keep_direction_and_ignore_following_cycle(self):
+        from lite_paired_loss import capture_totals
+
+        for i, tick in enumerate(self.ticks):
+            tick["inputs"] = {"player": int(i >= 3), "sink": int(i >= 5)}
+        edge = dict(start=0, frames=3, scope="matched", ticks=[1, 4], xruns=0)
+        tail = dict(start=3, frames=2, scope="matched", ticks=[4, 5], xruns=0)
+        source = dict(rows=[edge], omitted=1, tone_tail=dict(rows=[tail], omitted=0))
+        paths = partition(source, [(0, 6)], 6, self.ticks, self.timeline, (12, 17), (10, 50), 256,
+                          upstream=("player", "sink"))
+        self.assertEqual(paths, {"load_flat_long_short:rise:flat": 3,
+                                 "load_flat_short_long:flat:rise": 2, "outside": 1})
+        self.assertEqual(capture_totals(paths), self.read(source, [(0, 6)], 6))
+        self.assertEqual(capture_totals({"x:flat": 4, "x:rise": 5}), {"x": 9})
+
+    def test_upstream_range_includes_all_candidates_without_picking_one(self):
+        from lite_paired_loss import upstream_signals
+
+        row = dict(scope="ambiguous", candidate_ticks=(1, 2, 3, 4))
+        times = (10, 20, 30, 40)
+        for values, expected in [([0, 1, 1, 1], "possible"), ([0, 0, 0, 1], "possible"),
+                                 ([0, 1, 2, 4], "rise"), ([3]*4, "flat")]:
+            for tick, value in zip(self.ticks[1:5], values, strict=True):
+                tick["inputs"] = {"tone": value}
+            self.assertEqual(upstream_signals(row, self.ticks, ["tone"], times), [expected])
+        with self.assertRaisesRegex(ValueError, "endpoints"):
+            upstream_signals(row, self.ticks, ["tone"], (0, 20, 30, 40))
+        for value in (None, -1, 4):
+            self.ticks[2]["inputs"]["tone"] = value
+            with self.assertRaisesRegex(ValueError, "counter"):
+                upstream_signals(row, self.ticks, ["tone"], times)
+
     def test_truncated_tail_does_not_imply_unique_coverage(self):
         source = dict(rows=[dict(start=0, frames=4, scope="outside")], omitted=1)
         self.assertEqual(self.read(source, [(0, 8)], 8), dict(incomplete=8))

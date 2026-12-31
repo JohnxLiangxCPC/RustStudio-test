@@ -1,7 +1,7 @@
-name: Compare encoder priority with unpinned capture and paired PipeWire counters
+name: Compare source and capture xruns under shared and separate server placement
 on:
   push:
-    branches: [probe/paired-service-priority-20261231]
+    branches: [probe/paired-upstream-placement-20261231]
 permissions:
   contents: read
 env:
@@ -71,9 +71,9 @@ jobs:
           errors=0
           for attempt in (6,3):
               route="microphone"
-              mode,hold="shared",False
-              trials=[(128,0),(128,10),(256,10),(256,0)]
-              for period,nice in (trials if attempt==6 else reversed(trials)):
+              period,hold=128,False
+              trials=[("shared",0),("shared",10),("separate",10),("separate",0)]
+              for mode,nice in (trials if attempt==6 else reversed(trials)):
                   try:
                       r=run(Path("/lite"),Path("/portal"),512,trace=True,pressure=attempt,tones=True,
                             second_driver=route,second_period=period,wide=True,sustained=True,
@@ -91,7 +91,8 @@ jobs:
                       assert r["periods"]["microphone"][0]==period and r["periods"]["system"][0]==512
                       for name,bins in sample["wait_bins"].items():
                           assert sum(bins["counts"])==sample["intervals"] and sum(bins["ns"])==sample[name][1]
-                      out=dict(attempt=attempt,period=period,stage=r["stage"],slots=r["slots"],load=sample,
+                      out=dict(attempt=attempt,period=period,stage=r["stage"],slots=r["slots"],mode=mode,
+                               load={k:sample[k] for k in ("server","capture","span_ns")},
                                frames=r["decoded"]["pictures"],segments=r["decoded"]["segments"],
                                encoder_frames=r["encoder_frames"],nice=nice,encoder=r["encoder"],inputs={})
                       for name,src in r["inputs"].items():
@@ -105,8 +106,22 @@ jobs:
                           assert sums[0]-bins.get("intact",[0])[0]==t["partial_input"]
                           out["inputs"][name]=dict(missing=src["missing"],types=src["loss"],gaps=src["gaps"],
                               period=r["periods"][name],xruns=data["wide"]["xruns"],weak=t["aac"],
-                              submitted=info["frames"],partial=t["partial_input"],loss=data["paired_loss"])
-                          assert sum(data["paired_loss"].values())==info["frames"]
+                              submitted=info["frames"],upstream=data["wide"]["upstream"],path=data["paired_path"])
+                          from collections import Counter
+                          whole=Counter()
+                          keys=list(data["wide"]["upstream"])
+                          assert keys==(["tone-mic"] if name=="microphone" else ["pw-play","test-output"])
+                          for key,n in data["paired_path"].items():
+                              label,*signals=key.split(":")
+                              whole[label]+=n
+                              if label.startswith(("load_","other_")):
+                                  assert len(signals)==len(keys)
+                                  for node,signal in zip(keys,signals):
+                                      if sum(data["wide"]["upstream"][node])==0:
+                                          assert signal=="flat"
+                                  if sum(data["wide"]["xruns"])==0:
+                                      assert label.split("_")[1]=="flat"
+                          assert dict(whole)==data["paired_loss"] and sum(whole.values())==info["frames"]
                       line=json.dumps(out,separators=(",",":"))
                       assert len(line)<3900
                       print(line,flush=True)

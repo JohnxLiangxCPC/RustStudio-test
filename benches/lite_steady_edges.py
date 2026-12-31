@@ -153,6 +153,7 @@ def _unpaired(row, reason, ticks, node, by_frame, before, after, server_window):
         if server_window is not None:
             low, high = server_window
             # Signed offsets on the scheduled clock, never absolute times.
+            row["candidate_ticks"] = (starts[0], starts[-1], ends[0], ends[-1])
             clock["relative_ns"] = [ticks[starts[0]]["stamp"]-low, ticks[ends[-1]]["stamp"]-high]
             clock["core_ns"] = [ticks[starts[-1]]["stamp"]-low, ticks[ends[0]]["stamp"]-high]
         row["driver_clock"] = clock

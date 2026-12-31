@@ -130,7 +130,11 @@ class PairedSchedule(unittest.TestCase):
             trial.assert_called_once()
             self.assertEqual((row["encoder_nice"], row["worker_nice"]), (10, 0))
             self.assertFalse(row["pause_encoder"])
-            for change in (dict(paired="inherited"), dict(paired="separate"), dict(paired=None),
+            trial.reset_mock()
+            separate = run(Path("."), Path("."), 512, **dict(args, paired="separate"))
+            self.assertEqual(separate["paired"], "separate")
+            self.assertEqual((separate["encoder_nice"], separate["worker_nice"]), (10, 0))
+            for change in (dict(paired="inherited"), dict(paired=None),
                            dict(encoder_nice=19), dict(inherited_load="idle"), dict(pressure=4)):
                 with self.assertRaises(ValueError):
                     run(Path("."), Path("."), 512, **dict(args, **change))

@@ -138,6 +138,7 @@ class ToneTail(unittest.TestCase):
             ticks = [dict(sequence=i+int(i > 1), stamp=(i//2)*10_000_000, duration=480,
                           inputs={node: value}) for i, value in enumerate(values)]
             edge, = tone_tail(text, "system", source, rows, 1, ticks, node, by, (1, 9_999_999))["rows"]
+            self.assertEqual(edge["candidate_ticks"], (0, 1, 2, 3))
             self.assertEqual(edge["driver_clock"]["relative_ns"], [-1, 1])
             self.assertEqual(edge["driver_clock"]["xruns"], edge["capture_bounds"])
             evidence = {}
