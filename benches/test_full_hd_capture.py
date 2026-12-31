@@ -443,6 +443,14 @@ class InterruptedProfile(unittest.TestCase):
         graph = {name: (i, 100+i) for i, name in enumerate(("Dummy-Driver", *hd.NODES))}
         points = [(0, 10, (0, 0, 0)), (58_000_000_000, 58_000_000_010, (1, 0, 1))]
 
+        text += ("\nMicrophone intervening polls measured for 520 of 520 single-input missing frames with "
+                 "short runnable wait. Combined poll time reached one packet period in 0 of them."
+                 "\nMicrophone time from event wait return to first audio callback reached one packet period for "
+                 "0 of 520 single-input missing frames with short runnable wait. Thread CPU reached one period "
+                 "for 0 of 0 measured in that subset."
+                 "\nMicrophone final event wait measured for 520 of 520 single-input missing frames with "
+                 "short runnable wait. Longest at gap 0 lasted 24999786 ns, thread CPU 3 ns.")
+
         def inspect(*, duplicate=6, sample=text, **change):
             report, records = {}, []
             stamps = [10**9+i*10**7 for i in sorted([*range(8), duplicate])] + [57_000_000_100]

@@ -1,7 +1,7 @@
 name: Verify local driver times across a profiler discontinuity
 on:
   push:
-    branches: [probe/linux-local-driver-windows-20261231]
+    branches: [probe/linux-local-window-summaries-20261231]
 permissions:
   contents: read
 env:
