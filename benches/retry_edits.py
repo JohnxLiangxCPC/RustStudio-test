@@ -20,9 +20,11 @@ def presentation(text, edits):
                 peak=max(s["peak"] for s in edits), last=edits[-1]["frames"])
 
 
-def segment(path, fps, previous):
+def segment(path, fps, previous, *, expected_size=None):
     part = inspect_packets(path, fps, fps=fps, linux_edits=True)
-    if part.profile != f"720p{fps}" or not hasattr(part, "leading"):
+    width, height = (1280, 720) if expected_size is None else expected_size
+    if (width*9 != height*16 or part.profile != f"{height}p{fps}"
+            or not hasattr(part, "leading")):
         raise ValueError("missing requested Linux AAC edit")
     unique = check_edit(part, previous, linux_edits=True)
     seeks = seek_frames.check(path, part, edited=True)

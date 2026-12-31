@@ -1,0 +1,65 @@
+"""Compare player joins to the exact recorded timeline of a private Studio take."""
+from array import array
+import math
+
+from full_hd_gst import play
+from linux_cut_players import mpv
+from recording_content import LEAD_IN, SHORT, stereo_windows
+
+
+def weak(pcm, frames):
+    """Keep the exact speaker, route and 10 ms bin even when comparing raw joins."""
+    flags = stereo_windows(pcm, range(0, frames, SHORT))
+    return {(side, name, index) for side, routes in flags.items()
+            for name, bits in routes.items() for index, bit in enumerate(bits) if bit == "0"}
+
+
+def compare(parts, frames, lengths, allowances, separate, continuous):
+    """Never shift a part to improve its match. Only trim the reported tail."""
+    size = sum(lengths)
+    if (type(frames) is not int or frames < SHORT or frames % SHORT or len(lengths) < 2
+            or any(type(n) is not int or n < 1024 for n in lengths)
+            or not 0 <= size - LEAD_IN - frames < 1024 or len(separate) != 2*size
+            or not 2*size <= len(continuous) < 2*size+2048 or len(continuous) % 2
+            or not all(map(math.isfinite, separate)) or not all(map(math.isfinite, continuous))):
+        raise ValueError("invalid Studio playback reference")
+    raw, aligned = array("f"), array("f")
+    extras = []
+    peaks = [0., 0.]
+    separate_peak = 0.
+    for i, (part, n, limit) in enumerate(zip(parts, lengths, allowances, strict=True), 1):
+        extra = len(part)//2 - n
+        if (type(limit) is not int or not 0 <= limit < 1024 or len(part) % 2
+                or not 0 <= extra <= limit or not all(map(math.isfinite, part))):
+            raise ValueError(f"invalid player output at {i}, extra {extra}, allowance {limit}")
+        start = len(aligned)
+        extras.append(extra)
+        raw.extend(part)
+        aligned.extend(part[:2*n])
+        for j, (left, right) in enumerate(((0, 2048), (2048, 2*n))):
+            peaks[j] = max(peaks[j], max((abs(a-b) for a, b in zip(
+                part[left:right], continuous[start+left:start+right], strict=True)), default=0.))
+        separate_peak = max(separate_peak, max(abs(a-b) for a, b in zip(
+            part[:2*n], separate[start:start+2*n], strict=True)))
+    reference = weak(continuous, frames)
+    expected = weak(separate, frames)
+    actual = weak(aligned, frames)
+    joined = weak(raw, frames) if any(extras[:-1]) else actual
+    return dict(extra=extras, final_offset=sum(extras[:-1]), first_peak=peaks[0], rest_peak=peaks[1],
+                vs_independent_peak=separate_peak, continuous=len(reference), raw=len(joined),
+                presented=len(actual), lost=len(expected-actual), added=len(actual-expected),
+                fresh=len(actual-reference), examples=sorted(actual-reference)[:16])
+
+
+def playback(folder, frames, segments, lengths, separate, continuous):
+    if len(lengths) != len(segments):
+        raise ValueError("missing playback segment")
+    outputs = {}
+    for name, player in (("gst", play), ("mpv", mpv)):
+        parts = (player(folder / f"{i:05d}.mp4") for i in range(1, len(lengths)+1))
+        # qtdemux may round an edit up by one frame. mpv can expose every
+        # remaining sample of the final packet. Neither may drop a sample.
+        allowances = [max(int(name == "gst" and "padding" in s), s.get("padding", 0))
+                      for s in segments]
+        outputs[name] = compare(parts, frames, lengths, allowances, separate, continuous)
+    return outputs

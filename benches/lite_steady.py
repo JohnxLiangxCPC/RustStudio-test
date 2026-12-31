@@ -512,9 +512,22 @@ def review_steady(row, take, text, records, graph, points):
         row["program_cost"] = costs(text, int(count))
     if row.get("draft_replay"):
         from lite_steady_cuts import boundary_replay
-        if not row.get("draft") or row.get("aac_edits") or fps not in (30, 60) or int(count) % 3:
-            raise ValueError("expected unedited Studio segments with whole 10 ms windows")
-        decoded = inspect(take, fps, int(count), shared=set(), expected_size=(height*16//9, height))
+        if not row.get("draft") or fps not in (30, 60) or int(count) % 3:
+            raise ValueError("expected Studio segments with whole 10 ms windows")
+        edited = row.get("aac_edits", False)
+        compare = None
+        if row.get("compare_players"):
+            from lite_fade_players import playback
+
+            def compare(segments, lengths, separate, continuous):
+                row["players"] = playback(take, int(count)*(48000//fps), segments,
+                                          lengths, separate, continuous)
+
+        decoded = inspect(take, fps, int(count), shared=set(), expected_size=(height*16//9, height),
+                          edited=edited, on_decode=compare)
+        if edited:
+            from retry_edits import presentation
+            row["presentation"] = presentation(text, decoded["edits"])
         row["decoded"] = boundary_replay(decoded)
     elif row.get("restart_60"):
         from lite_steady_cuts import boundary_replay

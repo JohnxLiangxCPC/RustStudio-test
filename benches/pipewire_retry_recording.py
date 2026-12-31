@@ -1111,7 +1111,7 @@ def inspect(folder, fps, submitted, *, interrupted=False, gap=None, cut="microph
         import retry_edits
     for index, path in enumerate(paths):
         if edited:
-            previous, segment = retry_edits.segment(path, fps, previous)
+            previous, segment = retry_edits.segment(path, fps, previous, expected_size=expected_size)
         else:
             data = probe(path, "-show_packets", "-show_entries",
                          "packet=stream_index,pts,dts,duration,flags:stream=time_base,codec_name,width,height")
@@ -1719,8 +1719,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 audio["RUSTSTUDIO_PRIVATE_FIRST_CUT"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_AAC_PREROLL", None)
             if edited:
-                if not (row.get("loud_mix") or replay) or row.get("restart"):
-                    raise ValueError("expected adjusted mix or 60 fps replay for edited AAC")
+                if not (row.get("loud_mix") or replay or row.get("draft_replay")) or row.get("restart"):
+                    raise ValueError("expected adjusted mix or AAC replay for edited AAC")
                 audio["RUSTSTUDIO_PRIVATE_AAC_PREROLL"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_LOUD_MIX", None)
             if row.get("loud_mix"):

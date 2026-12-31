@@ -1,7 +1,7 @@
-name: Compare AAC startup with zero to three prior packets during Studio fades
+name: Compare independent Full HD playback with and without MP4 edits
 on:
   push:
-    branches: [probe/full-hd-fade-aac-restart-20261231]
+    branches: [probe/full-hd-linux-players-20261231]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         working-directory: benches
         shell: bash
         run: |
-          python3 -B -m unittest test_lite_overlay test_lite_steady test_lite_steady_cuts 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_overlay test_lite_steady test_lite_steady_cuts test_lite_fade_players test_linux_cut_players test_full_hd_gst 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
@@ -57,7 +57,7 @@ jobs:
             debian:trixie-slim sh -ec '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              apt-get install -y --no-install-recommends python3 mpv gstreamer1.0-libav gstreamer1.0-tools dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               /lite --exact lite_session --list | grep "^lite_session: test"
               cd /project/benches
@@ -68,23 +68,24 @@ jobs:
           from lite_overlay import fade_trial
           errors=0
           period=512
-          for height,fps in [(1080,60),(1080,30),(720,60)]:
+          height=1080
+          for fps,edited in [(60,True),(60,False),(30,True),(30,False)]:
               try:
-                  r=fade_trial(Path("/lite"),Path("/portal"),period,fps,height=height,replay=True)
+                  r=fade_trial(Path("/lite"),Path("/portal"),period,fps,height=height,replay=True,players=True,edited=edited)
                   assert r["stage"]=="complete" and len(r["overlay"]["fade"]["v"])==fps*3//10+1
                   print(json.dumps(dict(height=height,fps=fps,period=period,stage=r["stage"],overlay=r["overlay"],
-                       costs=r["program_cost"],frames=r["decoded"]["pictures"],segments=r["decoded"]["segments"],
+                       edited=edited,players=r["players"],presentation=r.get("presentation"),frames=r["decoded"]["pictures"],segments=r["decoded"]["segments"],
                        boundary=r["decoded"]["boundary"],weak=r["decoded"]["weak"],missing={k:v["missing"] for k,v in r["inputs"].items()})),flush=True)
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,height=height,fps=fps,period=period,
+                  print(json.dumps(dict(failure=type(error).__name__,edited=edited,height=height,fps=fps,period=period,
                       where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
                       reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
           grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
