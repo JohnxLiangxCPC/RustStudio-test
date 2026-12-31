@@ -232,13 +232,11 @@ impl Comparison {
     }
 }
 
-fn combined_change(previous: Saved, current: Saved) -> Option<String> {
-    let before = previous.distinct()?;
-    let after = current.distinct()?;
+fn rate_change(previous: Saved, current: Saved, before: u64, after: u64) -> String {
     // Compare fractions before display rounding. Each product fits in u128.
     let a = u128::from(before) * u128::from(current.frames);
     let b = u128::from(after) * u128::from(previous.frames);
-    let change = if a == b {
+    if a == b {
         String::from("unchanged")
     } else {
         let direction = if b > a { "up" } else { "down" };
@@ -249,9 +247,18 @@ fn combined_change(previous: Saved, current: Saved) -> Option<String> {
         } else {
             format!("{direction} {ms:.2} ms/min")
         }
-    };
+    }
+}
+
+fn combined_change(previous: Saved, current: Saved) -> Option<String> {
+    let before = previous.distinct()?;
+    let after = current.distinct()?;
+    let change = rate_change(previous, current, before, after);
+    // A lower union can conceal higher loss on one of the two inputs.
+    let [system, mic] =
+        [0, 1].map(|i| rate_change(previous, current, previous.holes[i], current.holes[i]));
     Some(format!(
-        "Either input (overlap counted once)  ·  {} → {} ms/min  ·  {change}",
+        "Either input (overlap counted once)  ·  {} → {} ms/min  ·  {change}\nSystem {system}  ·  Mic {mic}",
         previous.rate(before),
         current.rate(after)
     ))
@@ -589,6 +596,33 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn input_changes_can_move_in_opposite_directions_when_the_total_falls() {
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        let history = &mut app.recorder.gap_comparison;
+        history.push(Some(take(48_000, [48, 96], 24)));
+        history.push(Some(take(96_000, [144, 144], 144)));
+        let text = copy_comparison(&mut app, egui::vec2(360.0, 680.0));
+        assert!(text.contains("150.00 → 90.00 ms/min  ·  down 60.00 ms/min"));
+        assert_eq!(
+            text.lines().nth(2),
+            Some("System up 30.00 ms/min  ·  Mic down 30.00 ms/min")
+        );
+        assert!(!app.audio_report().contains("System up"));
+    }
+
+    #[test]
+    fn input_changes_preserve_small_shifts_and_exact_ties() {
+        let a = take(u64::MAX, [u64::MAX, 0], 0);
+        let b = take(u64::MAX, [u64::MAX - 1, 1], 0);
+        assert!(report(a, b).contains("System down <0.01 ms/min  ·  Mic up <0.01 ms/min"));
+        let a = take(48_000, [48, 96], 24);
+        let b = take(96_000, [96, 192], 0);
+        assert!(report(a, b).contains("System unchanged  ·  Mic unchanged"));
+        assert!(report(a, b).contains("150.00 → 180.00 ms/min  ·  up 30.00 ms/min"));
     }
 
     #[test]

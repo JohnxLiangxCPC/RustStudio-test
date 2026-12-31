@@ -57,16 +57,17 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     if not timings:
         timings = [None, None]
     rows = len(cpus) + len(opened) + sum(t is not None for t in timings)
-    if len(counts) != 2 or len(inputs) != 2 or not 13+rows <= len(lines) <= 15+rows or len(packets) != 4:
+    if len(counts) != 2 or len(inputs) != 2 or not 14+rows <= len(lines) <= 16+rows or len(packets) != 4:
         raise ValueError("incomplete saved comparison")
     if "Buffer gaps per minute" not in lines[0] or "Shared frames" not in lines[-1]:
         raise ValueError("missing gap comparison context")
     outputs = []
     combined = []
+    by_input = []
     for index, label in enumerate(("Previous", "Latest")):
         decoded = inspect(folders[index], 30, counts[index])
         frames = decoded["pictures"] * 1600
-        offset = 2 + (5 + bool(cpus) + bool(opened) + (timings[0] is not None)) * index
+        offset = 3 + (5 + bool(cpus) + bool(opened) + (timings[0] is not None)) * index
         request = second_request if index else 960
         if lines[offset] != f"{label}  ·  720p30  ·  {frames/48000:.3f} s  ·  {request} frames requested":
             raise ValueError("wrong saved duration, mode or latency request")
@@ -100,6 +101,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             return "<0.01" if 0 < rate < 0.01 else f"{rate:.2f}"
 
         combined.append(Fraction((sum(holes[:2])-holes[2])*60000, frames))
+        by_input.append([Fraction(n*60000, frames) for n in holes[:2]])
         if single:
             system, mic, shared = holes
             expected = (f"Saved buffer gaps  ·  720p30  ·  {frames/48000:.3f} s  ·  ms/min"
@@ -128,7 +130,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             a, b = packets[i], packets[i+2]
             if a == b and a[0] == a[1] and any(take["holes"][i] for take in outputs):
                 notes.append(f"{name} used {a[0]}-frame packets in both takes despite the change in requested latency.")
-    if lines[12+rows:-1] != notes:
+    if lines[13+rows:-1] != notes:
         raise ValueError("comparison disagrees with fixed packet lengths")
     if second_request != 960:
         outputs[1].update(request=second_request, fixed_notes=notes)
@@ -137,10 +139,18 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     def display(amount):
         return "<0.01" if 0 < amount < Fraction(1, 100) else f"{float(amount):.2f}"
 
-    change = "unchanged"
-    if previous != latest:
-        direction = "up" if latest > previous else "down"
-        change = f"{direction} {display(abs(latest-previous))} ms/min"
+    def delta(old, new):
+        if old == new:
+            return "unchanged"
+        direction = "up" if new > old else "down"
+        return f"{direction} {display(abs(new-old))} ms/min"
+
+    system, mic = (delta(a, b) for a, b in zip(*by_input, strict=True))
+    changes = f"System {system}  ·  Mic {mic}"
+    if lines[2] != changes:
+        raise ValueError("comparison disagrees with per-input gap changes")
+    outputs[1]["input_changes"] = changes
+    change = delta(previous, latest)
     expected = (f"Either input (overlap counted once)  ·  {display(previous)} → "
                 f"{display(latest)} ms/min  ·  {change}")
     if lines[1] != expected:

@@ -13,6 +13,7 @@ Lite saved packets 1024 1024
 Lite saved packets 256 512
 Lite comparison Buffer gaps per minute of saved video (48 kHz, before volume)
 Lite comparison Either input (overlap counted once)  ·  150.00 → 0.00 ms/min  ·  down 150.00 ms/min
+Lite comparison System down 60.00 ms/min  ·  Mic down 120.00 ms/min
 Lite comparison Previous  ·  720p30  ·  1.000 s  ·  960 frames requested
 Lite comparison Raw packet sizes (frames)  ·  System 128–512  ·  Mic 512
 Lite comparison System audio  ·  48 frames  ·  60.00 ms/min
@@ -111,9 +112,14 @@ class CompareSaved(unittest.TestCase):
     def test_combined_change_uses_each_saved_duration_and_deduplicates_shared_gaps(self):
         text = REPORT.replace("holes 0 0 0", "holes 144 144 144").replace(
             "0 frames  ·  0.00 ms/min", "144 frames  ·  90.00 ms/min").replace(
-            "→ 0.00 ms/min  ·  down 150.00", "→ 90.00 ms/min  ·  down 60.00")
+            "→ 0.00 ms/min  ·  down 150.00", "→ 90.00 ms/min  ·  down 60.00").replace(
+            "System down 60.00 ms/min  ·  Mic down 120.00", "System up 30.00 ms/min  ·  Mic down 30.00")
         result = check(text, ["a", "b"], self.inspect)
         self.assertTrue(result[1]["change"].endswith("down 60.00 ms/min"))
+        self.assertEqual(result[1]["input_changes"], "System up 30.00 ms/min  ·  Mic down 30.00 ms/min")
+        for before, after in [("System up", "System down"), ("Mic down", "Mic up"), ("Mic down 30", "Mic down 60")]:
+            with self.assertRaises(ValueError):
+                check(text.replace(before, after), ["a", "b"], self.inspect)
         for before, after in [("down", "up"), ("down 60.00", "down 30.00"),
                               ("→ 90.00", "→ 180.00"), ("150.00 →", "180.00 →")]:
             with self.assertRaises(ValueError):
