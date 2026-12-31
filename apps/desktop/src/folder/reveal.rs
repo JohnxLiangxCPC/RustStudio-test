@@ -228,6 +228,7 @@ mod tests {
         app.folder = root.path().display().to_string();
         app.recorder.previous_failure = Some(FailedTake {
             deadline: None,
+            queue_sync: None,
             message: "Recording interrupted".into(),
             encoder_report: None,
             audio_report: None,

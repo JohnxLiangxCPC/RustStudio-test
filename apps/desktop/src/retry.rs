@@ -23,7 +23,10 @@ enum Retry {
 
 // Describe the point where the budget expired. A delayed poll alone is
 // insufficient evidence of a disconnected device or an incorrect folder.
-fn deadline_advice(stage: studio_recorder::PlayoutDeadline) -> (&'static str, &'static str) {
+fn deadline_advice(
+    stage: studio_recorder::PlayoutDeadline,
+    sync: Option<studio_core::recording::SyncAtTimeout>,
+) -> (&'static str, &'static str) {
     use studio_recorder::PlayoutDeadline::*;
     match stage {
         BeforePoll(_) => (
@@ -45,6 +48,10 @@ fn deadline_advice(stage: studio_recorder::PlayoutDeadline) -> (&'static str, &'
         BeforeSubmission => (
             "Late before the first encoder submission attempt",
             "Reduce system load before retrying.",
+        ),
+        EncoderQueue if sync.is_some_and(|s| !s.retry_overlap.is_zero()) => (
+            "Encoder queue full while syncing an MP4 segment",
+            "Try a local drive or pause other disk activity. A lower recording setting may also help.",
         ),
         EncoderQueue => (
             "Deadline missed after the encoder queue filled",
@@ -143,7 +150,7 @@ impl Desktop {
                     });
                 });
                 if let Some(stage) = self.recorder.deadline {
-                    let (summary, advice) = deadline_advice(stage);
+                    let (summary, advice) = deadline_advice(stage, self.recorder.queue_sync);
                     ui.add(egui::Label::new(RichText::new(summary).strong().color(super::AMBER)).wrap());
                     ui.add(egui::Label::new(RichText::new(advice).color(INK)).wrap());
                 }
@@ -305,7 +312,8 @@ impl Desktop {
                     .clicked();
             });
             if let Some(stage) = report.deadline {
-                ui.label(RichText::new(deadline_advice(stage).0).color(super::AMBER));
+                let (summary, _) = deadline_advice(stage, report.queue_sync);
+                ui.label(RichText::new(summary).color(super::AMBER));
             }
             if let Some(text) = &report.encoder_report {
                 super::encoder::report(ui, text, true);
@@ -727,7 +735,7 @@ pub(super) fn retry_private(
     );
     if let Some(stage) = deadline_phase {
         let (frame, _) = draw(ctx, desktop, None, false);
-        let (summary, advice) = deadline_advice(stage);
+        let (summary, advice) = deadline_advice(stage, desktop.recorder.queue_sync);
         for expected in [summary, advice] {
             assert!(frame.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
                 if t.galley.text() == expected && s.clip_rect.contains_rect(t.visual_bounding_rect()))),
@@ -1022,6 +1030,40 @@ pub(super) fn retry_private(
 mod tests {
     use super::*;
 
+    fn overlapping_sync() -> studio_core::recording::SyncAtTimeout {
+        use std::time::Duration;
+        studio_core::recording::SyncAtTimeout {
+            segment: 1,
+            elapsed: Duration::from_millis(250),
+            total: Duration::from_millis(400),
+            retry_overlap: Duration::from_millis(100),
+        }
+    }
+
+    #[test]
+    fn drive_advice_requires_a_queue_deadline_and_positive_sync_overlap() {
+        use studio_recorder::PlayoutDeadline::{AudioPoll, EncoderQueue};
+        let ctx = egui::Context::default();
+        let mut app = Desktop::new(false);
+        app.recorder.result = Some(Err("MP4 sync at queue timeout: segment 1".into()));
+        let mut sync = overlapping_sync();
+        let visible = |app: &mut Desktop| {
+            crate::draw(&ctx, app, None, false).0.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Try a local drive")),
+            )
+        };
+        app.recorder.deadline = Some(EncoderQueue);
+        assert!(!visible(&mut app));
+        app.recorder.queue_sync = Some(sync);
+        assert!(visible(&mut app));
+        app.recorder.deadline = Some(AudioPoll(1));
+        assert!(!visible(&mut app));
+        app.recorder.deadline = Some(EncoderQueue);
+        sync.retry_overlap = std::time::Duration::ZERO;
+        app.recorder.queue_sync = Some(sync);
+        assert!(!visible(&mut app));
+    }
+
     #[test]
     fn only_typed_deadlines_show_phase_specific_recovery_guidance() {
         use studio_recorder::PlayoutDeadline::*;
@@ -1046,7 +1088,7 @@ mod tests {
         assert!(
             !labels(&mut app)
                 .iter()
-                .any(|s| s == deadline_advice(EncoderQueue).0)
+                .any(|s| s == deadline_advice(EncoderQueue, None).0)
         );
         for phase in [
             BeforePoll(3),
@@ -1058,7 +1100,7 @@ mod tests {
         ] {
             app.recorder.deadline = Some(phase);
             let shown = labels(&mut app);
-            let (summary, advice) = deadline_advice(phase);
+            let (summary, advice) = deadline_advice(phase, None);
             assert!(shown.iter().any(|s| s == summary));
             assert!(shown.iter().any(|s| s == advice));
             assert!(
@@ -1146,6 +1188,7 @@ mod tests {
         app.folder = root.path().to_str().unwrap().into();
         app.recorder.previous_failure = Some(crate::session::FailedTake {
             deadline: None,
+            queue_sync: None,
             message: take.message.clone(),
             encoder_report: None,
             audio_report: Some(take.audio.clone()),
@@ -1178,6 +1221,7 @@ mod tests {
         );
         app.recorder.previous_failure = Some(crate::session::FailedTake {
             deadline: None,
+            queue_sync: None,
             message: old.clone(),
             encoder_report: None,
             audio_report: None,
@@ -1370,6 +1414,7 @@ mod tests {
             assert!(!offered(&mut app));
             app.recorder.rate_failure = Some(high);
             app.recorder.deadline = Some(studio_recorder::PlayoutDeadline::EncoderQueue);
+            app.recorder.queue_sync = Some(overlapping_sync());
             app.recorder.set_mode(other);
             assert!(!offered(&mut app));
             app.recorder.set_mode(high);
@@ -1382,6 +1427,11 @@ mod tests {
             click_text(&ctx, &mut app, "Preview at 30 fps");
             assert_eq!(app.recorder.mode(), lower);
             assert_eq!(app.recorder.deadline, None);
+            assert_eq!(app.recorder.queue_sync, None);
+            assert_eq!(
+                app.recorder.previous_failure.as_ref().unwrap().queue_sync,
+                Some(overlapping_sync())
+            );
             assert_eq!(
                 app.recorder.previous_failure.as_ref().unwrap().deadline,
                 Some(studio_recorder::PlayoutDeadline::EncoderQueue)

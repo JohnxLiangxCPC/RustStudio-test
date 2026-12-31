@@ -1,17 +1,26 @@
 //! Linux marks drain after the last worker frame, including an accepted prefix.
 use super::{Control, RecordingEncoder};
-use studio_core::recording::FileSyncTiming;
+use studio_core::recording::{FileSyncTiming, RecordingProgress, SyncAtTimeout};
 
 impl Control {
-    /// Finalized MP4 files only. Segment numbers are local to this attempt.
-    pub fn file_sync_report(&self) -> Option<String> {
+    fn sync_progress(&self) -> Option<&RecordingProgress> {
         if !matches!(
             self.encoder()?,
             RecordingEncoder::OpenH264 { .. } | RecordingEncoder::LinuxHardware { .. }
         ) {
             return None;
         }
-        let progress = self.0.publication.get()?;
+        self.0.publication.get()
+    }
+
+    /// Read after joining the encoder. Overlap alone does not establish causality.
+    pub fn sync_at_queue_timeout(&self) -> Option<SyncAtTimeout> {
+        self.sync_progress()?.sync_at_queue_timeout()
+    }
+
+    /// Finalized MP4 files only. Segment numbers are local to this attempt.
+    pub fn file_sync_report(&self) -> Option<String> {
+        let progress = self.sync_progress()?;
         let mut text = report(progress.file_sync_timings())?;
         if let Some(sync) = progress.sync_at_queue_timeout() {
             use std::fmt::Write;

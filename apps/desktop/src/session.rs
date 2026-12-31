@@ -75,6 +75,7 @@ impl Published {
 pub struct FailedTake {
     pub message: String,
     pub(super) deadline: Option<studio_recorder::PlayoutDeadline>,
+    pub(super) queue_sync: Option<studio_core::recording::SyncAtTimeout>,
     pub(super) audio_report: Option<String>,
     pub(super) encoder_report: Option<String>,
     pub(super) published: Option<Published>,
@@ -126,6 +127,7 @@ pub struct Recorder {
     pub previous_failure: Option<FailedTake>,
     preflight_failed: bool,
     pub(super) deadline: Option<studio_recorder::PlayoutDeadline>,
+    pub(super) queue_sync: Option<studio_core::recording::SyncAtTimeout>,
     pub retry_hint: Option<&'static str>,
     pub(super) folder_recovery: Option<super::folder::Recovery>,
     pub suggested_profile: Option<RecordingProfile>,
@@ -362,6 +364,7 @@ impl Recorder {
         self.published = None;
         self.repeat_folder = None;
         self.deadline = None;
+        self.queue_sync = None;
         self.retry_hint = None;
         self.folder_recovery = None;
         self.suggested_profile = None;
@@ -394,6 +397,7 @@ impl Recorder {
                     .map(|message| FailedTake {
                         message,
                         deadline: self.deadline.take(),
+                        queue_sync: self.queue_sync.take(),
                         published: self.published.take(),
                         encoder_report: self.encoder_report.take(),
                         audio_report: self.interrupted_audio.take(),
@@ -669,6 +673,7 @@ impl Recorder {
                         .filter(|&backend| Backend::from_recording_error(error) == Some(backend));
                 }
                 self.deadline = studio_recorder::PlayoutDeadline::from_error(error);
+                self.queue_sync = job.control.sync_at_queue_timeout();
                 self.suggested_profile = studio_recorder::suggested_profile(error);
                 self.retry_hint = studio_recorder::input_retry_hint(error);
                 #[cfg(any(windows, all(target_os = "macos", feature = "macos-recording")))]
