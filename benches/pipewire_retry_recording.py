@@ -2442,6 +2442,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                                            link_events=events, continuous=continuous)
                 if pressure or native_priority is not None:
                     row["stage"] = "driver-window"
+                    if external is not None:
+                        driver_start, row["profile_startup"] = external.profile_start(
+                            records, graph, driver_start, driver_end)
                     row["schedule"]["extended"] = recording_window(
                         text, row["schedule"], records, graph, points, driver_start, driver_end, shared,
                         take=row if pressure else None, native=row.get("native"))

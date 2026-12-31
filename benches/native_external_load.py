@@ -45,6 +45,32 @@ class Competition:
         frames = frame_count(load.progress) if load.encoder is not None else 0
         self.samples.append((identity, counters, frames))
 
+    @staticmethod
+    def profile_start(records, graph, start, end):
+        """Account for every startup cycle before the first visible capture input."""
+        from probe_drivers import NODES, verify
+
+        options = dict(separate="shared", switch=True)
+        profiles = verify(records, start, end, graph, options, sequence=True, repeated=True)
+        # Both capture followers must have been verified on the same driver.
+        ticks = profiles["system"]
+        if any(p["quanta"] != [256] for p in options["drivers"].values()):
+            raise ValueError("unexpected external load driver period")
+        first = [next(i for i, tick in enumerate(ticks) if node in tick["inputs"]) for node in NODES]
+        boundary = min(first)
+        repeats = []
+        for i in range(1, len(ticks)):
+            left, right = ticks[i-1], ticks[i]
+            if left["stamp"] == right["stamp"]:
+                if i >= boundary or right["sequence"] != left["sequence"] + 1:
+                    raise ValueError("ambiguous driver repeat at or beyond capture or across a sequence gap")
+                repeats.append(i)
+        # The existing strict recording analysis starts with the *earlier*
+        # input. Do not discard a single-input interval at a staggered start.
+        stamp = ticks[boundary]["stamp"]
+        return stamp, dict(cycles=boundary, repeated=repeats, start_offset_ns=stamp-start,
+                           first_input_cycles=first)
+
     def finish(self):
         if len(self.samples) != 2:
             raise ValueError("expected two in-recording observations")
@@ -116,7 +142,8 @@ def run(cli, portal, plan):
         "stage", "verified_pictures", "repeats", "over", "peak_ms", "slowest", "over_budget",
         "residence", "p95_ms", "system", "microphone", "both", "any_missing", "xruns",
         "weak", "capture_wait_ns", "measured_ns", "encoder_wait_ns")}
-    return dict(plan, **metrics, load=row["load"], rotation=row["rotation"], syncs=row["syncs"],
+    return dict(plan, **metrics, load=row["load"], startup=row["profile_startup"],
+                rotation=row["rotation"], syncs=row["syncs"],
                 finalization=verified["finalization"], pictures=row["standalone"]["pictures"],
                 segments=row["standalone"]["segments"], aac=restart_report(row["standalone"]))
 

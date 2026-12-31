@@ -116,6 +116,42 @@ class RestartEvidence(unittest.TestCase):
             restart_report(take)
 
 
+class StartupVisibility(unittest.TestCase):
+    def profile(self, stamps, first=(4, 5), *, skip=None, hide=(), period=256):
+        from probe_drivers import DRIVERS, NODES
+
+        graph = {n: (i, 100+i) for i, n in enumerate(DRIVERS + NODES)}
+        records = []
+        for i, stamp in enumerate(stamps):
+            records.extend([dict(type="info", count=30+i+(i == skip)),
+                            dict(type="clock", id=0, nsec=stamp, rate="1/48000", duration=period),
+                            dict(type="driver", id=0)])
+            for j, node in enumerate(NODES):
+                if i >= first[j] and i not in hide:
+                    records.append(dict(type="follower", name=node, id=graph[node][0], xrun_count=i))
+        return Competition.profile_start(records, graph, stamps[0], stamps[-1])
+
+    def test_keep_adjacent_initial_repeats_and_first_single_input_reading(self):
+        for first in ((4, 5), (5, 4)):
+            stamp, prefix = self.profile([10, 20, 20, 20, 30, 40, 50], first)
+            self.assertEqual(stamp, 30)
+            self.assertEqual(prefix, dict(cycles=4, repeated=[2, 3], start_offset_ns=20,
+                                          first_input_cycles=list(first)))
+        self.assertEqual(self.profile([1, 2, 3], (0, 1))[1]["cycles"], 0)
+
+    def test_reject_repeats_on_join_later_holes_and_invalid_prefixes(self):
+        with self.assertRaisesRegex(ValueError, "ambiguous driver repeat"):
+            self.profile([1, 2, 3, 4, 4, 5, 6])
+        with self.assertRaisesRegex(ValueError, "ambiguous driver repeat"):
+            self.profile([1, 2, 3, 4, 4, 5, 6], (0, 0), hide=(3, 4))
+        with self.assertRaisesRegex(ValueError, "sequence gap"):
+            self.profile([1, 2, 2, 3, 4, 5, 6], skip=2)
+        with self.assertRaisesRegex(ValueError, "backward"):
+            self.profile([1, 3, 2, 3, 4, 5, 6])
+        with self.assertRaisesRegex(ValueError, "period"):
+            self.profile([1, 2, 3, 4, 5, 6, 7], period=512)
+
+
 class NativeLoad(unittest.TestCase):
     def test_reverse_all_three_conditions_at_each_frame_rate(self):
         rows = list(plans())

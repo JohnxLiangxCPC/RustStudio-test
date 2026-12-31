@@ -1,7 +1,7 @@
-name: Verify file synchronization in interrupted and saved Lite reports
+name: Check PipeWire clocks before and after the first capture follower
 on:
   push:
-    branches: [probe/lite-sync-phases-20261231]
+    branches: [probe/driver-startup-visibility-20261231]
 permissions:
   contents: read
 env:
@@ -17,31 +17,21 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Check profiler and schedule accounting
+        working-directory: benches
+        shell: bash
+        run: |
+          python3 -B -m unittest test_native_external_load test_native_priority test_probe_drivers 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
       - name: Install Linux development libraries
         timeout-minutes: 9
         run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Check retry accounting and steady readings
-        working-directory: benches
+      - name: Build release probe
+        shell: bash
         run: |
-          set -o pipefail
-          python3 -B -m unittest test_lite_pictures test_lite_pause_retry test_lite_steady 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Build the release Lite session fixture
-        run: |
-          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
-          #!/bin/bash
-          set -e
-          install -m755 "$1" "$RUNNER_TEMP/lite"
-          exec "$@"
-          RUNNER
-          chmod +x "$RUNNER_TEMP/keep-test"
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
-          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording
-
-          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
-          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
+          python3 .github/cargo-check.py build --locked --release -p studio-cli --features linux-pipewire,linux-codecs 2>&1 | tee "$RUNNER_TEMP/build" || { grep -A5 '^error' "$RUNNER_TEMP/build" | cut -c1-196 | sed 's/^/::error::/'; exit 1; }
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
@@ -50,75 +40,38 @@ jobs:
         run: |
           failed=0
           docker run --rm \
-            -v "$RUNNER_TEMP/lite:/lite:ro" \
+            -v "$PWD/target/release/studio-cli:/probe:ro" \
             -v "$PWD/target/release/examples/test_portal:/portal:ro" \
             -v "$PWD/benches:/project/benches:ro" \
             -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
             debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING=1
+              export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
-              /lite --exact lite_session --list | grep "^lite_session: test"
               cd /project/benches
               python3 -B - <<PYTEST
           from pathlib import Path
           import json
           import traceback
-          from lite_pause_retry import run
+          from native_external_load import plans, run
           errors=0
-          for case,order in (("mic","left"),("system","right"),("mic","parallel"),("system","parallel"),("mic","right"),("system","left")):
-              delay=640
+          for plan in (p for p in plans() if p["external_nice"] == 0):
               try:
-                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True,two_files=True,cut_delay_ms=delay,cut_order=order,return_tones=True)
-                  assert row["stage"]=="complete"
-                  result=dict(case=case,order=order,delay_ms=delay,stage="complete")
-                  for key in ("archived","saved"):
-                      part=row[key]
-                      assert part["files"]==2
-                      assert part["saved_return"]["inside"]==480
-                      result[key]={k:part[k] for k in ("files","syncs","submitted","finalization","playout")}
-                      assert part["recovered_wait"]["end"]+1600==48000+part["return_audio"]["cut_delta"]
-                  print(json.dumps(result),flush=True)
+                  result=run(Path("/probe"),Path("/portal"),plan)
+                  print(json.dumps(result,separators=(",",":"), allow_nan=False), flush=True)
               except Exception as error:
                   errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,case=case,order=order,delay_ms=delay,
-                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
-                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
+                  print(json.dumps(dict(plan,stage="failed",error=type(error).__name__,
+                      where=[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-5:]],
+                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,RuntimeError,TypeError,NameError)) else "")),flush=True)
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          grep '^::notice::' "$RUNNER_TEMP/results" || true
-          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 6 || failed=1
+          grep '^{' "$RUNNER_TEMP/results" > "$RUNNER_TEMP/summary" || true
+          sed -n '1,8s/^/::notice::/p' "$RUNNER_TEMP/summary"
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux recorder lints
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings
