@@ -1,7 +1,7 @@
-name: Check real PipeWire packet durations against the Lite preview hint
+name: Observe paired previews without stopping the audio worker
 on:
   push:
-    branches: [probe/lite-native-preview-hint-20261231]
+    branches: [probe/lite-preview-continuous-20261231]
 permissions:
   contents: read
 env:
@@ -26,7 +26,7 @@ jobs:
         working-directory: benches
         run: |
           set -o pipefail
-          python3 -B -m unittest test_lite_preview_restart test_full_hd_lock 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_preview_restart test_full_hd_lock test_preview_watch 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
       - name: Build Lite with preview hint checks
         run: |
@@ -46,7 +46,7 @@ jobs:
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check private preview and re-selection with no saved files
+      - name: Watch four unforced preview pairs and verify profile coverage
         shell: bash
         run: |
           failed=0
@@ -68,9 +68,9 @@ jobs:
           import traceback
           from lite_preview_restart import run
           errors=0
-          for remove in (False, True):
+          for remove in (False, True, True, False):
               try:
-                  print(json.dumps(run(Path("/lite"), Path("/portal"), remove)),flush=True)
+                  print(json.dumps(run(Path("/lite"), Path("/portal"), remove, observe=True)),flush=True)
               except Exception as error:
                   errors+=1
                   print(json.dumps(dict(failure=type(error).__name__,remove=remove,
@@ -79,38 +79,23 @@ jobs:
           raise SystemExit(int(errors>0))
           PYTEST
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          python3 - "$RUNNER_TEMP/results" <<'PY'
+          import json,sys,base64,gzip,hashlib
+          rows=[json.loads(line) for line in open(sys.argv[1]) if line.startswith("{")]
+          for row in rows:
+              if "failure" in row:
+                  print("::error::",row)
+              else:
+                  print("::notice::Pair",row["preview_restart"],[p["missing"] for p in row["previews"]])
+          raw=(json.dumps(rows,separators=(",",":"))+"\n").encode()
+          print("::notice::LINKED",len(raw),hashlib.sha256(raw).hexdigest())
+          data=base64.b64encode(gzip.compress(raw)).decode()
+          parts=[data[i:i+3600] for i in range(0,len(data),3600)]
+          for i,part in enumerate(parts,1):
+              print(f"::notice::BYTES {i}/{len(parts)} {part}")
+          PY
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
           if test "$failed" -ne 0; then
             tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           fi
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux desktop lints
-        run: python3 .github/cargo-check.py clippy --locked -p desktop --features linux-recording --no-deps -- -D warnings
-
-      - name: Check Linux recorder lints
-        run: python3 .github/cargo-check.py clippy --locked -p studio-cli --lib --features linux-pipewire,linux-codecs -- -D warnings

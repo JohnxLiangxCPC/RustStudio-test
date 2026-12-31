@@ -45,7 +45,7 @@ def lengths(text, removed):
     return result
 
 
-def exercise(row, markers, folder, proc, log, connect, wait, dump, portal, cli, extra, player, nodes):
+def exercise(row, markers, folder, proc, log, connect, wait, dump, portal, cli, extra, player, nodes, *, watch=None):
     from pipewire_retry_recording import capture_task, pause_recorder
 
     def observe(attempt):
@@ -57,6 +57,9 @@ def exercise(row, markers, folder, proc, log, connect, wait, dump, portal, cli, 
         if (EXTRA in graph) != active or player.poll() is not None:
             raise ValueError("unexpected playback state")
         task = capture_task(objects, graph)
+        if watch is not None:
+            watch.measure(attempt, graph, task, proc)
+            return graph
         row["pauses"].append(pause_recorder(task, proc, portal, cli, 95))
         (markers / f"resumed-{attempt}").touch(exist_ok=False)
         return graph
@@ -81,7 +84,8 @@ def exercise(row, markers, folder, proc, log, connect, wait, dump, portal, cli, 
             raise ValueError("preview trial failed or saved a file")
         row["owners"].append(verify_locks(json.loads(dump()), False))
         log.seek(0)
-        row["previews"] = lengths(log.read(), row["preview_restart"])
+        analyze = watch.report if watch is not None else lengths
+        row["previews"] = analyze(log.read(), row["preview_restart"])
     except Exception:
         log.seek(0)
         panic = re.search(r"panicked at ([a-zA-Z0-9/_.:-]+)", log.read())
@@ -90,9 +94,9 @@ def exercise(row, markers, folder, proc, log, connect, wait, dump, portal, cli, 
         raise
 
 
-def run(lite, portal, remove):
+def run(lite, portal, remove, *, observe=False):
     from pipewire_retry_recording import trial
-    row = dict(preview_restart=remove)
+    row = dict(preview_restart=remove, observe_preview=observe)
     trial(lite.resolve(strict=True), portal.resolve(strict=True), 30, row, profile=True)
     return row
 
@@ -101,6 +105,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lite", type=Path)
     parser.add_argument("portal", type=Path)
+    parser.add_argument("--observe", action="store_true",
+                        help="watch both previews without deliberately pausing capture")
     args = parser.parse_args()
     for mode in (False, True):
-        print(json.dumps(run(args.lite, args.portal, mode)), flush=True)
+        print(json.dumps(run(args.lite, args.portal, mode, observe=args.observe)), flush=True)

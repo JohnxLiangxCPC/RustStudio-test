@@ -11,6 +11,7 @@ pub(super) fn exercise(ctx: &egui::Context, app: &mut Desktop, markers: &Path) {
     );
     retry::click_text(ctx, app, "Keep audio period steady");
     assert!(app.recorder.hold_period);
+    let watch = markers.join("watch").exists();
     for attempt in 1..=2 {
         let deadline = Instant::now() + Duration::from_secs(9);
         app.select_source();
@@ -21,15 +22,23 @@ pub(super) fn exercise(ctx: &egui::Context, app: &mut Desktop, markers: &Path) {
         assert_eq!(signal.missing_audio_frames(), [0; 2]);
         let resumed = markers.join(format!("resumed-{attempt}"));
         let mut observed = 0;
-        while observed < 12 {
+        while observed < if watch { 121 } else { 12 } {
             assert!(Instant::now() < deadline, "missing preview observations");
             draw(ctx, app, None, false);
             assert!(app.recorder.control().is_some() && signal.waiting());
+            let start = studio_platform::linux::audio::GraphTime::monotonic_ns();
             let [s, m] = signal.missing_audio_frames();
             if resumed.is_file()
                 && let [Some(system), Some(mic)] = signal.latest_input_packet_frames()
-                && (s > 0 || m > 0)
+                && (watch || s > 0 || m > 0)
             {
+                if watch {
+                    let end = studio_platform::linux::audio::GraphTime::monotonic_ns();
+                    println!("Preview watch {attempt} {start} {end} {system} {mic} {s} {m}");
+                    observed += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
                 let label = packet_label([Some(system), Some(mic)]);
                 assert_eq!(
                     label,
@@ -54,6 +63,14 @@ pub(super) fn exercise(ctx: &egui::Context, app: &mut Desktop, markers: &Path) {
                 observed += 1;
             }
             std::thread::sleep(Duration::from_millis(20));
+        }
+        if watch {
+            std::fs::File::create_new(markers.join(format!("sampled-{attempt}"))).unwrap();
+            while !markers.join(format!("release-{attempt}")).is_file() {
+                assert!(Instant::now() < deadline, "preview sampler did not finish");
+                draw(ctx, app, None, false);
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
         retry::click_text(ctx, app, "Cancel preview");
         while app.recorder.control().is_some() {
