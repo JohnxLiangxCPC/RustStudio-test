@@ -305,6 +305,46 @@ def timeout_tones(pcm, frames, packets, loss, cut, *, presentation=None, leading
     return evidence
 
 
+def compare_history(packets, frames, reference, loss, cut, decode):
+    """Vary only the number of preceding packets at a fresh AAC decoder."""
+    from pipewire_retry_recording import replay_cuts
+
+    if len(packets) != 2:
+        raise ValueError("expected one physical decoder restart")
+    trials = []
+    for history in (0, 1, 3):
+        pcm, (edge,) = replay_cuts(packets, frames, history, reference, decode)
+        # File coordinates here describe the unique packet split, not an MP4 edit.
+        try:
+            evidence = timeout_tones(pcm, frames, packets, loss, cut, leading=[0, history*1024])
+        except InterruptedToneMismatch as error:
+            evidence = error.evidence
+        mismatches = evidence.get("mismatches", [])
+        if history == 3 and (mismatches or max(edge["first_peak"], edge["rest_peak"] or 0) > .001):
+            raise ValueError("three-packet restart disagrees with uninterrupted playback")
+        trials.append(dict(history=history, edge=edge, mismatches=mismatches,
+                           recovery=evidence["recovered"]["delay"]))
+    return trials
+
+
+def interruption_history(folder, segments, frames, reference, loss, cut):
+    from aac_adts import packet_offsets
+    from pipewire_retry_recording import decode_packets
+    from segment_tools import joined_aac
+
+    packets = [s["audio_packets"] for s in segments]
+    with joined_aac(folder, segments, edited=True) as stream:
+        offsets = list(packet_offsets(stream, sum(packets)))
+        offsets.append(stream.tell())
+
+        def decode(start, end):
+            return decode_packets(stream, offsets, start, end)
+
+        if decode(0, sum(packets)) != reference:
+            raise ValueError("changed continuous AAC reference")
+        return compare_history(packets, frames, reference, loss, cut, decode)
+
+
 def queue_timeout(output, folder, fps, *, controlled=True, cut=None, edited=False):
     """Verify the accepted prefix even if an ordinary pressure run failed."""
     from linux_encoder import finalization_report, retry_phases
@@ -361,6 +401,8 @@ def queue_timeout(output, folder, fps, *, controlled=True, cut=None, edited=Fals
                     # Defer rejection until the other decode and scheduler trace have been read.
                     evidence = error.evidence
                 audio[mode]["interruption"] = evidence
+            if edited:
+                mix["decode_history"] = interruption_history(folder, segments, frames, continuous, mix["loss"], cut)
 
     decoded = inspect(folder, fps, saved, edited=edited, on_decode=verify_end)
     if edited:

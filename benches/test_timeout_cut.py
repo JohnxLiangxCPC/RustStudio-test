@@ -50,6 +50,32 @@ class CutProfile(unittest.TestCase):
 
 
 class DecoderMismatch(unittest.TestCase):
+    def test_decode_history_reuses_one_packet_boundary_and_excludes_padding(self):
+        from recording_content import LEAD_IN
+        from rotation_timing import compare_history, InterruptedToneMismatch
+        reference = [0.] * (7*2048)
+        frames = 7*1024 - LEAD_IN - 200
+        calls = []
+
+        def decode(start, end):
+            calls.append((start, end))
+            data = reference[start*2048:end*2048]
+            data[-1] = 1.0  # padding
+            data[0] = 0.5   # presented only for the cold start
+            return data
+
+        evidence = dict(recovered=dict(delay=dict(both=0)))
+        cold = InterruptedToneMismatch(dict(evidence, mismatches=[dict(start=1900)]))
+        with patch("rotation_timing.timeout_tones", side_effect=[cold, evidence, evidence]):
+            results = compare_history([4, 3], frames, reference, {}, "system", decode)
+        self.assertEqual(calls, [(4, 7), (3, 7), (1, 7)])
+        self.assertEqual([r["edge"]["first_peak"] for r in results], [.5, 0, 0])
+        self.assertEqual([r["edge"]["rest_peak"] for r in results], [0, 0, 0])
+        self.assertEqual([len(r["mismatches"]) for r in results], [1, 0, 0])
+        with patch("rotation_timing.timeout_tones", side_effect=[evidence, evidence, cold]):
+            with self.assertRaisesRegex(ValueError, "three-packet"):
+                compare_history([4, 3], frames, reference, {}, "system", decode)
+
     def test_edits_require_a_controlled_cut_and_exact_trimmed_duration(self):
         from rotation_delay import timeout_plans
         from rotation_timing import audio_end
