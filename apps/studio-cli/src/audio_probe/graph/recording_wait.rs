@@ -542,6 +542,7 @@ pub(in crate::audio_probe) fn recording_waits(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::slice::from_ref;
 
     fn jump(range: Range<u64>, wait: Option<u64>) -> Jump {
         Jump {
@@ -1015,7 +1016,6 @@ mod tests {
 
     #[test]
     fn stream_pause_counts_unique_positions_even_without_timing() {
-        use std::slice::from_ref;
 
         let mut paused = jump(2..12, None);
         paused.stream_paused = true;
