@@ -1,41 +1,79 @@
-name: Verify the saved audio gap tooltip and packet durations in Linux Lite
+name: Reconcile scheduling and independent xrun counters across eight loaded recordings
 on:
   push:
-    branches: [probe/linux-saved-packet-durations-20261231]
+    branches: [probe/check-one-packet-counters-20261231]
 permissions:
   contents: read
+  checks: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  linux:
+  lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Identify locked workspace
+      - name: Verify timings and loss partitions
+        shell: bash
         run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
+          cd benches
+          python3 -B -m unittest test_full_hd_one_packet test_full_hd_one_packet_report test_full_hd_empty_schedule test_full_hd_empty_returns test_full_hd_schedule test_repeat_clocks test_full_hd_cycles test_worker_trace_pair 2>&1 | tee "$RUNNER_TEMP/checks" || {
+            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
+      - name: Compare loaded captures with the same sampler settings
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Exercise the saved gap tooltip and copied reports
-        run: |
-          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording -- short_packet_durations saved_gap_hover playback_hint stream_pauses_prioritize
-      - name: Verify default workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace
-          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
-      - name: Check all recording features in the workspace
-        run: |
-          python3 .github/cargo-check.py build --locked --workspace --all-features
-          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
-      - name: Check Linux desktop lints
-        run: python3 .github/cargo-check.py clippy --locked -p desktop --features linux-recording --no-deps -- -D warnings
+          set -eo pipefail
+          for job in 163999741108 164000538902; do
+            gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations?per_page=100" > "$RUNNER_TEMP/parts"
+            python3 - "$RUNNER_TEMP/parts" "$job" > "$RUNNER_TEMP/takes" <<'PY'
+          import base64, gzip, json, sys
+          with open(sys.argv[1]) as f:
+              notes = [x["message"] for x in json.load(f)]
+          rows = []
+          for index in range(1, 5):
+              parts = [s.split(" ", 3)[2:] for s in notes if s.startswith(f"GZIP {index} ")]
+              parts.sort(key=lambda p: int(p[0].split("/")[0]))
+              assert parts and [k for k, _ in parts] == [f"{j}/{len(parts)}" for j in range(len(parts))]
+              data = base64.b64decode("".join(b for _, b in parts), validate=True)
+              rows.append(json.loads(gzip.decompress(data)))
+          print(json.dumps(dict(takes=rows)))
+          PY
+            python3 -B - "$job" "$RUNNER_TEMP/takes" <<'PY'
+          import json, sys
+          sys.path.insert(0, "benches")
+          from full_hd_one_packet_report import summarize
+          from full_hd_empty_schedule import analyze
+          with open(sys.argv[2]) as f:
+              rows = json.load(f)["takes"]
+          try:
+              result = [dict(single=summarize(row), double=analyze(row)) for row in rows]
+          except Exception as exc:
+              print("::error::",sys.argv[1],type(exc).__name__,str(exc)[:140])
+              raise
+          from pathlib import Path
+          import os
+          (Path(os.environ["RUNNER_TEMP"])/sys.argv[1]).write_text(json.dumps(result))
+          PY
+          done
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import json,sys,gzip,base64,hashlib
+          from pathlib import Path
+          files=sorted(Path(sys.argv[1]).glob("[0-9]"*12))
+          assert len(files)==2
+          raw=(json.dumps({p.name:json.loads(p.read_bytes()) for p in files},indent=2)+"\n").encode()
+          print("::notice::LINKED",len(raw),hashlib.sha256(raw).hexdigest())
+          encoded=base64.b64encode(gzip.compress(raw)).decode()
+          parts=[encoded[i:i+3600] for i in range(0,len(encoded),3600)]
+          assert len(parts)<9
+          for i,p in enumerate(parts,1):
+              print(f"::notice::BYTES {i}/{len(parts)} {p}")
+          PY
