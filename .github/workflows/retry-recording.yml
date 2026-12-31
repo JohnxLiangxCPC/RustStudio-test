@@ -1,92 +1,31 @@
-name: Compare independent Full HD playback with and without MP4 edits
+name: Check calibration losses and recovery
 on:
   push:
-    branches: [probe/full-hd-linux-players-20261231]
+    branches: [probe/calibration-fragments-20261231]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: never
 jobs:
-  lite:
+  pulses:
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check 9 and 18 step transitions and recording counters
-        working-directory: benches
+      - name: Detect clipped, split, erased and recovered pulses
         shell: bash
         run: |
-          python3 -B -m unittest test_lite_overlay test_lite_steady test_lite_steady_cuts test_lite_fade_players test_linux_cut_players test_full_hd_gst 2>&1 | tee "$RUNNER_TEMP/out" || { tail -12 "$RUNNER_TEMP/out" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/out" | sed 's/^/::notice::/'
-      - name: Install Linux development libraries
-        timeout-minutes: 9
-        run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Build the release Lite session fixture
-        run: |
-          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
-          #!/bin/bash
-          set -e
-          install -m755 "$1" "$RUNNER_TEMP/lite"
-          exec "$@"
-          RUNNER
-          chmod +x "$RUNNER_TEMP/keep-test"
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
-          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording
-
-          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
-          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
-      - name: Build test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check private capture and every MP4
+          set -eo pipefail
+          cargo test --locked -p studio-core --test pulse_fragments 2>&1 | tee "$RUNNER_TEMP/result" || { grep -A6 -E '^error|panicked at' "$RUNNER_TEMP/result" | cut -c1-260 | sed 's/^/::error::/'; exit 1; }
+          grep -E '^(test pulses::|test result: ok. 2 passed)' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
+          grep -q '^test result: ok. 2 passed' "$RUNNER_TEMP/result"
+      - name: Check the detector test target
         shell: bash
         run: |
-          failed=0
-          docker run --rm \
-            -v "$RUNNER_TEMP/lite:/lite:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 mpv gstreamer1.0-libav gstreamer1.0-tools dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
-              failed=0
-              /lite --exact lite_session --list | grep "^lite_session: test"
-              cd /project/benches
-              python3 -B - <<PYTEST
-          from pathlib import Path
-          import json
-          import traceback
-          from lite_overlay import fade_trial
-          errors=0
-          period=512
-          height=1080
-          for fps,edited in [(60,True),(60,False),(30,True),(30,False)]:
-              try:
-                  r=fade_trial(Path("/lite"),Path("/portal"),period,fps,height=height,replay=True,players=True,edited=edited)
-                  assert r["stage"]=="complete" and len(r["overlay"]["fade"]["v"])==fps*3//10+1
-                  print(json.dumps(dict(height=height,fps=fps,period=period,stage=r["stage"],overlay=r["overlay"],
-                       edited=edited,players=r["players"],presentation=r.get("presentation"),frames=r["decoded"]["pictures"],segments=r["decoded"]["segments"],
-                       boundary=r["decoded"]["boundary"],weak=r["decoded"]["weak"],missing={k:v["missing"] for k,v in r["inputs"].items()})),flush=True)
-              except Exception as error:
-                  errors+=1
-                  print(json.dumps(dict(failure=type(error).__name__,edited=edited,height=height,fps=fps,period=period,
-                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
-                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
-          raise SystemExit(int(errors>0))
-          PYTEST
-            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          grep '^{' "$RUNNER_TEMP/results" | sed 's/^/::notice::/' || true
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
-          if test "$failed" -ne 0; then
-            tail -8 "$RUNNER_TEMP/errors" | cut -c1-155 | paste -sd '|' | sed 's/^/::error::/'
-            exit 1
-          fi
+          set -eo pipefail
+          cargo clippy --locked -p studio-core --test pulse_fragments -- -D warnings 2>&1 | tee "$RUNNER_TEMP/lint" || { grep -A9 '^error' "$RUNNER_TEMP/lint" | cut -c1-260 | sed 's/^/::error::/'; exit 1; }
