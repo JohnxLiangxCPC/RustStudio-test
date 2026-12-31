@@ -1,7 +1,7 @@
 name: Check timer observations on the private PipeWire dummy driver
 on:
   push:
-    branches: [probe/driver-active-private-20261231]
+    branches: [probe/driver-protocol-20261231]
 permissions:
   contents: read
 env:
@@ -30,7 +30,7 @@ jobs:
           with tempfile.TemporaryDirectory() as d:
               f=Path(d)/"audio.conf"
               cfg=Path("pipewire-audio.conf").read_text()
-              f.write_text(cfg.replace("context.modules = [","context.modules = [\n    { name = libpipewire-module-profiler }"))
+              f.write_text(cfg.replace("{ name = libpipewire-module-metadata }","{ name = libpipewire-module-metadata }\n    { name = libpipewire-module-profiler }"))
               env=dict(os.environ,XDG_RUNTIME_DIR=d,PIPEWIRE_REMOTE="ruststudio-audio-test",PIPEWIRE_RUNTIME_DIR=d,XDG_CONFIG_HOME=d)
               with (Path(d)/"log").open("w+") as log, (Path(d)/"raw").open("w+") as raw:
                   proc=sp.Popen(["pipewire","-c",f],env=dict(env,PIPEWIRE_DEBUG="1,spa.driver:5",PIPEWIRE_LOG_COLOR="false",PIPEWIRE_LOG_TIMESTAMP="monotonic"),stderr=log)
@@ -40,7 +40,7 @@ jobs:
                   sp.check_call(["pw-metadata","-n","settings","0","clock.force-quantum","128"],env=env)
                   profile=sp.Popen(["pw-profiler","-J","-r","ruststudio-audio-test"],env=env,stdout=raw)
                   time.sleep(1.5)
-                  hold(proc,f,9)
+                  pause=hold(proc,f,9)
                   time.sleep(1.5)
                   profile.send_signal(signal.SIGINT)
                   profile.wait(4)
@@ -54,6 +54,7 @@ jobs:
                   clocks=[r["nsec"] for r in rows if r.get("type")=="clock"]
                   print("::notice::timers, profile, common, distinct",len(times),len(clocks),len(set(times)&set(clocks)),len(set(clocks)))
                   print("::notice::first fields",[(r.get("type"),list(r)) for r in rows[:3]])
+                  print("::notice::stop time offsets",[(t-pause[1],t-pause[2]) for t in times if pause[1]-3000000<t<pause[2]+3000000])
                   if clocks:
                       i=max(range(1,len(clocks)),key=lambda i:clocks[i]-clocks[i-1])
                       print("::notice::max step snapshot",[n-clocks[i] for n in clocks[i-2:i+6]])
