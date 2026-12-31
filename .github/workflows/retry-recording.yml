@@ -1,7 +1,7 @@
-name: Verify confirmed hold coverage against independent packet boundaries
+name: Check saved driver recovery evidence for each treatment
 on:
   push:
-    branches: [probe/hold-coverage-20261231]
+    branches: [probe/check-recovery-stamps-20261231]
 permissions:
   contents: read
   checks: read
@@ -30,8 +30,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164064387846" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'cd36d2da27595689bffbb7be04f4fde9ae36b9e4 failure' || { echo "::error::source check failed"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164064387846/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164067420336" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '8f872aeb375c6fc66635e728b4537d5b9e6f4395 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164067420336/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
       - name: Check timer and xrun evidence on recorded inputs
         run: |
           python3 - "$RUNNER_TEMP" <<'PY'
@@ -49,21 +49,40 @@ jobs:
           cd benches
           python3 -B - "$RUNNER_TEMP/recordings.json" <<'PY'
           import json,sys
-          from audio_hold_report import overlap
-          for i,t in enumerate(json.load(open(sys.argv[1]))["takes"],1):
+          from audio_hold_report import compare
+          from recovery_polls import analyze
+          from full_hd_repeat_report import audit
+          for index,t in enumerate(json.load(open(sys.argv[1]))["takes"],1):
+              print("::notice::verified "+str(index)+" "+json.dumps(compare(t))[:440])
+              d=t["driver_deadlines"]
               pause=t.get("audio_player_pause", t.get("audio_server_pause"))
-              if pause:
-                  assert "driver_timer_error" in t and len(t["files"])==7 and len(t["aac_cuts"]["cuts"])==6
-                  edges=overlap(pause,t.get("cycles",t.get("packets")))
-                  if "audio_player_pause" in t: assert not any(edges.values())
-                  print("::notice::hold "+str((i,pause["observed_ns"],edges)))
+              ref=pause["offset_ns"] if pause else 0
+              stop=ref+pause["observed_ns"] if pause else 0
+              events=d["timeline"]
+              assert len(events)==d["recovery"]["flagged"]
+              assert sum("before" in e for e in events)==d["recovery"]["triggered_then_recovered"]
+              assert len(t['files'])==7 and len(t['aac_cuts']['cuts'])==6
+              for e in events:
+                  if "ready_ns" in e:
+                      assert e["start_ns"]<=e["ready_ns"]<=e["finish_ns"]
+                      assert e.get("next_log_minus_finish_ns",0)>=-999
+              if t["stage"]=="profile":
+                  assert not audit(t)["continuous_clock"]
+              else:
+                  assert t["stage"]=="complete"
+              summary=analyze(t)
+              if summary:
+                  for e in summary["matched"][:3]:
+                      print("::notice::poll "+json.dumps(e)[:450])
+              inside=[e for e in events if ref<=e["offset_ns"]<stop]
+              print("::notice::events "+str((index,len(events),len(inside),[e.get("before",{}).get("pw-play",{}).get("status") for e in inside])))
           PY
       - name: Read only synthetic measurements from the completed test job
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164065771651" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '85fcc58307f1c6ef3a655a77df389adbe473b5c3 failure' || { echo "::error::source check failed"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164065771651/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164067420642" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '8f872aeb375c6fc66635e728b4537d5b9e6f4395 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164067420642/annotations?per_page=100" > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
       - name: Check timer and xrun evidence on recorded inputs
         run: |
           python3 - "$RUNNER_TEMP" <<'PY'
@@ -81,12 +100,31 @@ jobs:
           cd benches
           python3 -B - "$RUNNER_TEMP/recordings.json" <<'PY'
           import json,sys
-          from audio_hold_report import overlap
-          for i,t in enumerate(json.load(open(sys.argv[1]))["takes"],1):
+          from audio_hold_report import compare
+          from recovery_polls import analyze
+          from full_hd_repeat_report import audit
+          for index,t in enumerate(json.load(open(sys.argv[1]))["takes"],1):
+              print("::notice::verified "+str(index)+" "+json.dumps(compare(t))[:440])
+              d=t["driver_deadlines"]
               pause=t.get("audio_player_pause", t.get("audio_server_pause"))
-              if pause:
-                  assert "driver_timer_error" in t and len(t["files"])==7 and len(t["aac_cuts"]["cuts"])==6
-                  edges=overlap(pause,t.get("cycles",t.get("packets")))
-                  if "audio_player_pause" in t: assert not any(edges.values())
-                  print("::notice::hold "+str((i,pause["observed_ns"],edges)))
+              ref=pause["offset_ns"] if pause else 0
+              stop=ref+pause["observed_ns"] if pause else 0
+              events=d["timeline"]
+              assert len(events)==d["recovery"]["flagged"]
+              assert sum("before" in e for e in events)==d["recovery"]["triggered_then_recovered"]
+              assert len(t['files'])==7 and len(t['aac_cuts']['cuts'])==6
+              for e in events:
+                  if "ready_ns" in e:
+                      assert e["start_ns"]<=e["ready_ns"]<=e["finish_ns"]
+                      assert e.get("next_log_minus_finish_ns",0)>=-999
+              if t["stage"]=="profile":
+                  assert not audit(t)["continuous_clock"]
+              else:
+                  assert t["stage"]=="complete"
+              summary=analyze(t)
+              if summary:
+                  for e in summary["matched"][:3]:
+                      print("::notice::poll "+json.dumps(e)[:450])
+              inside=[e for e in events if ref<=e["offset_ns"]<stop]
+              print("::notice::events "+str((index,len(events),len(inside),[e.get("before",{}).get("pw-play",{}).get("status") for e in inside])))
           PY
