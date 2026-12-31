@@ -23,6 +23,29 @@ def counter_window(readings, first, last, end):
                 unassigned=None if total is None else total-(before or 0)-(during or 0))
 
 
+def attach_profile(prefix, profiler, raw, graph, start, output, points, extra):
+    """Preserve verified MP4 evidence when the separate profiler check fails."""
+    import json
+    import signal
+    import subprocess
+    from rotation_timing import UnexpectedQueueTimeout
+
+    try:
+        profiler.send_signal(signal.SIGINT)
+        if profiler.wait(timeout=3):
+            raise RuntimeError("timeout profiler exit")
+        raw.seek(0)
+        prefix["profile"] = deadline_profile(json.load(raw), graph, start, output, prefix["timeout"],
+                                              points, extra=extra)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError) as error:
+        # Never copy raw profiler JSON, absolute times, or process arguments.
+        prefix["profile_error"] = ("ambiguous_driver_repeat"
+                                   if str(error).startswith("ambiguous driver repeat")
+                                   else type(error).__name__)
+        raise UnexpectedQueueTimeout(prefix) from error
+    return prefix
+
+
 def sample_timeout_worker(proc, handle):
     """Only sample the disposable timeout fixture, never a normal pressure take."""
     import time

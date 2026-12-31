@@ -246,7 +246,31 @@ def retry_clock(output, blocked):
     return lower, upper
 
 
-def queue_timeout(output, folder, fps, *, controlled=True):
+def timeout_tones(pcm, frames, packets, loss, cut):
+    """Check an isolated input cut and the first stable return on both speakers."""
+    from recording_content import SHORT, decoded_recovery, stereo_windows
+
+    if not loss or set(loss["inputs"]) != {cut}:
+        raise ValueError("expected an isolated timeout input interruption")
+    gap = loss["longest"]
+    start = gap["start"]
+    end = start + gap["frames"]
+    if gap["saved"] != gap["frames"] or end > frames or gap["frames"] < 4 * SHORT:
+        raise ValueError("too few published input windows before timeout")
+    # Stay away from AAC transitions at both edges of the gap.
+    offsets = range(start + SHORT, end - 2*SHORT + 1, SHORT)
+    inside = stereo_windows(pcm, offsets)
+    for channel in inside.values():
+        for name in ("system", "microphone"):
+            if channel[name] != ("0" if name == cut else "1") * len(offsets):
+                raise ValueError("decoded tones disagree with the interrupted input")
+    recovered = decoded_recovery(pcm, end, frames, packets)
+    if recovered["delay"]["both"] is None:
+        raise ValueError("missing stereo recovery before queue timeout")
+    return dict(interior=inside, recovered=recovered)
+
+
+def queue_timeout(output, folder, fps, *, controlled=True, cut=None):
     """Verify the accepted prefix even if an ordinary pressure run failed."""
     from linux_encoder import finalization_report, retry_phases
     from pipewire_retry_recording import inspect
@@ -282,21 +306,23 @@ def queue_timeout(output, folder, fps, *, controlled=True):
                        or syncs["encoding"]["segment"] != 1):
         raise ValueError("missing extended sync at timeout")
     overlap = sync_overlap(output, syncs, blocked, required=controlled)
-    audio = {}
+    audio, mix = {}, {}
 
-    packets = []
-
-    def verify_end(_segments, _counts, separate, continuous):
-        packets.extend(s["audio_packets"] for s in _segments)
+    def verify_end(segments, _counts, separate, continuous):
+        packets = [s["audio_packets"] for s in segments]
+        pictures = sum(s["video_packets"] for s in segments) - fps//30
+        mix.update(timeout_mix(output, fps, saved, pictures, packets))
         frames = saved * (48000 // fps)
         audio.update(independent=audio_end(separate, frames), continuous=audio_end(continuous, frames))
+        if cut:
+            for mode, pcm in (("independent", separate), ("continuous", continuous)):
+                audio[mode]["interruption"] = timeout_tones(pcm, frames, packets, mix["loss"], cut)
 
     decoded = inspect(folder, fps, saved, on_decode=verify_end)
     if not audio:
         raise ValueError("missing decoded audio at timeout")
     if decoded["segments"] != segments or decoded["pictures"] != saved:
         raise ValueError("incomplete queue timeout prefix")
-    mix = timeout_mix(output, fps, saved, decoded["pictures"], packets)
     state = snapshot or {}
     return dict(timeout=blocked, recovered=phases.get("recovered"), pending=state.get("pending"),
                 active_frame=state.get("active_frame"), active_ms=state.get("active_ms"), syncs=syncs,

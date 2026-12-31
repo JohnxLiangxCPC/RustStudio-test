@@ -2361,16 +2361,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
             def timeout_evidence(text, *, controlled):
                 from rotation_timing import queue_timeout
-                from timeout_profile import deadline_profile
+                from timeout_profile import attach_profile
 
-                prefix = queue_timeout(text, folder, fps, controlled=controlled)
-                profiler.send_signal(signal.SIGINT)
-                if profiler.wait(timeout=3):
-                    raise RuntimeError("timeout profiler exit")
-                raw.seek(0)
-                prefix["profile"] = deadline_profile(json.load(raw), graph, driver_start, text,
-                                                      prefix["timeout"], points, extra=extra)
-                return prefix
+                prefix = queue_timeout(text, folder, fps, controlled=controlled, cut=row.get("timeout_cut"))
+                return attach_profile(prefix, profiler, raw, graph, driver_start, text, points, extra)
 
             if external is not None and row.get("sync_timeout"):
                 if not standalone or status != 1:

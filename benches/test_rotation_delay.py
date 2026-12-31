@@ -164,6 +164,26 @@ class RotationDelay(unittest.TestCase):
         with self.assertRaises(ValueError):
             timeout_mix(report(59200, 60000), 60, 74, 73)
 
+    def test_timeout_tones_require_both_speakers_and_a_real_return(self):
+        import math
+        from recording_content import LEAD_IN, SHORT
+        from rotation_timing import timeout_tones
+
+        loss = dict(inputs=dict(microphone={}), longest=dict(start=SHORT, frames=4*SHORT, saved=4*SHORT))
+        def check(*, end=5, right=True, windows=10):
+            pcm = [0.0] * (2 * LEAD_IN)
+            for n in range(windows*SHORT):
+                value = .15 * math.sin(2 * math.pi * 660 * n / 48000)
+                if not SHORT <= n < end*SHORT:
+                    value += .15 * math.sin(2 * math.pi * 440 * n / 48000)
+                pcm.extend([value, value if right else 0.0])
+            return timeout_tones(pcm, windows*SHORT, [4, 3], loss, "microphone")
+
+        self.assertEqual(check()["recovered"]["delay"]["both"], 0)
+        for invalid in (dict(right=False), dict(end=1), dict(end=7), dict(windows=9)):
+            with self.assertRaises(ValueError):
+                check(**invalid)
+
     def test_timeout_loss_crosses_saved_end_then_rejection_and_carry(self):
         from rotation_timing import timeout_mix
 
@@ -219,6 +239,21 @@ class RotationDelay(unittest.TestCase):
         self.assertIsNone(counter_window([(10, None)], 13, 15, 17)["xruns"])
         with self.assertRaisesRegex(ValueError, "decreasing"):
             counter_window(readings + [(17, 2)], 13, 15, 17)
+
+    def test_profile_error_keeps_verified_media_and_fails_the_take(self):
+        import io
+        from unittest.mock import Mock
+        from rotation_timing import UnexpectedQueueTimeout
+        from timeout_profile import attach_profile
+
+        profiler = Mock()
+        profiler.wait.return_value = 0
+        for data, code in (("[]", "ambiguous_driver_repeat"), ("?", "JSONDecodeError")):
+            prefix = dict(timeout={}, pictures=74)
+            with patch("timeout_profile.deadline_profile", side_effect=ValueError("ambiguous driver repeat at 99")), \
+                    self.assertRaises(UnexpectedQueueTimeout) as error:
+                attach_profile(prefix, profiler, io.StringIO(data), {}, 0, "sensitive", [], [])
+            self.assertEqual(error.exception.prefix, dict(timeout={}, pictures=74, profile_error=code))
 
     def test_worker_retry_excludes_partial_reads_and_drain(self):
         from timeout_profile import retry_worker

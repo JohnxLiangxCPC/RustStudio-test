@@ -1,7 +1,7 @@
-name: Bound PipeWire worker scheduling inside the rejected Linux queue retry
+name: Decode interrupted Linux audio on both sides of the first MP4 cut
 on:
   push:
-    branches: [probe/linux-queue-retry-schedstat-20261231]
+    branches: [probe/linux-timeout-loss-decode-20261231]
 permissions:
   contents: read
 env:
@@ -59,14 +59,17 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from rotation_delay import timeout_plans, run
+          from rotation_delay import timeout_plans, run, UnexpectedQueueTimeout
           errors=0
-          for plan in timeout_plans():
+          for plan in timeout_plans(interrupt=True):
               try:
                   result=run(Path("/probe"),Path("/portal"),plan)
                   observed=result["profile"]["retry_worker"]
                   assert observed["observations"]>=2 and observed["sample"]["span_ns"]>0
                   print(json.dumps(result,separators=(",",":"), allow_nan=False), flush=True)
+              except UnexpectedQueueTimeout as error:
+                  errors+=1
+                  print(json.dumps(dict(plan,stage="failed",error="queue_timeout",prefix=error.prefix),separators=(",",":"),allow_nan=False),flush=True)
               except Exception as error:
                   errors+=1
                   print(json.dumps(dict(plan,stage="failed",error=type(error).__name__,
