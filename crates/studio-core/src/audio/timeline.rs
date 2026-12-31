@@ -287,6 +287,27 @@ impl SharedGaps {
     /// Count this block's common misses and extend runs across adjacent blocks.
     /// Both inputs must cover the same representable interval.
     pub fn observe(&mut self, left: &BlockCoverage, right: &BlockCoverage) -> Option<usize> {
+        self.observe_pair(left, right, None)
+    }
+
+    /// Observe the two matching pre-gain blocks as well as their coverage.
+    /// Retain only leading zero counts for confirmed returns.
+    /// Inputs are ordered system, microphone.
+    pub fn observe_with_pcm(
+        &mut self,
+        left: &BlockCoverage,
+        right: &BlockCoverage,
+        pcm: &[MixBlock; 2],
+    ) -> Option<usize> {
+        self.observe_pair(left, right, Some(pcm))
+    }
+
+    fn observe_pair(
+        &mut self,
+        left: &BlockCoverage,
+        right: &BlockCoverage,
+        pcm: Option<&[MixBlock; 2]>,
+    ) -> Option<usize> {
         if left.first != right.first {
             return None;
         }
@@ -309,7 +330,7 @@ impl SharedGaps {
             // A handoff from one missing input to the other can continue
             // a single interruption even without any simultaneous loss.
             for run in missing_runs(base, a | b) {
-                self.interruptions.miss(&run);
+                self.interruptions.miss(&run, left.first, pcm);
                 if self.incomplete.end != run.start {
                     self.incomplete.start = run.start;
                 }
@@ -356,7 +377,7 @@ impl SharedGaps {
                 missing += (run.end - start) as usize;
             }
         }
-        self.interruptions.advance(end);
+        self.interruptions.advance(end, left.first, pcm);
         if self.incomplete.end != end {
             self.incomplete = end..end;
         }

@@ -1,6 +1,6 @@
 //! Streaming counts for interruptions on either input. A short return
 //! followed by another miss is part of the same interruption.
-use super::FRAMES;
+use super::{FRAMES, MixBlock};
 use std::ops::Range;
 
 /// Whole mixer timeline, before gain or publication trimming. A confirmation
@@ -29,6 +29,9 @@ pub struct RecoveredWait {
     pub brief_frames: u64,
     /// Disjoint losses in this wait: left input only, right input only, both.
     pub missing: [u64; 3],
+    /// Leading exact zeros in the confirming 10 ms, by input then channel.
+    /// None if PCM was unavailable. Silence still counts as received audio.
+    pub leading_zeros: Option<[[u16; 2]; 2]>,
 }
 
 #[derive(Default)]
@@ -40,6 +43,7 @@ pub(super) struct Tracker {
     pending: Range<u64>,
     brief: u64,
     pending_missing: [u64; 3],
+    leading_zeros: Option<[[u16; 2]; 2]>,
 }
 
 impl Tracker {
@@ -49,6 +53,7 @@ impl Tracker {
         self.pending = 0..0;
         self.brief = 0;
         self.pending_missing = [0; 3];
+        self.leading_zeros = None;
     }
 
     pub(super) fn missing_word(&mut self, left: u64, right: u64) {
@@ -57,11 +62,37 @@ impl Tracker {
         self.pending_missing[2] += u64::from((left & right).count_ones());
     }
 
-    pub(super) fn advance(&mut self, until: u64) {
-        if self.pending.is_empty() || until - self.pending.end < FRAMES as u64 {
+    pub(super) fn advance(&mut self, until: u64, first: u64, pcm: Option<&[MixBlock; 2]>) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let present = (until - self.pending.end).min(FRAMES as u64) as usize;
+        // A new miss before the end of the block discards a short candidate.
+        if present < FRAMES && until - first < FRAMES as u64 {
             return;
         }
         let wait = self.pending.end - self.pending.start;
+        if wait > self.stats.max_wait_frames && present > 0 {
+            let previous = first.saturating_sub(self.pending.end) as usize;
+            let skip = self.pending.end.saturating_sub(first) as usize;
+            let take = present - previous;
+            self.leading_zeros = self.leading_zeros.zip(pcm).map(|(mut counts, pcm)| {
+                for (input, channels) in pcm.iter().zip(&mut counts) {
+                    for (side, count) in channels.iter_mut().enumerate() {
+                        if usize::from(*count) == previous {
+                            *count += input[skip..skip + take]
+                                .iter()
+                                .take_while(|frame| frame[side] == 0.0)
+                                .count() as u16;
+                        }
+                    }
+                }
+                counts
+            });
+        }
+        if present < FRAMES {
+            return;
+        }
         self.stats.confirmed += 1;
         self.stats.total_wait_frames += wait;
         self.stats.brief_return_frames += self.brief;
@@ -71,13 +102,14 @@ impl Tracker {
                 span: self.pending.clone(),
                 brief_frames: self.brief,
                 missing: self.pending_missing,
+                leading_zeros: self.leading_zeros,
             });
         }
         self.discontinuity();
     }
 
-    pub(super) fn miss(&mut self, run: &Range<u64>) {
-        self.advance(run.start);
+    pub(super) fn miss(&mut self, run: &Range<u64>, first: u64, pcm: Option<&[MixBlock; 2]>) {
+        self.advance(run.start, first, pcm);
         if self.pending.is_empty() {
             self.stats.episodes += 1;
             self.pending.start = run.start;
@@ -86,6 +118,7 @@ impl Tracker {
             self.brief += run.start - self.pending.end;
         }
         self.pending.end = run.end;
+        self.leading_zeros = Some([[0; 2]; 2]);
     }
 }
 
@@ -171,6 +204,31 @@ mod tests {
     }
 
     #[test]
+    fn measure_stereo_across_blocks_until_the_exact_next_miss() {
+        let mut gaps = SharedGaps::default();
+        let mut pcm = [[[-0.; 2]; FRAMES]; 2];
+        pcm[0][31][0] = f32::MIN_POSITIVE;
+        gaps.observe_with_pcm(&block(100, &[30]), &block(100, &[]), &pcm);
+        assert!(gaps.longest_confirmed_wait_detail().is_none());
+        pcm[0][0][1] = 0.25;
+        pcm[1][30][0] = -0.5;
+        pcm[1][31][1] = 1.;
+        gaps.observe_with_pcm(&block(580, &[]), &block(580, &[31]), &pcm);
+        let wait = gaps.longest_confirmed_wait_detail().unwrap();
+        assert_eq!(wait.span, 30..31);
+        assert_eq!(wait.missing, [1, 0, 0]);
+        assert_eq!(wait.leading_zeros, Some([[0, 449], [479, 480]]));
+        // A longer interruption replaces the short return. Missing PCM
+        // for even part of its confirmation makes the counts unavailable.
+        gaps.observe(&block(1060, &[0]), &block(1060, &[]));
+        gaps.observe_with_pcm(&block(1540, &[]), &block(1540, &[]), &pcm);
+        let wait = gaps.longest_confirmed_wait_detail().unwrap();
+        assert_eq!(wait.span, 511..961);
+        assert_eq!(wait.brief_frames, 448);
+        assert_eq!(wait.leading_zeros, None);
+    }
+
+    #[test]
     fn separate_sources_across_words_after_an_exact_window() {
         let mut gaps = SharedGaps::default();
         for (i, (left, right)) in [
@@ -191,6 +249,7 @@ mod tests {
                 span: 481..960,
                 brief_frames: 473,
                 missing: [2, 1, 3],
+                leading_zeros: None,
             })
         );
     }

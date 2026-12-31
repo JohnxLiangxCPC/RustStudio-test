@@ -553,6 +553,7 @@ pub(super) fn check_worker_timing(report: &str, signal: &studio_recorder::Contro
         for prefix in [
             "Longest recovered wait in full mix at 48 kHz:",
             "Recovered wait loss at 48 kHz:",
+            "Stable return leading zeros before gain",
             "Stable 10 ms after longest recovered wait",
             "Saved return at 48 kHz:",
         ] {

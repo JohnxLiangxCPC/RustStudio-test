@@ -1953,12 +1953,13 @@ impl Levels {
         let mut mix = [[0.0; 2]; FRAMES];
         let mut system: Option<studio_core::audio::BlockCoverage> = None;
         let mut input_holes = [0_u16; 2];
+        let mut inputs = [[[0.0; 2]; FRAMES]; 2];
         for (i, buffer) in buffers.iter_mut().enumerate() {
-            let mut pcm = [[0.0; 2]; FRAMES];
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             let read = self.test_clock.as_ref().map(|_| std::time::Instant::now());
             let previous = buffer.gaps().holes;
-            let coverage = buffer.read_coverage(first, &mut pcm);
+            let coverage = buffer.read_coverage(first, &mut inputs[i]);
+            let pcm = &inputs[i];
             input_holes[i] = (buffer.gaps().holes - previous) as u16;
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             if let Some(trace) = &mut self.tones {
@@ -1985,7 +1986,7 @@ impl Levels {
             if let Some(trace) = &mut self.test_clock {
                 trace.reads[i].push((read.unwrap(), coverage.retention_bounds()));
             }
-            observe(i, &pcm, &coverage);
+            observe(i, pcm, &coverage);
             let count = coverage.received();
             let recent = self.windows[i].observe(&coverage);
             self.control.record_recent_loss(i, recent, end);
@@ -1995,7 +1996,7 @@ impl Levels {
                 let prior_holes = self.shared.totals().holes.holes;
                 let shared = self
                     .shared
-                    .observe(system, &coverage)
+                    .observe_with_pcm(system, &coverage, &inputs)
                     .expect("same mix block");
                 let holes = (self.shared.totals().holes.holes - prior_holes) as u16;
                 self.intervals.observe(
@@ -2051,7 +2052,7 @@ impl Levels {
             #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
             if let Some(trace) = &mut self.tones {
                 let state = private_tones::Activity::classify(count, gain, silent);
-                trace.input(i, &pcm, state);
+                trace.input(i, pcm, state);
             }
             if count < FRAMES {
                 let band = match FRAMES - count {
@@ -2997,7 +2998,10 @@ fn finalized_mix_returns_survive_a_worker_exit_but_not_a_retry() {
     let line = control.mix_interruption_report().unwrap();
     assert!(line.contains("2 started, 1 recovered for at least 10 ms, 1 unconfirmed"));
     assert!(line.contains("480 frames total, 480 longest"));
-    assert!(line.ends_with("0 system only, 480 microphone only, 0 both missing"));
+    assert!(line.contains("0 system only, 480 microphone only, 0 both missing"));
+    assert!(line.ends_with(
+        "Stable return leading zeros before gain (first 480 frames): system left 480, right 480, microphone left 480, right 480"
+    ));
     assert!(line.contains("start frame 480, stable from frame 960, 480 missing, 0 briefly complete"));
     assert!(line.contains("480 in recovered interruptions, 480 in unconfirmed interruptions"));
     let retry = control.next_attempt();

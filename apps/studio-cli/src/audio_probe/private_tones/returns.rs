@@ -37,6 +37,20 @@ impl Returns {
         if first < 2 * FRAMES || end as u64 > submitted || self.pcm.iter().any(|v| v.len() < end) {
             return Ok(());
         }
+        let zeros = |track: usize, side: usize| {
+            self.pcm[track][first..first + FRAMES]
+                .iter()
+                .position(|frame| frame[side] != 0.)
+                .unwrap_or(FRAMES)
+        };
+        writeln!(
+            out,
+            "Private return zeros: {first} {} {} {} {}",
+            zeros(0, 0),
+            zeros(0, 1),
+            zeros(1, 0),
+            zeros(1, 1)
+        )?;
         for (shift, start) in [(-2, first - 2 * FRAMES), (0, first), (1, first + FRAMES)] {
             for (route, coefficient) in coefficients.into_iter().enumerate() {
                 for side in 0..2 {
@@ -94,7 +108,8 @@ fn compare_off_grid_stereo_before_gain_and_after_limiting() {
     assert!(report(u64::MAX, u64::MAX).is_empty());
     assert!(report(0, end as u64).is_empty());
     let rows = report(first as u64, end as u64);
-    assert_eq!(rows.lines().count(), 12);
+    assert_eq!(rows.lines().count(), 13);
+    assert!(rows.starts_with("Private return zeros: 1471 480 1 480 480\n"));
     let levels = |key: &str| {
         let row = rows.lines().find(|s| s.starts_with(key)).unwrap();
         row.split_whitespace()

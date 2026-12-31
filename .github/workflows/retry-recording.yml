@@ -1,7 +1,7 @@
-name: Check stereo tones before gain after limiting and in decoded returns
+name: Verify stereo zero counts at the exact start of recovered input
 on:
   push:
-    branches: [probe/verify-pre-codec-return-20261231]
+    branches: [probe/stable-return-zeros-20261231]
 permissions:
   contents: read
 env:
@@ -77,7 +77,7 @@ jobs:
                       part=row[key]
                       assert part["files"]==2
                       assert part["saved_return"]["inside"]==480
-                      result[key]={k:part[k] for k in ("wait_sources","saved_return","return_audio","return_commands_ns","return_stages")}
+                      result[key]={k:part[k] for k in ("wait_sources","saved_return","return_audio","return_commands_ns","return_stages","return_zeros")}
                       assert part["recovered_wait"]["end"]+1600==48000+part["return_audio"]["cut_delta"]
                   print(json.dumps(result),flush=True)
               except Exception as error:

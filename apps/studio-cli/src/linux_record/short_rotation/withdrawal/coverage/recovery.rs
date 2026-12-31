@@ -127,6 +127,29 @@ impl Capture {
             ));
         }
         let observed = observed.unwrap();
+        if expected.complete > 0 {
+            // This fixture retains the mix only. Check the four pre-gain
+            // counts for shape and bounds. Lite compares against raw PCM.
+            let next = observed
+                .strip_prefix(&line)
+                .unwrap()
+                .strip_prefix('\n')
+                .unwrap();
+            let counts: Vec<usize> = next
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .filter_map(|s| s.trim_end_matches(',').parse().ok())
+                .collect();
+            let [BLOCK, sl, sr, ml, mr] = counts[..] else {
+                panic!("missing stable channel counts");
+            };
+            assert!([sl, sr, ml, mr].iter().all(|&n| n <= BLOCK));
+            line.push_str(&format!(
+                "\nStable return leading zeros before gain (first 480 frames): system left {sl}, right {sr}, microphone left {ml}, right {mr}"
+            ));
+        }
         if expected.complete > 0
             && let Some(saved) = control.published_mix_range()
             && !saved.is_empty()

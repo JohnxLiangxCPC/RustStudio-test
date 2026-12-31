@@ -42,10 +42,18 @@ pub(crate) fn location(wait: studio_core::audio::RecoveredWait) -> String {
     let brief = wait.brief_frames;
     let [system, mic, both] = wait.missing;
     let missing = span.end - span.start - brief;
-    format!(
+    let mut report = format!(
         "Longest recovered wait in full mix at 48 kHz: start frame {}, stable from frame {}, {missing} missing, {brief} briefly complete\nRecovered wait loss at 48 kHz: {system} system only, {mic} microphone only, {both} both missing",
         span.start, span.end
-    )
+    );
+    if let Some([[sl, sr], [ml, mr]]) = wait.leading_zeros {
+        write!(
+            report,
+            "\nStable return leading zeros before gain (first 480 frames): system left {sl}, right {sr}, microphone left {ml}, right {mr}"
+        )
+        .unwrap();
+    }
+    report
 }
 
 fn describe(stats: InterruptionStats, lost: u64, mixed: u64) -> Option<String> {

@@ -69,6 +69,19 @@ class LitePauseRetry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timed interruption"):
             run(None, None, "system", replay_return=True)
 
+    def test_return_zeros_require_exact_pcm_and_channel_order(self):
+        from lite_pause_retry import return_zeros
+
+        report = ("Lite Stable return leading zeros before gain (first 480 frames): "
+                  "system left 0, right 479, microphone left 480, right 1\n")
+        raw = "Private return zeros: 12001 0 479 480 1\n"
+        self.assertEqual(return_zeros(report + raw, 12001), [[0, 479], [480, 1]])
+        for invalid in (report, raw, report * 2 + raw, report + raw * 2,
+                        report + raw.replace("12001", "12000"), report + raw.replace("0 479", "479 0"),
+                        report.replace("left 480", "left 481") + raw.replace("480", "481")):
+            with self.assertRaisesRegex(ValueError, "stable return zeros"):
+                return_zeros(invalid, 12001)
+
     def test_return_tones_keep_both_channels_on_the_same_mix_frame(self):
         from lite_pause_retry import return_stages, run
 

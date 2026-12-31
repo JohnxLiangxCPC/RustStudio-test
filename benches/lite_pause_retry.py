@@ -280,6 +280,24 @@ def return_audio(window, sizes, separate, continuous):
     return result
 
 
+def return_zeros(text, first):
+    """Compare the finalized stereo report with independently retained fixture samples."""
+    def counts(prefix, pattern):
+        rows = [line for line in text.splitlines() if line.startswith(prefix)]
+        match = re.fullmatch(pattern, rows[0]) if len(rows) == 1 else None
+        if not match or max(map(int, match.groups())) > 480:
+            raise ValueError("invalid stable return zeros")
+        return list(map(int, match.groups()))
+
+    report = counts("Lite Stable return leading zeros", (
+        r"Lite Stable return leading zeros before gain \(first 480 frames\): "
+        r"system left (\d+), right (\d+), microphone left (\d+), right (\d+)"))
+    fixture = counts("Private return zeros", rf"Private return zeros: {first} (\d+) (\d+) (\d+) (\d+)")
+    if report != fixture:
+        raise ValueError("stable return zeros disagree with pre-gain samples")
+    return [report[:2], report[2:]]
+
+
 def return_stages(text, first):
     """Require the exact unrounded recovery position, and both channels at each stage."""
     import math
@@ -493,6 +511,7 @@ def review(row, text, first, saved, inspect):
                     if row[key]["saved_return"]["preroll"] != 0:
                         raise ValueError("pre-codec comparison requires aligned timelines")
                     row[key]["return_stages"] = return_stages(part, end)
+                    row[key]["return_zeros"] = return_zeros(part, end)
             sources = [s for s in part.splitlines() if s.startswith("Lite Recovered wait loss")]
             if sources:
                 match = re.fullmatch(
