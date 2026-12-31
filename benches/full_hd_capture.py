@@ -821,6 +821,15 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                                                              records, points[0][1], points[1][0])
                         except ValueError:
                             report["rejection_error"] = "inconsistent rejection evidence"
+        broken = report["discontinuity"]
+        if pairs is not None and "unaligned" not in broken:
+            from worker_trace_pair import uninterrupted_gap_bounds
+            try:
+                local = uninterrupted_gap_bounds(records, points[0][1], points[1][0], pairs)
+            except (ValueError, KeyError):
+                local = None
+            if local is not None:
+                broken["uninterrupted"] = local
         raise
     finally:
         # On a second failure Python retains the original profile error as

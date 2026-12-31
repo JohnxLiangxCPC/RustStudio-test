@@ -36,6 +36,39 @@ class WorkerTracePair(unittest.TestCase):
         self.assertEqual(mic[0], dict(minimum=1, maximum=1, observations=[2, 2]))
         self.assertEqual(mic[1], dict(minimum=0, maximum=0, observations=[2, 1]))
 
+    def test_discard_skipped_edges_without_losing_unrelated_packet_bounds(self):
+        from worker_trace_pair import ProfileBreak, uninterrupted_gap_bounds, unaligned_xruns
+
+        rows = []
+        for i, stamp in enumerate([10, 20, 20, 30, 40, 50, 60, 70, 80]):
+            block = cycle(i + 23*(i >= 5), (i, 2*i))
+            block[1]["nsec"] = stamp*1_000_000
+            rows.extend(block)
+        pairs = [(480, 960), (960, 1440), (1440, 1920), (2400, 2880),
+                 (1440, 2880), (2880, 3360), (3360, 3360)]
+        args = (rows, 0, 90_000_000)
+        with self.assertRaises(ProfileBreak):
+            unaligned_xruns(*args)
+
+        def read():
+            return uninterrupted_gap_bounds(*args, dict.fromkeys(("system", "microphone"), pairs))
+
+        result = read()
+        self.assertEqual(result["skips"], [dict(offset_ns=40_000_000, span_ns=10_000_000, missing=23)])
+        left = result["gap_bounds"]["system"]
+        self.assertEqual(left[0], dict(minimum=1, maximum=2, observations=[1, 2]))
+        self.assertEqual(left[1], dict(minimum=1, maximum=2, observations=[2, 1]))
+        self.assertEqual(left[2:5], [None]*3)
+        self.assertEqual(result["gap_bounds"]["microphone"][5]["minimum"], 2)
+        self.assertIsNone(left[-1])
+        rows[-3]["nsec"] = 69_000_000
+        with self.assertRaises(ProfileBreak):
+            read()
+        rows[-3]["nsec"] = 80_000_000
+        rows[-1]["xrun_count"] = 0
+        with self.assertRaisesRegex(ValueError, "follower"):
+            read()
+
     def test_repeated_timestamps_use_only_unique_counter_boundaries(self):
         from worker_trace_pair import ProfileBreak, unaligned_xruns
         # Two adjacent repeated groups form the first bracket. The next

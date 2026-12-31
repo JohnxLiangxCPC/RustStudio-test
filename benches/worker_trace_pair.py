@@ -348,7 +348,7 @@ class ProfileBreak(ValueError):
         self.step = step
 
 
-def _counter_rows(records, lower, upper, *, allow_equal):
+def _counter_rows(records, lower, upper, *, allow_equal, allow_skips=False):
     """Preserve profiler order and validate every follower, including repeated timestamps."""
     def number(item, key):
         value = item[key]
@@ -382,7 +382,7 @@ def _counter_rows(records, lower, upper, *, allow_equal):
     for (t, n, clk, a), (u, m, other, b) in zip(rows, rows[1:]):
         if clk != other:
             raise ValueError("profiler discontinuity")
-        if u < t or (u == t and not allow_equal) or m != n + 1:
+        if u < t or (u == t and not allow_equal) or m <= n or (not allow_skips and m != n + 1):
             raise ProfileBreak(t, u, m - n)
         for name in NODES:
             if name not in a or name not in b or a[name][0] != b[name][0] or a[name][1] > b[name][1]:
@@ -417,6 +417,31 @@ def _gap_counter_bounds(rows, lower, upper, pairs, node):
         a, b = ranges[start], ranges[stop]
         bounds.append(dict(minimum=b[0]-a[1], maximum=b[1]-a[0], observations=[a[2], b[2]]))
     return bounds
+
+
+def uninterrupted_gap_bounds(records, lower, upper, gap_pairs):
+    """Use only complete packet brackets strictly clear of skipped profiler records."""
+    from pipewire_cycles import ticks
+
+    rows = _counter_rows(records, lower, upper, allow_equal=True, allow_skips=True)
+    skips = []
+    for a, b in zip(rows, rows[1:]):
+        if b[1] > a[1]+1:
+            if len(skips) >= 64:
+                return None
+            skips.append((a[0], b[0], b[1]-a[1]-1))
+    if not skips:
+        return None
+    # Both bordering ticks are ambiguous: skipped observations may
+    # round onto either tick. Never join counters across the break.
+    gaps = {}
+    for name, node in zip(("system", "microphone"), NODES, strict=True):
+        pairs = gap_pairs[name]
+        bounds = _gap_counter_bounds(rows, lower, upper, pairs, node)
+        gaps[name] = [None if any(x <= ticks(b) and ticks(a) <= y for a, b, _ in skips) else bound
+                      for (x, y), bound in zip(pairs, bounds, strict=True)]
+    return dict(skips=[dict(offset_ns=a-lower, span_ns=b-a, missing=n) for a, b, n in skips],
+                gap_bounds=gaps)
 
 
 def unaligned_xruns(records, lower, upper, *, gap_pairs=None, packets=None):
