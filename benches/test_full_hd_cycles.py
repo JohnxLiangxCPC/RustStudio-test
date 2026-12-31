@@ -526,6 +526,30 @@ Shared read state: 2 starts 230 for 36 mix frames, system hole, microphone under
         del other["ready"]
         self.assertNotIn("ready_exit_ns", read())
 
+    def test_wait_cycle_requires_consistent_exit_and_tail_on_the_same_input(self):
+        from test_native_dispatch import POLL
+        text = LOG.replace("microphone gap poll: 0 unavailable", POLL.replace(
+            "system", "microphone").replace("before final poll 60", "before final poll 24999899"))
+        line = ("\nmicrophone gap event wait: 0 exit -13 to -4 ns from cycle, "
+                "cycle uncertain wait, 24 ns to dequeue")
+        self.assertNotIn("wait_cycle", observe(text)["gaps"][0]["dispatch"])
+        row = observe(text+line)["gaps"][0]["dispatch"]["wait_cycle"]
+        self.assertEqual(row, dict(exit_ns=[-13, -4], position="uncertain", to_dequeue_ns=24))
+        for bad in (line+line, line.replace("0 exit", "1 exit"), line.replace("-13", "-12"),
+                    line.replace("uncertain", "inside"), line.replace("24 ns", "23 ns"),
+                    line.replace("microphone", "system")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "wait cycle"):
+                observe(text+bad)
+
+    def test_wait_cycle_keeps_rounding_on_both_sides_of_the_wait(self):
+        from full_hd_dispatch import wait_cycle
+        parts = dict(after=0, callback_to_dequeue=7, wait=100000)
+        for value, expected in ((-10419, "after"), (-10418, "uncertain"), (10418, "uncertain"),
+                                (10419, "inside"), (89582, "uncertain"), (110418, "uncertain"),
+                                (110419, "before")):
+            self.assertEqual(wait_cycle(dict(callback_cycle_ns=[value, value], poll_ns=parts))["position"],
+                             expected)
+
     def test_event_wait_and_signals_use_common_cycle_origin(self):
         text = LOG.replace("poll: 0 unavailable", (
             "poll: 0 0 intervening, before final poll 99 ns, until dequeue 24999900 ns, "

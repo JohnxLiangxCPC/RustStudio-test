@@ -27,6 +27,49 @@ def timing(row):
     return result
 
 
+def wait_cycle(dispatch):
+    """Place the unrounded return tick using the recorded first callback and SPA phases."""
+    from full_hd_schedule import ROUNDING_NS
+
+    clock = dispatch.get("callback_cycle_ns")
+    parts = dispatch.get("poll_ns") or {}
+    if clock is None or "after" not in parts:
+        return None
+    delay = parts.get("callback_to_dequeue")
+    if delay is None:
+        delay = parts["first_to_input"] + parts["input_to_dequeue"]
+    lo, hi = [v-parts["after"] for v in clock]
+    start = [lo-parts["wait"], hi-parts["wait"]]
+    if hi < -ROUNDING_NS:
+        position = "after"
+    elif start[0] > ROUNDING_NS:
+        position = "before"
+    elif start[1] < -ROUNDING_NS and lo > ROUNDING_NS:
+        position = "inside"
+    else:
+        position = "uncertain"
+    return dict(exit_ns=[lo, hi], position=position, to_dequeue_ns=parts["after"]+delay)
+
+
+def attach_wait_cycles(text, name, gaps):
+    """Accept old recordings. A new line must match the indexed raw poll exactly."""
+    prefix = f"{name} gap event wait:"
+    previous = -1
+    for line in text.splitlines():
+        if not line.startswith(prefix):
+            continue
+        match = re.fullmatch(prefix + r" ([0-9]{1,2}) exit (-?[0-9]{1,20}) to (-?[0-9]{1,20}) ns from cycle, "
+                             r"cycle (before|inside|after|uncertain) wait, ([0-9]{1,20}) ns to dequeue", line)
+        if not match or not previous < int(match[1]) < len(gaps):
+            raise ValueError("invalid wait cycle sequence")
+        previous = int(match[1])
+        dispatch = gaps[previous]["dispatch"]
+        observed = dict(exit_ns=[int(match[2]), int(match[3])], position=match[4], to_dequeue_ns=int(match[5]))
+        if observed != wait_cycle(dispatch):
+            raise ValueError("wait cycle disagrees with poll phases")
+        dispatch["wait_cycle"] = observed
+
+
 def attach_callback_waits(text, name, gaps):
     """Older captures can have only the combined callback poll duration."""
     prefix = f"{name} gap callback waits:"
@@ -164,6 +207,7 @@ def attach(text, tracks, clocks, intervals, shared):
         gaps, rows = edges[name], observations[name]
         for gap, row in zip(gaps, rows, strict=True):
             gap["dispatch"] = timing(row)
+        attach_wait_cycles(text, name, gaps)
         attach_ready(text, name, gaps)
         attach_callback_waits(text, name, gaps)
         aligned = {i for i, gap in enumerate(gaps) if gap.get("aligned")}
