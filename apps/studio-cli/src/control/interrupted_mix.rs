@@ -94,7 +94,7 @@ impl Control {
             data.intervals
                 .outside(mixed, saved.clone(), step)
                 .or_else(|| {
-                    if a == 0 && b == 0 || data.shared_holes != total_shared {
+                    if a == 0 && b == 0 || data.shared_reads.holes.holes != total_shared {
                         return None;
                     }
                     for (input, count) in data.inputs.iter().zip([a, b]) {
@@ -316,6 +316,9 @@ impl Control {
                     write!(message, "{holes} measured, saved amount unknown").unwrap();
                 }
             }
+        }
+        if let Some(summary) = self.shared_read_summary() {
+            write!(message, "\n{summary}").unwrap();
         }
         if let Some(holes) = self.shared_buffer_holes()
             && (1..=both).contains(&holes)

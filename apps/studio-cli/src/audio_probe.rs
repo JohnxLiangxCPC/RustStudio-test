@@ -2767,6 +2767,10 @@ fn interrupted_holes_only_count_the_confirmed_segment_before_retry() {
     );
     assert_eq!(control.both_missing_frames(), 2880);
     assert_eq!(control.shared_buffer_holes(), Some(2400));
+    let paired = control.shared_read_summary().unwrap();
+    assert!(paired.contains("Both had buffer gaps  ·  2400 frames"));
+    assert!(paired.contains("Both waiting for input  ·  480 frames"));
+    assert!(control.interrupted_mix().unwrap().contains(&paired));
     assert_eq!(control.published_shared_buffer_holes(), None);
     assert_eq!(control.published_input_buffer_holes(), None);
     let report = || control.interrupted_mix().unwrap();
@@ -2846,6 +2850,7 @@ fn interrupted_holes_only_count_the_confirmed_segment_before_retry() {
     assert_eq!(control.published_input_buffer_holes(), None);
     let retry = control.next_attempt();
     assert_eq!(retry.shared_buffer_holes(), None);
+    assert_eq!(retry.shared_read_summary(), None);
     assert_eq!(retry.published_shared_buffer_holes(), None);
     assert_eq!(retry.published_input_buffer_holes(), None);
     assert_eq!(retry.interrupted_mix(), None);
@@ -2867,6 +2872,20 @@ fn input_holes_split_independently_from_pending_frames_at_the_video_cut() {
         levels.add(&mut inputs, start).unwrap();
     }
     let step = levels.control.mode().ticks_per_frame();
+    levels.control.finish_audio(
+        &inputs,
+        None,
+        levels.activity,
+        levels.intervals,
+        &levels.shared,
+    );
+    let summary = levels.control.shared_read_summary().unwrap();
+    assert_eq!(summary, concat!(
+        "Both inputs missing at mix time  ·  280 stereo frames before volume\n",
+        "Both had buffer gaps  ·  120 frames\n",
+        "System audio buffer gap, microphone waiting for input  ·  20 frames\n",
+        "Both waiting for input  ·  140 frames"
+    ));
     // The microphone is pending for the last 20 frames of the system hole.
     assert_eq!(
         levels.intervals.outside(1920, 0..1600, step),

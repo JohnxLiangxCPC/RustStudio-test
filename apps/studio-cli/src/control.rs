@@ -386,7 +386,7 @@ pub struct OpeningLoss {
 }
 
 struct FinishedAudio {
-    shared_holes: u64,
+    shared_reads: studio_core::audio::SharedLoss,
     intervals: IntervalLoss,
     inputs: [InputDiagnostics; 2],
     interruptions: studio_core::audio::InterruptionStats,
@@ -1567,7 +1567,77 @@ impl Control {
     /// Read after join. Both inputs had a hole at the same mix position.
     /// The mix may extend beyond the published video.
     pub fn shared_buffer_holes(&self) -> Option<u64> {
-        Some(self.0.diagnostics.lock().ok()?.as_ref()?.shared_holes)
+        Some(
+            self.0
+                .diagnostics
+                .lock()
+                .ok()?
+                .as_ref()?
+                .shared_reads
+                .holes
+                .holes,
+        )
+    }
+
+    /// Describe positions missing on both inputs before gain. This is the
+    /// entire joined mix, including any samples beyond the published cut.
+    pub fn shared_read_summary(&self) -> Option<String> {
+        use std::fmt::Write;
+        let total = self.both_missing_frames();
+        let missing = self.missing_audio_frames();
+        if total == 0 || total > missing[0].min(missing[1]) {
+            return None;
+        }
+        let (matrix, limits) = {
+            let lock = self.0.diagnostics.lock().ok()?;
+            let data = lock.as_ref()?;
+            (
+                data.shared_reads,
+                data.inputs.each_ref().map(|input| input.gaps),
+            )
+        };
+        if matrix.holes.holes == total {
+            return None;
+        }
+        let counts = |row: studio_core::audio::GapBreakdown| [row.expired, row.holes, row.underrun];
+        let rows = [matrix.expired, matrix.holes, matrix.underrun].map(counts);
+        let mut available = limits.map(counts);
+        for (input, expected) in available.iter().zip(missing) {
+            if input.iter().copied().try_fold(0u64, u64::checked_add)? != expected {
+                return None;
+            }
+        }
+        let labels = ["expired", "buffer gap", "waiting for input"];
+        let mut text =
+            format!("Both inputs missing at mix time  ·  {total} stereo frames before volume");
+        let mut remaining = total;
+        for (i, row) in rows.into_iter().enumerate() {
+            for (j, n) in row.into_iter().enumerate() {
+                remaining = remaining.checked_sub(n)?;
+                available[0][i] = available[0][i].checked_sub(n)?;
+                available[1][j] = available[1][j].checked_sub(n)?;
+                if n == 0 {
+                    continue;
+                }
+                let unit = if n == 1 { "frame" } else { "frames" };
+                let (left, right) = (labels[i], labels[j]);
+                if i == j {
+                    let state = [
+                        "Both expired",
+                        "Both had buffer gaps",
+                        "Both waiting for input",
+                    ][i];
+                    write!(text, "\n{state}  ·  {n} {unit}").unwrap();
+                } else {
+                    write!(
+                        text,
+                        "\nSystem audio {left}, microphone {right}  ·  {n} {unit}"
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        (remaining == 0).then_some(text)
     }
 
     #[cfg(any(
@@ -1602,7 +1672,7 @@ impl Control {
         });
         if let Ok(mut diagnostics) = self.0.diagnostics.lock() {
             *diagnostics = Some(FinishedAudio {
-                shared_holes: gaps.totals().holes.holes,
+                shared_reads: gaps.totals(),
                 intervals,
                 inputs: snapshot,
                 interruptions: gaps.interruptions(),

@@ -221,6 +221,9 @@ impl Desktop {
                         if let Some(rates) = take.gap_comparison.saved_rates(take) {
                             ui.label(rates);
                         }
+                        if let Some(text) = &take.saved_shared_reads {
+                            ui.label(text);
+                        }
                         if let Some(text) = buffer_gap_summary(take) {
                             ui.label(text);
                         }
@@ -370,6 +373,9 @@ impl Desktop {
                 audio_time(range.start),
                 range.start, range.end,
             ).unwrap();
+        }
+        if let Some(text) = &take.saved_shared_reads {
+            write!(report, "\n{text}").unwrap();
         }
         if let Some(text) = buffer_gap_summary(take) {
             write!(report, "\n{text}").unwrap();
@@ -2060,6 +2066,26 @@ mod tests {
         input.timing = None;
         app.recorder.saved_inputs = Some([input; 2]);
         assert!(!app.audio_report().contains(hint));
+    }
+
+    #[test]
+    fn shared_read_summary_appears_in_hover_and_copy_and_clears_on_selection() {
+        use studio_recorder::InputDiagnostics;
+        let mut app = Desktop::new(false);
+        finish_take(&mut app.recorder, 1);
+        let mut input = InputDiagnostics::default();
+        input.gaps.underrun = 480;
+        app.recorder.missing = [480, 480];
+        app.recorder.both_missing = 480;
+        app.recorder.saved_inputs = Some([input; 2]);
+        let label = "Both waiting for input  ·  480 frames";
+        app.recorder.saved_shared_reads = Some(label.to_owned());
+        let labels = hover_input_gaps(&mut app, egui::vec2(900.0, 600.0));
+        assert!(labels(&mut app, 1.1).contains(label));
+        assert_eq!(app.audio_report().matches(label).count(), 1);
+        app.recorder.select("", true, 1, 1, [100; 2]);
+        assert!(app.recorder.saved_shared_reads.is_none());
+        assert!(!app.audio_report().contains(label));
     }
 
     #[test]

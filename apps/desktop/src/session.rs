@@ -142,6 +142,7 @@ pub struct Recorder {
     pub saved_incomplete_gap: Option<std::ops::Range<u64>>,
     pub saved_shared_gap: Option<std::ops::Range<u64>>,
     pub saved_shared_holes: Option<u64>,
+    pub(super) saved_shared_reads: Option<String>,
     pub published_shared_holes: Option<u64>,
     pub published_input_holes: Option<[u64; 2]>,
     pub(super) gap_comparison: super::audio_report::comparison::Comparison,
@@ -200,6 +201,7 @@ impl Recorder {
         self.saved_gaps = Default::default();
         self.saved_shared_gap = None;
         self.saved_shared_holes = None;
+        self.saved_shared_reads = None;
         self.published_shared_holes = None;
         self.published_input_holes = None;
         self.saved_incomplete_gap = None;
@@ -635,6 +637,7 @@ impl Recorder {
             self.saved_gaps = job.control.longest_audio_gaps();
             self.saved_shared_gap = job.control.longest_shared_gap();
             self.saved_shared_holes = job.control.shared_buffer_holes();
+            self.saved_shared_reads = job.control.shared_read_summary();
             self.published_shared_holes = job.control.published_shared_buffer_holes();
             self.published_input_holes = job.control.published_input_buffer_holes();
             self.saved_incomplete_gap = job.control.longest_incomplete_gap();
