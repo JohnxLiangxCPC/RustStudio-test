@@ -29,7 +29,8 @@ class EmptyPair(unittest.TestCase):
         take["discontinuity"] = dict(uninterrupted=data)
 
         def check():
-            return summarize(take)["counter_coverage"]
+            from full_hd_empty_returns import counter_coverage
+            return counter_coverage(take, take["packets"])
 
         self.assertEqual(check()["system"]["uncertain"]["below"], 256)
         self.assertEqual(check()["microphone"]["unknown"]["reached"], 256)

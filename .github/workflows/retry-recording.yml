@@ -1,7 +1,7 @@
 name: Verify local packet counter ranges and waits against decoded inputs
 on:
   push:
-    branches: [probe/verify-mixed-counter-intersections-20261231]
+    branches: [probe/verify-decoded-counter-order-20261231]
 permissions:
   contents: read
   checks: read
