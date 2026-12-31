@@ -260,6 +260,10 @@ def worker_waits(take):
         if type(size) is not int or size <= 0:
             raise ValueError("invalid shared packet period")
         row = dict(start=event["start"], frames=size)
+        # summarize has checked identical spacing and return time whenever
+        # both signals belong to unambiguous adjacent cycles on both routes.
+        if all("spacing_ns" in event[n] for n in INPUTS):
+            row["driver_spacing_ns"] = event["system"]["spacing_ns"]
         for name in INPUTS:
             sample = event[name]
             i = sample["index"]

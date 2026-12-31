@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from capture_slice_waits import classify, coverage, matched_load
+from capture_slice_waits import classify, coverage, driver_comparison, matched_load
 from capture_slice_xruns import PHASES
 from test_capture_slice_report import take
 from test_full_hd_repeat_report import rejected_take
@@ -36,6 +36,21 @@ class MatchedLoad(TestCase):
         e["microphone"]["xrun_delta"] = 0
         self.assertEqual(classify(e), ("both_long", "neither"))
 
+    def test_real_signal_spacing_is_independent_of_nominal_period_and_raw_wait(self):
+        e = event(1_100_000, 1_200_000)
+        e.update(start=4000, driver_spacing_ns=1_100_000)
+        for name in ("system", "microphone"):
+            e[name]["capture_ns"] = 2_700_000
+        r = driver_comparison(e)
+        self.assertEqual((r["nominal"], r["actual"], r["capture_both_long"]), ("below", "both_long", True))
+        e["microphone"]["capture_ns"] = 2_666_666
+        for spacing, expected in ((1_100_001, "unknown"), (1_200_001, "below"), (None, "unavailable")):
+            r = driver_comparison(e | dict(driver_spacing_ns=spacing))
+            self.assertEqual((r["actual"], r["capture_both_long"]), (expected, False))
+        for bad in (0, -1, True, 1.5):
+            with self.assertRaises(ValueError):
+                driver_comparison(e | dict(driver_spacing_ns=bad))
+
     def test_joint_coverage_counts_mix_frames_once(self):
         data = dict(events=[event(), event(delta=0), event(None, None)], shared=512, unmatched=128,
                     capture_excess_frames=256)
@@ -66,6 +81,7 @@ class MatchedLoad(TestCase):
         r = report["takes"][1]
         self.assertEqual((r["unmatched"], r["cells"], r["repeated_edges"]), (256, [], 1))
         self.assertNotIn("worker", r)
+        self.assertNotIn("intervals", r)
         t["paired_workers"]["sampler"]["delay_us"] = 800
         with self.assertRaisesRegex(ValueError, "sampling"):
             matched_load(self.rows)

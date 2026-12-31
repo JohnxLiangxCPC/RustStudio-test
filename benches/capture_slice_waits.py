@@ -9,22 +9,40 @@ from capture_slice_xruns import individual, TRACKS
 from full_hd_wake import NS, RATE, worker_waits
 
 
+def threshold(event, target):
+    """Compare nanoseconds scaled by RATE, without rounding a fractional period."""
+    bounds = [event[name]["capture_minus_server_ns"] for name in TRACKS]
+    if all(lo is not None and lo*RATE >= target for lo, _ in bounds):
+        return "both_long"
+    if any(hi is not None and hi*RATE < target for _, hi in bounds):
+        return "below"
+    return "unknown"
+
+
 def classify(event):
     """Prove the threshold on both routes, or disprove it on at least one."""
-    width = event["frames"]
-    bounds = [event[name]["capture_minus_server_ns"] for name in TRACKS]
-    if all(lo is not None and lo*RATE >= width*NS for lo, _ in bounds):
-        wait = "both_long"
-    elif any(hi is not None and hi*RATE < width*NS for _, hi in bounds):
-        wait = "below"
-    else:
-        wait = "unknown"
+    wait = threshold(event, event["frames"]*NS)
     rises = [event[name]["xrun_delta"] for name in TRACKS]
     if None in rises:
         xrun = "unknown"
     else:
         xrun = ("neither", "system", "microphone", "both")[(rises[0] > 0) + 2*(rises[1] > 0)]
     return wait, xrun
+
+
+def driver_comparison(event):
+    """Keep an independent threshold for actual spacing between two driver signals."""
+    target = event["frames"]*NS
+    spacing = event.get("driver_spacing_ns")
+    if spacing is not None and (type(spacing) is not int or spacing <= 0):
+        raise ValueError("expected positive driver spacing")
+    nominal, xrun = classify(event)
+    capture = [event[n]["capture_ns"] for n in TRACKS]
+    return dict(start=event["start"], frames=event["frames"], xrun=xrun, nominal=nominal,
+                capture_both_long=min(capture)*RATE >= target, capture_ns=capture,
+                difference_ns=[event[n]["capture_minus_server_ns"] for n in TRACKS],
+                driver_spacing_ns=spacing,
+                actual="unavailable" if spacing is None else threshold(event, spacing*RATE))
 
 
 def coverage(observation):
@@ -73,6 +91,7 @@ def matched_load(takes):
                    **counts, unmatched=read["unmatched"], cells=table(cells))
         if row["continuous_clock"]:
             worker = take["worker"]
+            row["intervals"] = [driver_comparison(event) for event in read["events"]]
             row["worker"] = {k: worker[k] for k in ("span_us", "cpu_us", "wait_us", "xruns")}
             grouped[row["mode"]].update(cells)
         else:

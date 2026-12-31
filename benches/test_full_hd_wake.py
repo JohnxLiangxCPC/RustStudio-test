@@ -39,6 +39,7 @@ class PairedReads(unittest.TestCase):
         r = self.check(self.take)
         self.assertEqual(r["capture_excess_frames"], 128)
         event, = r["events"]
+        self.assertEqual(event["driver_spacing_ns"], 1250)
         self.assertEqual(event["microphone"]["capture_minus_server_ns"], [2_666_667, 2_666_700])
         self.assertEqual(event["system"]["input_residual_ns"], [-2_665_445, -2_665_435])
         self.packet["read"]["server"][1] += 1
@@ -49,6 +50,7 @@ class PairedReads(unittest.TestCase):
         self.assertEqual(summarize(self.take)["unmatched"], 128)
         r = self.check(self.take)
         self.assertEqual(r["capture_excess_frames"], 128)
+        self.assertNotIn("driver_spacing_ns", r["events"][0])
         for n in ("system", "microphone"):
             self.assertIsNone(r["events"][0][n]["both_driver_signals_inside"])
             self.assertIsNone(r["events"][0][n]["input_residual_ns"])

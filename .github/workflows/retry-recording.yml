@@ -1,7 +1,7 @@
-name: Reconcile balanced encoder load, dual xruns and capture wait excess
+name: Check nominal and measured driver periods on shared losses
 on:
   push:
-    branches: [probe/full-orders-waits-20261231]
+    branches: [probe/slice-driver-periods-20261231]
 permissions:
   contents: read
   checks: read
@@ -61,7 +61,14 @@ jobs:
           assert int(sys.argv[2])==int(bool(data["rejected"]))==int("comparison" not in data)
           print("::notice::order 164022292272 "+str(data["rejected"]))
           for r in data["takes"]:
-              print("::notice::164022292272 "+json.dumps([r[k] for k in ("take","mode","missing","shared","unmatched","cells")]+[r.get("worker")],separators=(",",":")))
+              from collections import Counter
+              rows=r.get("intervals",[])
+              groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
+              assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
+              print("::notice::164022292272 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
+              if any(x["nominal"]!="both_long" for x in rows):
+                  vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"]] for x in rows if x["nominal"]!="both_long"]
+                  print("::notice::bounds 164022292272 "+str((r["take"],vals)))
           if "comparison" in data:
               for mode in ("inherited",data["takes"][0 if data["takes"][0]["mode"]!="inherited" else 1]["mode"]):
                   d=data["comparison"][mode]
@@ -102,7 +109,14 @@ jobs:
           assert int(sys.argv[2])==int(bool(data["rejected"]))==int("comparison" not in data)
           print("::notice::order 164026272312 "+str(data["rejected"]))
           for r in data["takes"]:
-              print("::notice::164026272312 "+json.dumps([r[k] for k in ("take","mode","missing","shared","unmatched","cells")]+[r.get("worker")],separators=(",",":")))
+              from collections import Counter
+              rows=r.get("intervals",[])
+              groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
+              assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
+              print("::notice::164026272312 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
+              if any(x["nominal"]!="both_long" for x in rows):
+                  vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"]] for x in rows if x["nominal"]!="both_long"]
+                  print("::notice::bounds 164026272312 "+str((r["take"],vals)))
           if "comparison" in data:
               for mode in ("inherited",data["takes"][0 if data["takes"][0]["mode"]!="inherited" else 1]["mode"]):
                   d=data["comparison"][mode]
@@ -143,7 +157,14 @@ jobs:
           assert int(sys.argv[2])==int(bool(data["rejected"]))==int("comparison" not in data)
           print("::notice::order 164039373908 "+str(data["rejected"]))
           for r in data["takes"]:
-              print("::notice::164039373908 "+json.dumps([r[k] for k in ("take","mode","missing","shared","unmatched","cells")]+[r.get("worker")],separators=(",",":")))
+              from collections import Counter
+              rows=r.get("intervals",[])
+              groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
+              assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
+              print("::notice::164039373908 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
+              if any(x["nominal"]!="both_long" for x in rows):
+                  vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"]] for x in rows if x["nominal"]!="both_long"]
+                  print("::notice::bounds 164039373908 "+str((r["take"],vals)))
           if "comparison" in data:
               for mode in ("inherited",data["takes"][0 if data["takes"][0]["mode"]!="inherited" else 1]["mode"]):
                   d=data["comparison"][mode]
@@ -184,7 +205,14 @@ jobs:
           assert int(sys.argv[2])==int(bool(data["rejected"]))==int("comparison" not in data)
           print("::notice::order 164039374158 "+str(data["rejected"]))
           for r in data["takes"]:
-              print("::notice::164039374158 "+json.dumps([r[k] for k in ("take","mode","missing","shared","unmatched","cells")]+[r.get("worker")],separators=(",",":")))
+              from collections import Counter
+              rows=r.get("intervals",[])
+              groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
+              assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
+              print("::notice::164039374158 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
+              if any(x["nominal"]!="both_long" for x in rows):
+                  vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"]] for x in rows if x["nominal"]!="both_long"]
+                  print("::notice::bounds 164039374158 "+str((r["take"],vals)))
           if "comparison" in data:
               for mode in ("inherited",data["takes"][0 if data["takes"][0]["mode"]!="inherited" else 1]["mode"]):
                   d=data["comparison"][mode]
@@ -225,7 +253,14 @@ jobs:
           assert int(sys.argv[2])==int(bool(data["rejected"]))==int("comparison" not in data)
           print("::notice::order 164043519961 "+str(data["rejected"]))
           for r in data["takes"]:
-              print("::notice::164043519961 "+json.dumps([r[k] for k in ("take","mode","missing","shared","unmatched","cells")]+[r.get("worker")],separators=(",",":")))
+              from collections import Counter
+              rows=r.get("intervals",[])
+              groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
+              assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
+              print("::notice::164043519961 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
+              if any(x["nominal"]!="both_long" for x in rows):
+                  vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"]] for x in rows if x["nominal"]!="both_long"]
+                  print("::notice::bounds 164043519961 "+str((r["take"],vals)))
           if "comparison" in data:
               for mode in ("inherited",data["takes"][0 if data["takes"][0]["mode"]!="inherited" else 1]["mode"]):
                   d=data["comparison"][mode]
@@ -266,7 +301,14 @@ jobs:
           assert int(sys.argv[2])==int(bool(data["rejected"]))==int("comparison" not in data)
           print("::notice::order 164056519425 "+str(data["rejected"]))
           for r in data["takes"]:
-              print("::notice::164056519425 "+json.dumps([r[k] for k in ("take","mode","missing","shared","unmatched","cells")]+[r.get("worker")],separators=(",",":")))
+              from collections import Counter
+              rows=r.get("intervals",[])
+              groups=Counter((x["nominal"],x["actual"],x["capture_both_long"]) for x in rows)
+              assert sum(x["frames"] for x in rows)+r["unmatched"]==r["shared"]
+              print("::notice::164056519425 "+str((r["take"],r["mode"],r["missing"],r["shared"],r["unmatched"],dict(groups))))
+              if any(x["nominal"]!="both_long" for x in rows):
+                  vals=[[x["start"],x["capture_ns"],x["difference_ns"],x["driver_spacing_ns"]] for x in rows if x["nominal"]!="both_long"]
+                  print("::notice::bounds 164056519425 "+str((r["take"],vals)))
           if "comparison" in data:
               for mode in ("inherited",data["takes"][0 if data["takes"][0]["mode"]!="inherited" else 1]["mode"]):
                   d=data["comparison"][mode]
