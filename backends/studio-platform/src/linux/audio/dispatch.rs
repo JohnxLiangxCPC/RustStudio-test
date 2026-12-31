@@ -193,6 +193,11 @@ pub struct EarlierPolls {
     /// callback-bearing intervening polls only. No extra clock reads.
     #[cfg(feature = "linux-pipewire-verify")]
     pub callback_clock_ns: Option<u32>,
+    /// Zero-based callback poll index and the first local entry in that
+    /// poll, in nanoseconds before the final poll. Only the last local
+    /// iteration is retained, even if later polls served the peer.
+    #[cfg(any(feature = "linux-pipewire-verify", feature = "linux-wait-trace"))]
+    pub last_route_entry: Option<(u8, u32)>,
     skips: [super::CallbackSkips; 8],
     #[cfg(feature = "linux-wait-trace")]
     callback_waits: [u32; 8],
@@ -218,6 +223,17 @@ impl EarlierPolls {
     pub fn callback_skips(&self) -> Option<&[super::CallbackSkips]> {
         let count = usize::try_from(self.with_callback).ok()?;
         self.skips.get(..count).filter(|items| !items.is_empty())
+    }
+
+    #[cfg(any(feature = "linux-pipewire-verify", feature = "linux-wait-trace"))]
+    fn finish_route(&mut self, entry: Option<(u64, Instant)>, start: Instant) {
+        self.last_route_entry = self.callback_skips().and_then(|entries| {
+            let (index, at) = entry?;
+            let index = u8::try_from(index).ok()?;
+            entries.get(usize::from(index))?;
+            let ns = u32::try_from(start.checked_duration_since(at)?.as_nanos()).ok()?;
+            Some((index, ns))
+        });
     }
 
     /// SPA event waits in the same order as callback_skips. Never return
@@ -1783,6 +1799,8 @@ impl Pending {
         let mut poll_number = 0u64;
         let mut poll_ns = 0u64;
         let mut earlier = [EarlierPolls::default(); 2];
+        #[cfg(any(feature = "linux-pipewire-verify", feature = "linux-wait-trace"))]
+        let mut last_route = [None; 2];
         let mut publication = None;
         let mut reset_ns = 0;
         while !self.stop.load(Ordering::Acquire) {
@@ -1797,6 +1815,10 @@ impl Pending {
                     input.state.batch.borrow_mut().reset_timeline(boundary);
                 }
                 earlier = [EarlierPolls::default(); 2];
+                #[cfg(any(feature = "linux-pipewire-verify", feature = "linux-wait-trace"))]
+                {
+                    last_route = [None; 2];
+                }
                 #[cfg(any(test, feature = "linux-pipewire-verify"))]
                 if expose_reader {
                     // This reset discards preview audio at Record.
@@ -1870,6 +1892,22 @@ impl Pending {
                     .and_then(|hook| hook.phases(poll_start, cpu_start, end, end_cpu));
                 #[cfg(feature = "linux-pipewire-verify")]
                 let first_cpu_span = first.and_then(|e| e.at.checked_duration_since(e.before_cpu));
+                #[cfg(any(feature = "linux-pipewire-verify", feature = "linux-wait-trace"))]
+                if callback {
+                    // Timeouts do not consume route indices. A peer-only
+                    // callback does, but cannot move the local entry.
+                    for ((input, totals), prior) in
+                        streams.inputs.iter().zip(&mut earlier).zip(&mut last_route)
+                    {
+                        if input.state.batch.borrow().is_empty() {
+                            if let Some(entry) = input.state.trace.first.get() {
+                                *prior = Some((totals.with_callback, entry.at));
+                            }
+                        } else {
+                            totals.finish_route(prior.take(), poll_start);
+                        }
+                    }
+                }
                 for (input, totals) in streams.inputs.iter().zip(&mut earlier) {
                     if input.state.batch.borrow().is_empty() {
                         // With no local PCM, any data obtained in this
@@ -4577,6 +4615,48 @@ fn native_poll_entry_must_belong_to_the_current_dispatch_before_dequeue() {
         );
         assert_eq!(poll.until_dequeue, Duration::from_micros(20));
     }
+}
+
+#[cfg(all(
+    test,
+    any(feature = "linux-pipewire-verify", feature = "linux-wait-trace")
+))]
+#[test]
+fn last_local_callback_requires_a_complete_list_and_bounded_lead() {
+    let start = Instant::now();
+    let mut polls = EarlierPolls::default();
+    polls.finish_route(Some((0, start)), start);
+    assert_eq!(polls.last_route_entry, None);
+    polls.add(
+        Some((Duration::ZERO, super::CallbackSkips::NO_BUFFER)),
+        1,
+        Some(Duration::ZERO),
+        10,
+        None,
+    );
+    polls.add(None, 0, Some(Duration::ZERO), 20, None);
+    polls.finish_route(Some((0, start)), start + Duration::from_nanos(31));
+    assert_eq!(polls.last_route_entry, Some((0, 31)));
+    polls.add(
+        Some((Duration::ZERO, Default::default())),
+        1,
+        Some(Duration::ZERO),
+        10,
+        None,
+    );
+    polls.finish_route(Some((0, start)), start + Duration::from_nanos(45));
+    assert_eq!(polls.last_route_entry, Some((0, 45)));
+    polls.finish_route(Some((2, start)), start);
+    assert_eq!(polls.last_route_entry, None);
+    polls.finish_route(None, start);
+    assert_eq!(polls.last_route_entry, None);
+    polls.finish_route(Some((0, start)), start + Duration::from_secs(5));
+    assert_eq!(polls.last_route_entry, None);
+    polls.finish_route(Some((0, start + Duration::from_nanos(1))), start);
+    assert_eq!(polls.last_route_entry, None);
+    polls.with_callback = 9;
+    polls.finish_route(Some((0, start)), start);
+    assert_eq!(polls.last_route_entry, None);
 }
 
 #[test]

@@ -291,6 +291,13 @@ fn write_native_poll(
                     for skip in skips {
                         write!(out, " {skip}")?;
                     }
+                    #[cfg(any(feature = "linux-pipewire-verify", feature = "linux-wait-trace"))]
+                    if let Some((index, lead)) = work.last_route_entry {
+                        write!(
+                            out,
+                            ", last route entry {lead} ns before final poll at index {index}"
+                        )?;
+                    }
                 }
                 if let Some([[a, b], [c, d], [e, f]]) = work.spa_wall_ns() {
                     write!(
