@@ -2480,6 +2480,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                     return
                 row.update(retry_report(text, fps, early=early))
                 initial_text, _, text = text.partition("Retry after ")
+                from worker_clock import capture_attempt
+                row["capture_attempts"] = [capture_attempt(initial_text, interrupted=True), capture_attempt(text)]
                 row["stage"] = "decode-first"
                 row["initial"] = inspect(folder, fps, row["submitted"], interrupted=True, edited=edited)
             if relink:

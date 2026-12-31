@@ -9,6 +9,22 @@ import full_hd_capture as hd
 
 
 class MinuteTests(unittest.TestCase):
+    def test_cli_capture_attempts_bound_external_observations(self):
+        from worker_clock import capture_attempt
+
+        line = "PipeWire capture worker lifetime: elapsed 800 ns, CPU 55 ns, runnable wait 34 ns, timeslices 5"
+        window = dict(outer_ns=799, cpu_ns=50, wait_ns=34, slices=4)
+        self.assertIsNone(capture_attempt(""))
+        self.assertEqual(capture_attempt(line, window=window)["runtime_ns"], 55)
+        zero = "Interrupted "+line.replace("34 ns", "0 ns")+" (kernel wait accounting may be off)"
+        self.assertEqual(capture_attempt(zero, interrupted=True)["runnable_wait_ns"], 0)
+        for key in window:
+            with self.assertRaisesRegex(ValueError, "shorter"):
+                capture_attempt(line, window=window | {key: 900})
+        for invalid in (line+"\n"+line, zero, line.replace("34 ns", "0 ns"), line+" trailing"):
+            with self.assertRaises(ValueError):
+                capture_attempt(invalid)
+
     def test_driver_trace_requires_continuous_short_period(self):
         for quantum, options in ((None, {}), (128, {}), (256, dict(trace_cycles=True)),
                                  (None, dict(trace_cycles=True, temporary_player=128))):

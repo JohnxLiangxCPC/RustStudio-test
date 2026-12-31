@@ -578,6 +578,10 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         text = output+"\n"+diagnostics
         report["gap_trace"] = verify_gap_trace(text, not no_gap_trace)
         report["capture"] = recording(text, traced=report["gap_trace"])
+        from worker_clock import capture_attempt
+        lifetime = capture_attempt(text, window=capture_schedule(*points))
+        if lifetime is not None:
+            report["capture_lifetime"] = lifetime
         if recorder_nice is not None:
             from linux_encoder import verify_nice
             from video_modes import MODES

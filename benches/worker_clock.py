@@ -29,6 +29,28 @@ def _read(lines, *, interrupted=False):
     return checked(dict(zip(FIELDS, map(int, match.groups()), strict=True)))
 
 
+def capture_attempt(text, *, interrupted=False, window=None):
+    """Read one CLI recording attempt, never the probe or a replacement take."""
+    label = "PipeWire capture worker lifetime"
+    prefix = ("Interrupted " if interrupted else "") + label
+    lines = [s for s in text.splitlines() if s.startswith((label, "Interrupted " + label))]
+    if not lines:
+        return None
+    pattern = (prefix + r": elapsed ([0-9]{1,20}) ns, CPU ([0-9]{1,20}) ns, "
+               r"runnable wait ([0-9]{1,20}) ns, timeslices ([0-9]{1,20})"
+               r"( \(kernel wait accounting may be off\))?")
+    if len(lines) != 1 or not (m := re.fullmatch(pattern, lines[0])):
+        raise ValueError("unexpected capture worker report")
+    values = checked(dict(zip(FIELDS, map(int, m.groups()[:4]), strict=True)))
+    if (values["runnable_wait_ns"] == 0) != bool(m[5]):
+        raise ValueError("invalid wait accounting note")
+    if window is not None:
+        keys = ("outer_ns", "cpu_ns", "wait_ns", "slices")
+        if any(values[k] < window[w] for k, w in zip(FIELDS, keys, strict=True)):
+            raise ValueError("capture lifetime shorter than observed window")
+    return values
+
+
 def take_slice(lines):
     """A successful PipeWire open reports the verified opt-in, even before a later interruption."""
     prefix = "PipeWire audio worker CPU time slice"
