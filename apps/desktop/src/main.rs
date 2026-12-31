@@ -1745,11 +1745,13 @@ fn lite_session() {
     } else {
         None
     };
+    let full_hd_pair = period_pair.is_some() && repeat::full_hd_pair();
     let preroll_trial = parent.is_some()
         && (matches!(
             scenario.as_str(),
             "lite-paced" | "lite-720p60" | "lite-paced-full-hd" | "lite-1080p60"
-        ) || env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some())
+        ) || env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some()
+            || full_hd_pair)
         && env::var_os("RUSTSTUDIO_PRIVATE_AAC_PREROLL").as_deref() == Some("1".as_ref());
     desktop.recorder.aac_preroll = preroll_trial;
     if let Some(expected) = parent.as_deref()
@@ -1797,7 +1799,6 @@ fn lite_session() {
     {
         desktop.browse_private(&ctx, expected);
     }
-    let full_hd_pair = period_pair.is_some() && repeat::full_hd_pair();
     if full_hd_pair
         || matches!(
             scenario.as_str(),

@@ -142,13 +142,22 @@ def exercise(row, folder, proc, log, connect, wait, dump, audio, load, player, e
             raise ValueError(f"save failed at {panic[1]}") from None
         raise
 
+    edited = row.get("aac_edits", False)
+
     def decode(path, fps, count):
+        if edited:
+            from saved_aac_history import inspect_edited
+            return inspect_edited(inspect, path, fps, count)
         return inspect(path, fps, count, expected_size=(1920, 1080) if full_hd else (1280, 720),
                        on_audio=lambda audio, _: {m: audio[m] for m in ("independent", "continuous")})
 
     log.seek(0)
-    takes = review(log.read(), folders, decode, period, len(load.allowed), hold_first=hold_first,
+    text = log.read()
+    takes = review(text, folders, decode, period, len(load.allowed), hold_first=hold_first,
                    mode="1080p30" if full_hd else "720p30")
+    if edited:
+        from saved_aac_history import verify_edits
+        verify_edits(text, takes)
     for take, point, progress in zip(takes, samples, frame_deltas(load.frames), strict=True):
         if extended and (take["decoded"]["segments"] != (31 if full_hd else 5)
                          or take["decoded"]["pictures"] < (903 if full_hd else 123)
@@ -172,12 +181,16 @@ def order_cases():
     return pairs
 
 
-def run(lite, portal, index, *, hold_first=None, full_hd=False):
+def run(lite, portal, index, *, hold_first=None, full_hd=False, aac_edits=False):
     from pipewire_retry_recording import trial
 
     if type(index) is not int or not 1 <= index <= len(period_cases()):
         raise ValueError("invalid recording load case")
     row = dict(save_player=period_cases()[index-1][0], load_case=index)
+    if type(aac_edits) is not bool or (aac_edits and full_hd is not True):
+        raise ValueError("AAC history needs a Full HD pair")
+    if aac_edits:
+        row["aac_edits"] = True
     if hold_first is not None:
         if type(hold_first) is not bool or (index, hold_first) not in order_cases():
             raise ValueError("unexpected period order case")
@@ -197,10 +210,13 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--both-orders", action="store_true", help="compare four cuts in both toggle orders")
     group.add_argument("--full-hd", action="store_true", help="verify thirty cuts per 1080p30 take")
+    parser.add_argument("--aac-edits", action="store_true", help="compare AAC history with fresh packet starts")
     args = parser.parse_args()
+    if args.aac_edits and not args.full_hd:
+        parser.error("--aac-edits requires --full-hd")
     cases = order_cases() if args.both_orders else [(i, None) for i in range(1, len(period_cases())+1)]
     if args.full_hd:
         cases = [(4, False), (4, True)]
     for index, first in cases:
-        result = run(args.lite, args.portal, index, hold_first=first, full_hd=args.full_hd)
+        result = run(args.lite, args.portal, index, hold_first=first, full_hd=args.full_hd, aac_edits=args.aac_edits)
         print(json.dumps(result), flush=True)

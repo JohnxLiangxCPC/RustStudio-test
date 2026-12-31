@@ -293,6 +293,15 @@ pub(super) fn check(
                 }
             }
         }
+        if full_hd_pair()
+            && std::env::var_os("RUSTSTUDIO_PRIVATE_AAC_PREROLL").as_deref() == Some("1".as_ref())
+        {
+            assert!(app.recorder.saved_aac_preroll && app.recorder.aac_preroll);
+            let edits = control.linux_aac_edit_report().unwrap();
+            let report = app.recorder.encoder_report.as_deref().unwrap();
+            assert_eq!(report.lines().filter(|line| *line == edits).count(), 1);
+            println!("{edits}");
+        }
         let second = app.recorder.published_folder().unwrap();
         assert_ne!(second, first);
         assert_eq!(Path::new(second).parent(), Some(Path::new(&app.folder)));

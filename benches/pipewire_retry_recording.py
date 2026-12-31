@@ -1737,9 +1737,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             from preview_pressure import EncoderLoad, period_settings
             from saved_player import exercise
 
-            fields = {"stage", "save_player", "load_case", "hold_first", "full_hd_pair"}
+            fields = {"stage", "save_player", "load_case", "hold_first", "full_hd_pair", "aac_edits"}
             if (fps != 30 or not profile or set(row) - fields
                     or type(row.get("hold_first", False)) is not bool
+                    or ("aac_edits" in row and (not long_pair or edited is not True))
                     or ("full_hd_pair" in row and (not long_pair or "hold_first" not in row))):
                 raise ValueError("unexpected continuous player options")
             config = period_settings(row["load_case"], False, row["save_player"])
@@ -1749,6 +1750,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             folder.mkdir()
             row["stage"] = "save-player"
             audio.update(RUSTSTUDIO_PRIVATE_COMPARE="1", RUSTSTUDIO_PRIVATE_REPEAT_LOCK="1")
+            audio.pop("RUSTSTUDIO_PRIVATE_AAC_PREROLL", None)
+            if edited:
+                audio["RUSTSTUDIO_PRIVATE_AAC_PREROLL"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_FULL_HD_PAIR", None)
             if long_pair:
                 audio["RUSTSTUDIO_PRIVATE_FULL_HD_PAIR"] = "1"
