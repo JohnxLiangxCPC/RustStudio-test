@@ -1,7 +1,7 @@
 name: Respect negotiated lengths in recorder-only gap checks
 on:
   push:
-    branches: [probe/packet-periods-876-20270101]
+    branches: [probe/packet-periods-877-20270101]
 permissions:
   contents: read
 env:

@@ -149,8 +149,10 @@ class SliceSummary(TestCase):
     def test_packet_schedule_uses_each_observed_period_without_relaxing_controls(self):
         from capture_slice_report import packet_schedule
 
+        from copy import deepcopy
+        template = self.packet_rows()
         for size in (256, 512):
-            rows = self.packet_rows()
+            rows = deepcopy(template)
             row = rows[0]
             row.update(player_frames=size, player_request=f"{size}/48000")
             row["capture"].update(both=size, system=size, microphone=size, missing=size)
