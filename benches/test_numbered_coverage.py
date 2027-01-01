@@ -13,7 +13,11 @@ class LabelRuns(TestCase):
                 "system numbered repeat: 2 0 128 256 384\n"
                 "system label runs: 2 retained, 0 packets omitted\n"
                 "system label run: 0 0 5\nsystem label run: 5 288 1")
+        text += ("\nsystem gap trace: 1 intervals, 0 omitted\n"
+                 "system gap cycles: 2000 to 2256, missing 128 input frames\n"
+                 "system gap native: 0 packet 1 driver 256, available 1 to 1")
         data = parse(text, dict(packets=6, min_frames=128, max_frames=128))
+        self.assertEqual(data["gap_packets"], [1])
         for first, missing in [(288, 32), (256, 0), (640, 128)]:
             data["runs"][1][1] = first
             result = coverage(data, {2})

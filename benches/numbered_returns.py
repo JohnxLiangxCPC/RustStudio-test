@@ -58,4 +58,19 @@ def parse(text, sizes):
     if "system label run" in text:
         from numbered_coverage import parse_runs
         data["runs"] = parse_runs(text, data)
+        data["gap_packets"] = gap_packets(text, total)
     return data
+
+
+def gap_packets(text, total):
+    """Retain delivery indices even when all input clocks accepted their packets."""
+    from recording_xruns import gap_history
+    pairs, _ = gap_history(text, "system")
+    rows = re.findall(r"^system gap native: (\d+) packet (\d+) driver ", text, re.M)
+    result = []
+    for i, (_, (index, packet)) in enumerate(zip(pairs, rows, strict=True)):
+        packet = int(packet)
+        if int(index) != i or not (result[-1] if result else 0) < packet < total:
+            raise ValueError("inconsistent system gap delivery")
+        result.append(packet)
+    return result
