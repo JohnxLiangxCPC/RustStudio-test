@@ -253,6 +253,13 @@ impl Comparison {
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         if previous.short_audio_slice != current.short_audio_slice
             || packet_change(previous, current).is_some()
+            // Raw rejections can occur before the saved mix starts.
+            || previous
+                .rejected_repeats
+                .into_iter()
+                .chain(current.rejected_repeats)
+                .flatten()
+                .any(|count| count > 0)
         {
             return Some((previous, current));
         }
@@ -566,6 +573,36 @@ mod tests {
         assert_eq!(count(6, 1, 2), None);
         assert_eq!(count(6, 4, 2), None);
         assert_eq!(count(6, u64::MAX, 1), None);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn repeated_start_alone_opens_a_comparison_without_claiming_mix_loss() {
+        let mut clean = take(48_000, [0, 0], 0);
+        clean.rejected_repeats = [Some(0), None];
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        let history = &mut app.recorder.gap_comparison;
+        history.push(Some(clean));
+        history.push(Some(clean));
+        assert!(history.pair().is_none());
+        let mut rejected = clean;
+        rejected.rejected_repeats = [Some(0), Some(1)];
+        history.push(Some(rejected));
+        let copied = copy_comparison(&mut app, egui::vec2(640.0, 900.0));
+        assert_eq!(copied, report(clean, rejected));
+        assert!(copied.contains("Previous unavailable  ·  Latest 1  ·  Raw counts"));
+        assert!(!copied.contains("Audio CPU time slice"));
+        let history = &mut app.recorder.gap_comparison;
+        history.push(Some(clean));
+        assert!(history.pair().is_some());
+        history.push(Some(clean));
+        assert!(history.pair().is_none());
+        rejected.rejected_repeats = [Some(1), None];
+        history.push(Some(rejected));
+        assert!(history.pair().is_some());
+        history.push(None);
+        assert!(history.pair().is_none());
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
