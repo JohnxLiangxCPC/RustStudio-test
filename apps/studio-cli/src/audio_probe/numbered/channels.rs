@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn only_unverified_packets_consume_capacity() {
-        let mut trace = super::super::Trace::new();
+        let mut trace = super::super::Packets::new();
         for _ in 0..LIMIT + 3 {
             trace.observe(&[[sample(0); 2]], false, true);
             trace.observe(&[[0.0; 2]], false, true);
