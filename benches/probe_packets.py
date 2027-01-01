@@ -186,8 +186,9 @@ def checked_transitions(track):
 def attach_packets(row, text, name, packets, rejected, host):
     """Keep packet and frame counts together, without exporting raw timing or samples."""
     traced = any(k in text for k in (" size change:", " size changes:", " size clock:"))
+    queues = " gap queue:" in text or " gap queues:" in text
     if " packet sizes:" not in text:
-        if traced or " rejected positions:" in text or " rejected repeat" in text:
+        if traced or queues or " rejected positions:" in text or " rejected repeat" in text:
             raise ValueError("packet details require packet sizes")
         return
     if host or "coverage" not in row:
@@ -198,6 +199,10 @@ def attach_packets(row, text, name, packets, rejected, host):
     if traced:
         row["packet_transitions"] = transitions(text, name)
         checked_transitions(row)
+    if queues:
+        from probe_adjustments import checked, parse
+        row["gap_adjustments"] = parse(text, name, row)
+        checked(row)
     if " rejected positions:" in text:
         row["rejected_positions"] = rejected_positions(text, name, sizes["rejected_frames"])
     if " rejected repeat" in text:
