@@ -56,11 +56,42 @@ class Route(TestCase):
     def test_same_delivery_requires_same_clocks(self):
         log = LOG.replace("0 intervals", "1 intervals")+"system gap cycles: 128 to 256, missing 128 input frames\n"
         take = example(log=log, gaps=[3])
+        take["cycles"] = dict(system=dict(gaps=[dict(driver_step=128)]))
         self.assertEqual(len(summarize(take, [dict(packet=3, xruns=[0, 0])])["events"]), 1)
         with self.assertRaises(ValueError):
             example(log=log.replace("128 to", "127 to"), gaps=[3])
         with self.assertRaises(ValueError):
             summarize(take, [dict(packet=3, xruns=[1, 1])])
+
+        take["cycles"]["system"]["gaps"][0]["driver_step"] = 256
+        with self.assertRaises(ValueError):
+            summarize(take, [dict(packet=3, xruns=[0, 0])])
+
+    def test_refused_repeat_at_zero_step_preserves_only_context(self):
+        log = LOG.replace("rejected 0", "rejected 1").replace("0 retained", "1 retained")
+        log = log.replace("previous 128 offset 0", "previous 256 offset -128").replace(
+            "clock accepted", "clock rejected")
+        log += ("system clock rejection: packet 3 starts 384 for 128 frames, "
+                "cycle 256, steps start 0 cycle 0, reasons none, empty none\n")
+        data = dict(gap_packets=[], zero_reads=dict(packets=[dict(packet=3, cycle_step=0, xruns=None)]))
+        data["route"] = capture(log, data, dict(SIZES, rejected_frames=128), records(), GRAPH, 0, 10**7)
+        row = dict(packet=3, cycle_step=0)
+        take = dict(numbered_returns=data, stage="profile", rejections=dict(system=dict(rows=[row])),
+                    discontinuity=dict(unaligned=dict(xruns=dict(system=0, microphone=0))))
+        item, = summarize(take, [])["events"]
+        self.assertTrue(item["rejected"] and item["zero"])
+        self.assertIsNone(item["delivery"])
+        self.assertEqual(item["before"]["playback"], [1, 1])
+        self.assertEqual(item["after"]["monitor"], [1, 1])
+        take["discontinuity"]["unaligned"]["xruns"]["system"] = 1
+        with self.assertRaises(ValueError):
+            summarize(take, [])
+
+    def test_require_same_observation_count_even_when_flat(self):
+        take = example()
+        take["numbered_returns"]["zero_reads"]["packets"][0]["xruns"]["observations"] = [2, 1]
+        with self.assertRaises(ValueError):
+            summarize(take, [])
 
     def test_reject_inconsistent_graph_and_export(self):
         rows = records()

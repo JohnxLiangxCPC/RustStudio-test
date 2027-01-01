@@ -77,6 +77,14 @@ def summarize(take, gaps):
     if worker and [totals["system"], totals["microphone"]] != worker["xruns"]:
         raise ValueError("route and worker interval totals disagree")
 
+    unaligned = take.get("discontinuity", {}).get("unaligned")
+    if unaligned and any(totals[k] != unaligned["xruns"][k] for k in ("system", "microphone")):
+        raise ValueError("route and repeated-clock totals disagree")
+    if gaps:
+        tracks = take["cycles" if take["stage"] == "complete" else "packets"]
+        steps = {g["packet"]: raw["driver_step"]
+                 for g, raw in zip(gaps, tracks["system"]["gaps"], strict=True)}
+
     rows = []
     for p, event in zip(packets, route["events"], strict=True):
         step = event["step"]
@@ -99,11 +107,13 @@ def summarize(take, gaps):
             phases[name] = bounds
         observed = phases["delivery"]
         system = observed["system"] if observed else None
-        if p in zeros and (step != zeros[p]["cycle_step"] or system != counter_range(zeros[p]["xruns"])):
+        if p in zeros and (step != zeros[p]["cycle_step"]
+                           or event["counts"]["system"][1] != zeros[p]["xruns"]):
             raise ValueError("route and zero edge disagree")
         if p in refused and step != refused[p]["cycle_step"]:
             raise ValueError("route and refusal edge disagree")
-        if p in returns and system is not None and returns[p]["xruns"] is not None and system != returns[p]["xruns"]:
+        if p in returns and (step != steps[p] or system is not None and returns[p]["xruns"] is not None
+                             and system != returns[p]["xruns"]):
             raise ValueError("route and gap edge disagree")
         rows.append(dict(packet=p, zero=p in zeros, gap=p in returns, rejected=p in refused,
                          step=step, **phases))

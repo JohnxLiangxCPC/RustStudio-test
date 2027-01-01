@@ -1,7 +1,7 @@
-name: Verify disjoint silent deliveries against legacy and simulated counters
+name: Verify private audio route and disjoint silent run measurements
 on:
   push:
-    branches: [probe/numbered-silence-827-20270101]
+    branches: [probe/replay-numbered-828-20270101]
 permissions:
   contents: read
   checks: read
@@ -21,21 +21,21 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_numbered_player test_numbered_silence test_numbered_route test_numbered_channels test_numbered_zero_reads test_numbered_gaps test_numbered_returns test_numbered_return_report test_numbered_coverage test_clock_rejections test_recording_xruns test_worker_trace_pair test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
+          python3 -B -m unittest test_numbered_route test_numbered_player test_numbered_silence test_numbered_channels test_numbered_zero_reads test_numbered_gaps test_numbered_returns test_numbered_return_report test_numbered_coverage test_clock_rejections test_recording_xruns test_worker_trace_pair test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
             tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read synthetic measurements 164697594831
-        id: source164697594831
+      - name: Read synthetic measurements 164702400910
+        id: source164702400910
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164697594831" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '72f8f7993a21827921c7e99f0bc10107e1e0612f success' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164697594831/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164697594831
-        if: always() && steps.source164697594831.outcome == 'success'
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164702400910" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '9831bf052f3cfd5e8f5340d2652ef5df16e48f96 success' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164702400910/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164702400910
+        if: always() && steps.source164702400910.outcome == 'success'
         run: |
           python3 - "$RUNNER_TEMP" <<'PY'
           import base64,gzip,json,sys
@@ -54,7 +54,6 @@ jobs:
               path=folder/"recordings.json"
               path.write_text(json.dumps(dict(takes=rows)))
               checked=report(rows)
-              assert all("silence" not in r and 'route' not in r for r in checked)
               cli=json.loads(subprocess.check_output([sys.executable,"-B","benches/numbered_return_report.py",str(path)]))
               assert checked==cli
               for t,r in zip(rows,checked,strict=True):
@@ -180,7 +179,49 @@ jobs:
                       for q in obs:
                           if q["packet"]==0:
                               assert q["xruns"] is q["wait_ns"] is q["offset"] is None
-                  print("::notice::sides "+str((r["take"],r["channels"],r.get("zero_reads")))[:760])
+              for t,r in zip(rows,checked,strict=True):
+                  trace=t["numbered_returns"]
+                  assert len(t["files"])==7 and sum(f["video_packets"] for f in t["files"])==1801
+                  silence=r["silence"]
+                  route=r["route"]
+                  assert len(silence)==sum(run["mask"]==3 for run in trace["zero_reads"]["runs"])
+                  raw={p+i:k+128*i for p,k,n in trace["runs"] for i in range(n)}
+                  rejected={q["packet"] for q in t["rejections"]["system"]["rows"]}
+                  zeros={q["packet"] for q in trace["zero_reads"]["packets"]}
+                  gaps=set(trace["gap_packets"])
+                  targets=sorted((zeros | rejected | gaps)-{0})
+                  assert route["status"]==trace["route"]["status"]
+                  if route["status"]=="observed":
+                      assert [e["packet"] for e in route["events"]]==targets
+                      assert route["totals"]==trace["route"]["totals"]
+                      for e,orig in zip(route["events"],trace["route"]["events"],strict=True):
+                          p=e["packet"]
+                          assert [e["gap"],e["rejected"],e["zero"]]==[p in gaps,p in rejected,p in zeros]
+                          for j,name in enumerate(("before","delivery","after")):
+                              for k,v in orig["counts"].items():
+                                  value=v[j]
+                                  if value is None:
+                                      assert e[name] is None
+                                  else:
+                                      assert e[name][k]==[value["minimum"],value["maximum"]]
+                                      assert 0<=value["minimum"]<=value["maximum"]<=route["totals"][k]
+                  else:
+                      assert not r["continuous_clock"] and route["unavailable"]==len(targets)
+                  for s in silence:
+                      start=s["packet"]
+                      stop=start+s["packets"]
+                      assert set(range(start,stop))<=zeros-rejected
+                      if all(p in raw and p not in rejected for p in (start-1,stop)):
+                          assert s["source_skip"]==raw[stop]-raw[start-1]-128
+                      else:
+                          assert s["source_skip"] is None
+                      if s["xruns"] and s["xruns"]["deliveries"]:
+                          for k,delta in s["xruns"]["deliveries"].items():
+                              if delta is None:
+                                  continue
+                              parts=[e["delivery"][k] for e in route["events"] if start<=e["packet"]<stop]
+                              assert len(parts)==stop-start and sum(a for a,b in parts)==sum(b for a,b in parts)==delta
+                  print("::notice::route "+str((r["take"],route.get("totals"),[(s["packet"],s["packets"],s["source_skip"],s["read"]["both"],s["xruns"] and s["xruns"]["deliveries"]) for s in silence]))[:1500])
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
                   print("::error::"+line[:220])
