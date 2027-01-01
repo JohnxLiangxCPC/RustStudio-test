@@ -365,3 +365,38 @@ def wait_position(first, last, wait, request):
         limit = request * 1_000_000
         relation = "before" if last < limit else "at_or_after" if first >= limit else "uncertain"
     return dict(from_wait_start_ns=[first, last], phase=phase, relative_to_request=relation)
+
+
+def dispatch_scheduler(detail, name):
+    return dispatch_with_bounds(detail, name)[0]
+
+
+def dispatch_with_bounds(detail, name):
+    """Return scheduler counters and their bounds relative to the previous return."""
+    if detail == "unavailable":
+        return None, None
+    match = re.fullmatch(
+        r"prior producer (\d{1,20}) ns, next return (\d{1,20}) ns, next dispatch (\d{1,20}) ns, (elapsed .*)", detail)
+    if not match:
+        raise ValueError("invalid delivery scheduler interval")
+    prior, returned, dispatched = map(int, match.group(1, 2, 3))
+    if not prior <= returned <= dispatched < 2**64:
+        raise ValueError("inconsistent delivery scheduler bounds")
+    return scheduler_delta(match[4], name, prior, returned, dispatched), (prior, returned, dispatched)
+
+
+def scheduler_delta(line, name, prior_producer, next_return, next_dispatch):
+    if line == "unavailable":
+        return None
+    match = re.fullmatch(
+        r"elapsed ([0-9]{1,20}) ns, CPU ([0-9]{1,20}) ns, "
+        r"runnable wait ([0-9]{1,20}) ns, timeslices ([0-9]{1,20})", line)
+    if not match:
+        raise ValueError(f"invalid {name} dispatch timing")
+    elapsed, runtime, wait, timeslices = map(int, match.groups())
+    # Shared batches have one reading. Accounting can lag the wall clock,
+    # so never estimate sleeping time by subtracting the two counters.
+    if (not 0 < elapsed <= next_dispatch or elapsed < next_return - prior_producer
+            or next_dispatch == prior_producer or max(elapsed, runtime, wait, timeslices) >= 2**64):
+        raise ValueError(f"inconsistent {name} dispatch timing")
+    return dict(elapsed_ns=elapsed, runtime_ns=runtime, runnable_wait_ns=wait, timeslices=timeslices)

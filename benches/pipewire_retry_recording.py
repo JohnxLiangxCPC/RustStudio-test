@@ -2847,3 +2847,25 @@ if __name__ == "__main__":
             failures += 1
         print("::notice::RECORD " + json.dumps(row, separators=(",", ":")), flush=True)
     raise SystemExit(failures)
+
+
+def zero_packets(text, source):
+    """Require complete delivery order before inferring a nonzero channel."""
+    retained, = re.findall(rf"^{source} zero packets: (\d+) retained, 0 omitted$", text, re.M)
+    positions = re.findall(rf"^{source} zero packet: (.*)$", text, re.M)
+    cycles = re.findall(rf"^{source} zero cycles: (.*)$", text, re.M)
+    if len(positions) != int(retained) or len(cycles) != len(positions):
+        raise ValueError("incomplete zero-channel trace")
+    rows = {}
+    previous = -1
+    for i, (position, clock) in enumerate(zip(positions, cycles, strict=True)):
+        row = re.fullmatch(rf"{i} starts (-?\d+) for ([1-9]\d*) frames, channels ([123])"
+                           r"(?:, clock (accepted|rejected))?", position)
+        cycle = re.fullmatch(rf"{i} packet (\d+) cycle (\d+), previous (none|\d+ offset -?\d+), "
+                             r"next (none|\d+ offset -?\d+)", clock)
+        if not row or not cycle or int(cycle[1]) <= previous:
+            raise ValueError("invalid zero-channel packet order")
+        previous = int(cycle[1])
+        rows[previous] = dict(start=int(row[1]), frames=int(row[2]), mask=int(row[3]), clock=row[4],
+                              cycle=int(cycle[2]), previous=cycle[3], next=cycle[4])
+    return rows

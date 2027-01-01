@@ -69,6 +69,11 @@ def compare(take):
     if "channels" in data:
         from numbered_channels import summarize
         out["channels"] = summarize(data, rejected)
+        if "zero_error" in data:
+            raise ValueError("incomplete zero delivery evidence")
+        if "zero_reads" in data:
+            from numbered_zero_reads import summarize as read_summary
+            out["zero_reads"] = read_summary(data, rejected)
     if "runs" in data:
         from numbered_coverage import coverage
         out["coverage"] = coverage(data, rejected)

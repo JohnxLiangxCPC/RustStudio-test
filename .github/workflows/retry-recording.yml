@@ -1,7 +1,7 @@
-name: Check unreadable system channels on four isolated loaded recordings
+name: Match raw zero channels with scheduler samples and pre-gain reads
 on:
   push:
-    branches: [probe/channels-load-818-20270101]
+    branches: [probe/channels-load-819-20270101]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -64,7 +64,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for take in 100us short short 100us; do
+              for take in short 100us 100us short; do
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --numbered-returns --trace-cycles --negotiated-quantum --player-frames 128 --capture-slice "$take" --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
               done
               exit "$failed"
@@ -238,7 +238,7 @@ jobs:
               for i,t in enumerate(rows):
                   print("::notice::take "+str((i,t.get("stage"),t.get("capture_slice"),t.get("capture",{}).get("missing"),len(t.get("files",[])))))
                   mode,config,media=recording_conditions(t)
-                  assert mode=="100us short short 100us".split()[i] and t["slice_cycles_only"] and t["gap_trace"]
+                  assert mode=="short 100us 100us short".split()[i] and t["slice_cycles_only"] and t["gap_trace"]
                   assert "paired_workers" not in t and "aac_cuts" not in t
                   assert "rejection_error" not in t
                   for route,history in t["rejections"].items():
@@ -250,6 +250,7 @@ jobs:
                   current=checked[i]
                   from numbered_return_report import compare
                   summary=compare(t)
+                  print("::notice::zero reads "+str((i+1,summary["zero_reads"])))
                   print("::notice::channels "+str((i+1,summary["channels"])))
                   assert len(t["numbered_returns"]["channels"])==summary["packets"]-summary["verified"]
                   numbered=t["numbered_returns"]

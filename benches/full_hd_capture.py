@@ -775,6 +775,14 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             from node_wakeups import collect
             report["node_logs"], signals = collect(logs[0].read_text(), logs[1], graph)
         records = json.load(raw)
+        numbered = report.get("numbered_returns", {})
+        if "channels" in numbered:
+            from numbered_zero_reads import capture as zero_reads
+            try:
+                numbered["zero_reads"] = zero_reads(text, numbered, report["input_sizes"]["system"],
+                                                    records, points[0][1], points[1][0])
+            except (ValueError, KeyError):
+                numbered["zero_error"] = "incomplete zero delivery evidence"
         if driver_log is not None:
             from driver_deadlines import inspect
             try:
