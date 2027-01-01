@@ -289,7 +289,8 @@ def check_shared_spans(output, row):
         raise ValueError("incorrect distinct loss across repeated cuts")
 
     from probe_continuity import interruptions
-    if returns := interruptions(output, 144000, row["affected"][0], merged):
+    if returns := interruptions(output, 144000, row["affected"][0], merged,
+                                inputs=dict(system=system, microphone=mic)):
         row["interruptions"] = returns
 
     # Each forced cut lasts at least 80 ms. Use a 50 ms floor to identify

@@ -201,6 +201,19 @@ class SharedTraceTests(unittest.TestCase):
                        "Longest shared gap: 6000 stereo frames from 18000 at 48000 Hz\n"
                        "Longest gap on one or both inputs: 27000 stereo frames from 6000 at 48000 Hz")
 
+    def test_last_microphone_return_during_a_longer_system_outage(self):
+        text = (self.output + "\nMix interruptions (10 ms return): 1 confirmed, 0 unconfirmed, "
+                "wait 27000 frames total, 27000 frames longest\nMix brief returns in confirmed waits: 0 frames"
+                "\nLongest recovered wait in full mix at 48 kHz: start frame 6000, "
+                "stable from frame 33000, 27000 missing, 0 briefly complete"
+                "\nRecovered wait loss at 48 kHz: 18000 system only, 0 microphone only, 9000 both missing"
+                "\nContinuous coverage after last miss in this wait (48 kHz mix frame): "
+                "system 33000, microphone 24000")
+        check_shared_spans(text, self.row)
+        self.assertEqual(self.row["interruptions"]["input_returns"], dict(system=33000, microphone=24000))
+        with self.assertRaisesRegex(ValueError, "source intervals"):
+            check_shared_spans(text.replace("microphone 24000", "microphone 23999"), self.row)
+
     def test_both_overlaps_contribute(self):
         check_shared_spans(self.output, self.row)
         self.assertEqual(self.row["shared"], [(9000, 12000), (18000, 24000)])

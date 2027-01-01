@@ -2,13 +2,42 @@
 import re
 
 
-def interruptions(output, frames, either, spans=None):
+def input_returns(lines, result, inputs):
+    pattern = (r"Continuous coverage after last miss in this wait \(48 kHz mix frame\): "
+               r"system (\d{1,20}|uninterrupted), microphone (\d{1,20}|uninterrupted)")
+    match = re.fullmatch(pattern, lines[0]) if len(lines) == 1 else None
+    if not match or "wait_sources" not in result:
+        raise ValueError("invalid per-input return report")
+    peak, loss = result["longest_wait"], result["wait_sources"]
+    start, end = peak["start"], peak["end"]
+    values = {}
+    for name, field in zip(("system", "microphone"), match.groups(), strict=True):
+        value = None if field == "uninterrupted" else int(field)
+        count = loss[name] + loss["both"]
+        if ((value is None) != (count == 0)
+                or value is not None and not start+count <= value <= end):
+            raise ValueError("impossible per-input return")
+        if inputs is not None:
+            last = max((min(b, end) for a, b in inputs[name] if a < end and b > start), default=None)
+            if value != last:
+                raise ValueError("per-input return differs from source intervals")
+        values[name] = value
+    final = [name for name, value in values.items() if value == end]
+    if not final or not loss["both" if len(final) == 2 else final[0]]:
+        raise ValueError("per-input return inconsistent with joint window")
+    return values
+
+
+def interruptions(output, frames, either, spans=None, *, inputs=None):
     """Read a continuous probe. Only the last episode can remain unconfirmed."""
     rows = [line for line in output.splitlines() if line.startswith("Mix interruptions")]
     short = [line for line in output.splitlines() if line.startswith("Mix brief returns")]
     locations = [line for line in output.splitlines() if line.startswith("Longest recovered wait")]
     sources = [line for line in output.splitlines() if line.startswith("Recovered wait loss")]
     zeros = [line for line in output.splitlines() if line.startswith("Stable return leading zeros")]
+    returns = [line for line in output.splitlines() if line.startswith("Continuous coverage after last miss")]
+    if returns and not sources:
+        raise ValueError("orphan per-input return")
     if zeros and not sources:
         raise ValueError("orphan stable return zeros")
     if sources and not locations:
@@ -62,6 +91,8 @@ def interruptions(output, frames, either, spans=None):
         if not match or sum(map(int, match.groups())) != loss:
             raise ValueError("invalid recovered wait sources")
         result["wait_sources"] = dict(zip(("system", "microphone", "both"), map(int, match.groups()), strict=True))
+    if returns:
+        result["input_returns"] = input_returns(returns, result, inputs)
     if zeros:
         pattern = (r"Stable return leading zeros before gain \(first 480 frames\): "
                    r"system left (\d+), right (\d+), microphone left (\d+), right (\d+)")
@@ -161,7 +192,10 @@ def summarize(output, seconds):
         raise ValueError("inconsistent intersection")
     checked = "Longest recovered wait" in output
     spans, traces = loss_ranges(output, data) if checked else (None, None)
-    if returns := interruptions(output, expected, either, spans):
+    inputs = None if traces is None else {
+        name: [(s["start"], s["start"]+s["frames"]) for s in track["spans"]]
+        for name, track in traces.items()}
+    if returns := interruptions(output, expected, either, spans, inputs=inputs):
         if "longest_wait" in returns:
             returns["verified_ranges"] = spans is not None
         if sources := returns.get("wait_sources"):

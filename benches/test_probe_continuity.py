@@ -123,7 +123,17 @@ class InterruptionTests(unittest.TestCase):
         for bad in (zeros, sources+zeros+zeros, sources+zeros[:-1]+"1", sources+zeros.replace("left 1", "1")):
             with self.assertRaisesRegex(ValueError, "stable return zeros"):
                 summarize(text+bad+ranges, 5)
+        returns = "\nContinuous coverage after last miss in this wait (48 kHz mix frame): system 9, microphone 10"
+        values = summarize(text+sources+returns+zeros+ranges, 5)["interruptions"]
+        self.assertEqual(values["input_returns"], dict(system=9, microphone=10))
+        for bad in (returns+returns, returns.replace("9,", "uninterrupted,"), returns.replace("9,", "8,"),
+                    returns.replace("9,", "10,"), returns.replace("10", "9")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "per-input return"):
+                summarize(text+sources+bad+ranges, 5)
+        with self.assertRaisesRegex(ValueError, "per-input return"):
+            summarize(text+returns, 5)
         values = summarize(text+sources+ranges, 5)["interruptions"]
+        self.assertNotIn("input_returns", values)
         self.assertEqual(values["wait_sources"], dict(system=3, microphone=1, both=1))
         self.assertTrue(values["verified_ranges"])
         swapped = sources.replace("3 system", "1 system").replace("1 microphone", "3 microphone")
@@ -136,6 +146,17 @@ class InterruptionTests(unittest.TestCase):
                 summarize(text+invalid, 5)
         with self.assertRaises(ValueError):
             summarize(base+sources, 5)
+
+    def test_recovery_without_an_outage_on_the_other_input(self):
+        text = (counters(1, 0, 128, 128)+"\nMix brief returns in confirmed waits: 0 frames"
+                "\nLongest recovered wait in full mix at 48 kHz: start frame 0, "
+                "stable from frame 128, 128 missing, 0 briefly complete"
+                "\nRecovered wait loss at 48 kHz: 0 system only, 128 microphone only, 0 both missing"
+                "\nContinuous coverage after last miss in this wait (48 kHz mix frame): "
+                "system uninterrupted, microphone 128")
+        self.assertEqual(interruptions(text, 608, 128)["input_returns"], dict(system=None, microphone=128))
+        with self.assertRaisesRegex(ValueError, "per-input return"):
+            interruptions(text.replace("uninterrupted", "0"), 608, 128)
 
     def test_short_complete_run_belongs_to_the_peak(self):
         text = (counters(1, 0, 481, 481)+"\nMix brief returns in confirmed waits: 479 frames"
