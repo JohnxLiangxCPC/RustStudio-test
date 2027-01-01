@@ -18,6 +18,40 @@ fn stream_pauses(timing: &studio_recorder::InputTiming) -> Option<u64> {
         .then_some(graph.pause_marked)
 }
 
+// Packet statistics include preview. A shorter interval is a reason to
+// compare two saves, not evidence of the cause or exact time of a gap.
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+pub(super) fn steady_period_tip(take: &crate::Recorder) -> Option<String> {
+    if take.saved_period_request {
+        return None;
+    }
+    let inputs = take.saved_inputs.as_ref()?;
+    let published = take.published_input_holes?;
+    let mut routes = [false; 2];
+    for (i, input) in inputs.iter().enumerate() {
+        if published[i] == 0
+            || published[i] > input.gaps.holes
+            || unmatched_waiting_frames(take.missing[i], input).is_none()
+        {
+            continue;
+        }
+        routes[i] = input.timing.is_some_and(|t| {
+            t.gaps > 0
+                && t.graph.is_some_and(|g| g.pause_marked == 0)
+                && packet_return(t).is_some_and(|(initial, middle, _)| middle < initial)
+        });
+    }
+    let subject = match routes {
+        [true, false] => "System audio",
+        [false, true] => "Microphone",
+        [true, true] => "Both inputs",
+        _ => return None,
+    };
+    Some(format!(
+        "{subject} had gaps in the last save. Packet lengths fell and then returned to their original size. Try Keep audio period steady and compare the next save. Other apps may have more playback delay."
+    ))
+}
+
 // A simultaneous mixer gap may contain several pairs of loss classes.
 // Use the measured intersection, never the smaller individual hole count.
 fn buffer_gap_summary(take: &crate::Recorder) -> Option<String> {
@@ -266,6 +300,8 @@ impl Desktop {
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         if take.saved_period_request {
             report.push_str("\nRequested a steady PipeWire period during preview and recording.");
+        } else if let Some(tip) = steady_period_tip(take) {
+            write!(report, "\n{tip}").unwrap();
         }
         if let Some(total) = take.saved_incomplete_frames() {
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -1338,6 +1374,82 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn suggest_steady_period_only_for_a_matching_saved_gap() {
+        use crate::{draw, egui};
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputPacketSizes, InputTiming};
+
+        let mut app = Desktop::new(false);
+        let mut input = InputDiagnostics::default();
+        input.gaps.holes = 384;
+        input.timing = Some(InputTiming {
+            gaps: 1,
+            widest_frames: 384,
+            graph: Some(GraphGaps {
+                packet_endpoints: Some([512, 512]),
+                ..Default::default()
+            }),
+            packet_sizes: Some(InputPacketSizes {
+                packets: 4,
+                raw_frames: 1280,
+                rejected_frames: 0,
+                minimum: 128,
+                maximum: 512,
+                changes: 2,
+            }),
+            ..Default::default()
+        });
+        let take = &mut app.recorder;
+        take.saved_inputs = Some([InputDiagnostics::default(), input]);
+        take.missing = [0, 384];
+        for holes in [None, Some([0, 0]), Some([384, 0]), Some([0, 385])] {
+            take.published_input_holes = holes;
+            assert!(steady_period_tip(take).is_none());
+        }
+        take.published_input_holes = Some([0, 384]);
+        let hint = steady_period_tip(take).unwrap();
+        assert!(hint.starts_with("Microphone had gaps"));
+        let saved = app.audio_report();
+        assert_eq!(saved.matches(&hint).count(), 1);
+        let ctx = egui::Context::default();
+        let visible = |app: &mut Desktop| {
+            let (frame, _) = draw(&ctx, app, None, false);
+            frame.shapes.iter().any(|item| {
+                matches!(&item.shape, egui::Shape::Text(label) if label.galley.text() == hint)
+            })
+        };
+        assert!(visible(&mut app));
+        crate::retry::click_text(&ctx, &mut app, "Keep audio period steady");
+        assert!(app.recorder.hold_period);
+        assert!(!visible(&mut app));
+        assert_eq!(app.audio_report(), saved);
+
+        let take = &mut app.recorder;
+        take.saved_period_request = true;
+        assert!(steady_period_tip(take).is_none());
+        take.saved_period_request = false;
+        take.saved_inputs = Some([input; 2]);
+        take.missing = [384; 2];
+        take.published_input_holes = Some([384; 2]);
+        assert!(steady_period_tip(take).unwrap().starts_with("Both inputs"));
+        input
+            .timing
+            .as_mut()
+            .unwrap()
+            .graph
+            .as_mut()
+            .unwrap()
+            .pause_marked = 1;
+        take.saved_inputs = Some([input; 2]);
+        assert!(steady_period_tip(take).is_none());
+        let graph = input.timing.as_mut().unwrap().graph.as_mut().unwrap();
+        graph.pause_marked = 0;
+        graph.packet_endpoints = Some([128, 128]);
+        take.saved_inputs = Some([input; 2]);
+        assert!(steady_period_tip(take).is_none());
+    }
 
     #[test]
     fn packet_returns_require_three_runs_and_consistent_raw_totals() {

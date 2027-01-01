@@ -672,6 +672,8 @@ impl Desktop {
                         ui.add(egui::Label::new(RichText::new(
                             "Other apps may have more playback delay during preview and recording."
                         ).size(12.0).color(AMBER)).wrap());
+                    } else if editable && let Some(tip) = audio_report::steady_period_tip(&self.recorder) {
+                        ui.add(egui::Label::new(RichText::new(tip).size(12.0).color(AMBER)).wrap());
                     }
                     let help = "Try a 500 µs CPU time slice for the audio capture thread if audio cuts out under load. Requires Linux 6.12 or later with kernel support. If preview fails, turn this off and try again.";
                     ui.add_enabled(
