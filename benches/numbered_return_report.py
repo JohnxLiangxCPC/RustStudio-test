@@ -67,6 +67,9 @@ def compare(take):
     if "runs" in data:
         from numbered_coverage import coverage
         out["coverage"] = coverage(data, rejected)
+        if "gap_packets" in data:
+            from numbered_gaps import gap_report
+            out["source_edges"] = gap_report(take)
     return out
 
 
