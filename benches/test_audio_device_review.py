@@ -46,6 +46,58 @@ class DevicePacketReview(unittest.TestCase):
             attach_packets(row[name], detail+text, name, packets, rejected, False)
         return row
 
+    edges = ("system size changes: 2 retained, 0 omitted\n"
+             "system size change: packet 5 starts -2, 480 to 128 frames, offset -128, cycle 10246, wait unknown\n"
+             "system size clock: packet 5 rejected, marked false, corrected offset -128\n"
+             "system size change: packet 6 starts 126, 128 to 480 frames, offset 0, cycle 10374, wait 763 ns\n"
+             "system size clock: packet 6 continuous, marked false, corrected offset 0\n"
+             "microphone size changes: 0 retained, 0 omitted\n")
+
+    def test_preserve_size_decisions_but_not_graph_timestamps(self):
+        row = self.sample(self.system+self.mic+self.edges)
+        tracks = review(row, "synthetic")["baseline"]["tracks"]
+        events = tracks["system"]["packet_transitions"]["events"]
+        self.assertEqual(events[0], dict(packet=5, before=480, after=128, wait_ns=None, offset=-128,
+                                         clock="rejected", marked=False, corrected=-128))
+        self.assertEqual(events[1]["wait_ns"], 763)
+        self.assertEqual(tracks["microphone"]["packet_transitions"], dict(events=[], omitted=0))
+        self.assertNotIn("packet_transitions", self.sample()["system"])
+        del row["microphone"]["packet_transitions"]
+        with self.assertRaisesRegex(ValueError, "dual-input"):
+            review(row, "synthetic")
+
+    def test_recheck_saved_transitions(self):
+        text = self.system+self.mic+self.edges
+        for a, b in (("clock: packet 6", "clock: packet 7"), ("2 retained", "1 retained"),
+                     ("wait unknown", "wait -1 ns"), ("corrected offset 0", "corrected offset 97"),
+                     ("480 to 128", "480 to 480"), ("continuous", "reset"), ("continuous", "rejected")):
+            with self.subTest(a=a), self.assertRaises(ValueError):
+                self.sample(text.replace(a, b))
+        for key, value in (("packet", 5), ("packet", 7), ("before", 127), ("cycle", 42),
+                           ("wait_ns", False), ("clock", "unknown"), ("corrected", True)):
+            row = self.sample(text)
+            row["system"]["packet_transitions"]["events"][1][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                review(row, "synthetic")
+
+    def test_preserve_truncated_sequence_without_guessing_tail(self):
+        from probe_packets import attach_packets, checked_transitions
+        text = ("system packet sizes: 12672 raw frames, 0 rejected frames, min 128, max 256, 65 changes\n"
+                "system size changes: 64 retained, 1 omitted\n")
+        for i in range(1, 65):
+            a, b = (128, 256) if i % 2 else (256, 128)
+            text += (f"system size change: packet {i} starts 0, {a} to {b} frames, offset 0, cycle 0, wait 0 ns\n"
+                     f"system size clock: packet {i} unavailable\n")
+        track = dict(coverage=dict(accepted=12672), resyncs=0)
+        attach_packets(track, text, "system", 66, 0, False)
+        trace = track["packet_transitions"]
+        self.assertEqual(trace["omitted"], 1)
+        self.assertEqual(len(trace["events"]), 64)
+        self.assertIsNone(trace["events"][-1]["clock"])
+        trace["omitted"] = 0
+        with self.assertRaises(ValueError):
+            checked_transitions(track)
+
     def test_rejected_frames_are_never_added_to_mixed_loss(self):
         row = self.sample()
         result = review(row, "synthetic")["baseline"]

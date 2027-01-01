@@ -94,17 +94,102 @@ def checked_repeats(track):
         check_windows(repeat["windows"], positions, n, dict(min_frames=a, max_frames=b))
 
 
+def transitions(text, name):
+    """Keep relative packet indices, waits and admission decisions, never graph timestamps."""
+    lines = re.findall(rf"^{name} (size (?:changes?|clock):.*)$", text, re.M)
+    header = re.fullmatch(r"size changes: (\d+) retained, (\d+) omitted", lines[0]) if lines else None
+    if not header or int(header[1]) > 64 or len(lines) != 1 + 2*int(header[1]):
+        raise ValueError(f"invalid {name} size trace")
+    events = []
+    for change, clock in zip(lines[1::2], lines[2::2], strict=True):
+        edge = re.fullmatch(r"size change: packet (\d+) starts -?\d+, (\d+) to (\d+) frames, "
+                            r"offset (-?\d+), cycle \d+, wait (?:unknown|(\d+) ns)", change)
+        decision = re.fullmatch(r"size clock: packet (\d+) (?:unavailable|(continuous|reset|rejected), "
+                                r"marked (true|false), corrected offset (?:unknown|(-?\d+)))", clock)
+        if not edge or not decision or edge[1] != decision[1]:
+            raise ValueError(f"unpaired {name} size change")
+        events.append(dict(packet=int(edge[1]), before=int(edge[2]), after=int(edge[3]),
+                           offset=int(edge[4]), wait_ns=None if edge[5] is None else int(edge[5]),
+                           clock=decision[2], marked=None if decision[3] is None else decision[3] == "true",
+                           corrected=None if decision[4] is None else int(decision[4])))
+    return dict(events=events, omitted=int(header[2]))
+
+
+def checked_transitions(track):
+    """Verify zero-based changes against the entire input, including rejected packets."""
+    sizes, counts = track["packet_sizes"], track["packet_counts"]
+    trace = track["packet_transitions"]
+    if not isinstance(trace, dict) or set(trace) != {"events", "omitted"}:
+        raise ValueError("invalid packet transition fields")
+    events, omitted = trace["events"], trace["omitted"]
+    expected = min(64, sizes["changes"])
+    if (not isinstance(events, list) or len(events) != expected or type(omitted) is not int
+            or omitted != sizes["changes"]-expected):
+        raise ValueError("inconsistent packet transition count")
+    low, high = sizes["minimum"], sizes["maximum"]
+    previous = total = rejected = dropped = accepted = kept = resets = 0
+    length = None
+    seen = set()
+    for event in events:
+        if (not isinstance(event, dict) or set(event) != {
+                "packet", "before", "after", "offset", "wait_ns", "clock", "marked", "corrected"}):
+            raise ValueError("invalid packet transition")
+        index, before, after, offset = (event[k] for k in ("packet", "before", "after", "offset"))
+        if (any(type(n) is not int for n in (index, before, after, offset))
+                or not previous < index < counts["raw"] or not low <= before <= high
+                or not low <= after <= high or before == after or length not in (None, before)
+                or not -(2**64-1)-before <= offset < 2**64):
+            raise ValueError("invalid packet length sequence")
+        wait, state = event["wait_ns"], event["clock"]
+        marked, corrected = event["marked"], event["corrected"]
+        if (wait is not None and (type(wait) is not int or not 0 <= wait < 2**64)
+                or corrected is not None and (type(corrected) is not int or abs(corrected) >= 2**64)
+                or state not in (None, "continuous", "reset", "rejected")
+                or (state is None and (marked is not None or corrected is not None))
+                or (state is not None and type(marked) is not bool)
+                or state == "continuous" and (marked or corrected is None or abs(corrected) > 96)):
+            raise ValueError("invalid packet transition timing")
+        if state == "rejected":
+            rejected += 1
+            dropped += after
+        elif state is not None:
+            accepted += 1
+            kept += after
+            resets += int(state == "reset" and corrected is not None)
+        total += (index-previous)*before
+        previous, length = index, after
+        seen.update((before, after))
+    if not events:
+        return trace
+    remaining = counts["raw"]-previous-1
+    frames = sizes["raw_frames"]-total-length
+    if (remaining < omitted or not remaining*low <= frames <= remaining*high
+            or not omitted and (frames != remaining*length or min(seen) != low or max(seen) != high)):
+        raise ValueError("raw frames disagree with packet transitions")
+    for n, raw in ((counts["rejected"]-rejected, sizes["rejected_frames"]-dropped),
+                   (counts["raw"]-counts["rejected"]-accepted, sizes["raw_frames"]-sizes["rejected_frames"]-kept)):
+        if n < 0 or not n*low <= raw <= n*high:
+            raise ValueError("packet decisions disagree with frame totals")
+    if resets > track["resyncs"]:
+        raise ValueError("too many packet transition resets")
+    return trace
+
+
 def attach_packets(row, text, name, packets, rejected, host):
     """Keep packet and frame counts together, without exporting raw timing or samples."""
+    traced = any(k in text for k in (" size change:", " size changes:", " size clock:"))
     if " packet sizes:" not in text:
-        if " rejected positions:" in text or " rejected repeat" in text:
-            raise ValueError("rejected positions require packet sizes")
+        if traced or " rejected positions:" in text or " rejected repeat" in text:
+            raise ValueError("packet details require packet sizes")
         return
     if host or "coverage" not in row:
         raise ValueError("packet sizes require device clock coverage")
     sizes = packet_sizes(text, name, packets, rejected, row["coverage"]["accepted"])
     row["packet_sizes"] = sizes
     row["packet_counts"] = dict(raw=packets, rejected=rejected)
+    if traced:
+        row["packet_transitions"] = transitions(text, name)
+        checked_transitions(row)
     if " rejected positions:" in text:
         row["rejected_positions"] = rejected_positions(text, name, sizes["rejected_frames"])
     if " rejected repeat" in text:
