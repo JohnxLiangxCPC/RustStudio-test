@@ -49,6 +49,9 @@ def summarize(data, refused, route):
                     raise ValueError("following window differs from next delivery")
                 if i and rows[i-1]["step"] == PACKET and rows[i-1]["delivery"] != row["before"]:
                     raise ValueError("preceding window differs from previous delivery")
+            if "timing" in rows[0]:
+                from numbered_timing import run_timing
+                detail["timing"] = run_timing(rows, ROLES)
             detail["xruns"] = dict(before=rows[0]["before"],
                                    deliveries=delivery_counts(rows, route["totals"]),
                                    after=rows[-1]["after"])

@@ -3,7 +3,7 @@ from copy import deepcopy
 from unittest import TestCase
 
 from numbered_route import ROLES, capture
-from numbered_timing import check, offsets, qualify
+from numbered_timing import check, offsets, qualify, run_timing
 from test_numbered_route import GRAPH, LOG, SIZES, records
 
 
@@ -108,3 +108,26 @@ class WakeTimes(TestCase):
         event["timing"] = []
         with self.assertRaises(ValueError):
             check(event, totals, ROLES)
+
+    def test_adjacent_silence_deduplicates_timing_without_selecting_repeats(self):
+        event, totals = trial(profile())
+        first = dict(step=128, timing=check(event, totals, ROLES))
+        second = dict(step=128, timing=[dict(p, offset=p["offset"]-128) for p in first["timing"]])
+        result = run_timing([first, second], ROLES)
+        self.assertEqual(result["prior"]["unique"], 1)
+        self.assertEqual(result["deliveries"]["unique"], 2)
+        self.assertEqual(result["next_period"]["missing"], 1)
+        player = result["deliveries"]["nodes"]["playback"]
+        self.assertEqual((player["completed"], player["max_finish_ns"]), (2, 90))
+        self.assertIsNone(run_timing([dict(first, step=0)], ROLES))
+        second["timing"].pop()
+        with self.assertRaises(ValueError):
+            run_timing([first, second], ROLES)
+
+    def test_exclude_ambiguous_current_tick_without_losing_prior(self):
+        event, totals = trial(profile((0, 1, 2, 2, 3)))
+        item = dict(step=128, timing=check(event, totals, ROLES))
+        result = run_timing([item], ROLES)
+        self.assertEqual(result["deliveries"]["repeated"], 1)
+        self.assertIsNone(result["deliveries"]["nodes"]["system"]["max_wake_ns"])
+        self.assertEqual(result["prior"]["nodes"]["playback"]["wakes"], 1)

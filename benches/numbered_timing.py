@@ -121,3 +121,39 @@ def check(event, totals, roles):
             if event["counts"][role][i] != expected:
                 raise ValueError("timing and xrun bracket disagree")
     return [dict(offset=d, samples=s) for d, s in groups.items()]
+
+
+def run_timing(events, roles):
+    """Validate overlapping snapshots and count each silent delivery tick once."""
+    if any(e["step"] <= 0 for e in events):
+        return None
+    points, deliveries = {}, []
+    tick = 0
+    for event in events:
+        tick += event["step"]
+        deliveries.append(tick)
+        visible = {p["offset"]: p["samples"] for p in event["timing"]}
+        for d in offsets(event["step"]):
+            samples = visible.get(d, [])
+            if points.setdefault(tick+d, samples) != samples:
+                raise ValueError("inconsistent snapshots in contiguous silence")
+
+    # Repeated ticks are observations, not independent deliveries. Do not
+    # select one arbitrarily for timing or count a neighboring context twice.
+    def phase(indices):
+        unique = [points[t][0] for t in indices if len(points[t]) == 1]
+        groups = {}
+        for role in roles:
+            samples = [r[role] for r in unique]
+            wakes = [s["wake_ns"] for s in samples if s["wake_ns"] is not None]
+            finishes = [s["finish_in_cycle_ns"] for s in samples if "finish_in_cycle_ns" in s]
+            groups[role] = dict(
+                stale=sum(s["state"] == "wake_before_signal" for s in samples),
+                not_triggered=sum(s["state"] == "not_triggered" for s in samples),
+                wakes=len(wakes), max_wake_ns=max(wakes, default=None),
+                completed=len(finishes), max_finish_ns=max(finishes, default=None),
+                past_period=sum(s.get("past_period", False) for s in samples))
+        return dict(unique=len(unique), repeated=sum(len(points[t]) > 1 for t in indices),
+                    missing=sum(not points[t] for t in indices), nodes=groups)
+
+    return dict(prior=phase([0]), deliveries=phase(deliveries), next_period=phase([tick+PACKET]))
