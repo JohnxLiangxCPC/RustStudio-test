@@ -2,6 +2,7 @@
 from full_hd_empty_returns import double_events, waits
 from full_hd_schedule import ROUNDING_NS
 from numbered_returns import PACKET
+from numbered_single import single_window
 from numbered_timing import offsets
 from pipewire_cycles import cycle_reference_ns
 
@@ -72,6 +73,7 @@ def gap_paths(tracks, info):
                             rejected=gap["rejected"][1],
                             silent_frames=run["read"]["both"] if confirmed else None,
                             system=waits(raw), microphone=waits(candidates[0]) if len(candidates) == 1 else None,
+                            single=single_window(raw, candidates, event),
                             double_clocks=pair["clocks"] if pair else None, empty_poll=poll,
                             xruns=event["delivery"] if event else None,
                             timing=observations(event, poll)))
