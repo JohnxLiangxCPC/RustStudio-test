@@ -549,6 +549,40 @@ def recovery_windows(text, mix, total):
     return result
 
 
+def mix_returns(track, total, recovery, name):
+    """Locate the last missing frame of each run, independently of the other input."""
+    losses = track["losses"]
+    selected = (recovery or {}).get("input_returns", {}).get(name)
+    runs = []
+    first = None
+    for i, loss in enumerate(losses):
+        if first is None:
+            first = loss["start"]
+        end = loss["start"] + loss["frames"]
+        following = losses[i+1]["start"] if i+1 < len(losses) else total
+        if not 0 <= first <= loss["start"] < end <= following <= total:
+            raise ValueError("invalid per-input loss order")
+        if following == end and i+1 < len(losses):
+            continue
+        row = dict(start=first, end=end, continuous=following-end, selected=end == selected,
+                   last_status=loss["status"])
+        # Only the final missing position identifies the relevant timestamp gap.
+        # An accepted delivery can still be late or mapped onto a different position.
+        if "gap" in loss:
+            gap = track["gaps"][loss["gap"]]
+            offset = end-gap["start"]-gap["frames"]
+            if not -gap["frames"] < offset <= 0:
+                raise ValueError("final missing position outside its timestamp gap")
+            row.update(gap=loss["gap"], mix_minus_raw=offset)
+        runs.append(row)
+        first = None
+    if selected is not None:
+        required = recovery["longest_wait"]["end"]+480
+        if not any(r["selected"] and r["end"]+r["continuous"] >= required for r in runs):
+            raise ValueError("input lacks continuous coverage through the joint return")
+    return runs
+
+
 def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
     from lite_mixer_onsets import mix_origin
 
@@ -557,7 +591,8 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
     total, mix = mixer_report(text, tracks)
     if total != expected_frames or not mix or mix["ranges"] is None:
         raise ValueError("need complete per-input mixer positions")
-    if returns := recovery_windows(text, mix, total):
+    returns = recovery_windows(text, mix, total)
+    if returns:
         tracks["interruptions"] = returns
     for name, node in zip(TRACKS, NODES, strict=True):
         cycles = clocks.get(node, ())
@@ -577,6 +612,7 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
                 data["losses"].extend(split_loss(part, name, data["gaps"], spans, cycles, node, base))
         if sum(r["frames"] for r in data["losses"]) != mix[name+"_only"] + mix["shared"]:
             raise ValueError("incomplete mixer attribution")
+        data["mix_returns"] = mix_returns(data, total, returns, name)
         adjacent_returns(text, name, data)
         late_prefixes(text, name, data, total)
         prefix_timing(text, name, data)

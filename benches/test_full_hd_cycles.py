@@ -51,7 +51,12 @@ Longest recovered wait in full mix at 48 kHz: start frame 200, stable from frame
 Recovered wait loss at 48 kHz: 0 system only, 520 microphone only, 0 both missing
 Continuous coverage after last miss in this wait (48 kHz mix frame): system uninterrupted, microphone 720"""
         for read in (lambda t: packet_only(t, 2000), lambda t: observe(t, both=True)):
-            summary = read(text)["interruptions"]
+            tracks = read(text)
+            summary = tracks["interruptions"]
+            self.assertEqual(tracks["system"]["mix_returns"], [])
+            row, = tracks["microphone"]["mix_returns"]
+            self.assertEqual((row["start"], row["end"], row["continuous"]), (200, 720, 1280))
+            self.assertEqual((row["gap"], row["mix_minus_raw"], row["selected"]), (0, -340, True))
             self.assertEqual(summary["input_returns"], dict(system=None, microphone=720))
             self.assertEqual(summary["longest_wait"]["missing"], 520)
             with self.assertRaisesRegex(ValueError, "source intervals"):
@@ -72,6 +77,28 @@ Continuous coverage after last miss in this wait (48 kHz mix frame): system 394,
         self.assertEqual(recovery_windows(text, mix, 960)["input_returns"], dict(system=394, microphone=138))
         with self.assertRaisesRegex(ValueError, "mixer ranges"):
             recovery_windows(text.replace("128 system", "129 system").replace("128 both", "127 both"), mix, 960)
+
+    def test_individual_runs_use_only_the_last_position_and_count_partial_tails(self):
+        from full_hd_cycles import mix_returns
+
+        track = dict(gaps=[dict(start=10, frames=64), dict(start=74, frames=64)],
+                     losses=[dict(start=10, frames=64, gap=0, status="visible"),
+                             dict(start=74, frames=64, gap=1, status="unaligned"),
+                             dict(start=266, frames=128, status="ambiguous"),
+                             dict(start=874, frames=1, status="unmatched")])
+        recovery = dict(input_returns=dict(system=394), longest_wait=dict(end=394))
+        a, b, c = mix_returns(track, 875, recovery, "system")
+        self.assertEqual((a["start"], a["gap"], a["mix_minus_raw"], a["continuous"]), (10, 1, 0, 128))
+        self.assertFalse(a["selected"])
+        self.assertEqual(b, dict(start=266, end=394, continuous=480, selected=True, last_status="ambiguous"))
+        self.assertEqual(c["continuous"], 0)
+        self.assertNotIn("gap", c)
+        recovery["longest_wait"]["end"] += 1
+        with self.assertRaisesRegex(ValueError, "joint return"):
+            mix_returns(track, 875, recovery, "system")
+        track["gaps"][1]["frames"] -= 1
+        with self.assertRaisesRegex(ValueError, "outside its timestamp"):
+            mix_returns(track, 875, None, "system")
 
     def test_adjacent_gap_pair_requires_the_same_decision_and_late_bins(self):
         from full_hd_cycles import adjacent_returns
