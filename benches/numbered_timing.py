@@ -69,10 +69,14 @@ def qualify(sample):
     timed = kind in ("previous", "current")
     awake = timed and state in ("ordered", "finish_before_wake")
     done = timed and state == "ordered" and finished is True
-    if (timed != (offset is not None) or awake != (wake is not None) or done != (work is not None)
+    if (finished is None and state not in ("not_triggered", "unknown")
+            or state == "not_triggered" and finished is not None
+            or state not in ("unknown", "not_triggered") and signal is None
+            or timed != (offset is not None) or awake != (wake is not None) or done != (work is not None)
             or timed and not 0 <= offset*RATE < PACKET*10**9
             or kind == "current" and signal != offset
             or kind in ("early", "previous") and signal >= 0
+            or kind == "previous" and abs((offset-signal)*RATE-PACKET*10**9) >= 10**9
             or kind == "late" and signal*RATE < PACKET*10**9
             or any(v is not None and v < 0 for v in (wake, work))):
         raise ValueError("unsupported wake or completion")

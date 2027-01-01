@@ -69,6 +69,35 @@ class WakeTimes(TestCase):
             with self.assertRaises(ValueError):
                 check(bad, totals, ROLES)
 
+    def test_do_not_borrow_a_wake_from_a_stale_signal_or_infer_a_finish(self):
+        raw = profile()
+        players = [r for r in raw if r.get("name") == "pw-play"]
+        players[1].update(status="not-triggered")
+        players[2].update(status="triggered", finish=0)
+        players[3].update(signal=players[2]["signal"]-1)
+        event, totals = trial(raw)
+        a, b, c = [s["samples"][0]["playback"] for s in check(event, totals, ROLES)]
+        self.assertIsNone(a["signal_ns"])
+        self.assertEqual(b["wake_ns"], 50)
+        self.assertNotIn("finish_in_cycle_ns", b)
+        self.assertEqual(c["signal_state"], "reversed")
+        self.assertIsNone(c["wake_ns"])
+        for invalid in (dict(b, state="not_triggered"), dict(a, state="ordered"),
+                        dict(b, signal_state="previous", signal_ns=-1)):
+            with self.assertRaises(ValueError):
+                qualify(invalid)
+
+    def test_missing_inner_ticks_and_repeated_references(self):
+        raw = profile((0, 1, 2, 4, 5))
+        text = LOG.replace("packet 3 cycle 256", "packet 3 cycle 512")
+        report = capture(text, dict(gap_packets=[]), SIZES, raw, GRAPH, 0, 20_000_000, timing=True)
+        event, = report["events"]
+        expected = [-384, -256, 0, 128]
+        self.assertEqual([v["offset"] for v in check(event, report["totals"], ROLES)], expected)
+        event["timing"][0]["samples"][0]["playback"]["xruns"] = 2
+        with self.assertRaises(ValueError):
+            check(event, report["totals"], ROLES)
+
     def test_nonforward_clocks_and_unobserved_edges(self):
         self.assertEqual(offsets(0), [-128, 0, 128])
         raw = profile()
