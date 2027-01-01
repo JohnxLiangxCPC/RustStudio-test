@@ -167,6 +167,8 @@ struct PacketLoss {
     packet_return: Option<u64>,
     covered: u64,
     long: Option<bool>,
+    // The final event can include scheduler delay. Never add these durations.
+    long_poll_quick_return: Option<bool>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -195,6 +197,12 @@ impl PacketLosses {
                 packet_return: jump.packet_return,
                 covered: 0,
                 long,
+                long_poll_quick_return: jump.event.map(|event| {
+                    let rate = u128::from(studio_media::SAMPLE_RATE);
+                    let period = u128::from(jump.prior) * 1_000_000_000;
+                    u128::from(event.wall_ns) * rate >= 2 * period
+                        && event.to_dequeue_ns * rate < period
+                }),
             })
             .covered += frames;
     }
@@ -203,6 +211,7 @@ impl PacketLosses {
         let mut totals = [0u64; 4];
         let mut clocks = [0u64; 3];
         let mut double = [0u64; 3];
+        let mut short = [0u64; 3];
         for (&key, left) in &self.0 {
             let Some(right) = peer.0.get(&key) else {
                 continue;
@@ -228,6 +237,14 @@ impl PacketLosses {
             };
             totals[group] += frames;
             clocks[clock] += frames;
+            if group == 2 && clock == 0 {
+                let poll = match (left.long_poll_quick_return, right.long_poll_quick_return) {
+                    (Some(true), Some(true)) => 0,
+                    (Some(_), Some(_)) => 1,
+                    _ => 2,
+                };
+                short[poll] += frames;
+            }
         }
         let total: u64 = totals.iter().sum();
         if total > 0 {
@@ -240,6 +257,14 @@ impl PacketLosses {
             writeln!(
                 out,
                 "Graph timestamps matched for {same} shared frames, differed for {different} and could not be verified for {unverified}."
+            )?;
+        }
+        let [delayed, other, unknown] = short;
+        let measured = delayed + other;
+        if measured + unknown > 0 {
+            writeln!(
+                out,
+                "With matching graph timestamps and both runnable waits below one period, both final event waits lasted at least two periods and both dequeues followed in less than one period for {delayed} of {measured} measured shared frames. Incomplete poll timing for {unknown} frames."
             )?;
         }
         let total: u64 = double.iter().sum();
@@ -1029,6 +1054,51 @@ mod tests {
         assert!(text.ends_with(
             "Graph timestamps matched for 128 shared frames, differed for 128 and could not be verified for 128.\n"
         ));
+    }
+
+    #[test]
+    fn shared_short_waits_check_both_final_polls_at_fractional_periods() {
+        let make = |start, wait, wall_ns, to_dequeue_ns| Jump {
+            prior: 128,
+            packet_return: Some(start + 256),
+            event: Some(EventWait {
+                wall_ns,
+                cpu_ns: None,
+                after_ns: 0,
+                after_cpu_ns: None,
+                to_dequeue_ns,
+            }),
+            ..jump(start..start + 128, Some(wait))
+        };
+        let mut system = PacketLosses::default();
+        let mut mic = PacketLosses::default();
+        for i in 0..8 {
+            let start = i * 128;
+            let a = make(start, 649_077, 5_417_608, 12_174);
+            let mut b = make(start, 2_666_666, 5_333_334, 2_666_666);
+            match i {
+                0 => {}
+                1 => b.event.as_mut().unwrap().wall_ns -= 1,
+                2 => b.event.as_mut().unwrap().to_dequeue_ns += 1,
+                3 => b.event = None,
+                4 => b.timing.as_mut().unwrap().runnable_wait_ns += 1,
+                5 => b.packet_return = Some(start + 257),
+                6 => b.timing = None,
+                _ => {}
+            }
+            system.add(&a, 64);
+            system.add(&a, 64);
+            mic.add(&b, if i == 7 { 127 } else { 128 });
+        }
+        for (left, right) in [(&system, &mic), (&mic, &system)] {
+            let mut out = Vec::new();
+            left.write_pairs(&mut out, right).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("for 896 shared frames in total"));
+            assert!(text.contains(
+                "for 128 of 384 measured shared frames. Incomplete poll timing for 128 frames."
+            ));
+        }
     }
 
     #[test]
