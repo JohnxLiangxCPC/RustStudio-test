@@ -63,7 +63,11 @@ def compare(take):
     verified = sum(label is not None for label in known.values())
     if verified > data["verified"] or len(known)-verified > data["packets"]-data["verified"]:
         raise ValueError("label counts disagree with event history")
-    return dict(verified=data["verified"], packets=data["packets"], positions=checked["positions"], events=events)
+    out = dict(verified=data["verified"], packets=data["packets"], positions=checked["positions"], events=events)
+    if "runs" in data:
+        from numbered_coverage import coverage
+        out["coverage"] = coverage(data, rejected)
+    return out
 
 
 def report(takes):

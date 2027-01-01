@@ -54,4 +54,8 @@ def parse(text, sizes):
             raise ValueError("invalid numbered packet position")
         events.append(dict(packet=packet, labels=labels))
         previous = packet
-    return dict(verified=verified, packets=total, events=events)
+    data = dict(verified=verified, packets=total, events=events)
+    if "system label run" in text:
+        from numbered_coverage import parse_runs
+        data["runs"] = parse_runs(text, data)
+    return data

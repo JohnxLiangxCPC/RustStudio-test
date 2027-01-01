@@ -1,0 +1,55 @@
+"""Whole-recording coverage of rejected labels, including incomplete stereo."""
+from unittest import TestCase
+
+from numbered_coverage import coverage, expand, parse_runs
+from numbered_return_report import compare
+from numbered_returns import parse
+from test_numbered_return_report import example
+
+
+class LabelRuns(TestCase):
+    def test_round_trip_duplicate_and_nonadjacent_partial_overlap(self):
+        text = ("system numbered packets: 6 of 6 verified, 1 retained, 0 omitted\n"
+                "system numbered repeat: 2 0 128 256 384\n"
+                "system label runs: 2 retained, 0 packets omitted\n"
+                "system label run: 0 0 5\nsystem label run: 5 288 1")
+        data = parse(text, dict(packets=6, min_frames=128, max_frames=128))
+        for first, missing in [(288, 32), (256, 0), (640, 128)]:
+            data["runs"][1][1] = first
+            result = coverage(data, {2})
+            self.assertEqual(result["distinct_rejected"], 128)
+            self.assertEqual(result["rejected_absent_from_accepted"], [missing]*2)
+            self.assertEqual(result["repeats"][0]["absent_from_accepted"], [missing]*2)
+        with self.assertRaises(ValueError):
+            parse_runs(text.replace("0 packets omitted", "1 packets omitted"), data)
+
+    def test_rejected_union_and_unknowns(self):
+        data = dict(packets=6, verified=4, runs=[[0, 0, 2], [2, 192, 1], [4, 512, 1]], events=[])
+        result = coverage(data, {1, 2, 3})
+        self.assertEqual(result["unknown_packets"], dict(accepted=1, rejected=1))
+        self.assertEqual(result["distinct_rejected"], 192)
+        self.assertEqual(result["rejected_absent_from_accepted"], [64, 192])
+        self.assertEqual(result["distinct_accepted"], 256)
+
+    def test_conflicting_counts_and_ranges(self):
+        for runs in ([], [[0, 1, 1]], [[1, 1, 2]], [[0, -1, 2]], [[0, 4_799_745, 2]],
+                     [[0, 0, 1], [0, 128, 1]], [[0, 0, True], [1, 128, 1]]):
+            with self.assertRaises(ValueError):
+                expand(dict(packets=2, verified=2, runs=runs))
+
+    def test_check_every_label_against_the_rejection_trace(self):
+        take = example()
+        self.assertNotIn("coverage", compare(take))
+        data = take["numbered_returns"]
+        data["runs"] = [[0, 2048, 1], [1, 0, 9]]
+        self.assertEqual(compare(take)["coverage"]["rejected_absent_from_accepted"], [128, 128])
+        data["events"][0]["labels"][2] = 512
+        with self.assertRaises(ValueError):
+            compare(take)
+
+    def test_unknown_rejection_and_rejected_follower(self):
+        data = dict(packets=4, verified=3, runs=[[0, 0, 2], [3, 256, 1]],
+                    events=[dict(packet=2, labels=[0, 128, None, None])])
+        self.assertIsNone(coverage(data, {2, 3})["repeats"][0]["absent_from_accepted"])
+        with self.assertRaises(ValueError):
+            coverage(data, {2})
