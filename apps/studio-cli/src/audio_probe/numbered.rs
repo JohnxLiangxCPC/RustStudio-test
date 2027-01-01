@@ -1,5 +1,6 @@
 //! Exact stereo labels for the isolated 660 Hz square wave in numbered_returns.py.
 //! Never retain PCM or infer a missing label from an adjacent packet.
+mod channels;
 #[cfg(test)]
 mod playout;
 mod runs;
@@ -34,6 +35,7 @@ struct Event {
 
 pub(super) struct Trace {
     runs: runs::Runs,
+    failures: channels::Failures,
     previous: [Option<u32>; 2],
     packets: u64,
     verified: u64,
@@ -52,6 +54,7 @@ impl Trace {
     fn new() -> Self {
         Self {
             runs: runs::Runs::new(),
+            failures: channels::Failures::new(),
             previous: [None; 2],
             packets: 0,
             verified: 0,
@@ -62,6 +65,9 @@ impl Trace {
 
     pub(super) fn observe(&mut self, samples: &[[f32; 2]], repeat: bool, accepted: bool) {
         let current = label(samples);
+        if current.is_none() {
+            self.failures.observe(self.packets, samples);
+        }
         self.runs.observe(self.packets, current, samples.len());
         self.verified += u64::from(current.is_some());
         if accepted
@@ -104,7 +110,8 @@ impl Trace {
             }
             writeln!(out)?;
         }
-        self.runs.write(out)
+        self.runs.write(out)?;
+        self.failures.write(out)
     }
 }
 
