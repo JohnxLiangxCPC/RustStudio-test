@@ -3275,7 +3275,9 @@ fn finalized_mix_returns_survive_a_worker_exit_but_not_a_retry() {
     assert!(line.contains("2 started, 1 recovered for at least 10 ms, 1 unconfirmed"));
     assert!(line.contains("480 frames total, 480 longest"));
     assert!(line.contains("0 system only, 480 microphone only, 0 both missing"));
-    assert!(line.ends_with(
+    assert_eq!(line.matches("received silence before gain").count(), 2);
+    assert_eq!(line.matches("mix frames 960..1440").count(), 2);
+    assert!(line.contains(
         "Stable return leading zeros before gain (first 480 frames): system left 480, right 480, microphone left 480, right 480"
     ));
     assert!(line.contains("start frame 480, stable from frame 960, 480 missing, 0 briefly complete"));

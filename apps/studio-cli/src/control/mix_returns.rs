@@ -30,10 +30,48 @@ impl Control {
             && wait.span.end.checked_add(FRAMES as u64)? <= mixed
         {
             let first = wait.span.end;
+            let zeros = wait.leading_zeros;
             write!(report, "\n{}", location(wait)).ok()?;
+            if let Some(counts) = zeros {
+                let saved = self
+                    .published_mix_range()
+                    .filter(|range| !range.is_empty() && range.end <= mixed);
+                append_return_silence(&mut report, first, counts, saved);
+            }
             self.append_stable_return(&mut report, first, mixed);
         }
         Some(report)
+    }
+}
+
+/// Only the common prefix is silent on both channels. A full window
+/// establishes a lower bound, not the time when the signal resumed.
+fn append_return_silence(
+    report: &mut String,
+    first: u64,
+    zeros: [[u16; 2]; 2],
+    saved: Option<std::ops::Range<u64>>,
+) {
+    for (name, [left, right]) in ["System audio", "Microphone"].into_iter().zip(zeros) {
+        let frames = u64::from(left.min(right));
+        if frames == 0 || usize::from(left.max(right)) > FRAMES {
+            continue;
+        }
+        let end = first + frames;
+        write!(
+            report,
+            "\n{name} received silence before gain  ·  Both channels zero at mix frames {first}..{end} (end excluded, first 10 ms of stable return)"
+        )
+        .unwrap();
+        if let Some(range) = &saved {
+            let within = end.min(range.end).saturating_sub(first.max(range.start));
+            write!(
+                report,
+                "  ·  {within} frames in published video, {} outside",
+                frames - within
+            )
+            .unwrap();
+        }
     }
 }
 
@@ -112,6 +150,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn received_silence_starts_after_shared_loss_and_crosses_the_read_boundary() {
+        use studio_core::audio::{SharedGaps, TimelineBuffer};
+
+        let mut inputs = [TimelineBuffer::default(), TimelineBuffer::default()];
+        let mut gaps = SharedGaps::default();
+        let origin = 90_000;
+        for input in &mut inputs {
+            input.push(origin, &[[0.1; 2]; 176]);
+        }
+        inputs[0].push(origin + 432, &[[0.0, -0.0]; 128]);
+        inputs[0].push(origin + 560, &[[0.0, 0.2]; 400]);
+        inputs[1].push(origin + 432, &[[0.3; 2]; 528]);
+        for first in [origin, origin + 480] {
+            let mut pcm = [[[0.; 2]; FRAMES]; 2];
+            let a = inputs[0].read_coverage(first, &mut pcm[0]);
+            let b = inputs[1].read_coverage(first, &mut pcm[1]);
+            gaps.observe_with_pcm(&a, &b, &pcm).unwrap();
+        }
+        let wait = gaps.longest_confirmed_wait_detail().unwrap();
+        assert_eq!(wait.span, 176..432);
+        assert_eq!(wait.missing, [0, 0, 256]);
+        let zeros = wait.leading_zeros.unwrap();
+        assert_eq!(zeros, [[480, 128], [0, 0]]);
+        for (range, inside) in [
+            (440..540, 100),
+            (0..432, 0),
+            (560..960, 0),
+            (0..960, 128),
+            (480..960, 80),
+        ] {
+            let mut text = String::new();
+            append_return_silence(&mut text, wait.span.end, zeros, Some(range));
+            assert!(text.contains("System audio received silence before gain"));
+            assert!(text.contains("mix frames 432..560"));
+            assert!(!text.contains("Microphone"));
+            assert!(text.ends_with(&format!(
+                "{inside} frames in published video, {} outside",
+                128 - inside
+            )));
+        }
+    }
+
+    #[test]
+    fn return_silence_skips_one_sided_and_unknown_publication_counts() {
+        let mut text = String::new();
+        append_return_silence(&mut text, 90, [[480, 0], [480, 480]], None);
+        assert!(!text.contains("System audio"));
+        assert!(text.contains("Microphone received silence before gain"));
+        assert!(text.contains("mix frames 90..570"));
+        assert!(!text.contains("published"));
+        text.clear();
+        append_return_silence(&mut text, 90, [[0, 0], [1, 481]], None);
+        assert!(text.is_empty());
+    }
+
+    #[test]
     fn brief_returns_survive_an_unconfirmed_tail() {
         let mut stats = InterruptionStats {
             episodes: 2,
@@ -154,7 +248,11 @@ mod tests {
         assert!(describe(stats, 122, 1400).is_none());
         stats.episodes = 1;
         stats.brief_return_frames = 479;
-        assert!(!describe(stats, 3, 1400).unwrap().contains("Missing frames at"));
+        assert!(
+            !describe(stats, 3, 1400)
+                .unwrap()
+                .contains("Missing frames at")
+        );
     }
 
     #[test]
