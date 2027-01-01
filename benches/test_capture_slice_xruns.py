@@ -297,6 +297,23 @@ class CycleControls(TestCase):
         self.assertEqual(a["gap_xruns"], [2, 2])
         self.assertFalse(a["gap_waited_period"])
         self.assertIsNone(b["gap_waited_period"])
+        windows = dict(open=224, occupied=0, unavailable=32, intact=1)
+        self.assertNotIn("windows", out)
+        live = history["repeated_returns"]
+        live["windows"] = windows
+        out = repeat_samples(take, "system")
+        self.assertEqual(out["windows"], windows)
+        self.assertTrue(all("windows" not in event for event in out["events"]))
+        for change in (dict(open=223), dict(occupied=False), dict(intact=2),
+                       dict(open=100, occupied=124), dict(extra=1)):
+            live["windows"] = windows | change
+            with self.assertRaises(ValueError):
+                repeat_samples(take, "system")
+        live["windows"] = dict(open=256, occupied=0, unavailable=0, intact=0)
+        live["positions"] = dict(equal=0, different=255, unavailable=1)
+        with self.assertRaises(ValueError):
+            repeat_samples(take, "system")
+        del live["windows"]
         for bad in (dict(equal=True), dict(extra=0), dict(different=119)):
             history["repeated_returns"]["positions"] = pcm | bad
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "sample|integer"):

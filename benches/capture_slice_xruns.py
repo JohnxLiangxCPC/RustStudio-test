@@ -535,7 +535,12 @@ def repeat_samples(take, name):
         if positions is not None and (set(positions) != {"equal", "different", "unavailable"}
                                       or sum(map(number, positions.values())) != 128*len(events)):
             raise ValueError("inconsistent repeated sample totals")
-    return dict(events=events, positions=positions)
+    result = dict(events=events, positions=positions)
+    if live is not None and "windows" in live:
+        from clock_rejections import check_windows
+        check_windows(live["windows"], positions, len(events), sizes)
+        result["windows"] = live["windows"]
+    return result
 
 
 def sample_controls(takes):

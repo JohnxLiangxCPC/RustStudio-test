@@ -51,11 +51,35 @@ def rejected(text, name, sizes):
     return rows, dict(omitted=omitted, omitted_frames=frames)
 
 
+def check_windows(windows, positions, count, sizes):
+    """Reject impossible totals without joining counts across different pairs."""
+    if (positions is None or not isinstance(windows, dict)
+            or set(windows) != {"open", "occupied", "unavailable", "intact"}
+            or any(type(n) is not int or n < 0 for n in windows.values())):
+        raise ValueError("invalid repeat windows")
+    total = sum(positions.values())
+    opened, intact = windows["open"], windows["intact"]
+    minimum = max(97, sizes["min_frames"])
+    maximum = sizes["max_frames"]
+    # Each incomplete pair needs a non-open prior position or an
+    # unavailable return position. These failures can overlap.
+    broken = count-intact
+    capacity = min(broken*maximum, total-intact*minimum)
+    if (opened+windows["occupied"]+windows["unavailable"] != total
+            or not count*minimum <= total <= count*maximum
+            or not 0 <= broken <= total-opened+positions["unavailable"]
+            or max(total-opened, positions["unavailable"]) > capacity):
+        raise ValueError("repeat windows disagree with packet counts")
+
+
 def repeat_count(text, name, sizes, gaps, returns, rows, omitted):
     """Bound the live count using delivery indices, independent of driver ticks."""
     prefix = f"{name} rejected repeated starts immediately after one-packet gaps"
     lines = [line for line in text.splitlines() if line.startswith(prefix)]
     positions = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat positions")]
+    windows = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat windows")]
+    if windows and not positions:
+        raise ValueError("repeat windows without positions")
     if not lines and positions:
         raise ValueError("repeat positions without packet count")
     if not lines:
@@ -97,6 +121,14 @@ def repeat_count(text, name, sizes, gaps, returns, rows, omitted):
         if not count*sizes["min_frames"] <= frames <= min(count*sizes["max_frames"], sizes["rejected_frames"]):
             raise ValueError("repeat positions disagree with packet sizes")
         result["positions"] = dict(equal=equal, different=different, unavailable=unavailable)
+    if windows:
+        pattern = (rf"{name} rejected repeat windows: (\d{{1,20}}) open, (\d{{1,20}}) occupied, "
+                   r"(\d{1,20}) unavailable, (\d{1,20}) intact pairs")
+        if len(windows) != 1 or not (m := re.fullmatch(pattern, windows[0])):
+            raise ValueError("invalid repeat window summary")
+        opened, occupied, unavailable, intact = map(int, m.groups())
+        result["windows"] = dict(open=opened, occupied=occupied, unavailable=unavailable, intact=intact)
+        check_windows(result["windows"], result["positions"], count, sizes)
     return result
 
 

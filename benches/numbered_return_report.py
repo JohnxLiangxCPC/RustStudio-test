@@ -64,6 +64,8 @@ def compare(take):
     if verified > data["verified"] or len(known)-verified > data["packets"]-data["verified"]:
         raise ValueError("label counts disagree with event history")
     out = dict(verified=data["verified"], packets=data["packets"], positions=checked["positions"], events=events)
+    if "windows" in checked:
+        out["windows"] = checked["windows"]
     if "runs" in data:
         from numbered_coverage import coverage
         out["coverage"] = coverage(data, rejected)

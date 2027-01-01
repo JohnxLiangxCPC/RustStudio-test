@@ -70,6 +70,15 @@ microphone rejected repeated starts immediately after one-packet gaps: 1"""
         pcm = "\nmicrophone rejected repeat positions: 32 equal, 64 different, 32 unavailable"
         self.assertEqual(read(text+pcm)["repeated_returns"]["positions"],
                          dict(equal=32, different=64, unavailable=32))
+        window = "\nmicrophone rejected repeat windows: 80 open, 16 occupied, 32 unavailable, 0 intact pairs"
+        self.assertEqual(read(text+pcm+window)["repeated_returns"]["windows"],
+                         dict(open=80, occupied=16, unavailable=32, intact=0))
+        self.assertNotIn("windows", read(text+pcm)["repeated_returns"])
+        for bad in (text+window, text+pcm+window*2, text+pcm+window.replace("80", "81"),
+                    text+pcm+window.replace("0 intact", "1 intact"), text+pcm+window.replace("16", "-1"),
+                    text+pcm+window.replace("open", "missing")):
+            with self.assertRaises(ValueError):
+                read(bad)
         for bad in (old+pcm, text+pcm+pcm, text+pcm.replace("64", "65"),
                     text+pcm.replace("64", "63"), text+pcm.replace("equal", "identical")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
