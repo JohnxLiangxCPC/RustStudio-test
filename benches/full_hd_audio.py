@@ -6,8 +6,44 @@ import subprocess
 import sys
 
 from empty_mix import shared_parts
-from recording_content import LEAD_IN, SHORT, joined_aac, stereo_windows
+from recording_content import LEAD_IN, ORIGINAL_MIC, SHORT, joined_aac, stereo_windows, tone_level, tone_window
 from recording_xruns import mixer_report
+
+
+def input_windows(losses, frames, cuts, separate, joined, tracks):
+    """Measure each restored tone even while the other source is still missing."""
+    for name, hz in (("system", 660), ("microphone", ORIGINAL_MIC)):
+        following = frames
+        measured = []
+        for i in range(len(losses)-1, -1, -1):
+            row = losses[i]
+            if name not in row["inputs"]:
+                continue
+            end = row["start"] + row["frames"]
+            available = following-end
+            following = row["start"]
+            if not available and end < frames:
+                continue  # The same input is missing in the adjacent partition.
+            measured.append((end, available))
+            if available < SHORT:
+                continue
+            stop = end + SHORT
+            # Any intersecting loss in this complete window belongs to the peer.
+            peer = 0
+            for j in range(i+1, len(losses)):
+                other = losses[j]
+                if other["start"] >= stop:
+                    break
+                peer += min(stop-other["start"], other["frames"])
+            restart = sum(max(0, min(stop, cut+1024)-max(end, cut)) for cut in cuts)
+            sample = dict(peer_missing=peer, restart_frames=restart)
+            for mode, pcm in (("independent", separate), ("continuous", joined)):
+                sample[mode] = [tone_level(tone_window(pcm, end, ch), hz) for ch in (0, 1)]
+            row.setdefault("input_returns", {})[name] = sample
+        if tracks is not None and "mix_returns" in tracks[name]:
+            expected = [(r["end"], r["continuous"]) for r in tracks[name]["mix_returns"]]
+            if expected != measured[::-1]:
+                raise ValueError("decoded return windows disagree with mixer coverage")
 
 
 def measure(separate, joined, counts, frames, ranges, *, presented=None, cut_report=None, tracks=None):
@@ -71,6 +107,7 @@ def measure(separate, joined, counts, frames, ranges, *, presented=None, cut_rep
                     for label, a, b in pieces
                 ]
         previous = end
+    input_windows(result, frames, cuts, separate, joined, tracks)
     if cut_report is not None:
         for index, cut in enumerate(cuts, 2):
             if not SHORT <= cut <= frames-1024:

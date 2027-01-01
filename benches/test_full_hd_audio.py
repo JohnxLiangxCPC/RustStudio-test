@@ -135,6 +135,37 @@ class DecodedLosses(unittest.TestCase):
         self.assertIsNone(c["after"])
         self.assertEqual(c["before"]["independent"]["rms"], [0, 0])
 
+    def test_individual_return_crosses_peer_loss_and_decoder_restart(self):
+        # A 128-frame return for system is too short. Microphone continues
+        # through both the next system loss and the segment cut at 1472.
+        rows = [loss(1200, 64), loss(1264, 64), dict(start=1456, frames=128, system=dict(gaps=[1]))]
+        separate = self.pcm[:]
+        for i in range(SHORT):
+            pos = 2*(LEAD_IN+1328+i)
+            self.pcm[pos] = .12*math.sin(2*math.pi*440*i/48000)
+            separate[pos+1] = self.pcm[pos]
+        a, b, c = measure(separate, self.pcm, [3, 2], 3400, rows)
+        self.assertNotIn("input_returns", a)
+        self.assertIsNone(b["after"])
+        self.assertEqual(list(b["input_returns"]), ["microphone"])
+        m = b["input_returns"]["microphone"]
+        self.assertEqual((m["peer_missing"], m["restart_frames"]), (128, 336))
+        self.assertGreater(m["continuous"][0], .02)
+        self.assertEqual(m["continuous"][1], 0)
+        self.assertEqual(m["independent"], m["continuous"][::-1])
+        self.assertEqual(c["input_returns"]["system"]["peer_missing"], 0)
+
+    def test_decode_checks_individual_lengths_including_tail(self):
+        returns = [dict(end=128, continuous=480), dict(end=3400, continuous=0)]
+        tracks = dict(system=dict(mix_returns=returns), microphone=dict(mix_returns=[]))
+        rows = [dict(start=a, frames=b-a, system=dict(gaps=[])) for a, b in [(0, 128), (608, 3400)]]
+        a, b = measure(self.pcm, self.pcm, [5], 3400, rows, tracks=tracks)
+        self.assertEqual(a["input_returns"]["system"]["continuous"], [0, 0])
+        self.assertNotIn("input_returns", b)
+        returns[0]["continuous"] -= 1
+        with self.assertRaisesRegex(ValueError, "mixer coverage"):
+            measure(self.pcm, self.pcm, [5], 3400, rows, tracks=tracks)
+
     def test_both_tones_after_gap_on_both_speakers(self):
         for i in range(SHORT):
             value = sum(.12*math.sin(2*math.pi*hz*i/48000) for hz in (440, 660))
