@@ -321,8 +321,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                      and quantum is None and expect_first == "system" and encoder_fps == 30
                      and not (trace_wakeups or trace_encoder or trace_driver_timers
                               or decode_audio_gaps or aac_edits or gst_aac))
-    if numbered_returns and not cycle_control:
-        raise ValueError("numbered returns require the loaded 128-frame cycle control")
+    labelled_switch = numbered_returns and player_frames == 256 and temporary_player == 128
+    if numbered_returns and not (cycle_control or labelled_switch):
+        raise ValueError("numbered returns require the loaded 128-frame control or a 256/128 player switch")
     if capture_slice is not None and (capture_slice not in ("inherited", "short", "native", "100us")
                                       or (capture_slice == "100us" and not cycle_control)
                                       or (capture_slice == "native" and paired_workers
@@ -454,7 +455,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         from full_hd_lock import locked_client, verify_locks
         capture = locked_client(root, client) if lock_period else client
         if numbered_returns:
-            capture = dict(capture, RUSTSTUDIO_PRIVATE_NUMBERED_RETURNS="1")
+            capture = dict(capture, RUSTSTUDIO_PRIVATE_NUMBERED_RETURNS="blocks" if labelled_switch else "1")
         scenario = "trace-edits" if aac_edits else "trace-segments"
         if no_gap_trace:
             scenario = "short-audio-slice" if capture_slice == "native" else "segments"
@@ -618,7 +619,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             report[key] = dict(requested_ms=server_pause_ms or player_pause_ms,
                                **describe(audio_stop, points[0][1], points[1][0], text))
         report["input_sizes"] = input_sizes(text)
-        if numbered_returns:
+        if labelled_switch:
+            report["labelled_switch"] = True
+        elif numbered_returns:
             from numbered_returns import parse
             report["numbered_returns"] = parse(text, report["input_sizes"]["system"])
             if player_pause_ms is not None:
@@ -942,6 +945,10 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             from full_hd_audio import decode_losses
             report["aac_losses"], report["aac_cuts"] = decode_losses(
                 folder, report["files"], decoded, text, tracks, SECONDS * RATE, edited=aac_edits, gst=gst_aac)
+            if report.get("labelled_switch") and "rejections" in report:
+                from numbered_blocks import compare as compare_blocks
+                report["source_blocks"] = compare_blocks(text, report["input_sizes"]["system"],
+                                                         tracks["system"], report["rejections"]["system"])
             if "temporary" in report:
                 from full_hd_phase import compare
                 from full_hd_player import transition_audio
@@ -999,7 +1006,7 @@ if __name__ == "__main__":
     parser.add_argument("--no-gap-trace", action="store_true",
                         help="record without --trace-gaps and verify the ordinary summary")
     parser.add_argument("--numbered-returns", action="store_true",
-                        help="label synthetic system packets in the 128-frame loaded cycle control")
+                        help="label system playback in the 128-frame cycle control or 256/128 player switch")
     parser.add_argument("--trace-cycles", action="store_true",
                         help="match individual mixer gaps to packet dispatch and driver cycles")
     parser.add_argument("--trace-driver-timers", action="store_true",
