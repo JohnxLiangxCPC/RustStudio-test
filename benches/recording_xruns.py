@@ -14,7 +14,7 @@ from pulse_pairs import MAX_TRACE_SECONDS, pulse_excursion, pulse_report, pulse_
 from worker_trace_pair import NODES
 
 
-def profile_cycles(records):
+def profile_cycles(records, *, nodes=NODES):
     """Parse the profiler stream once, ending a cycle at each info or clock."""
     identity = {}
     current = None
@@ -46,7 +46,7 @@ def profile_cycles(records):
                 awake, finish = item.get("awake"), item.get("finish")
                 if type(awake) is int and type(finish) is int and signal <= awake <= finish < 2**64:
                     current["driver_awake"] = awake
-        elif kind == "follower" and item.get("name") in NODES:
+        elif kind == "follower" and item.get("name") in nodes:
             node = item["name"]
             if current is None or node in current["inputs"]:
                 raise ValueError("missing clock or duplicate capture stream")
@@ -57,8 +57,8 @@ def profile_cycles(records):
             current["followers"][node] = item
     if current is not None:
         yield clock, current
-    if len({entry[1] for entry in identity.values()}) != 2:
-        raise ValueError("expected two distinct RustStudio inputs")
+    if len({entry[1] for entry in identity.values()}) != len(nodes):
+        raise ValueError("expected distinct profiler nodes")
 
 
 class DriverTickBreak(ValueError):

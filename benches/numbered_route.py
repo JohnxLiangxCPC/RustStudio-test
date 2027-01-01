@@ -33,7 +33,7 @@ def edges(text, data, sizes):
     return sorted(pairs.items())
 
 
-def capture(text, data, sizes, records, graph, lower, upper):
+def capture(text, data, sizes, records, graph, lower, upper, *, timing=False):
     events = edges(text, data, sizes)
     # Never match a nearby driver tick when a requested tick is absent.
     pairs = [pair for _, (a, b) in events
@@ -55,6 +55,9 @@ def capture(text, data, sizes, records, graph, lower, upper):
     for i, (packet, (a, b)) in enumerate(events):
         counts = {role: values[3*i:3*i+3] for role, values in readings.items()}
         result.append(dict(packet=packet, step=b-a, counts=counts))
+    if timing:
+        from numbered_timing import attach
+        attach(records, rows, lower, upper, events, result, ROLES)
     return dict(status="observed", totals=totals, events=result)
 
 
@@ -141,4 +144,8 @@ def summarize(take, gaps):
                          step=step, **phases))
         if p in context:
             rows[-1]["context"] = context[p]
+    if any("timing" in event for event in route["events"]):
+        from numbered_timing import check
+        for raw, row in zip(route["events"], rows, strict=True):
+            row["timing"] = check(raw, totals, ROLES)
     return dict(status="observed", totals=totals, events=rows)
