@@ -10,6 +10,8 @@ mod delivery_clock;
 mod graph;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod mix_seconds;
+#[cfg(all(target_os = "linux", feature = "linux-wait-trace"))]
+mod numbered;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod pulse_loss;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
@@ -790,6 +792,8 @@ struct Dispatch {
     rejected: Option<studio_core::audio::RejectionStats>,
     // Equal, different and unavailable stereo frames at rejection time.
     repeat_positions: Option<[u64; 3]>,
+    #[cfg(feature = "linux-wait-trace")]
+    numbered: Option<numbered::Trace>,
     graph: graph::Stats,
     native: InputStamps,
     late_gap_at_both: u64,
@@ -852,6 +856,10 @@ impl EndpointStats {
     #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
     fn write_dequeue(&self, out: &mut impl std::io::Write, name: &str) -> std::io::Result<()> {
         let dispatch = &self.dispatch;
+        #[cfg(feature = "linux-wait-trace")]
+        if let Some(trace) = &dispatch.numbered {
+            trace.write(out)?;
+        }
         if dispatch.rejected_repeat_after_gap > 0 {
             writeln!(
                 out,
@@ -1023,6 +1031,10 @@ impl EndpointStats {
             dispatch.previous_accepted = reading.is_some();
             repeat
         };
+        #[cfg(all(target_os = "linux", feature = "linux-wait-trace"))]
+        if let Some(trace) = &mut self.dispatch.numbered {
+            trace.observe(samples, rejected_repeat, reading.is_some());
+        }
         if let Some(reading) = reading {
             self.resyncs += u64::from(reading.reset && self.latest.is_some());
             self.rate = reading.rate_ppm;
@@ -1617,6 +1629,10 @@ impl Inputs {
         }));
         let tone_tail = self.levels.tones.is_some()
             && std::env::var_os("RUSTSTUDIO_PRIVATE_GAP_TAIL").as_deref() == Some("1".as_ref());
+        #[cfg(feature = "linux-wait-trace")]
+        {
+            self.stats[0].dispatch.numbered = numbered::Trace::private_graph();
+        }
         for stats in &mut self.stats {
             stats.dispatch.graph.enable_trace();
             stats.dispatch.rejected.get_or_insert_default();
