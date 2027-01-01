@@ -37,6 +37,39 @@ def saved(text=TEXT):
 
 
 class GapAdjustments(unittest.TestCase):
+    def test_growth_requires_a_consecutive_run_ending_in_a_confirmed_reset(self):
+        from probe_adjustments import growth, verify_growth
+
+        events = [dict(packet=i, prior=128, driver=256, cycle=256, offset=128) for i in (1, 3, 4)]
+        change = dict(packet=4, before=128, after=256, offset=128, corrected=128, marked=False, clock="reset")
+        line = ("system packet 4 grew from 128 to 256 frames and was accepted with a clock reset. "
+                "The driver and cycle clocks each advanced 256 frames per step across 2 consecutive "
+                "timestamp gaps ending here (256 frames of timestamp gaps). Compare with a steady PipeWire period.")
+        result = verify_growth(line, "system", events, [change])
+        self.assertEqual(result, [dict(packet=4, before=128, after=256, gaps=2, frames=256)])
+        for bad in ("", line+"\n"+line, line.replace("4 grew", "3 grew")):
+            with self.assertRaises(ValueError):
+                verify_growth(bad, "system", events, [change])
+        for field, value in (("marked", True), ("clock", "rejected"), ("corrected", 127), ("after", 128)):
+            self.assertEqual(growth(events, [dict(change, **{field: value})]), [])
+        events[1]["driver"] = None
+        self.assertEqual(growth(events, [change])[0]["gaps"], 1)
+        events[-1]["cycle"] = 255
+        self.assertEqual(growth(events, [change]), [])
+
+    def test_review_reconstructs_only_from_saved_observations(self):
+        data = saved()
+        track = data["system"]
+        track["resyncs"] = 1
+        track["packet_sizes"].update(minimum=352, changes=2, raw_frames=172800352)
+        track["coverage"].update(accepted=172800352, pending=352)
+        track["packet_transitions"]["events"] = [
+            dict(packet=359998, before=480, after=352, offset=0, corrected=0, marked=False, clock="continuous", wait_ns=0),
+            dict(packet=359999, before=352, after=480, offset=128, corrected=128, marked=False, clock="reset", wait_ns=0)]
+        track["gap_adjustments"]["events"][0].update(prior=352)
+        result = review(data, "synthetic")["baseline"]["tracks"]["system"]
+        self.assertEqual(result["packet_growth"], [dict(packet=359999, before=352, after=480, gaps=1, frames=128)])
+
     def test_review_derives_signed_terms_without_absolute_stamps(self):
         data = saved()
         self.assertNotIn("1100480", json.dumps(data))

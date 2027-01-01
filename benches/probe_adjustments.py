@@ -118,3 +118,40 @@ def checked(track):
            for k, e in transitions.items()):
         raise ValueError("missing gap at size change")
     return dict(events=result, omitted=trace["omitted"])
+
+
+def growth(events, changes):
+    """Only match an accepted, unmarked reset at the end of an exact series of steps."""
+    gaps = {event["packet"]: event for event in events}
+    matches = []
+    for change in changes:
+        first = packet = change["packet"]
+        before, after = change["before"], change["after"]
+        extra = after-before
+        if (extra <= 96 or change["clock"] != "reset" or change["marked"] is not False
+                or change["offset"] != extra or change["corrected"] != extra):
+            continue
+        while first in gaps:
+            gap = gaps[first]
+            if (gap["prior"], gap["offset"], gap["cycle"], gap["driver"]) != (before, extra, after, after):
+                break
+            first -= 1
+        count = packet-first
+        if count:
+            matches.append(dict(packet=packet, before=before, after=after, gaps=count, frames=count*extra))
+    return matches
+
+
+def verify_growth(text, name, events, changes):
+    """A live fixture has the current CLI. Older saved reports need no advice line."""
+    expected = growth(events, changes)
+    lines = [s for s in text.splitlines() if s.startswith(f"{name} packet ") and " grew from " in s]
+    for line, item in zip(lines, expected, strict=True):
+        count = item["gaps"]
+        span = "one timestamp gap" if count == 1 else f"{count} consecutive timestamp gaps"
+        if line != (f"{name} packet {item['packet']} grew from {item['before']} to {item['after']} frames "
+                    "and was accepted with a clock reset. The driver and cycle clocks each advanced "
+                    f"{item['after']} frames per step across {span} ending here "
+                    f"({item['frames']} frames of timestamp gaps). Compare with a steady PipeWire period."):
+            raise ValueError("incorrect packet growth advice")
+    return expected

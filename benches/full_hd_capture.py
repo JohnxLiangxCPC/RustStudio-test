@@ -956,6 +956,11 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                     name: explain(text, name, report["input_sizes"][name], tracks[name], report["rejections"][name])
                     for name in ("system", "microphone")
                 }
+                from probe_adjustments import verify_growth
+                from probe_packets import transitions
+                for name, steps in report["fixture_steps"].items():
+                    steps["packet_growth"] = verify_growth(text, name, steps["edges"],
+                                                           transitions(text, name)["events"])
             if "temporary" in report:
                 from full_hd_phase import compare
                 from full_hd_player import transition_audio

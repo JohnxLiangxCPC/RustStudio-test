@@ -145,8 +145,11 @@ def packet_summary(track, result):
         if "packet_transitions" in track:
             result["packet_transitions"] = checked_transitions(track)
         if "gap_adjustments" in track:
-            from probe_adjustments import checked
+            from probe_adjustments import checked, growth
             result["gap_adjustments"] = checked(track)
+            if "packet_transitions" in result:
+                result["packet_growth"] = growth(result["gap_adjustments"]["events"],
+                                                  result["packet_transitions"]["events"])
             result["timestamp_gaps"] = track["timestamp_gaps"]
         if "repeated_returns" in track:
             checked_repeats(track)
