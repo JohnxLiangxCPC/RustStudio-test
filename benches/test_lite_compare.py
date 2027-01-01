@@ -193,8 +193,20 @@ class CompareSaved(unittest.TestCase):
     def test_zero_wait_requires_accounting_caveat_and_invalid_counters_fail(self):
         from lite_compare import worker_rates
         expected = ("Audio worker incl. preview  ·  1.001 s  ·  CPU 0.00 ms/s"
-                    "  ·  Runnable wait 0.00 ms/s (kernel wait accounting may be off)")
+                    "  ·  Runnable wait unavailable (0 ns recorded, kernel wait accounting may be off)")
         self.assertEqual(worker_rates("1000500000 0 0")["line"], expected)
+        raw = "Lite saved scheduling 1000500000 0 0\nLite saved scheduling unavailable\n"
+        legacy = expected.replace("unavailable (0 ns recorded, ", "0.00 ms/s (")
+        anchor = "Lite comparison Raw packet sizes"
+        for shown in (expected, legacy):
+            text = raw+REPORT.replace(anchor, "Lite comparison "+shown+"\n"+anchor, 1)
+            saved = check(text, ["a", "b"], self.inspect)[0]["worker"]
+            self.assertEqual((saved["line"], saved["wait_ns"]), (shown, 0))
+            for bad in (text.replace("1000500000 0 0", "1000500000 0 1"),
+                        text.replace(" (kernel wait accounting may be off)", "").replace(
+                            " (0 ns recorded, kernel wait accounting may be off)", "")):
+                with self.assertRaises(ValueError):
+                    check(bad, ["a", "b"], self.inspect)
         for raw in ("", "1 -1 5", "1 2", "0 0 0", "1 2 18446744073709551616"):
             with self.assertRaises(ValueError):
                 worker_rates(raw)

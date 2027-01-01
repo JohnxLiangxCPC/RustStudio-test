@@ -80,15 +80,16 @@ fn append_worker_rates(
     let ms = (elapsed + 500_000) / 1_000_000;
     write!(
         text,
-        "\nAudio worker {scope}  ·  {}.{:03} s  ·  CPU {} ms/s  ·  Runnable wait {} ms/s",
+        "\nAudio worker {scope}  ·  {}.{:03} s  ·  CPU {} ms/s  ·  Runnable wait ",
         ms / 1000,
         ms % 1000,
-        rate(t.runtime_ns),
-        rate(t.runnable_wait_ns)
+        rate(t.runtime_ns)
     )
     .unwrap();
     if t.runnable_wait_ns == 0 {
-        text.push_str(" (kernel wait accounting may be off)");
+        text.push_str("unavailable (0 ns recorded, kernel wait accounting may be off)");
+    } else {
+        write!(text, "{} ms/s", rate(t.runnable_wait_ns)).unwrap();
     }
     write!(
         text,
@@ -714,7 +715,9 @@ mod tests {
         let text = copy_comparison(&mut app, egui::vec2(480.0, 900.0));
         assert_eq!(text, report(a, b));
         let (previous, latest) = text.split_once("Latest").unwrap();
-        assert!(previous.contains("2.000 s  ·  CPU 5.01 ms/s  ·  Runnable wait 0.00 ms/s"));
+        assert!(previous.contains("2.000 s  ·  CPU 5.01 ms/s  ·  Runnable wait unavailable"));
+        assert!(previous.contains("0 ns recorded"));
+        assert!(!previous.contains("Runnable wait 0.00 ms/s"));
         assert!(previous.contains("kernel wait accounting may be off"));
         assert!(latest.contains("2.500 s  ·  CPU 4.00 ms/s  ·  Runnable wait 0.01 ms/s"));
         assert!(!latest.contains("accounting may be off"));

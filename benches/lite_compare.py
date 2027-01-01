@@ -54,10 +54,10 @@ def worker_rates(raw, scope="incl. preview"):
         raise ValueError("invalid worker counters")
 
     ms = (elapsed+500_000)//1_000_000
+    waited = (f"{rate(wait, elapsed)} ms/s" if wait else
+              "unavailable (0 ns recorded, kernel wait accounting may be off)")
     line = (f"Audio worker {scope}  ·  {ms//1000}.{ms%1000:03d} s  ·  CPU {rate(runtime, elapsed)} ms/s"
-            f"  ·  Runnable wait {rate(wait, elapsed)} ms/s")
-    if not wait:
-        line += " (kernel wait accounting may be off)"
+            f"  ·  Runnable wait {waited}")
     return dict(elapsed_ns=elapsed, runtime_ns=runtime, wait_ns=wait, line=line)
 
 
@@ -177,7 +177,12 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
         for timing in (timings[index], recorded[index]):
             if timing is not None:
                 offset += 1
-                if lines[offset] != timing["line"]:
+                expected = timing["line"]
+                # Accept the previous annotated zero format only for a raw zero counter.
+                if not timing["wait_ns"] and lines[offset] == expected.replace(
+                        "unavailable (0 ns recorded, ", "0.00 ms/s ("):
+                    timing["line"] = lines[offset]
+                elif lines[offset] != expected:
                     raise ValueError("wrong worker scheduling rate or coverage")
         sizes = []
         for lo, hi in packets[index*2:index*2+2]:
