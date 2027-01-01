@@ -41,6 +41,24 @@ def parse_runs(text, data):
     return runs
 
 
+def breaks(labels, total, rejected):
+    """Bracket interior unknowns with verified source positions, including reversals."""
+    first = next(iter(labels))
+    last = next(reversed(labels))
+    brackets = []
+    previous = first
+    for packet, start in labels.items():
+        if packet == first:
+            continue
+        unknown = packet-previous-1
+        skip = start-labels[previous]-PACKET
+        if unknown or skip:
+            brackets.append(dict(before=previous, after=packet, source_skip=skip, unknown=unknown,
+                                 rejected=[p for p in range(previous, packet+1) if p in rejected]))
+        previous = packet
+    return dict(leading_unknown=first, trailing_unknown=total-last-1, brackets=brackets)
+
+
 def coverage(data, rejected):
     """Use only after matching all rejected indices to the independent clock trace."""
     labels = expand(data)
@@ -95,6 +113,7 @@ def coverage(data, rejected):
                                          holes-inside])
     verified_accepted = len(labels)-(len(rejected)-unseen_rejected)
     return dict(unknown_packets=dict(accepted=unseen_accepted, rejected=unseen_rejected),
+                boundaries=breaks(labels, data["packets"], rejected),
                 interior=interior, duplicate_accepted=verified_accepted*PACKET-distinct,
                 distinct_accepted=distinct, distinct_rejected=len(refused),
                 rejected_absent_from_accepted=bounds(absent), repeats=events)

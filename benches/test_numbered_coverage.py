@@ -50,6 +50,19 @@ class LabelRuns(TestCase):
         self.assertEqual(result["interior"], dict(span=768, absent_from_accepted=[384, 512],
                                                  absent_from_all=[128, 384]))
 
+    def test_brackets_separate_unknown_deliveries_from_missing_source_labels(self):
+        data = dict(packets=11, verified=5, runs=[[1, 0, 2], [4, 256, 1], [5, 512, 1], [8, 0, 1]], events=[])
+        result = coverage(data, {2, 3, 8})["boundaries"]
+        self.assertEqual((result["leading_unknown"], result["trailing_unknown"]), (1, 2))
+        self.assertEqual(result["brackets"], [
+            dict(before=2, after=4, source_skip=0, unknown=1, rejected=[2, 3]),
+            dict(before=4, after=5, source_skip=128, unknown=0, rejected=[]),
+            dict(before=5, after=8, source_skip=-640, unknown=2, rejected=[8]),
+        ])
+        data.update(verified=1, runs=[[6, 0, 1]])
+        self.assertEqual(coverage(data, set())["boundaries"],
+                         dict(leading_unknown=6, trailing_unknown=4, brackets=[]))
+
     def test_conflicting_counts_and_ranges(self):
         for runs in ([], [[0, 1, 1]], [[1, 1, 2]], [[0, -1, 2]], [[0, 4_799_745, 2]],
                      [[0, 0, 1], [0, 128, 1]], [[0, 0, True], [1, 128, 1]]):

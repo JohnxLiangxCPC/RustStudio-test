@@ -1,7 +1,7 @@
 name: Replay loaded numbered measurements against retained clock rejections
 on:
   push:
-    branches: [probe/replay-numbered-805-20270101]
+    branches: [probe/replay-numbered-806-20270101]
 permissions:
   contents: read
   checks: read
@@ -107,6 +107,12 @@ jobs:
                       assert seen["interior"]["absent_from_accepted"][1]==interior
                       assert seen["interior"]["absent_from_all"][1]==interior-sum(merged[0][0]<=k<merged[-1][1] and not any(a<=k<b for a,b in merged) for k in unique)
                       print("::notice::merged "+str((r["take"],len(merged),interior,duplicate)))
+                      edges=seen["boundaries"]
+                      assert edges["leading_unknown"]+edges["trailing_unknown"]+sum(b["unknown"] for b in edges["brackets"])==sum(unknown.values())
+                      first=trace["runs"][0][1]
+                      _,last,n=trace["runs"][-1]
+                      assert last+n*128-first==r["verified"]*128+sum(b["source_skip"] for b in edges["brackets"])
+                      print("::notice::boundaries "+str((r["take"],edges))[:850])
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
                   print("::error::"+line[:220])
