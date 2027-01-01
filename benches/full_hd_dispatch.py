@@ -295,6 +295,21 @@ def shared_packet_lines(tracks):
             f"on one for {one}, on neither for {neither}. Incomplete timing for {unknown} frames."]
 
 
+def long_poll_quick_return(gap):
+    """Measure the wait and the entire tail through dequeue independently."""
+    parts = gap["dispatch"]["poll_ns"] or {}
+    if "wait" not in parts:
+        return None
+    if "callback_to_dequeue" in parts:
+        tail = [parts["callback_to_dequeue"]]
+    else:
+        tail = [parts["first_to_input"], parts["input_to_dequeue"]]
+    if any(type(t) is not int or t < 0 for t in [parts["wait"], parts["after"], *tail]):
+        raise ValueError("invalid final poll duration")
+    period = gap["prior_frames"]*10**9
+    return parts["wait"]*48000 >= 2*period and (parts["after"]+sum(tail))*48000 < period
+
+
 def verify_packet_clocks(text, tracks, *, double=False):
     """Compare the recorder's 48 kHz boundaries without using profiler indices."""
     from full_hd_empty_returns import trailing, waited_period
@@ -314,17 +329,33 @@ def verify_packet_clocks(text, tracks, *, double=False):
             if key in result:
                 raise ValueError("duplicate shared packet clock")
             span = int(b)-int(a)
-            result[key] = (int(a), int(b)) if span == gap["driver_step"] == size+gap["prior_frames"] else None
+            clock = (int(a), int(b)) if span == gap["driver_step"] == size+gap["prior_frames"] else None
+            result[key] = clock, gap
         return result
 
     left, right = windows("system"), windows("microphone")
     totals = dict(matched=0, different=0, unverified=0)
+    short = {True: 0, False: 0, None: 0}
     for key in left.keys() & right.keys():
-        if left[key] is None or right[key] is None:
+        (a, system), (b, mic) = left[key], right[key]
+        if a is None or b is None:
             group = "unverified"
         else:
-            group = "matched" if left[key] == right[key] else "different"
+            group = "matched" if a == b else "different"
         totals[group] += key[1]
+        if not double and group == "matched" and all(
+                g.get("wait_ns") is not None and waited_period(g) is False for g in (system, mic)):
+            pair = [long_poll_quick_return(g) for g in (system, mic)]
+            short[None if None in pair else all(pair)] += key[1]
+    if not double:
+        lines = []
+        if sum(short.values()):
+            lines.append("With matching graph timestamps and both runnable waits below one period, both final "
+                         "event waits lasted at least two periods and both dequeues followed in less than one "
+                         f"period for {short[True]} of {short[True]+short[False]} measured shared frames. "
+                         f"Incomplete poll timing for {short[None]} frames.")
+        if [s for s in text.splitlines() if s.startswith("With matching graph timestamps ")] != lines:
+            raise ValueError("wrong shared short-wait polls")
     expected = []
     prefix = "Shared two-packet gaps " if double else "Graph timestamps matched "
     if total := sum(totals.values()):

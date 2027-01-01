@@ -701,6 +701,37 @@ class SharedPacketReport(unittest.TestCase):
             tracks["microphone"]["gaps"] = [dict(gap, **update)]
             self.assertEqual(sum(verify_packet_clocks(text, tracks, double=True).values()), 0)
 
+    def test_short_waits_use_both_polls_only_at_matched_clocks(self):
+        from full_hd_dispatch import verify_packet_clocks
+
+        tracks = {}
+        text = ""
+        for name in ("system", "microphone"):
+            text += f"{name} gap trace: 5 intervals, 0 omitted\n"
+            gaps = []
+            for i in range(5):
+                start = i*512
+                text += f"{name} gap cycles: {start} to {start+256}, missing 128 input frames\n"
+                parts = dict(wait=5_333_334, after=2_666_664, first_to_input=1, input_to_dequeue=1)
+                gaps.append(dict(start=start, frames=128, prior_frames=128, shared_frames=128, driver_step=256,
+                                 wait_ns=2_666_666, dispatch=dict(poll_ns=parts)))
+            tracks[name] = dict(gaps=gaps)
+        gaps[1]["dispatch"]["poll_ns"]["wait"] -= 1
+        gaps[2]["dispatch"]["poll_ns"] = dict(wait=5_333_334, after=1, callback_to_dequeue=2_666_666)
+        gaps[3]["dispatch"]["poll_ns"] = None
+        gaps[4]["wait_ns"] += 1
+        text += "Graph timestamps matched for 640 shared frames, differed for 0 and could not be verified for 0.\n"
+        line = ("With matching graph timestamps and both runnable waits below one period, both final event waits "
+                "lasted at least two periods and both dequeues followed in less than one period for 128 of 384 "
+                "measured shared frames. Incomplete poll timing for 128 frames.\n")
+        self.assertEqual(verify_packet_clocks(text+line, tracks)["matched"], 640)
+        for bad in ("", line*2, line.replace("384", "512"), line.replace("128 of", "256 of")):
+            with self.assertRaisesRegex(ValueError, "short-wait"):
+                verify_packet_clocks(text+bad, tracks)
+        gaps[0]["dispatch"]["poll_ns"]["first_to_input"] = -1
+        with self.assertRaisesRegex(ValueError, "invalid final"):
+            verify_packet_clocks(text+line, tracks)
+
     def test_packet_clocks_require_raw_driver_and_mix_agreement(self):
         from full_hd_dispatch import verify_packet_clocks
         text = ""
