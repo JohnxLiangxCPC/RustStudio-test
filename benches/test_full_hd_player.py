@@ -29,18 +29,29 @@ class TemporaryPlayback(TestCase):
                 "system size clock: packet 1 rejected, marked false, corrected offset -512\n")
         edge = dict(packet=1, size=256, start=0, offset=-512, wait_ns=0,
                     clock="rejected", marked=False, corrected=-512)
-        sizes = dict(packets=3, raw=1024, rejected_frames=256)
-        row = dict(frames=256, start=0, start_step=0)
-        with patch("clock_rejections.rejected", return_value=({1: (row, 1)}, dict(omitted=0))) as read:
-            verify_admission(head, "system", sizes, [edge])
-            self.assertEqual(edge["rejection"], "matched")
-            for key in ("start", "start_step", "frames"):
-                read.return_value = ({1: (dict(row, **{key: 2}), 1)}, dict(omitted=0))
-                with self.assertRaisesRegex(ValueError, "inconsistent rejection"):
-                    verify_admission(head, "system", sizes, [edge])
-            read.return_value = ({2: (row, 2)}, dict(omitted=0))
-            with self.assertRaisesRegex(ValueError, "missing rejection"):
-                verify_admission(head, "system", sizes, [edge])
+        sizes = dict(packets=3, raw=1024, rejected_frames=256, min_frames=256, max_frames=512)
+        details = ("system clock rejections: 1 retained, 0 omitted, 0 omitted frames\n"
+                   "system clock rejection: packet 1 starts 0 for 256 frames, cycle 0, "
+                   "steps start 0 cycle 0, reasons none, empty none\n")
+        verify_admission(head+details, "system", sizes, [edge])
+        self.assertEqual(edge["rejection"], "matched")
+        for a, b in (("starts 0", "starts 2"), ("steps start 0", "steps start 2"),
+                     ("for 256", "for 512"), ("packet 1", "packet 2")):
+            with self.subTest(a=a), self.assertRaises(ValueError):
+                verify_admission(head+details.replace(a, b), "system", sizes, [edge])
+
+        # First packet accepted, 64 repeats retained, one omitted at the
+        # switch, then a final accepted packet of the shorter length.
+        header = (head.replace("rejected 1,", "rejected 65,").replace("3 packets", "67 packets")
+                  .replace("1024 raw frames, 256 rejected", "33792 raw frames, 33024 rejected")
+                  .replace("packet 1 ", "packet 65 "))
+        header += "system clock rejections: 64 retained, 1 omitted, 256 omitted frames\n"
+        for i in range(1, 65):
+            header += (f"system clock rejection: packet {i} starts 0 for 512 frames, cycle 0, "
+                       "steps start 0 cycle 0, reasons none, empty none\n")
+        edge["packet"] = 65
+        verify_admission(header, "system", dict(sizes, packets=67, raw=33792, rejected_frames=33024), [edge])
+        self.assertEqual(edge["rejection"], "unknown")
 
     def test_each_input_has_its_own_packet_position(self):
         report = {key: dict(boundaries=[dict(startup=True), dict(start=5000+i*10)])
