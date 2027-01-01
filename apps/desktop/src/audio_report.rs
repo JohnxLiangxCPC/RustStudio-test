@@ -744,6 +744,7 @@ pub(super) fn check_worker_timing(report: &str, signal: &studio_recorder::Contro
         for prefix in [
             "Longest recovered wait in full mix at 48 kHz:",
             "Recovered wait loss at 48 kHz:",
+            "Continuous coverage after last miss in this wait",
             "Stable return leading zeros before gain",
             "System audio received silence before gain",
             "Microphone received silence before gain",

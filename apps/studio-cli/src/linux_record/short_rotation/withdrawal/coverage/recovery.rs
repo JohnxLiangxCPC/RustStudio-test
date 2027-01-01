@@ -125,6 +125,17 @@ impl Capture {
             line.push_str(&format!(
                 "\nRecovered wait loss at 48 kHz: {system} system only, {mic} microphone only, {both} both missing"
             ));
+            let [system, mic] = [1, 2].map(|mask| {
+                wait.iter()
+                    .rposition(|&v| v & mask != 0)
+                    .map_or_else(
+                        || "uninterrupted".to_owned(),
+                        |last| (expected.longest_start + last + 1).to_string(),
+                    )
+            });
+            line.push_str(&format!(
+                "\nContinuous coverage after last miss in this wait (48 kHz mix frame): system {system}, microphone {mic}"
+            ));
         }
         let observed = observed.unwrap();
         if expected.complete > 0 {

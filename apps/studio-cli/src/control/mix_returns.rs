@@ -84,6 +84,14 @@ pub(crate) fn location(wait: studio_core::audio::RecoveredWait) -> String {
         "Longest recovered wait in full mix at 48 kHz: start frame {}, stable from frame {}, {missing} missing, {brief} briefly complete\nRecovered wait loss at 48 kHz: {system} system only, {mic} microphone only, {both} both missing",
         span.start, span.end
     );
+    let [system, mic] = wait.input_returns.map(|frame| {
+        frame.map_or_else(|| "uninterrupted".to_owned(), |frame| frame.to_string())
+    });
+    write!(
+        report,
+        "\nContinuous coverage after last miss in this wait (48 kHz mix frame): system {system}, microphone {mic}"
+    )
+    .unwrap();
     if let Some([[sl, sr], [ml, mr]]) = wait.leading_zeros {
         write!(
             report,
@@ -148,6 +156,29 @@ fn describe(stats: InterruptionStats, lost: u64, mixed: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_the_last_return_of_each_affected_input() {
+        for (input_returns, expected) in [
+            ([Some(736), Some(480)], "system 736, microphone 480"),
+            ([None, Some(736)], "system uninterrupted, microphone 736"),
+            ([Some(736), None], "system 736, microphone uninterrupted"),
+        ] {
+            let wait = studio_core::audio::RecoveredWait {
+                span: 352..736,
+                brief_frames: 128,
+                missing: match input_returns {
+                    [None, _] => [0, 256, 0],
+                    [_, None] => [256, 0, 0],
+                    _ => [128, 0, 128],
+                },
+                input_returns,
+                leading_zeros: None,
+            };
+            let report = location(wait);
+            assert!(report.lines().last().unwrap().ends_with(expected));
+        }
+    }
 
     #[test]
     fn received_silence_starts_after_shared_loss_and_crosses_the_read_boundary() {
