@@ -1,4 +1,5 @@
 //! Classify missing mix frames after capture, without collecting more worker samples.
+mod spacing;
 use super::super::AudioReport;
 use super::{DispatchTiming, EmptySpan, NativePollTiming};
 use std::collections::BTreeMap;
@@ -212,6 +213,7 @@ impl PacketLosses {
         let mut clocks = [0u64; 3];
         let mut double = [0u64; 3];
         let mut short = [0u64; 3];
+        let mut spacing = spacing::Spacing::default();
         for (&key, left) in &self.0 {
             let Some(right) = peer.0.get(&key) else {
                 continue;
@@ -229,6 +231,8 @@ impl PacketLosses {
                 double[clock] += frames;
                 continue;
             }
+            let verified = left.packet_return.filter(|_| clock == 0);
+            spacing.observe(key.0, frames, verified);
             let group = match (left.long, right.long) {
                 (Some(true), Some(true)) => 0,
                 (Some(false), Some(false)) => 2,
@@ -259,6 +263,7 @@ impl PacketLosses {
                 "Graph timestamps matched for {same} shared frames, differed for {different} and could not be verified for {unverified}."
             )?;
         }
+        spacing.write(out)?;
         let [delayed, other, unknown] = short;
         let measured = delayed + other;
         if measured + unknown > 0 {
@@ -1015,6 +1020,30 @@ mod tests {
                 runnable_wait_ns,
                 timeslices: 1,
             }),
+        }
+    }
+
+    #[test]
+    fn shared_loss_spacing_requires_both_clocks_and_full_coverage() {
+        for (coverage, shift, expected) in [(128, 0, true), (127, 0, false), (128, 1, false)] {
+            let mut system = PacketLosses::default();
+            let mut mic = PacketLosses::default();
+            for start in [200, 9800, 19400, 29000] {
+                let tick = 90_000 + start;
+                let mut loss = Jump {
+                    prior: 128,
+                    packet_return: Some(tick),
+                    ..jump(start..start + 128, None)
+                };
+                system.add(&loss, 128);
+                loss.packet_return = Some(tick + shift);
+                mic.add(&loss, coverage);
+            }
+            let mut out = Vec::new();
+            system.write_pairs(&mut out, &mic).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            let found = text.contains("4 losses of 128 frames, 9600 frames apart");
+            assert_eq!(found, expected);
         }
     }
 
