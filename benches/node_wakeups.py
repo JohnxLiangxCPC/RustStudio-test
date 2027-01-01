@@ -18,7 +18,7 @@ def messages(text, node, expected=None):
             if expected is None or int(match[1]) == expected]
 
 
-def collect(server, client, graph):
+def collect(server, client, graph, *, with_states=False):
     """Export counts only. Keep monotonic timestamps private to this recording."""
     report, signals = {}, {}
     for name, node in zip(("system", "microphone"), NODES, strict=True):
@@ -31,7 +31,8 @@ def collect(server, client, graph):
                 match = re.search(r" s:(\d+) .* status:(triggered|awake) ", line)
                 if not match:
                     raise ValueError("invalid PipeWire target xrun message")
-                events.append(int(match[1]))
+                signal = int(match[1])
+                events.append((signal, match[2]) if with_states else signal)
                 states[match[2]] += 1
         signals[name] = events if daemon else None
         missed = []
@@ -48,9 +49,9 @@ def collect(server, client, graph):
     return report, signals
 
 
-def match_signals(cycles, node, base, events, rises):
+def match_signals(cycles, node, base, events, rises, *, with_states=False):
     """Link only exact one-to-one signal observations to adjacent counter changes."""
-    pending = Counter(events)
+    pending = Counter(s for s, state in events) if with_states else Counter(events)
     seen = Counter()
     observed = {}
     for i, cycle in enumerate(cycles):
@@ -61,4 +62,15 @@ def match_signals(cycles, node, base, events, rises):
     adjacent = {r["last"] for r in rises if r.get("signal") in ("previous", "current")}
     matched = sorted(observed[s] for s, n in pending.items()
                      if n == seen[s] == 1 and observed[s] in adjacent)
-    return dict(rise_cycles=matched, unmatched=len(events)-len(matched))
+    result = dict(rise_cycles=matched, unmatched=len(events)-len(matched))
+    if with_states:
+        status = {observed[s]: state for s, state in events if s in observed and pending[s] == seen[s] == 1}
+        by_cycle = {r["last"]: r for r in rises}
+        observations = []
+        for i in matched:
+            rise = by_cycle[i]
+            owners = rise["gaps"]
+            observations.append(dict(cycle=i, status=status[i], delta=rise["delta"], signal=rise["signal"],
+                                     gap=owners[0] if len(owners) == 1 else None, wake_ns=rise["wake_ns"]))
+        result["observations"] = observations
+    return result

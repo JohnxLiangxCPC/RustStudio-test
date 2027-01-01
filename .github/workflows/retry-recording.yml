@@ -1,7 +1,7 @@
-name: Trace both input return paths during short-period playback
+name: Compare daemon xrun state and delivered audio in two loaded recordings
 on:
   push:
-    branches: [probe/capture-delivery-929-20270101]
+    branches: [probe/target-state-930-20270101]
 permissions:
   contents: read
 env:
@@ -65,7 +65,7 @@ jobs:
               failed=0
               dpkg-query -W pipewire-bin
               for opt in "" --recorder-lock; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first $opt --extra-encoder --extra-encoder-nice 0 || failed=1
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first --trace-wakeups $opt --extra-encoder --extra-encoder-nice 0 || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -95,13 +95,18 @@ jobs:
                   events=s.get("edges",[])
                   summary.append((name,p.get("steady_xruns"),p.get("transition_xruns"),s.get("packets"),len(events),s.get("verified_snapshots"),s.get("packet_growth"),len(q.get("rows",[])),q.get("omitted")))
                   assert s.get("verified_snapshots")==len(tracks[name]["gaps"])
+                  m=tracks[name].get("target_signals")
+                  summary[-1]+= (t["node_logs"][name],(len(m["observations"]),m["unmatched"]) if m else None)
+                  if m:
+                      assert [o["cycle"] for o in m["observations"]]==m["rise_cycles"]
+                      assert len(m["observations"])+m["unmatched"]==sum(t["node_logs"][name]["target"].values())
                   def row(e):
                       d=e["delivery"]
-                      return (e["packet"],e.get("source_skip"),e["xrun_delta"],e["wait_ns"],e["accepted"],e["late_frames"],d["state"],d.get("wake_ns"),d.get("exit_to_dequeue_ns"),d["handoff_ns"],d["consumer_ns"],d.get("signal_spacing_ns"),d.get("exit_minus_prior_ns"),d.get("exit_minus_signal_ns"),d.get("delivery_minus_awake_ns"))
+                      return (e["packet"],e.get("source_skip"),e["xrun_delta"],e["wait_ns"],e["accepted"],e["late_frames"],d["state"],d.get("wake_ns"),d.get("exit_to_dequeue_ns"),d["handoff_ns"],d["consumer_ns"],d.get("signal_spacing_ns"),d.get("exit_minus_prior_ns"),d.get("exit_minus_signal_ns"),d.get("delivery_minus_awake_ns"), d.get("targets"))
                   gaps=[e for e in events if "gap" in e]
                   short=[e for e in gaps if e["delivery"]["short_wait"] and e["xrun_delta"]]
                   if gaps:
-                      print("::notice::times",name,len(gaps),len(short),[row(e) for e in (short+[e for e in gaps if e not in short])[:4]])
+                      print("::notice::times",name,len(gaps),len(short),[row(e) for e in (short+[e for e in gaps if e not in short])[:3]])
               print("::notice::summary",summary)
               assert all(x[3] for x in summary)
               assert b and sum(x["end"]-x["start"] for x in b["mix"])==t["capture"]["system"] and len(b["edges"]) >= t["input_sizes"]["system"]["size_changes"]

@@ -61,3 +61,14 @@ def attach(steps, track):
                 or e["wait_ns"] != gap["wait_ns"] or e["xrun_delta"] != gap["xrun_delta"]):
             raise ValueError("input gap order changed")
         e["delivery"] = describe(gap)
+        observations = track.get("target_signals", {}).get("observations")
+        if observations is not None:
+            targets = []
+            for row in observations:
+                if row["gap"] != i:
+                    continue
+                if not gap["before"] < row["cycle"] <= gap["returning"]:
+                    raise ValueError("xrun outside assigned gap")
+                targets.append(dict(from_return=row["cycle"]-gap["returning"], status=row["status"],
+                                    signal=row["signal"], delta=row["delta"], wake_ns=row["wake_ns"]))
+            e["delivery"]["targets"] = targets

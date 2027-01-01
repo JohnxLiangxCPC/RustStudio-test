@@ -26,6 +26,23 @@ class Wakeups(unittest.TestCase):
         self.assertEqual(signals, dict(system=[101, 101], microphone=[]))
         self.assertIsNone(collect("", "", GRAPH)[1]["system"])
 
+    def test_target_state_stays_at_counter_rise_even_for_previous_signal(self):
+        daemon = [EVENT.replace("s:101", f"s:{n}") for n in (101, 102, 102, 103, 104, 105, 106, 0)]
+        daemon[4] = daemon[4].replace("triggered", "awake")
+        _, signals = collect("\n".join(daemon), "", GRAPH, with_states=True)
+        cycles = [dict(followers={NODES[0]: dict(signal=s)}) for s in (101, 102, 103, 103, 104, 105, 106, 0)]
+        rises = [dict(last=20+i, delta=1, signal="current", gaps=[1], wake_ns=0) for i in range(8)]
+        rises[0].update(signal="previous", delta=2, wake_ns=None)
+        rises[4]["gaps"] = [1, 2]
+        rises[5]["signal"] = "early"
+        rises[6]["gaps"] = []
+        result = match_signals(cycles, NODES[0], 20, signals["system"], rises, with_states=True)
+        self.assertEqual(result, dict(rise_cycles=[20, 24, 26], unmatched=5, observations=[
+            dict(cycle=20, status="triggered", delta=2, signal="previous", gap=1, wake_ns=None),
+            dict(cycle=24, status="awake", delta=1, signal="current", gap=None, wake_ns=0),
+            dict(cycle=26, status="triggered", delta=1, signal="current", gap=None, wake_ns=0)]))
+        self.assertIsNone(signals["microphone"])
+
     def test_unknown_format_does_not_imply_zero(self):
         for server, client in [(EVENT.replace(" s:", " time:"), ""), ("", MISSED.replace("3 wakeups", "0 wakeups"))]:
             with self.assertRaises(ValueError):

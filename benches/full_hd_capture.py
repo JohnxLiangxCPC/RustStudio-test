@@ -788,7 +788,7 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         signals = None
         if logs is not None:
             from node_wakeups import collect
-            report["node_logs"], signals = collect(logs[0].read_text(), logs[1], graph)
+            report["node_logs"], signals = collect(logs[0].read_text(), logs[1], graph, with_states=True)
         records = json.load(raw)
         numbered = report.get("numbered_returns", {})
         if "channels" in numbered:

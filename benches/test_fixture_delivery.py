@@ -53,6 +53,25 @@ class Delivery(unittest.TestCase):
         with self.assertRaises(ValueError):
             describe(gap)
 
+    def test_only_uniquely_owned_rises_within_the_actual_gap(self):
+        gap = dict(sample(), xrun_delta=2)
+        edge = dict(gap=0, prior=128, offset=128, wait_ns=1250, xrun_delta=2)
+        steps = dict(edges=[edge])
+        row = dict(cycle=12, gap=0, status="triggered", signal="previous", delta=1, wake_ns=None)
+        track = dict(gaps=[gap], target_signals=dict(observations=[dict(row, gap=None), row]))
+        attach(steps, track)
+        self.assertEqual(edge["delivery"]["targets"], [
+            dict(from_return=0, status="triggered", signal="previous", delta=1, wake_ns=None)])
+        for cycle in (10, 13):
+            row["cycle"] = cycle
+            with self.assertRaisesRegex(ValueError, "outside assigned gap"):
+                attach(steps, track)
+        track["target_signals"]["observations"] = []
+        attach(steps, track)
+        self.assertEqual(edge["delivery"]["targets"], [])
+        attach(steps, dict(gaps=[gap]))
+        self.assertNotIn("targets", edge["delivery"])
+
     def test_join_only_unchanged_gap_rows(self):
         gap = dict(sample(), xrun_delta=1)
         steps = dict(edges=[dict(packet=3), dict(gap=0, prior=128, offset=128, wait_ns=1250, xrun_delta=1)])
