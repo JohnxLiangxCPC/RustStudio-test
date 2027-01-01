@@ -29,6 +29,10 @@ pub struct RecoveredWait {
     pub brief_frames: u64,
     /// Disjoint losses in this wait: left input only, right input only, both.
     pub missing: [u64; 3],
+    /// First covered frame after each input's last miss in this wait,
+    /// on the same timeline as span. None means uninterrupted in this wait.
+    /// Coverage continues through the entire joint confirmation window.
+    pub input_returns: [Option<u64>; 2],
     /// Leading exact zeros in the confirming 10 ms, by input then channel.
     /// None if PCM was unavailable. Silence still counts as received audio.
     pub leading_zeros: Option<[[u16; 2]; 2]>,
@@ -43,6 +47,7 @@ pub(super) struct Tracker {
     pending: Range<u64>,
     brief: u64,
     pending_missing: [u64; 3],
+    input_returns: [Option<u64>; 2],
     leading_zeros: Option<[[u16; 2]; 2]>,
 }
 
@@ -53,10 +58,18 @@ impl Tracker {
         self.pending = 0..0;
         self.brief = 0;
         self.pending_missing = [0; 3];
+        self.input_returns = [None; 2];
         self.leading_zeros = None;
     }
 
-    pub(super) fn missing_word(&mut self, left: u64, right: u64) {
+    pub(super) fn missing_word(&mut self, base: u64, left: u64, right: u64) {
+        // A later miss on the same input replaces a brief return. The
+        // other input may have stayed covered across several words.
+        for (end, mask) in self.input_returns.iter_mut().zip([left, right]) {
+            if mask != 0 {
+                *end = Some(base + u64::from(64 - mask.leading_zeros()));
+            }
+        }
         self.pending_missing[0] += u64::from((left & !right).count_ones());
         self.pending_missing[1] += u64::from((right & !left).count_ones());
         self.pending_missing[2] += u64::from((left & right).count_ones());
@@ -102,6 +115,7 @@ impl Tracker {
                 span: self.pending.clone(),
                 brief_frames: self.brief,
                 missing: self.pending_missing,
+                input_returns: self.input_returns,
                 leading_zeros: self.leading_zeros,
             });
         }
@@ -217,6 +231,7 @@ mod tests {
         let wait = gaps.longest_confirmed_wait_detail().unwrap();
         assert_eq!(wait.span, 30..31);
         assert_eq!(wait.missing, [1, 0, 0]);
+        assert_eq!(wait.input_returns, [Some(31), None]);
         assert_eq!(wait.leading_zeros, Some([[0, 449], [479, 480]]));
         // A longer interruption replaces the short return. Missing PCM
         // for even part of its confirmation makes the counts unavailable.
@@ -224,8 +239,37 @@ mod tests {
         gaps.observe_with_pcm(&block(1540, &[]), &block(1540, &[]), &pcm);
         let wait = gaps.longest_confirmed_wait_detail().unwrap();
         assert_eq!(wait.span, 511..961);
+        assert_eq!(wait.input_returns, [Some(961), Some(512)]);
         assert_eq!(wait.brief_frames, 448);
         assert_eq!(wait.leading_zeros, None);
+    }
+
+    #[test]
+    fn last_return_on_each_input_excludes_short_recoveries_at_period_changes() {
+        let origin = u64::MAX - 3 * FRAMES as u64;
+        let mut gaps = SharedGaps::default();
+        for i in 0..3 {
+            let first = origin + (i * FRAMES) as u64;
+            // Two shared 128-frame packets would not describe this case:
+            // the second loss affects only the first input.
+            let missing = |again| {
+                (0..FRAMES)
+                    .filter(|j| {
+                        let pos = i * FRAMES + j;
+                        (352..480).contains(&pos) || (again && (608..736).contains(&pos))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            gaps.observe(&block(first, &missing(true)), &block(first, &missing(false)));
+            if i < 2 {
+                assert!(gaps.longest_confirmed_wait_detail().is_none());
+            }
+        }
+        let wait = gaps.longest_confirmed_wait_detail().unwrap();
+        assert_eq!(wait.span, 352..736);
+        assert_eq!(wait.brief_frames, 128);
+        assert_eq!(wait.missing, [128, 0, 128]);
+        assert_eq!(wait.input_returns, [Some(736), Some(480)]);
     }
 
     #[test]
@@ -249,6 +293,7 @@ mod tests {
                 span: 481..960,
                 brief_frames: 473,
                 missing: [2, 1, 3],
+                input_returns: [Some(960), Some(960)],
                 leading_zeros: None,
             })
         );

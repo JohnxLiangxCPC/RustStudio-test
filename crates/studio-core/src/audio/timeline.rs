@@ -422,7 +422,7 @@ impl SharedGaps {
             // The first miss can close an earlier wait. All misses in
             // this word then belong together (64 frames < 10 ms).
             if a | b != 0 {
-                self.interruptions.missing_word(*a, b);
+                self.interruptions.missing_word(base, *a, b);
             }
             for run in missing_runs(base, a & b) {
                 let start = run.start;
@@ -510,6 +510,9 @@ impl SharedGaps {
         let origin = self.mix_origin?;
         let mut wait = self.interruptions.longest.clone()?;
         wait.span = wait.span.start - origin..wait.span.end - origin;
+        for frame in wait.input_returns.iter_mut().flatten() {
+            *frame -= origin;
+        }
         Some(wait)
     }
 
