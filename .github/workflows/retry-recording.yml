@@ -1,7 +1,7 @@
-name: Verify terminal handoff peaks against complete dual input traces under load
+name: Check notification pairs around target xruns with 128 frame playback first
 on:
   push:
-    branches: [probe/handoff-proof-932-20270101]
+    branches: [probe/short-notifications-933-20270101]
 permissions:
   contents: read
 env:
@@ -65,7 +65,7 @@ jobs:
               failed=0
               dpkg-query -W pipewire-bin
               for opt in "" --recorder-lock; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --trace-wakeups $opt --extra-encoder --extra-encoder-nice 0 || failed=1
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --trace-wakeups --player-first $opt --extra-encoder --extra-encoder-nice 0 || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -102,7 +102,7 @@ jobs:
                       assert len(m["observations"])+m["unmatched"]==sum(t["node_logs"][name]["target"].values())
                   def row(e):
                       d=e["delivery"]
-                      return (e["packet"],e.get("source_skip"),e["xrun_delta"],e["wait_ns"],e["accepted"],e["late_frames"],d["state"],d.get("wake_ns"),d.get("exit_to_dequeue_ns"),d["handoff_ns"],d["consumer_ns"],d.get("signal_spacing_ns"),d.get("exit_minus_prior_ns"),d.get("exit_minus_signal_ns"),d.get("delivery_minus_awake_ns"), d.get("targets"))
+                      return (e["packet"],e.get("source_skip"),e["xrun_delta"],e["wait_ns"],e["accepted"],e["late_frames"],d["state"],d.get("wake_ns"),d.get("exit_to_dequeue_ns"),d["handoff_ns"],d["consumer_ns"],d.get("signal_spacing_ns"),d.get("exit_minus_prior_ns"),d.get("exit_minus_signal_ns"),d.get("final_poll_ns"),d.get("both_in_final"),d.get("both_in_earlier_ready"),[(o.get("notification"),o["status"],o["delta"]) for o in d.get("targets",[])])
                   gaps=[e for e in events if "gap" in e]
                   short=[e for e in gaps if e["delivery"]["short_wait"] and e["xrun_delta"]]
                   if gaps:
@@ -112,6 +112,6 @@ jobs:
               assert b and sum(x["end"]-x["start"] for x in b["mix"])==t["capture"]["system"] and len(b["edges"]) >= t["input_sizes"]["system"]["size_changes"]
           assert all(not r["capture"]["missing"] or "input_returns" in r.get("cycles",r.get("packets",{}))["interruptions"] for r in rows)
           assert [bool(r["locks"]) for r in rows]==[False,True]
-          assert [r["temporary"]["switch"] for r in rows]==[[256,128,256],[256,256,256]]
+          assert [r["temporary"]["switch"] for r in rows]==[[128,256,128],[128,128,128]]
           assert all(r["stage"]=="complete" and r["capture"]["frames"]==1800 and "rejections" in r and r["player_request"]=="256/48000" and "paired_workers" not in r for r in rows)
           PY

@@ -1,6 +1,6 @@
 """Time the actual returning packet without estimating a wake from runnable wait."""
 from full_hd_return_order import bounds
-from full_hd_wake import delivery, read_timing
+from full_hd_wake import both_inside, delivery, earlier_ready, read_timing
 
 RATE = 48_000
 NS = 1_000_000_000
@@ -51,6 +51,10 @@ def describe(gap):
             if signal <= prior:
                 raise ValueError("non-advancing input signals")
             row["signal_spacing_ns"] = signal-prior
+            row["both_in_final"] = both_inside(exit_time, row["final_poll_ns"], prior, signal)
+            ready = earlier_ready(dispatch, exit_time, prior, signal)
+            if ready is not None:
+                row["both_in_earlier_ready"] = ready["both_inside"]
     return row
 
 
@@ -89,6 +93,13 @@ def attach(steps, track):
                     continue
                 if not gap["before"] < row["cycle"] <= gap["returning"]:
                     raise ValueError("xrun outside assigned gap")
-                targets.append(dict(from_return=row["cycle"]-gap["returning"], status=row["status"],
-                                    signal=row["signal"], delta=row["delta"], wake_ns=row["wake_ns"]))
+                target = dict(from_return=row["cycle"]-gap["returning"], status=row["status"],
+                              signal=row["signal"], delta=row["delta"], wake_ns=row["wake_ns"])
+                for key, sample in gap["dispatch"].get("signals", {}).items():
+                    if sample and sample.get("observed") == row["cycle"]:
+                        notified = row["cycle"] - int(row["signal"] == "previous")
+                        if sample["cycle"] != notified or sample["wake_ns"] != row["wake_ns"]:
+                            raise ValueError("target signal disagrees with packet timing")
+                        target["notification"] = key
+                targets.append(target)
             e["delivery"]["targets"] = targets

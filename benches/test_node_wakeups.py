@@ -43,6 +43,15 @@ class Wakeups(unittest.TestCase):
             dict(cycle=26, status="triggered", delta=1, signal="current", gap=None, wake_ns=0)]))
         self.assertIsNone(signals["microphone"])
 
+    def test_unobserved_gap_end_can_still_cover_the_same_signal(self):
+        cycles = [dict(stamp=10**9, followers={"n": dict(signal=101)})]
+        rises = [dict(last=7, delta=1, signal="previous", gaps=[0], wake_ns=None)]
+        for right, owner in ((47999, 0), (48000, None)):
+            result = match_signals(cycles, "n", 7, [(101, "triggered")], rises,
+                                   with_states=True, pairs=[(47990, 48000), (47900, right)])
+            self.assertEqual(result["rise_cycles"], [7])
+            self.assertEqual(result["observations"][0]["gap"], owner)
+
     def test_unknown_format_does_not_imply_zero(self):
         for server, client in [(EVENT.replace(" s:", " time:"), ""), ("", MISSED.replace("3 wakeups", "0 wakeups"))]:
             with self.assertRaises(ValueError):

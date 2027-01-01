@@ -201,7 +201,8 @@ def summarize(text, records, worker, lower, upper, expected_frames, driver, *, p
                             xrun_intervals=bounds, rises=rises, flat_wake=stats["flat"], losses=[])
         if signals is not None and signals[name] is not None:
             from node_wakeups import match_signals
-            tracks[name]["target_signals"] = match_signals(cycles, node, base, signals[name], rises, with_states=True)
+            tracks[name]["target_signals"] = match_signals(
+                cycles, node, base, signals[name], rises, with_states=True, pairs=pairs)
     match_mixer(text, tracks, expected_frames, clocks, intervals, shared)
     if pause is not None:
         window = pause_window(shared, pause, lower, upper)

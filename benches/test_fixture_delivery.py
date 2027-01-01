@@ -22,6 +22,12 @@ class Delivery(unittest.TestCase):
         self.assertEqual(row["delivery_minus_signal_ns"], [410, 420])
         self.assertEqual(row["delivery_minus_awake_ns"], [345, 355])
         self.assertEqual(row["signal_spacing_ns"], 1215)
+        self.assertIs(row["both_in_final"], True)
+        self.assertNotIn("both_in_earlier_ready", row)
+        for duration, expected in ((1255, None), (1265, None), (1266, True), (1254, False)):
+            gap = sample()
+            gap["dispatch"]["poll_ns"]["wait"] = duration
+            self.assertIs(describe(gap)["both_in_final"], expected)
         self.assertEqual(row["exit_minus_signal_ns"], [40, 50])
         self.assertEqual(row["exit_to_dequeue_ns"], 70)
 
@@ -62,6 +68,14 @@ class Delivery(unittest.TestCase):
         attach(steps, track)
         self.assertEqual(edge["delivery"]["targets"], [
             dict(from_return=0, status="triggered", signal="previous", delta=1, wake_ns=None)])
+        prior = gap["dispatch"]["signals"]["preceding"]
+        prior.update(observed=12, wake_ns=None)
+        attach(steps, track)
+        self.assertEqual(edge["delivery"]["targets"][0]["notification"], "preceding")
+        prior["wake_ns"] = 0
+        with self.assertRaisesRegex(ValueError, "disagrees with packet timing"):
+            attach(steps, track)
+        prior["wake_ns"] = None
         for cycle in (10, 13):
             row["cycle"] = cycle
             with self.assertRaisesRegex(ValueError, "outside assigned gap"):

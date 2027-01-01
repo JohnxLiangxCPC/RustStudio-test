@@ -49,7 +49,7 @@ def collect(server, client, graph, *, with_states=False):
     return report, signals
 
 
-def match_signals(cycles, node, base, events, rises, *, with_states=False):
+def match_signals(cycles, node, base, events, rises, *, with_states=False, pairs=None):
     """Link only exact one-to-one signal observations to adjacent counter changes."""
     pending = Counter(s for s, state in events) if with_states else Counter(events)
     seen = Counter()
@@ -70,6 +70,12 @@ def match_signals(cycles, node, base, events, rises, *, with_states=False):
         for i in matched:
             rise = by_cycle[i]
             owners = rise["gaps"]
+            if pairs is not None and len(owners) == 1:
+                # A gap with an unmatched endpoint can overlap this tick too.
+                from pipewire_cycles import ticks
+                at = ticks(cycles[i-base]["stamp"])
+                if owners != [k for k, (a, b) in enumerate(pairs) if int(a) < at <= int(b)]:
+                    owners = []
             observations.append(dict(cycle=i, status=status[i], delta=rise["delta"], signal=rise["signal"],
                                      gap=owners[0] if len(owners) == 1 else None, wake_ns=rise["wake_ns"]))
         result["observations"] = observations
