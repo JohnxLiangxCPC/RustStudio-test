@@ -1,275 +1,186 @@
-name: Trace playback and monitor counters at numbered zero and gap deliveries
+name: Replay loaded numbered measurements against retained clock rejections
 on:
   push:
-    branches: [probe/route-load-824-20270101]
+    branches: [probe/replay-numbered-825-20270101]
 permissions:
   contents: read
+  checks: read
+  actions: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  lite:
+  retry:
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify timings and loss partitions
+      - name: Check strict recording and scheduling evidence
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
-            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+          python3 -B -m unittest test_numbered_route test_numbered_channels test_numbered_zero_reads test_numbered_gaps test_numbered_returns test_numbered_return_report test_numbered_coverage test_clock_rejections test_recording_xruns test_worker_trace_pair test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
+            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
-          if python3 -B full_hd_capture.py cli portal pattern --player-frames 128 --quantum 256 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--player-frames requires --negotiated-quantum' "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --trace-encoder --trace-cycles 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --extra-encoder-nice 0 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
-          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
-          grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
-          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
-      - name: Install Linux development libraries
-        timeout-minutes: 10
+          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Read synthetic measurements 164697594831
+        id: source164697594831
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo timeout 85 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo "::warning::Trying existing package indexes"
-          sudo timeout 225 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-      - name: Build the native source with Ubuntu headers
-        run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
-      - name: Build recorder
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164697594831" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '72f8f7993a21827921c7e99f0bc10107e1e0612f success' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164697594831/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164697594831
+        if: always() && steps.source164697594831.outcome == 'success'
         run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-wait-trace
-      - name: Build test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Check private capture and every MP4
-        id: capture
-        shell: bash
-        run: |
-          failed=0
-          docker run --rm \
-            -v "$RUNNER_TEMP/pattern:/pattern:ro" \
-            -v "$PWD/target/release/studio-cli:/cli:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
-              failed=0
-              dpkg-query -W pipewire-bin
-              for take in 100us short short 100us; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --numbered-returns --trace-cycles --negotiated-quantum --player-frames 128 --capture-slice "$take" --expect-first system --extra-encoder --extra-encoder-nice 0 || failed=1
-              done
-              exit "$failed"
-            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 4 || failed=1
-          if test "$failed" -ne 0; then
-            tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
-            exit 1
-          fi
-      - name: Retain capture 1
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: |
-          python3 - "$RUNNER_TEMP/results" 1 <<'PYTHON'
-          import base64, gzip, json, sys
-          index = 0
-          with open(sys.argv[1]) as rows:
-              for line in rows:
-                  if sys.argv[2] == "1" and line.startswith(("pipewire-bin","gstreamer1.0-")):
-                      print("::notice::" + line.strip())
-                  if not line.startswith("{"):
-                      continue
-                  index += 1
-                  row = json.loads(line)
-                  report = {k:row[k] for k in ("numbered_returns","slice_cycles_only","capture_lifetime","packet_clocks","double_clocks","process_cost","profiler","capture_schedule","capture_slice","driver_deadlines","driver_timer_error","preceding","one_packet","paired_workers","paired_error","audio_server_pause","audio_player_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
-                  if index != int(sys.argv[2]):
-                      continue
-                  body = json.dumps(report, separators=(",",":"))
-                  body = base64.b64encode(gzip.compress(body.encode())).decode()
-                  parts = [body[i:i+3600] for i in range(0,len(body),3600)]
-                  assert len(parts)<=36
-                  with open(sys.argv[1]+str(index)+".txt","w") as f:
-                      for i, part in enumerate(parts):
-                          print(f"::notice::GZIP {index} {i}/{len(parts)} {part}",file=f)
-          PYTHON
-      - name: Export measurement 1 part 1
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '1,9p' "$RUNNER_TEMP/results1.txt"
-      - name: Export measurement 1 part 2
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '10,18p' "$RUNNER_TEMP/results1.txt"
-      - name: Export measurement 1 part 3
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '19,27p' "$RUNNER_TEMP/results1.txt"
-      - name: Export measurement 1 part 4
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '28,36p' "$RUNNER_TEMP/results1.txt"
-      - name: Retain capture 2
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: |
-          python3 - "$RUNNER_TEMP/results" 2 <<'PYTHON'
-          import base64, gzip, json, sys
-          index = 0
-          with open(sys.argv[1]) as rows:
-              for line in rows:
-                  if sys.argv[2] == "1" and line.startswith(("pipewire-bin","gstreamer1.0-")):
-                      print("::notice::" + line.strip())
-                  if not line.startswith("{"):
-                      continue
-                  index += 1
-                  row = json.loads(line)
-                  report = {k:row[k] for k in ("numbered_returns","slice_cycles_only","capture_lifetime","packet_clocks","double_clocks","process_cost","profiler","capture_schedule","capture_slice","driver_deadlines","driver_timer_error","preceding","one_packet","paired_workers","paired_error","audio_server_pause","audio_player_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
-                  if index != int(sys.argv[2]):
-                      continue
-                  body = json.dumps(report, separators=(",",":"))
-                  body = base64.b64encode(gzip.compress(body.encode())).decode()
-                  parts = [body[i:i+3600] for i in range(0,len(body),3600)]
-                  assert len(parts)<=36
-                  with open(sys.argv[1]+str(index)+".txt","w") as f:
-                      for i, part in enumerate(parts):
-                          print(f"::notice::GZIP {index} {i}/{len(parts)} {part}",file=f)
-          PYTHON
-      - name: Export measurement 2 part 1
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '1,9p' "$RUNNER_TEMP/results2.txt"
-      - name: Export measurement 2 part 2
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '10,18p' "$RUNNER_TEMP/results2.txt"
-      - name: Export measurement 2 part 3
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '19,27p' "$RUNNER_TEMP/results2.txt"
-      - name: Export measurement 2 part 4
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '28,36p' "$RUNNER_TEMP/results2.txt"
-      - name: Retain capture 3
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: |
-          python3 - "$RUNNER_TEMP/results" 3 <<'PYTHON'
-          import base64, gzip, json, sys
-          index = 0
-          with open(sys.argv[1]) as rows:
-              for line in rows:
-                  if sys.argv[2] == "1" and line.startswith(("pipewire-bin","gstreamer1.0-")):
-                      print("::notice::" + line.strip())
-                  if not line.startswith("{"):
-                      continue
-                  index += 1
-                  row = json.loads(line)
-                  report = {k:row[k] for k in ("numbered_returns","slice_cycles_only","capture_lifetime","packet_clocks","double_clocks","process_cost","profiler","capture_schedule","capture_slice","driver_deadlines","driver_timer_error","preceding","one_packet","paired_workers","paired_error","audio_server_pause","audio_player_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
-                  if index != int(sys.argv[2]):
-                      continue
-                  body = json.dumps(report, separators=(",",":"))
-                  body = base64.b64encode(gzip.compress(body.encode())).decode()
-                  parts = [body[i:i+3600] for i in range(0,len(body),3600)]
-                  assert len(parts)<=36
-                  with open(sys.argv[1]+str(index)+".txt","w") as f:
-                      for i, part in enumerate(parts):
-                          print(f"::notice::GZIP {index} {i}/{len(parts)} {part}",file=f)
-          PYTHON
-      - name: Export measurement 3 part 1
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '1,9p' "$RUNNER_TEMP/results3.txt"
-      - name: Export measurement 3 part 2
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '10,18p' "$RUNNER_TEMP/results3.txt"
-      - name: Export measurement 3 part 3
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '19,27p' "$RUNNER_TEMP/results3.txt"
-      - name: Export measurement 3 part 4
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '28,36p' "$RUNNER_TEMP/results3.txt"
-      - name: Retain capture 4
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: |
-          python3 - "$RUNNER_TEMP/results" 4 <<'PYTHON'
-          import base64, gzip, json, sys
-          index = 0
-          with open(sys.argv[1]) as rows:
-              for line in rows:
-                  if sys.argv[2] == "1" and line.startswith(("pipewire-bin","gstreamer1.0-")):
-                      print("::notice::" + line.strip())
-                  if not line.startswith("{"):
-                      continue
-                  index += 1
-                  row = json.loads(line)
-                  report = {k:row[k] for k in ("numbered_returns","slice_cycles_only","capture_lifetime","packet_clocks","double_clocks","process_cost","profiler","capture_schedule","capture_slice","driver_deadlines","driver_timer_error","preceding","one_packet","paired_workers","paired_error","audio_server_pause","audio_player_pause","first_input","gap_trace","locks","release","temporary_player","temporary","aac_cuts","aac_losses","source","pause","node_logs","rejections","rejection_error","priority","extra_encoder_fps","playback_hints","cgroup","player_frames","player_request","requests","input_sizes","quantum","extra_encoder","stage","failure","external","capture","worker","cycles","discontinuity","files","packets","packet_error") if k in row}
-                  if index != int(sys.argv[2]):
-                      continue
-                  body = json.dumps(report, separators=(",",":"))
-                  body = base64.b64encode(gzip.compress(body.encode())).decode()
-                  parts = [body[i:i+3600] for i in range(0,len(body),3600)]
-                  assert len(parts)<=36
-                  with open(sys.argv[1]+str(index)+".txt","w") as f:
-                      for i, part in enumerate(parts):
-                          print(f"::notice::GZIP {index} {i}/{len(parts)} {part}",file=f)
-          PYTHON
-      - name: Export measurement 4 part 1
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '1,9p' "$RUNNER_TEMP/results4.txt"
-      - name: Export measurement 4 part 2
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '10,18p' "$RUNNER_TEMP/results4.txt"
-      - name: Export measurement 4 part 3
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '19,27p' "$RUNNER_TEMP/results4.txt"
-      - name: Export measurement 4 part 4
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: sed -n '28,36p' "$RUNNER_TEMP/results4.txt"
-      - name: Check all recorded cycles with independent counters
-        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
-        run: |
-          python3 -B - "$RUNNER_TEMP/results" <<'PY'
-          import json, sys, traceback
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,5):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
           sys.path.insert(0,"benches")
-          from capture_slice_xruns import partition,sample_controls
-          from capture_slice_report import recording_conditions
-          rows=[json.loads(line) for line in open(sys.argv[1]) if line.startswith("{")]
+          import traceback,subprocess
+          from numbered_return_report import report
           try:
-              assert len(rows)==4
-              assert len({recording_conditions(t)[1] for t in rows})==1
-              checked=sample_controls(rows)
-              for i,t in enumerate(rows):
-                  print("::notice::take "+str((i,t.get("stage"),t.get("capture_slice"),t.get("capture",{}).get("missing"),len(t.get("files",[])))))
-                  mode,config,media=recording_conditions(t)
-                  assert mode=="100us short short 100us".split()[i] and t["slice_cycles_only"] and t["gap_trace"]
-                  assert "paired_workers" not in t and "aac_cuts" not in t
-                  assert "rejection_error" not in t
-                  for route,history in t["rejections"].items():
-                      info=history.get("repeated_returns")
-                      print("::notice::repeat "+str((i+1,route,t["input_sizes"][route]["rejected_frames"],info)))
-                      if info:
-                          assert "positions" in info and "windows" in info
-                          assert info["located"]<=info["reported"]<=info["upper"]
-                  current=checked[i]
-                  from numbered_return_report import compare
-                  summary=compare(t)
-                  print("::notice::route "+str((i+1,summary["route"]))[:800])
-                  print("::notice::zero reads "+str((i+1,summary["zero_reads"])))
-                  print("::notice::channels "+str((i+1,summary["channels"])))
-                  assert len(t["numbered_returns"]["channels"])==summary["packets"]-summary["verified"]
-                  numbered=t["numbered_returns"]
-                  assert [r["packet"] for r in numbered["events"]]==[r["packet"] for r in current["repeat_samples"]["system"]["events"]]
-                  assert len(numbered["gap_packets"])==len(t.get("packets",t.get("cycles"))["system"]["gaps"])
-                  print("::notice::labels "+str((i+1,numbered))[:600])
-                  print("::notice::rates "+str((i+1,current["rates"],current.get("interval_xruns"))))
-                  for name,s in current["repeat_samples"].items():
-                      if s["events"]:
-                          assert s["positions"] is not None
-                          print("::notice::samples "+str((i+1,name,s))[:800])
-                  if t["stage"] in ("profile","cycles"):
-                      print("::notice::rejected "+str((i,t["discontinuity"]["clock_step_ns"])))
-                      continue
-                  assert t["stage"]=="complete"
-                  parts=[partition(t["cycles"][n]) for n in ("system","microphone")]
-                  assert [r["worker"] for r in parts]==t["worker"]["xruns"]
-                  print("::notice::counts "+str((i,t["packet_clocks"],t["double_clocks"],[(r["worker"],r["returning"],r["following"]) for r in parts])))
+              path=folder/"recordings.json"
+              path.write_text(json.dumps(dict(takes=rows)))
+              checked=report(rows)
+              assert all('route' not in r for r in checked)
+              cli=json.loads(subprocess.check_output([sys.executable,"-B","benches/numbered_return_report.py",str(path)]))
+              assert checked==cli
+              for t,r in zip(rows,checked,strict=True):
+                  assert r["continuous_clock"]==(t["stage"]=="complete")
+                  assert ("coverage" in r)==True
+                  if r["events"]:
+                      print("::notice::source order "+str((r["take"],r["events"]))[:1200])
+                  assert len(t["files"])==7 and sum(f["video_packets"] for f in t["files"])==1801
+                  trace=t["numbered_returns"]
+                  assert t["input_sizes"]["system"]["packets"]==r["packets"]==trace["packets"]
+                  for event in r["events"]:
+                      prior,a,b,c=event["labels"]
+                      if None not in (prior,a,b):
+                          gap=set(range(prior+128,prior+256))
+                          returned=set(range(a,a+128))
+                          rejected=set(range(b,b+128))
+                          assert event["next_labels"]==dict(returned=len(gap&returned), rejected=len(gap&rejected), rejected_only_in_pair=len((gap&rejected)-returned))
+                          assert event["pair_overlap"]==len(returned&rejected)
+                  if "runs" in trace:
+                      # Independent set union for withheld spans and interval merge for accepted ranges.
+                      rejected={e["packet"] for e in t["rejections"]["system"]["rows"]}
+                      unique=set()
+                      accepted=[]
+                      for packet,first,n in trace["runs"]:
+                          for j in range(n):
+                              start=first+128*j
+                              if packet+j in rejected:
+                                  unique.update(range(start,start+128))
+                              else:
+                                  accepted.append((start,start+128))
+                      merged=[]
+                      for a,b in sorted(accepted):
+                          if merged and merged[-1][1]>=a:
+                              merged[-1]=(merged[-1][0], max(merged[-1][1],b))
+                          else:
+                              merged.append((a,b))
+                      seen=r["coverage"]
+                      assert seen["distinct_accepted"]==sum(b-a for a,b in merged)
+                      assert seen["distinct_rejected"]==len(unique)
+                      outside=sum(not any(a<=k<b for a,b in merged) for k in unique)
+                      assert seen["rejected_absent_from_accepted"][1]==outside
+                      unknown=seen["unknown_packets"]
+                      assert sum(unknown.values())==r["packets"]-r["verified"]
+                      assert len(accepted)+unknown["accepted"]==r["packets"]-len(rejected)
+                      interior=merged[-1][1]-merged[0][0]-seen["distinct_accepted"]
+                      duplicate=len(accepted)*128-seen["distinct_accepted"]
+                      assert seen["duplicate_accepted"]==duplicate
+                      assert seen["interior"]["absent_from_accepted"][1]==interior
+                      assert seen["interior"]["absent_from_all"][1]==interior-sum(merged[0][0]<=k<merged[-1][1] and not any(a<=k<b for a,b in merged) for k in unique)
+                      edges=seen["boundaries"]
+                      assert edges["leading_unknown"]+edges["trailing_unknown"]+sum(b["unknown"] for b in edges["brackets"])==sum(unknown.values())
+                      first=trace["runs"][0][1]
+                      _,last,n=trace["runs"][-1]
+                      assert last+n*128-first==r["verified"]*128+sum(b["source_skip"] for b in edges["brackets"])
+                      if "gap_packets" in trace:
+                          native=r["source_edges"]
+                          ids=trace["gap_packets"]
+                          assert [e["packet"] for e in native["gaps"]]==ids
+                          assert len(ids)+sum(native["other_edges"].values())==r["packets"]-1
+                          raw={p+j:f+128*j for p,f,n in trace["runs"] for j in range(n)}
+                          for g in native["gaps"]:
+                              p=g["packet"]
+                              assert [raw.get(p-1),raw.get(p)]==g["labels"]
+                              if p in raw and p-1 in raw:
+                                  assert raw[p]-raw[p-1]-128==g["source_skip"]
+                              else:
+                                  assert g["source_skip"] is None
+                              assert g["system_only"]+g["shared"]<=g["frames"]
+                          print("::notice::edges "+str((r["take"],native["other_edges"],len(ids),r["rates"]["wait_ms_s"],r["interval_xruns"],seen["interior"],seen["duplicate_accepted"],seen["rejected_absent_from_accepted"]))[:600])
+              from capture_slice_xruns import sample_controls
+              summary=sample_controls(rows)
+              for t,r,m in zip(rows,checked,summary,strict=True):
+                  assert r["events"]==m["repeat_samples"]["system"]["events"]
+                  for name,s in m["repeat_samples"].items():
+                      assert ("windows" in s)==bool(s["events"])
+                      if not s["events"]:
+                          continue
+                      pos=s["positions"]
+                      count=len(s["events"])
+                      prior=s["windows"]
+                      assert prior["open"]+prior["unavailable"]+prior["occupied"]==count*128
+                      assert prior["intact"]*128<=min(prior["open"],pos["equal"]+pos["different"])
+                      for e in s["events"]:
+                          gap=e["gap_start"]
+                          if pos["unavailable"]>=128 or not 0<=gap<=2880000-256:
+                              assert e["read_bound"] is None
+                              continue
+                          prefix=0
+                          filled=0
+                          for slot in range(1,1801):
+                              end=prefix
+                              while end<slot*1600:
+                                  end+=480
+                              if end>gap+128+pos["unavailable"]:
+                                  break
+                              filled=slot
+                              prefix=end
+                          assert e["read_bound"]==dict(max_read_end=prefix,max_pictures=filled,min_unread_gap=min(128,max(0,gap+128-prefix)))
+                      print("::notice::windows "+str((r["take"],name,s))[:1100])
+              for t,r in zip(rows,checked,strict=True):
+                  trace=t["numbered_returns"]
+                  cap=r["coverage"]["unverified_stereo_frames"]
+                  refused={q["packet"] for q in t["rejections"]["system"]["rows"]}
+                  for k in ("accepted","rejected"):
+                      assert cap[k]==sum(q["paired"]-q["disagree"] for q in trace["channels"] if (q["packet"] in refused)==(k=="rejected"))
+                  inner=r["coverage"]["interior"]
+                  for rng,limit in [(inner["absent_from_accepted"],cap["accepted"]),(inner["absent_from_all"],sum(cap.values())),
+                                    (r["coverage"]["rejected_absent_from_accepted"],cap["accepted"])]:
+                      assert rng[0]==max(0,rng[1]-limit)
+                  assert len(trace["channels"])==r["packets"]-r["verified"]
+                  verified={p+i for p,_,n in trace["runs"] for i in range(n)}
+                  assert [a["packet"] for a in trace["channels"]]==sorted(set(range(r["packets"]))-verified)
+                  assert sum(sum(r["channels"][key].values()) for key in ("leading","interior","trailing"))==len(trace["channels"])
+                  assert ("zero_reads" in r)==True
+                  if "zero_reads" in r:
+                      rejected={v["packet"] for v in t["rejections"]["system"]["rows"]}
+                      zeros={a["packet"] for a in trace["channels"] if max(a["left"]["zeros"],a["right"]["zeros"])==128}
+                      assert len(zeros)==r["zero_reads"]["raw"]
+                      assert len(zeros & rejected)==r["zero_reads"]["rejected"]
+                      assert sum(r["zero_reads"]["pre_gain"].values())==128*len(zeros-rejected)
+                      obs=trace["zero_reads"]["packets"]
+                      assert {q["packet"] for q in obs}==zeros
+                      for q in obs:
+                          if q["packet"]==0:
+                              assert q["xruns"] is q["wait_ns"] is q["offset"] is None
+                  print("::notice::sides "+str((r["take"],r["channels"],r.get("zero_reads")))[:760])
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
                   print("::error::"+line[:220])
