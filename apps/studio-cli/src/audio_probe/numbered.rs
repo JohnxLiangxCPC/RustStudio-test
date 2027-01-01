@@ -1,5 +1,6 @@
 //! Exact stereo labels for the isolated 660 Hz square wave in numbered_returns.py.
 //! Never retain PCM or infer a missing label from an adjacent packet.
+mod blocks;
 mod channels;
 #[cfg(test)]
 mod playout;
@@ -33,7 +34,14 @@ struct Event {
     labels: [Option<u32>; 4],
 }
 
-pub(super) struct Trace {
+pub(super) struct Trace(Mode);
+
+enum Mode {
+    Packets(Packets),
+    Blocks(blocks::Blocks),
+}
+
+struct Packets {
     runs: runs::Runs,
     failures: channels::Failures,
     previous: [Option<u32>; 2],
@@ -45,12 +53,33 @@ pub(super) struct Trace {
 
 impl Trace {
     pub(super) fn private_graph() -> Option<Self> {
-        (std::env::var_os("PIPEWIRE_REMOTE").as_deref() == Some("ruststudio-audio-test".as_ref())
-            && std::env::var_os("RUSTSTUDIO_PRIVATE_NUMBERED_RETURNS").as_deref()
-                == Some("1".as_ref()))
-        .then(Self::new)
+        if std::env::var_os("PIPEWIRE_REMOTE").as_deref() != Some("ruststudio-audio-test".as_ref()) {
+            return None;
+        }
+        let mode = std::env::var("RUSTSTUDIO_PRIVATE_NUMBERED_RETURNS").ok()?;
+        match mode.as_str() {
+            "1" => Some(Self(Mode::Packets(Packets::new()))),
+            "blocks" => Some(Self(Mode::Blocks(blocks::Blocks::new()))),
+            _ => None,
+        }
     }
 
+    pub(super) fn observe(&mut self, samples: &[[f32; 2]], repeat: bool, accepted: bool) {
+        match &mut self.0 {
+            Mode::Packets(trace) => trace.observe(samples, repeat, accepted),
+            Mode::Blocks(trace) => trace.observe(samples),
+        }
+    }
+
+    pub(super) fn write(&self, out: &mut impl Write) -> io::Result<()> {
+        match &self.0 {
+            Mode::Packets(trace) => trace.write(out),
+            Mode::Blocks(trace) => trace.write(out),
+        }
+    }
+}
+
+impl Packets {
     fn new() -> Self {
         Self {
             runs: runs::Runs::new(),
@@ -63,7 +92,7 @@ impl Trace {
         }
     }
 
-    pub(super) fn observe(&mut self, samples: &[[f32; 2]], repeat: bool, accepted: bool) {
+    fn observe(&mut self, samples: &[[f32; 2]], repeat: bool, accepted: bool) {
         let current = label(samples);
         if current.is_none() {
             self.failures.observe(self.packets, samples);
@@ -91,7 +120,7 @@ impl Trace {
         self.packets += 1;
     }
 
-    pub(super) fn write(&self, out: &mut impl Write) -> io::Result<()> {
+    fn write(&self, out: &mut impl Write) -> io::Result<()> {
         writeln!(
             out,
             "system numbered packets: {} of {} verified, {} retained, {} omitted",
@@ -144,7 +173,7 @@ mod tests {
     fn actual_rejection_keeps_signal_order_and_immediate_follower() {
         for (a, b) in [(128, 256), (256, 128), (256, 256)] {
             let mut stats = EndpointStats::default();
-            stats.dispatch.numbered = Some(Trace::new());
+            stats.dispatch.numbered = Some(Trace(Mode::Packets(Packets::new())));
             let mut input = ClockedInput::default();
             for (stamp, first) in [(0, 0), (256, a), (256, b), (384, 384)] {
                 stats.observe(&mut input, stamp, &packet(first), false);
@@ -161,7 +190,7 @@ mod tests {
 
     #[test]
     fn unknowns_and_overflow_are_explicit() {
-        let mut trace = Trace::new();
+        let mut trace = Packets::new();
         trace.observe(&packet(0), false, true);
         trace.observe(&[[0.0; 2]; 128], false, true);
         trace.observe(&packet(256), true, false);
