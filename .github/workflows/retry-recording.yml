@@ -1,7 +1,7 @@
-name: Verify accepted stereo silence immediately following a real joint loss
+name: Replay startup schedules and independently count received and absent samples
 on:
   push:
-    branches: [probe/return-858-20270101]
+    branches: [probe/verify-startup-859-20270101]
 permissions:
   contents: read
   checks: read
@@ -26,16 +26,16 @@ jobs:
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read synthetic measurements 164720410658
-        id: source164720410658
+      - name: Read synthetic measurements 164721214591
+        id: source164721214591
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164720410658" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'c058cbf8af5657d81b5a1bd692e9d6fea027759d failure' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164720410658/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164720410658
-        if: always() && steps.source164720410658.outcome == 'success'
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164721214591" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '70643771ac35b9c5636cfdd0c000311498717eb4 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164721214591/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164721214591
+        if: always() && steps.source164721214591.outcome == 'success'
         run: |
           python3 - "$RUNNER_TEMP" <<'PY'
           import base64,gzip,json,sys
@@ -56,7 +56,7 @@ jobs:
               checked=report(rows)
               cli=json.loads(subprocess.check_output([sys.executable,"-B","benches/numbered_startup.py",str(path)]))
               assert checked==cli
-              assert [r["mode"] for r in checked]=="inherited native native inherited".split()
+              assert [r["mode"] for r in checked]=="native inherited inherited native".split()
               from fractions import Fraction
               from numbered_return_report import report as external
               try:
@@ -106,19 +106,6 @@ jobs:
                       assert lower+Fraction(1,1000)>Fraction(1000*n,hi) and upper-Fraction(1,1000)<Fraction(1000*n,lo)
                   print("::notice::startup",r["take"],r["mode"],r["stage"],r["worker"],r["route_xruns"],r["mix"],r["longest_received"])
                   print("::notice::edges",r["take"],[(k,v["gap_frames"],v["rejected"],len(v["events"])) for k,v in r["raw"].items()],t["capture_slice"],t["priority"]["frames"])
-              linked=[(r["take"],s) for r in checked for s in r["silence"] if "preceding_gap" in s]
-              (take,run),=linked
-              assert take==1 and run["packet"]==9604 and run["read"]["both"]==128
-              assert run["preceding_gap"]==dict(start=1227104,frames=256,wait_ns=110621,system_missing_tail=256,shared_missing_tail=256,fully_received=True)
-              print("::notice::edges verified",run["source_skip"],run["preceding_gap"])
-              raw=rows[0]["numbered_returns"]["zero_reads"]["packets"]
-              next(v for v in raw if v["packet"]==9604)["wait_ns"]+=1
-              try:
-                  report(rows)
-              except ValueError:
-                  pass
-              else:
-                  raise AssertionError("accepted conflicting return wait")
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
                   print("::error::"+line[:250])
