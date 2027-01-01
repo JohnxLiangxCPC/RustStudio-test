@@ -1,7 +1,7 @@
 name: Compare one packet loss intervals across three encoder loads
 on:
   push:
-    branches: [probe/packet-cadence-938-20270101]
+    branches: [probe/cadence-reverse-939-20270101]
 permissions:
   contents: read
 env:
@@ -64,7 +64,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for fps in 30 25 0; do
+              for fps in 0 25 30; do
                 opt=""
                 if test "$fps" -gt 0; then opt="--extra-encoder-fps $fps --extra-encoder-nice 0"; fi
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --trace-wakeups --player-first --recorder-lock $opt || failed=1
@@ -85,7 +85,7 @@ jobs:
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
           from fixture_cadence import summarize
-          assert [r["extra_encoder_fps"] or 0 for r in rows]==[30,25,0]
+          assert [r["extra_encoder_fps"] or 0 for r in rows]==[0,25,30]
           for r in rows:
               fps=r["extra_encoder_fps"] or 0
               c=r.get("capture",{})
