@@ -24,6 +24,23 @@ class Review(unittest.TestCase):
                          dict(short=0, unavailable=0, reached=0, retained=0, omitted=0))
         self.assertNotIn("returning_packets", review(saved(), "synthetic")["baseline"]["tracks"]["system"])
 
+    def test_only_the_retained_prefix_can_contribute_to_the_peak(self):
+        data = saved(TRACE)
+        track = data["system"]
+        track["timestamp_gaps"] = 65
+        first = track["gap_adjustments"]["events"][0]
+        track["gap_adjustments"] = dict(events=[dict(first, packet=i*2) for i in range(1, 65)], omitted=1)
+        first = track["gap_handoffs"][0]
+        track["gap_handoffs"] = [dict(first, packet=i*2) for i in range(1, 65)]
+        track["gap_handoffs"][63].update(wait_ns=9_999_999, consumer_ns=9_999_640)
+        result = review(data, "synthetic")["baseline"]["tracks"]["system"]["returning_packets"]
+        self.assertEqual(result, dict(short=64, reached=1, unavailable=0, retained=64, omitted=1,
+                                      gap=63, packet=128, peak_ns=10_000_000, consumer_ns=9_999_640))
+        for count in (63, 65):
+            track["gap_handoffs"] = [dict(first, packet=i*2) for i in range(1, count+1)]
+            with self.assertRaisesRegex(ValueError, "coverage"):
+                review(data, "synthetic")
+
     def test_summary_and_boundary_disagreements(self):
         for src, dst in [("1 unavailable,", "0 unavailable,"), ("400 ns", "399 ns"),
                          ("0 prior producer 10", "0 prior producer 200"),
