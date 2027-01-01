@@ -5,6 +5,7 @@ from pathlib import Path
 
 from capture_slice_report import recording_conditions
 from capture_slice_xruns import TRACKS, cycle_controls, missing_intervals, number, repeat_samples
+from numbered_paths import gap_paths
 from numbered_return_report import compare
 from numbered_returns import PACKET, RATE
 from worker_clock import checked
@@ -115,6 +116,7 @@ def report(takes):
                             continuous_clock=row["continuous_clock"], interval_xruns=counts,
                             worker=counters(take), mix=mix, raw=raw,
                             longest_received=longest, route_xruns=route.get("totals"),
+                            gap_paths=gap_paths(tracks, info),
                             silence=info["silence"], aac_silence=info["aac_silence"],
                             source_edges=info["source_edges"], rejected_labels=info["events"]))
     return results
