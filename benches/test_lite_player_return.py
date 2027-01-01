@@ -34,6 +34,25 @@ class PlayerReturn(TestCase):
             with self.assertRaisesRegex(ValueError, "insufficient"):
                 stable_tail(dict(audio(), windows=count), 104*480 if count == 104 else 52800)
 
+    def test_aac_restart_classification_uses_the_first_packet_not_the_whole_file(self):
+        from lite_player_return import compare_windows
+        a, b = audio()["independent"], audio()["continuous"]
+        a["system"]["left"] = [1, 2, 4, 5, 7]
+        b["system"]["left"] = [7]
+        b["microphone"]["right"] = [2]
+        cuts = [dict(file=2, start=960, frames=4096)]
+        result = compare_windows(a, b, cuts, 52800)
+        self.assertEqual([r["first_packet"] for r in result], [None, 2, 2, None, 2])
+        self.assertEqual(result[-1], dict(source="microphone", speaker="right", window=2,
+                                          weak="continuous", first_packet=2))
+        self.assertEqual(compare_windows(a, a, cuts, 52800), [])
+        cuts[0]["frames"] = 960
+        self.assertIsNone(compare_windows(a, b, cuts, 52800)[2]["first_packet"])
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            compare_windows(a, b, cuts*2, 52800)
+        with self.assertRaisesRegex(ValueError, "invalid decoder"):
+            compare_windows(a, b, cuts, 960)
+
     def test_only_shorter_player_requests(self):
         with self.assertRaisesRegex(ValueError, "second period setting"):
             run(None, None, 512, 128, hold_second=1)

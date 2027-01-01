@@ -1758,9 +1758,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             read_take = inspect
             if row.get("temporary_playback"):
                 from functools import partial
-                from lite_player_return import player_switch, stable_tail
+                from lite_player_return import inspect_restarts, player_switch, stable_tail
                 set_period = player_switch(row, folder, start, run, nodes, link, audio, root, wait, player)
-                read_take = partial(inspect, on_audio=stable_tail)
+                read_take = (partial(inspect_restarts, inspect) if row.get("audit_cuts")
+                             else partial(inspect, on_audio=stable_tail))
             exercise(row, folder, proc, log, connect, wait, lambda: run(audio, "pw-dump"), read_take, portal, cli,
                      set_period=set_period)
             row["stage"] = "complete"

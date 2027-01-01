@@ -1,7 +1,7 @@
-name: Check the saved period suggestion against actual holes under load
+name: Locate AAC boundary differences on real Lite playback transitions
 on:
   push:
-    branches: [probe/steady-advice-889-20270101]
+    branches: [probe/steady-aac-890-20270101]
 permissions:
   contents: read
 env:
@@ -44,9 +44,9 @@ jobs:
           RUNNER
           chmod +x "$RUNNER_TEMP/keep-test"
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
-          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::comparison::tests
 
-          "$RUNNER_TEMP/lite" audio_report:: | grep 'test result:' | sed 's/^/::notice::/'
+          "$RUNNER_TEMP/lite" audio_report::comparison::tests | grep 'test result:' | sed 's/^/::notice::/'
           "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
           test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
       - name: Build test portal
@@ -73,21 +73,30 @@ jobs:
           import json
           import traceback
           from lite_player_return import run
-          for initial,middle in ((256,128),(512,256),(512,128)):
+          for initial,middle,locked in ((512,128,True),(512,128,False),(256,128,False),(256,128,True),(512,256,True),(512,256,False)):
               try:
-                  row=run(Path("/lite"),Path("/portal"),initial,middle,hold_second=True)
-                  assert row["link_checks"]==2 and row["owners"]==[[],row["active_owners"],[]] and len(row["active_owners"])==2
-                  assert row["requests"]==["0","1"]
+                  order="on-first" if locked else "off-first"
+                  row=run(Path("/lite"),Path("/portal"),initial,middle,order=order,audit_cuts=True)
+                  owners=row["active_owners"]
+                  assert len(owners)==2 and row["owners"]==([owners,[],[]] if locked else [[],owners,[]])
+                  assert row["requests"]==(["1","0"] if locked else ["0","1"])
                   a,b=row["takes"]
-                  assert not a["steady_requested"] and b["steady_requested"]
-                  assert all(x["middle_packets"]>0 for x in a["lengths"])
-                  assert all(x["middle_packets"]==0 for x in b["lengths"])
+                  assert a["steady_requested"]==locked and b["steady_requested"]!=locked
                   assert ("shared_change" in b)==bool(a["holes"][2] or b["holes"][2])
-                  print("::notice::negotiated",initial,middle,row["load_frames"],a["lengths"])
+                  results=[]
                   for t in (a,b):
                       d=t["decoded"]
-                      s=t["recording_worker"]
-                      print("::notice::saved",t["steady_requested"],t["period_tip"],t["packets"],d["pictures"],d["segments"],d["tone_path"],t["holes"],t["rejected_repeats"],s["elapsed_ns"],s["runtime_ns"],s["wait_ns"],s["slices"])
+                      mid=[x["middle_packets"] for x in t["lengths"]]
+                      assert all((n==0)==t["steady_requested"] for n in mid)
+                      audit=[]
+                      for c in d["restarts"]:
+                          cuts=c["cuts"]
+                          assert len(cuts)==4 and c["history"] in (0,1,3)
+                          diffs=c["differences"]
+                          buckets=[sum(o["first_packet"]==idx for o in diffs) for idx in (None,2,3,4,5)]
+                          audit.append((c["history"],round(max(e["first_peak"] for e in cuts),8),round(max(e["rest_peak"] for e in cuts),8),buckets,sum(o["weak"]=="continuous" for o in diffs),sum(o["source"]=="microphone" for o in diffs)))
+                      results.append((t["steady_requested"],d["pictures"],t["period_tip"],t["holes"],t["rejected_repeats"],audit))
+                  print("::notice::pair",initial,middle,order,row["load_frames"],results,flush=True)
               except Exception as exc:
                   for info in traceback.extract_tb(exc.__traceback__)[-6:]:
                       print("::error::"+Path(info.filename).name+" "+str(info.lineno)+" "+info.name)
