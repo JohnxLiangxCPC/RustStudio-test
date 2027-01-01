@@ -136,6 +136,10 @@ def loss_ranges(output, data):
     tracks = {k: dict(missing=data[k]["missing"], missing_runs=data[k]["runs"],
                       longest_gap=data[k]["longest"]) for k in ("system", "microphone")}
     traces = mix_losses(output, tracks, data["shared"], data["expected"], allow_unclassified=True)
+    return merged_ranges(traces)
+
+
+def merged_ranges(traces):
     if traces is None or not all(track["complete"] for track in traces.values()):
         return None, None
     merged = []
@@ -146,6 +150,32 @@ def loss_ranges(output, data):
         else:
             merged.append((start, end))
     return merged, traces
+
+
+def attach_interruptions(output, data, expected, shared, ranges):
+    """Share the same recovery checks across live probes and saved device summaries."""
+    either = data["system"]["missing"] + data["microphone"]["missing"] - shared
+    spans, traces = ranges
+    inputs = None if traces is None else {
+        name: [(s["start"], s["start"]+s["frames"]) for s in track["spans"]]
+        for name, track in traces.items()}
+    if returns := interruptions(output, expected, either, spans, inputs=inputs):
+        if "longest_wait" in returns:
+            returns["verified_ranges"] = spans is not None
+        if sources := returns.get("wait_sources"):
+            peak = returns["longest_wait"]
+            if sources["both"] > shared:
+                raise ValueError("recovered wait exceeds shared loss")
+            for name in ("system", "microphone"):
+                if sources[name] > data[name]["missing"] - shared:
+                    raise ValueError("recovered wait exceeds input loss")
+                if inputs is not None:
+                    # Clip each disjoint input range independently to the first
+                    # longest wait. Brief complete returns contribute to neither.
+                    covered = sum(max(0, min(peak["end"], b)-max(peak["start"], a)) for a, b in inputs[name])
+                    if covered != sources[name] + sources["both"]:
+                        raise ValueError("recovered wait sources differ from source intervals")
+        data["interruptions"] = returns
 
 
 def summarize(output, seconds):
@@ -190,28 +220,7 @@ def summarize(output, seconds):
         either += missing
     if either > expected:
         raise ValueError("inconsistent intersection")
-    checked = "Longest recovered wait" in output
-    spans, traces = loss_ranges(output, data) if checked else (None, None)
-    inputs = None if traces is None else {
-        name: [(s["start"], s["start"]+s["frames"]) for s in track["spans"]]
-        for name, track in traces.items()}
-    if returns := interruptions(output, expected, either, spans, inputs=inputs):
-        if "longest_wait" in returns:
-            returns["verified_ranges"] = spans is not None
-        if sources := returns.get("wait_sources"):
-            peak = returns["longest_wait"]
-            if sources["both"] > shared:
-                raise ValueError("recovered wait exceeds shared loss")
-            for name in ("system", "microphone"):
-                if sources[name] > data[name]["missing"] - shared:
-                    raise ValueError("recovered wait exceeds input loss")
-                if traces is not None:
-                    # Clip each disjoint input range independently to the first
-                    # longest wait. Brief complete returns contribute to neither.
-                    covered = sum(max(0, min(peak["end"], s["start"] + s["frames"])
-                                      - max(peak["start"], s["start"])) for s in traces[name]["spans"])
-                    if covered != sources[name] + sources["both"]:
-                        raise ValueError("recovered wait sources differ from source intervals")
-        data["interruptions"] = returns
+    ranges = loss_ranges(output, data) if "Longest recovered wait" in output else (None, None)
+    attach_interruptions(output, data, expected, shared, ranges)
     data.update(either=either, continuous=either == 0)
     return data

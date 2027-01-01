@@ -3,6 +3,21 @@ from mix_buckets import RATE
 from pulse_pairs import one
 
 
+def saved_mix_losses(text, result, *, host, gap):
+    """Attach only evidence from this probe, whether or not per-source spans were retained."""
+    from audio_gaps import mix_losses
+    from probe_continuity import attach_interruptions, merged_ranges
+
+    mixed, both = result["mixed_frames"], result["both_missing"]
+    losses = mix_losses(text, result, both, mixed, shared=gap)
+    if losses and host:
+        raise ValueError("unexpected host mix loss trace")
+    attach_interruptions(text, result, mixed, both, merged_ranges(losses))
+    if losses:
+        for name, loss in losses.items():
+            result[name]["mix_losses"] = loss
+
+
 def timestamp_summary(name, jumps, widest):
     if (jumps and widest <= RATE // 500) or (not jumps and widest):
         raise ValueError(f"inconsistent {name} timestamp gap width")

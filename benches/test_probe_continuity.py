@@ -147,6 +147,39 @@ class InterruptionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             summarize(base+sources, 5)
 
+    def test_save_hour_end_with_one_complete_confirmation_window(self):
+        from audio_probe_report import saved_mix_losses
+
+        end = 3600*48000 - 480
+        text = (counters(1, 0, 384, 384)+"\nMix brief returns in confirmed waits: 128 frames"
+                f"\nLongest recovered wait in full mix at 48 kHz: start frame {end-384}, "
+                f"stable from frame {end}, 256 missing, 128 briefly complete"
+                "\nRecovered wait loss at 48 kHz: 128 system only, 0 microphone only, 128 both missing"
+                f"\nContinuous coverage after last miss in this wait (48 kHz mix frame): system {end}, "
+                f"microphone {end-256}")
+        ranges = (f"\nsystem mix losses: 2 spans\nsystem mix loss: {end-384} for 128 frames, observed"
+                  f"\nsystem mix loss: {end-128} for 128 frames, unseen"
+                  f"\nmicrophone mix losses: 1 spans\nmicrophone mix loss: {end-384} for 128 frames, unseen")
+
+        def read(data, host=False):
+            result = dict(mixed_frames=end+480, both_missing=128, system=dict(missing=256, longest_gap=128),
+                          microphone=dict(missing=128, longest_gap=128))
+            saved_mix_losses(data, result, host=host, gap=None)
+            return result
+
+        saved = read(text+ranges)
+        self.assertTrue(saved["interruptions"]["verified_ranges"])
+        self.assertEqual(saved["interruptions"]["input_returns"], dict(system=end, microphone=end-256))
+        self.assertEqual(saved["system"]["mix_losses"]["observed"], 128)
+        self.assertFalse(read(text)["interruptions"]["verified_ranges"])
+        partial = ranges.split("\nmicrophone")[0]+"\nmicrophone mix losses: unavailable"
+        self.assertFalse(read(text+partial)["interruptions"]["verified_ranges"])
+        self.assertNotIn("interruptions", read(ranges))
+        with self.assertRaisesRegex(ValueError, "host mix"):
+            read(text+ranges, host=True)
+        with self.assertRaisesRegex(ValueError, "source intervals"):
+            read(text.replace(str(end-256), str(end-255))+ranges)
+
     def test_recovery_without_an_outage_on_the_other_input(self):
         text = (counters(1, 0, 128, 128)+"\nMix brief returns in confirmed waits: 0 frames"
                 "\nLongest recovered wait in full mix at 48 kHz: start frame 0, "
