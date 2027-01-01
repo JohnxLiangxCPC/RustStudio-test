@@ -2061,6 +2061,10 @@ impl Inputs {
                         .dispatch
                         .graph
                         .observe_zero_read(first, pcm, coverage);
+                    #[cfg(feature = "linux-wait-trace")]
+                    if let Some(trace) = &mut self.stats[i].dispatch.numbered {
+                        trace.observe_mix(first, pcm, coverage);
+                    }
                 });
         }
         self.levels.sum(&mut self.buffers, first)

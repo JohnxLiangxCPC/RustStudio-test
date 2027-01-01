@@ -1,7 +1,7 @@
-name: Verify changing source block lengths and both Linux workspaces
+name: Verify pre-gain stereo boundaries and both Linux workspaces
 on:
   push:
-    branches: [probe/rust-trace-919-20270101]
+    branches: [probe/mix-edges-920-20270101]
 permissions:
   contents: read
 env:

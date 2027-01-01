@@ -2,6 +2,7 @@
 //! Never retain PCM or infer a missing label from an adjacent packet.
 mod blocks;
 mod channels;
+mod mixed;
 #[cfg(test)]
 mod playout;
 mod runs;
@@ -38,7 +39,7 @@ pub(super) struct Trace(Mode);
 
 enum Mode {
     Packets(Packets),
-    Blocks(blocks::Blocks),
+    Blocks(blocks::Blocks, mixed::Mixed),
 }
 
 struct Packets {
@@ -59,7 +60,10 @@ impl Trace {
         let mode = std::env::var("RUSTSTUDIO_PRIVATE_NUMBERED_RETURNS").ok()?;
         match mode.as_str() {
             "1" => Some(Self(Mode::Packets(Packets::new()))),
-            "blocks" => Some(Self(Mode::Blocks(blocks::Blocks::new()))),
+            "blocks" => {
+                let mode = Mode::Blocks(blocks::Blocks::new(), mixed::Mixed::new());
+                Some(Self(mode))
+            }
             _ => None,
         }
     }
@@ -67,14 +71,28 @@ impl Trace {
     pub(super) fn observe(&mut self, samples: &[[f32; 2]], repeat: bool, accepted: bool) {
         match &mut self.0 {
             Mode::Packets(trace) => trace.observe(samples, repeat, accepted),
-            Mode::Blocks(trace) => trace.observe(samples),
+            Mode::Blocks(trace, _) => trace.observe(samples),
+        }
+    }
+
+    pub(super) fn observe_mix(
+        &mut self,
+        first: u64,
+        pcm: &studio_core::audio::MixBlock,
+        coverage: &studio_core::audio::BlockCoverage,
+    ) {
+        if let Mode::Blocks(_, mixed) = &mut self.0 {
+            mixed.observe(first, pcm, coverage);
         }
     }
 
     pub(super) fn write(&self, out: &mut impl Write) -> io::Result<()> {
         match &self.0 {
             Mode::Packets(trace) => trace.write(out),
-            Mode::Blocks(trace) => trace.write(out),
+            Mode::Blocks(trace, mixed) => {
+                trace.write(out)?;
+                mixed.write(out)
+            }
         }
     }
 }
