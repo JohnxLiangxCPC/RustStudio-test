@@ -59,6 +59,9 @@ def parse(text, sizes):
         from numbered_coverage import parse_runs
         data["runs"] = parse_runs(text, data)
         data["gap_packets"] = gap_packets(text, total)
+    if "system channel failure" in text:
+        from numbered_channels import parse_failures
+        data["channels"] = parse_failures(text, data)
     return data
 
 

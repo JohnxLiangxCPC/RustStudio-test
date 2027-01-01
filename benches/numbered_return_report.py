@@ -66,6 +66,9 @@ def compare(take):
     out = dict(verified=data["verified"], packets=data["packets"], positions=checked["positions"], events=events)
     if "windows" in checked:
         out["windows"] = checked["windows"]
+    if "channels" in data:
+        from numbered_channels import summarize
+        out["channels"] = summarize(data, rejected)
     if "runs" in data:
         from numbered_coverage import coverage
         out["coverage"] = coverage(data, rejected)
