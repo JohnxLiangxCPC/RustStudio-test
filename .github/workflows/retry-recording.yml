@@ -1,26 +1,110 @@
-name: Check rejected packets independently after a failed clock profile
+name: Locate upstream xruns around Lite input gaps
 on:
   push:
-    branches: [probe/packet-only-897-20270101]
+    branches: [probe/lite-route-898-20270101]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  retry:
+  lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check strict recording and scheduling evidence
-        shell: bash
+      - name: Install Linux development libraries
+        timeout-minutes: 9
         run: |
-          cd benches
-          python3 -B -m unittest test_full_hd_capture test_full_hd_cycles test_full_hd_lock test_full_hd_schedule test_lite_player_trace test_lite_player_route test_audio_device_review test_probe_runnable test_probe_continuity test_clock_rejections test_full_hd_player test_probe_drivers test_lite_player_return test_lite_compare test_probe_relink test_recording_xruns 2>&1 | tee "$RUNNER_TEMP/tests" || {
-            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+          sudo timeout 85 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo "::warning::Trying preinstalled indexes"
+          sudo timeout 225 apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Check packet and lock reports
+        working-directory: benches
+        run: |
+          set -o pipefail
+          python3 -B -m unittest test_lite_player_route test_lite_player_trace test_lite_player_return test_lite_compare test_capture_slice 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
+      - name: Format the comparison
+        run: |
+          rustfmt --edition 2024 --check apps/desktop/src/audio_report/comparison.rs | tee "$RUNNER_TEMP/fmt" || {
+            head -50 "$RUNNER_TEMP/fmt" | paste -sd '|' | sed 's/^/::error::/'
             exit 1
           }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Build Lite with release optimizations
+        run: |
+          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
+          #!/bin/bash
+          set -e
+          install -m755 "$1" "$RUNNER_TEMP/lite"
+          exec "$@"
+          RUNNER
+          chmod +x "$RUNNER_TEMP/keep-test"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
+          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording,studio-recorder/linux-wait-trace -- audio_report::comparison::tests
+
+          "$RUNNER_TEMP/lite" audio_report::comparison::tests | grep 'test result:' | sed 's/^/::notice::/'
+          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
+          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Compare decoded Lite saves with the measured packet periods
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm -i \
+            -v "$RUNNER_TEMP/lite:/lite:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              /lite --exact lite_session --list | grep "^lite_session: test"
+              cd /project/benches
+              python3 -B - <<PYTEST
+          from pathlib import Path
+          import json
+          import traceback
+          from lite_player_return import run
+          for initial,middle,locked in ((256,128,True),(256,128,False))*4:
+              try:
+                  order="on-first" if locked else "off-first"
+                  row=run(Path("/lite"),Path("/portal"),initial,middle,order=order,audit_cuts=True,preroll=True,trace=True)
+                  owners=row["active_owners"]
+                  assert len(owners)==2 and row["owners"]==([owners,[],[]] if locked else [[],owners,[]])
+                  assert row["requests"]==(["1","0"] if locked else ["0","1"])
+                  a,b=row["takes"]
+                  assert a["steady_requested"]==locked and b["steady_requested"]!=locked
+                  assert ("shared_change" in b)==bool(a["holes"][2] or b["holes"][2])
+                  results=[]
+                  for t in (a,b):
+                      r=t["trace"]
+                      data=[]
+                      for name in ("system","microphone"):
+                          c=r["cycles"][name]
+                          q=r["rejections"][name]
+                          w=r["paired_workers"]["gaps"][name]
+                          route=r["route"]["gaps"][name]
+                          gaps=[(g["start"],g["frames"],g["shared_frames"],g.get("wait_ns"),p and p["pair"],s and (s["phase"],s["steps"],list(s["xruns"].values()))) for g,p,s in zip(c["gaps"],w,route,strict=True)]
+                          data.append((len(q["rows"]),q["omitted"],len(gaps),gaps[:2]))
+                      results.append((t["steady_requested"],t["holes"],list(r["route"]["xruns"].values()),data))
+                  print("::notice::pair",order,row["load_frames"],results,flush=True)
+              except Exception as exc:
+                  for info in traceback.extract_tb(exc.__traceback__)[-6:]:
+                      print("::error::"+Path(info.filename).name+" "+str(info.lineno)+" "+info.name)
+                  if type(exc)==ValueError:
+                      print("::error::"+str(exc)[:150])
+                  raise
+          PYTEST
+            ' 2> "$RUNNER_TEMP/errors" || failed=1
+          if test "$failed" -ne 0; then
+            tail -4 "$RUNNER_TEMP/errors" | cut -c1-130 | sed 's/^/::error::/'
+            exit 1
+          fi
