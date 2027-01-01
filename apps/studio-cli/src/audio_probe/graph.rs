@@ -20,6 +20,7 @@ const MAX_GAPS: usize = 64;
 
 #[derive(Clone, Copy, Default)]
 struct Native {
+    queue: studio_platform::linux::audio::QueueDepth,
     available: u32,
     reasons: GapReasons,
     empty_span: EmptySpan,
@@ -153,6 +154,7 @@ struct Predecessor {
 }
 
 struct Interval {
+    next_depth: Option<Native>,
     predecessor: Option<Predecessor>,
     recovery: Option<RecoveryRead>,
     late: Option<[LatePacket; 2]>,
@@ -1064,6 +1066,7 @@ impl Stats {
     pub(super) fn observe_packet(&mut self, packet: &Packet<'_>, delivered: Instant) {
         let current = Boundary {
             native: Native {
+                queue: packet.queue,
                 available: packet.available,
                 reasons: packet.reasons,
                 empty_span: packet.empty_span,
@@ -1179,6 +1182,11 @@ impl Stats {
                 self.steady_wait.observe(&prior, &current, driver, wait_ns);
             }
         }
+        if let Some(last) = self.trace.as_mut().and_then(|trace| trace.last_mut())
+            && last.packet + 2 == self.packets
+        {
+            last.next_depth = Some(current.native);
+        }
         let timestamp = first.saturating_sub(start);
         if timestamp.saturating_sub(length) <= TIMESTAMP_TOLERANCE {
             self.current_gap_run = 0;
@@ -1243,6 +1251,7 @@ impl Stats {
                 packet: self.packets - 1,
                 driver,
                 native: [prior.native, current.native],
+                next_depth: None,
                 video,
                 before: previous.cycle,
                 after: graph.cycle,
@@ -1493,6 +1502,11 @@ impl Stats {
             self.write_deliveries(out, name, origin)?;
             writeln!(out, "{name} gap handoffs: {} pairs", trace.len())?;
             writeln!(out, "{name} gap scheduler: {} pairs", trace.len())?;
+            writeln!(
+                out,
+                "{name} gap queues: {} intervals (available/queued buffers/queued size/resampler frames)",
+                trace.len()
+            )?;
             let anchor = ClockAnchor::narrowest(std::array::from_fn(|_| ClockAnchor::read()));
             writeln!(out, "{name} gap polls: {} pairs", trace.len())?;
             writeln!(
@@ -1579,6 +1593,19 @@ impl Stats {
                     after.reasons,
                 )?;
                 write_empty_span(out, after.empty_span, interval.first_missing)?;
+                let depth = |p: Native| {
+                    format!(
+                        "{}/{}/{}/{}",
+                        p.available, p.queue.queued_buffers, p.queue.queued_size, p.queue.buffered_frames
+                    )
+                };
+                writeln!(
+                    out,
+                    "{name} gap queue: {index} prior {}, next {}, successor {}",
+                    depth(before),
+                    depth(after),
+                    interval.next_depth.map_or_else(|| "unavailable".to_owned(), depth)
+                )?;
                 writeln!(
                     out,
                     "{name} gap handoff: {index} prior producer {} ns consumer {} ns, next held {} ns producer {} ns consumer {} ns",

@@ -1,7 +1,7 @@
-name: Check saved queue evidence for both input devices
+name: Verify independent gap snapshots with the short-period player starting first
 on:
   push:
-    branches: [probe/probe-adjustments-925-20270101]
+    branches: [probe/reversed-capture-926-20270101]
 permissions:
   contents: read
 env:
@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify signed clock adjustments in live and saved reports
+      - name: Verify timings and loss partitions
         shell: bash
         run: |
           cd benches
@@ -34,3 +34,78 @@ jobs:
           if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
           grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
+      - name: Install Linux development libraries
+        timeout-minutes: 10
+        run: |
+          sudo timeout 85 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo "::warning::Trying existing package indexes"
+          sudo timeout 225 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Build the native source with Ubuntu headers
+        run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
+      - name: Build recorder
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-wait-trace
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Check private capture and every MP4
+        id: capture
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm \
+            -v "$RUNNER_TEMP/pattern:/pattern:ro" \
+            -v "$PWD/target/release/studio-cli:/cli:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              dpkg-query -W pipewire-bin
+              for opt in "" --recorder-lock; do
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first $opt --extra-encoder --extra-encoder-nice 0 || failed=1
+              done
+              exit "$failed"
+            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          if test "$failed" -ne 0; then
+            tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          fi
+      - name: Check packet coverage without exporting raw clocks or media
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
+        run: |
+          python3 -B - "$RUNNER_TEMP/results" <<'PY'
+          import json,sys,traceback
+          sys.path.insert(0,"benches")
+          with open(sys.argv[1]) as stream:
+              rows=[json.loads(s) for s in stream if s.startswith("{")]
+          for t in rows:
+              print("::notice::capture",t["stage"],t.get("locks"),t.get("capture"),len(t.get("files",[])),t.get("priority",{}).get("frames"),t.get("release"))
+              tracks=t.get("cycles",t.get("packets",{}))
+              b=t.get("source_blocks")
+              print("::notice::labels",b and b["totals"],b and [(x["start"], x["end"],x["source_skip"],x.get("packet")) for x in b["mix"]][-8:], t.get("discontinuity",{}).get("unaligned",{}).get("repeated_edges"))
+              summary=[]
+              for name in ("system","microphone"):
+                  q=t.get("rejections",{}).get(name,{})
+                  p=t.get("temporary",{}).get(name,{}).get("profile",{})
+                  s=t.get("fixture_steps",{}).get(name,{})
+                  events=s.get("edges",[])
+                  summary.append((name,p.get("steady_xruns"),p.get("transition_xruns"),s.get("packets"),len(events),s.get("verified_snapshots"),len(q.get("rows",[])),q.get("omitted")))
+                  assert s.get("verified_snapshots")==len(tracks[name]["gaps"])
+                  def row(e):
+                      return tuple(e.get(k) for k in ("packet","prior","width","driver","cycle","offset","queue","buffer","delay","source_skip","inside_skip","xrun_delta","wait_ns","accepted","late_frames"))
+                  if events and not t.get("locks"):
+                      points=[e["packet"] for e in events if e["width"]!=e["prior"]]
+                      print("::notice::changes",name,[row(e) for e in events if any(abs(e["packet"]-k)<=3 for k in points)][:9])
+                      print("::notice::other",name,[row(e) for e in events if all(abs(e["packet"]-k)>3 for k in points)][:6])
+              print("::notice::summary",summary)
+              assert all(x[3] for x in summary)
+              assert b and sum(x["end"]-x["start"] for x in b["mix"])==t["capture"]["system"] and len(b["edges"]) >= t["input_sizes"]["system"]["size_changes"]
+          assert all(not r["capture"]["missing"] or "input_returns" in r.get("cycles",r.get("packets",{}))["interruptions"] for r in rows)
+          assert [bool(r["locks"]) for r in rows]==[False,True]
+          assert [r["temporary"]["switch"] for r in rows]==[[128,256,128],[128,128,128]]
+          assert all(r["stage"]=="complete" and r["capture"]["frames"]==1800 and "rejections" in r and r["player_request"]=="256/48000" and "paired_workers" not in r for r in rows)
+          PY

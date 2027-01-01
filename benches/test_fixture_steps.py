@@ -49,6 +49,19 @@ system fixture step: 1 256 256 256 256 64 32 32"""
             with self.subTest(field=a), self.assertRaises(ValueError):
                 self.analyze(self.text.replace(a, b, 1))
 
+    def test_independent_snapshots_require_matching_depth_even_for_equal_deltas(self):
+        text = self.text.replace("available 1 to 1", "available 1 to 1, discontinuity false to false")
+        text += """
+system gap buffer: 0 prior 128 frames held 40 ns, next dequeue 105 ns after return
+system gap queues: 1 intervals (available/queued buffers/queued size/resampler frames)
+system gap queue: 0 prior 1/1/64/32, next 1/1/64/32, successor unavailable"""
+        result = explain(text, "system", self.source.sizes, dict(gaps=[self.gap]), self.source.decisions)
+        self.assertEqual(result["verified_snapshots"], 1)
+        for wrong in ("1/1/0/32", "1/1/64/31"):
+            bad = text.replace("1/1/64/32", wrong)
+            with self.assertRaisesRegex(ValueError, "snapshots"):
+                self.analyze(bad)
+
     def test_microphone_control_with_compressed_steps(self):
         text = """microphone fixture steps: 2 runs, 0 packets omitted
 microphone fixture step: 1 256 - 0 0 0 0 -256

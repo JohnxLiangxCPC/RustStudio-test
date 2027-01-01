@@ -43,6 +43,28 @@ def readings(text, name, sizes):
     return data
 
 
+def verify_snapshots(text, name, sizes, changes, data, gaps):
+    """Reconcile the regular gap report with the separately compressed all-packet trace."""
+    from probe_adjustments import checked, parse
+
+    track = dict(timestamp_gaps=len(gaps), packet_counts=dict(raw=len(data)),
+                 packet_sizes=dict(minimum=sizes["min_frames"], maximum=sizes["max_frames"]),
+                 packet_transitions=changes)
+    track["gap_adjustments"] = parse(text, name, track)
+    rows = checked(track)
+    if rows["omitted"]:
+        raise ValueError("need complete adjustment windows")
+    for event, saved in zip(gaps, rows["events"], strict=True):
+        packet = event["packet"]
+        before, after = data[packet-1], data[packet]
+        fields = ("packet", "prior", "offset", "driver", "cycle", "cycle_extra", "queue", "buffer", "delay")
+        if (any(event[k] != saved[k] for k in fields)
+                or (before.queued, before.buffered) != (saved["prior_queue"], saved["prior_buffer"])
+                or (after.queued, after.buffered) != (saved["next_queue"], saved["next_buffer"])):
+            raise ValueError("gap snapshots disagree with packet timing")
+    return len(gaps)
+
+
 def explain(text, name, sizes, track, decisions):
     """Attribute signed differences in the timestamp formula, independently of clock admission."""
     data = readings(text, name, sizes)
@@ -87,4 +109,7 @@ def explain(text, name, sizes, track, decisions):
         event = decision["returning"]
         edge.update(wait_ns=gap["wait_ns"], xrun_delta=gap["xrun_delta"],
                     accepted=event["accepted"], late_frames=event["late_frames"])
-    return dict(packets=len(data), edges=edges)
+    result = dict(packets=len(data), edges=edges)
+    if " gap queues:" in text or " gap queue:" in text:
+        result["verified_snapshots"] = verify_snapshots(text, name, sizes, changes, data, gaps)
+    return result
