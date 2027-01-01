@@ -6,6 +6,8 @@ mod mixed;
 #[cfg(test)]
 mod playout;
 mod runs;
+mod steps;
+pub(super) use steps::Steps;
 #[cfg(test)]
 mod switch;
 use std::io::{self, Write};
@@ -55,6 +57,10 @@ struct Packets {
 }
 
 impl Trace {
+    pub(super) fn tracks_steps(&self) -> bool {
+        matches!(self.0, Mode::Blocks(..))
+    }
+
     pub(super) fn private_graph() -> Option<Self> {
         if std::env::var_os("PIPEWIRE_REMOTE").as_deref() != Some("ruststudio-audio-test".as_ref()) {
             return None;

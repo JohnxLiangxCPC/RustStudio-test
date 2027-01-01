@@ -1,7 +1,7 @@
-name: Verify 64 delivery, source, width and rejection combinations and both Linux workspaces
+name: Verify clock steps and signed queue corrections in both Linux profiles
 on:
   push:
-    branches: [probe/switch-replay-922-20270101]
+    branches: [probe/timing-components-923-20270101]
 permissions:
   contents: read
 env:

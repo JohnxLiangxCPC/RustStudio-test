@@ -797,6 +797,8 @@ struct Dispatch {
     repeat_windows: repeat_window::Windows,
     #[cfg(feature = "linux-wait-trace")]
     numbered: Option<numbered::Trace>,
+    #[cfg(feature = "linux-wait-trace")]
+    steps: Option<numbered::Steps>,
     graph: graph::Stats,
     native: InputStamps,
     late_gap_at_both: u64,
@@ -830,6 +832,10 @@ impl Dispatch {
         now: std::time::Instant,
     ) {
         self.graph.observe_packet(packet, now);
+        #[cfg(feature = "linux-wait-trace")]
+        if let Some(steps) = &mut self.steps {
+            steps.observe(packet);
+        }
         self.longest = self.longest.max(now.duration_since(packet.dequeued));
         self.backlog += u64::from(packet.available > 0);
         self.peak_available = self.peak_available.max(packet.available);
@@ -862,6 +868,10 @@ impl EndpointStats {
         #[cfg(feature = "linux-wait-trace")]
         if let Some(trace) = &dispatch.numbered {
             trace.write(out)?;
+        }
+        #[cfg(feature = "linux-wait-trace")]
+        if let Some(steps) = &dispatch.steps {
+            steps.write(out, name)?;
         }
         if dispatch.rejected_repeat_after_gap > 0 {
             writeln!(
@@ -1642,6 +1652,16 @@ impl Inputs {
         #[cfg(feature = "linux-wait-trace")]
         {
             self.stats[0].dispatch.numbered = numbered::Trace::private_graph();
+            if self.stats[0]
+                .dispatch
+                .numbered
+                .as_ref()
+                .is_some_and(numbered::Trace::tracks_steps)
+            {
+                for stats in &mut self.stats {
+                    stats.dispatch.steps = Some(numbered::Steps::new());
+                }
+            }
         }
         for stats in &mut self.stats {
             stats.dispatch.graph.enable_trace();
