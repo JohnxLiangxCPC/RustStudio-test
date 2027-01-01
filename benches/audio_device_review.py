@@ -107,6 +107,42 @@ def gap_timing_summary(track, result):
             result["dequeue_phases"]["other_waits"] = row
 
 
+def packet_summary(track, result):
+    """Raw admission is independent of coverage at mix time."""
+    from probe_packets import checked_sizes, rejected_samples
+
+    if "packet_sizes" not in track:
+        if "packet_counts" in track or "rejected_positions" in track:
+            raise ValueError("packet trace without sizes")
+        return
+    sizes = track["packet_sizes"]
+    values = [integer(sizes, k) for k in ("raw_frames", "rejected_frames", "minimum", "maximum", "changes")]
+    raw, dropped, low, high, changes = values
+    if result["coverage"] is None:
+        raise ValueError("packet sizes without clock coverage")
+    accepted = result["coverage"]["accepted"]
+    if "packet_counts" not in track:
+        # Earlier saved JSON retained frame totals but omitted packet counts.
+        if ("rejected_positions" in track or raw != accepted+dropped or not 1 <= low <= high <= 9600
+                or bool(changes) != (low != high) or changes >= raw//low
+                or any(n and (n+high-1)//high > n//low for n in (accepted, dropped))):
+            raise ValueError("inconsistent legacy packet sizes")
+    else:
+        counts = track["packet_counts"]
+        packets, rejected = integer(counts, "raw", 1), integer(counts, "rejected")
+        checked_sizes("input", packets, rejected, accepted, *values)
+        if ("runnable_waits" in result and result["runnable_waits"]["packets"] != packets
+                or result["resyncs"] >= packets-rejected):
+            raise ValueError("packet totals disagree with trace")
+        result["packet_counts"] = dict(raw=packets, rejected=rejected)
+        if "rejected_positions" in track:
+            result["rejected_samples"] = rejected_samples(dict(rejected_frames=dropped,
+                                                               rejected_positions=track["rejected_positions"]))
+            result["rejected_positions"] = track["rejected_positions"].copy()
+    result["packet_sizes"] = dict(raw_frames=raw, rejected_frames=dropped, minimum=low, maximum=high,
+                                  changes=changes)
+
+
 def track_summary(track, mixed):
     missing = integer(track, "missing")
     loss = {kind: integer(track, kind) for kind in ("expired", "holes", "underrun")}
@@ -153,6 +189,7 @@ def track_summary(track, mixed):
             raise ValueError("inconsistent clock coverage")
         result["coverage"] = dict(accepted=accepted, interrupted=interrupted, pending=pending,
                                   measured_percent=100*measured/accepted)
+    packet_summary(track, result)
     return result
 
 
@@ -186,6 +223,10 @@ def capture(report, *, baseline):
     if baseline and (seconds < 3600 or frames < HOUR):
         needs.append("short_mix")
     tracks = {name: track_summary(report[name], frames) for name in INPUTS}
+    for field in ("packet_sizes", "packet_counts", "rejected_positions"):
+        observed = [field in tracks[name] for name in INPUTS]
+        if any(observed) and (not all(observed) or report.get("report_type") is not None):
+            raise ValueError("inconsistent dual-input packet evidence")
     # Both PipeWire inputs share the trace setting within one take. A new
     # selection can have a different setting from the original baseline.
     traced = [name for name in INPUTS if "runnable_waits" in tracks[name]]

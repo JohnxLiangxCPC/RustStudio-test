@@ -23,6 +23,62 @@ def fixture(seconds=3600):
     return row
 
 
+class DevicePacketReview(unittest.TestCase):
+    system = ("system packet sizes: 172800608 raw frames, 128 rejected frames, min 128, max 480, 2 changes\n"
+              "system rejected positions: 1 consumed, 2 expired, 3 holes, 4 beyond, 8 equal, "
+              "10 left differs, 20 right differs, 80 both differ\n")
+    mic = ("microphone packet sizes: 172800480 raw frames, 0 rejected frames, min 480, max 480, 0 changes\n"
+           "microphone rejected positions: 0 consumed, 0 expired, 0 holes, 0 beyond, 0 equal, "
+           "0 left differs, 0 right differs, 0 both differ\n")
+
+    def sample(self, text=None):
+        from probe_packets import attach_packets
+        row = fixture()
+        for name, rejected in (("system", 1), ("microphone", 0)):
+            attach_packets(row[name], self.system+self.mic if text is None else text,
+                           name, 360001+rejected, rejected, False)
+        return row
+
+    def test_rejected_frames_are_never_added_to_mixed_loss(self):
+        row = self.sample()
+        result = review(row, "synthetic")["baseline"]
+        self.assertEqual(result["any_missing"], 0)
+        system, mic = (result["tracks"][k] for k in ("system", "microphone"))
+        self.assertEqual(system["packet_counts"], dict(raw=360002, rejected=1))
+        self.assertEqual(system["packet_sizes"]["rejected_frames"], 128)
+        self.assertEqual(system["rejected_samples"], dict(comparable=118, different=110, unavailable=10))
+        self.assertEqual(system["rejected_positions"]["holes"], 3)
+        self.assertEqual(mic["rejected_samples"], dict(comparable=0, different=0, unavailable=0))
+        for name in ("system", "microphone"):
+            row[name].pop("rejected_positions")
+            row[name].pop("packet_counts")
+        legacy = review(row, "synthetic")["baseline"]["tracks"]["system"]
+        self.assertEqual(legacy["packet_sizes"], system["packet_sizes"])
+        self.assertNotIn("rejected_samples", legacy)
+        self.assertNotIn("packet_counts", legacy)
+
+    def test_malformed_or_unpaired_evidence_is_not_a_measured_zero(self):
+        from probe_packets import attach_packets
+        text = self.system+self.mic
+        for bad in (text+self.mic, text.replace("80 both", "81 both"), text.replace("172800608", "172800609"),
+                    text.replace("system rejected positions", "missing"), text.replace("2 changes", "0 changes")):
+            with self.assertRaises(ValueError):
+                self.sample(bad)
+        with self.assertRaises(ValueError):
+            attach_packets(fixture()["system"], text, "system", 360002, 1, True)
+        for field in ("packet_sizes", "packet_counts", "rejected_positions"):
+            row = self.sample()
+            row["system"].pop(field)
+            with self.assertRaises(ValueError):
+                review(row, "unknown")
+        for field, key, value in (("packet_counts", "rejected", 2), ("rejected_positions", "consumed", True),
+                                  ("rejected_positions", "beyond", 5), ("packet_sizes", "raw_frames", 0)):
+            row = self.sample()
+            row["system"][field][key] = value
+            with self.assertRaises(ValueError):
+                review(row, "unknown")
+
+
 class WorkerClock(unittest.TestCase):
     line = "PipeWire probe worker: elapsed 4000000000 ns, CPU 80000000 ns, runnable wait 12000000 ns, timeslices 420"
 

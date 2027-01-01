@@ -1,100 +1,26 @@
-name: Verify pre-gain silence across interrupted and saved Lite recordings
+name: Verify device clock acceptance and rejection evidence separately from mixer loss
 on:
   push:
-    branches: [probe/lite-stereo-862-20270101]
+    branches: [probe/device-rejected-863-20270101]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  lite:
+  retry:
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Install Linux development libraries
-        timeout-minutes: 9
-        run: |
-          sudo timeout 85 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo "::warning::Trying preinstalled indexes"
-          sudo timeout 225 apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Check the return verifier
-        working-directory: benches
-        run: |
-          set -o pipefail
-          python3 -B -m unittest test_lite_pause_retry test_lite_steady 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Format the return report
-        run: |
-          rustfmt --edition 2024 --check apps/studio-cli/src/control/mix_returns.rs | tee "$RUNNER_TEMP/fmt" || {
-            head -50 "$RUNNER_TEMP/fmt" | paste -sd '|' | sed 's/^/::error::/'
-            exit 1
-          }
-      - name: Build Lite with release optimizations
-        run: |
-          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
-          #!/bin/bash
-          set -e
-          install -m755 "$1" "$RUNNER_TEMP/lite"
-          exec "$@"
-          RUNNER
-          chmod +x "$RUNNER_TEMP/keep-test"
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
-          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::
-
-          "$RUNNER_TEMP/lite" audio_report:: | grep 'test result:' | sed 's/^/::notice::/'
-          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
-          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
-      - name: Build test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Verify stereo returns against PCM and MP4 boundaries
+      - name: Check strict recording and scheduling evidence
         shell: bash
         run: |
-          failed=0
-          docker run --rm -i \
-            -v "$RUNNER_TEMP/lite:/lite:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
-              failed=0
-              /lite --exact lite_session --list | grep "^lite_session: test"
-              cd /project/benches
-              python3 -B - <<PYTEST
-          from pathlib import Path
-          import json
-          import traceback
-          from lite_pause_retry import run
-          errors=0
-          for case,order in (("mic","left"),("system","right"),("mic","parallel"),("system","parallel")):
-              try:
-                  row=run(Path("/lite"),Path("/portal"),case,aac_edits=True,two_files=True,cut_delay_ms=640,cut_order=order,return_tones=True)
-                  assert row["stage"]=="complete"
-                  result=dict(case=case,order=order)
-                  for key in ("archived","saved"):
-                      part=row[key]
-                      assert part["files"]==2
-                      assert part["saved_return"]["inside"]==480
-                      result[key]={k:part[k] for k in ("files","pictures","return_zeros","received_silence","wait_sources")}
-                      assert part["recovered_wait"]["end"]+1600==48000+part["return_audio"]["cut_delta"]
-                  print("::notice::"+json.dumps(result,separators=(",",":")),flush=True)
-              except Exception as error:
-                  errors+=1
-                  print("::error::"+json.dumps(dict(failure=type(error).__name__,case=case,order=order,
-                      where=[(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)[-6:]],
-                      reason=str(error)[:180] if isinstance(error,(KeyError,ValueError,TypeError)) else "")),flush=True)
-          raise SystemExit(int(errors>0))
-          PYTEST
-            ' 2> "$RUNNER_TEMP/errors" || failed=1
-          if test "$failed" -ne 0; then
-            tail -4 "$RUNNER_TEMP/errors" | cut -c1-130 | sed 's/^/::error::/'
+          cd benches
+          python3 -B -m unittest test_audio_device_review test_clock_rejections test_numbered_silence test_numbered_startup test_lite_pause_retry 2>&1 | tee "$RUNNER_TEMP/tests" || {
+            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
-          fi
+          }
+          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
