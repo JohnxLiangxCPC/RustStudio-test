@@ -35,6 +35,8 @@ class PlayerReturn(TestCase):
                 stable_tail(dict(audio(), windows=count), 104*480 if count == 104 else 52800)
 
     def test_only_shorter_player_requests(self):
+        with self.assertRaisesRegex(ValueError, "second period setting"):
+            run(None, None, 512, 128, hold_second=1)
         for a, b in ((128, 256), (256, 256), (512, 512), (512, 1), (256.0, 128), (256, 128.0)):
             with self.assertRaisesRegex(ValueError, "shorter"):
                 run(None, None, a, b)

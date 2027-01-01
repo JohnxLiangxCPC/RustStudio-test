@@ -443,6 +443,14 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             if any(second_graph[k][1] == graph[k][1] for k in NODES):
                 raise ValueError("first capture node survived reselection")
             row["owners"].append(verify_locks(json.loads(dump()), True))
+            if row.get("temporary_playback"):
+                if first_partial(folder, wait) == first:
+                    raise ValueError("player trial reused the first folder")
+                time.sleep(.28)
+                set_period(row["middle_period"])
+                time.sleep(.25)
+                row["active_owners"] = verify_locks(json.loads(dump()), True)
+                set_period(row["lite_compare"])
             if row.get("pause_held"):
                 if first_partial(folder, wait) == first:
                     raise ValueError("second take reused the first folder")
@@ -478,7 +486,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
         if len(advice) != 2:
             raise ValueError("missing playback advice counters")
         for index, take in enumerate(row["takes"]):
-            # This fixture leaves both links up and only pauses the recorder.
+            # Both capture links stay up during the stimulus.
             request = row["second_request"] if index else 960
             expected = sum(loss > 0 and int(size.split("–")[-1]) < request
                            for loss, size in zip(take["holes"][:2], take["packets"], strict=True))
