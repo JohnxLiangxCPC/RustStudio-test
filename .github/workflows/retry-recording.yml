@@ -1,94 +1,113 @@
-name: Verify unknown wait accounting and repeated starts on Lite comparisons
+name: Replay startup schedules and independently count received and absent samples
 on:
   push:
-    branches: [probe/lite-wait-status-856-20270101]
+    branches: [probe/verify-startup-857-20270101]
 permissions:
   contents: read
+  checks: read
+  actions: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  lite:
+  retry:
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Install Linux development libraries
-        timeout-minutes: 9
-        run: |
-          sudo timeout 85 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo "::warning::Trying preinstalled indexes"
-          sudo timeout 225 apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-      - name: Check packet and lock reports
-        working-directory: benches
-        run: |
-          set -o pipefail
-          python3 -B -m unittest test_lite_compare test_capture_slice 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
-          grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
-      - name: Format the comparison
-        run: |
-          rustfmt --edition 2024 --check apps/desktop/src/audio_report/comparison.rs | tee "$RUNNER_TEMP/fmt" || {
-            head -50 "$RUNNER_TEMP/fmt" | paste -sd '|' | sed 's/^/::error::/'
-            exit 1
-          }
-      - name: Build Lite with release optimizations
-        run: |
-          cat > "$RUNNER_TEMP/keep-test" <<'RUNNER'
-          #!/bin/bash
-          set -e
-          install -m755 "$1" "$RUNNER_TEMP/lite"
-          exec "$@"
-          RUNNER
-          chmod +x "$RUNNER_TEMP/keep-test"
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/keep-test"
-          python3 .github/cargo-check.py test --locked --release -p desktop --bin desktop --features linux-recording -- audio_report::comparison::tests
-
-          "$RUNNER_TEMP/lite" audio_report::comparison::tests | grep 'test result:' | sed 's/^/::notice::/'
-          "$RUNNER_TEMP/lite" --list --exact lite_session | grep '^lite_session: test' | sed 's/^/::notice::/'
-          test -x "$RUNNER_TEMP/lite" || { echo "::error::Cargo did not invoke Lite runner"; exit 1; }
-      - name: Build test portal
-        run: |
-          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Compare decoded Lite saves with the measured packet periods
+      - name: Check strict recording and scheduling evidence
         shell: bash
         run: |
-          failed=0
-          docker run --rm -i \
-            -v "$RUNNER_TEMP/lite:/lite:ro" \
-            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
-            -v "$PWD/benches:/project/benches:ro" \
-            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
-            debian:trixie-slim sh -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
-              failed=0
-              /lite --exact lite_session --list | grep "^lite_session: test"
-              cd /project/benches
-              python3 -B - <<PYTEST
-          from pathlib import Path
-          import json
-          import traceback
-          from lite_compare import run
-          for frames,second,normal in ((128,None,True),(128,256,True),(256,128,True)):
-              try:
-                  row=run(Path("/lite"), Path("/portal"), frames, repeat_period=second, short_second=second is None, uninterrupted=normal)
-                  assert ("pause" not in row)==normal and "second_pause" not in row
-                  assert [t["packets"] for t in row["takes"]]==[[str(x)]*2 for x in (frames,second or frames)]
-                  print("::notice::pair "+json.dumps(dict(normal=normal,holes=[t["holes"] for t in row["takes"]],packets=[t["packets"] for t in row["takes"]],pictures=[t["decoded"]["pictures"] for t in row["takes"]])))
-                  print("::notice::repeat counts "+json.dumps([t["rejected_repeats"] for t in row["takes"]]))
-              except Exception as exc:
-                  for info in traceback.extract_tb(exc.__traceback__)[-6:]:
-                      print("::error::"+Path(info.filename).name+" "+str(info.lineno)+" "+info.name)
-                  if type(exc)==ValueError:
-                      print("::error::"+str(exc)[:150])
-                  raise
-          PYTEST
-            ' 2> "$RUNNER_TEMP/errors" || failed=1
-          if test "$failed" -ne 0; then
-            tail -4 "$RUNNER_TEMP/errors" | cut -c1-130 | sed 's/^/::error::/'
+          cd benches
+          python3 -B -m unittest test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_route test_numbered_player test_numbered_silence test_numbered_channels test_numbered_zero_reads test_numbered_gaps test_numbered_returns test_numbered_return_report test_numbered_coverage test_clock_rejections test_recording_xruns test_worker_trace_pair test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
+            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
-          fi
+          }
+          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Read synthetic measurements 164720410658
+        id: source164720410658
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164720410658" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'c058cbf8af5657d81b5a1bd692e9d6fea027759d failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164720410658/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164720410658
+        if: always() && steps.source164720410658.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,5):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          import traceback,subprocess
+          from numbered_startup import report
+          try:
+              path=folder/"recordings.json"
+              path.write_text(json.dumps(dict(takes=rows)))
+              checked=report(rows)
+              cli=json.loads(subprocess.check_output([sys.executable,"-B","benches/numbered_startup.py",str(path)]))
+              assert checked==cli
+              assert [r["mode"] for r in checked]=="inherited native native inherited".split()
+              from fractions import Fraction
+              from numbered_return_report import report as external
+              try:
+                  external(rows)
+              except ValueError as e:
+                  assert "post-start" in str(e)
+              else:
+                  raise AssertionError("accepted startup as a post-start control")
+              for r,t in zip(checked,rows,strict=True):
+                  good=t["stage"]=="complete"
+                  assert r["continuous_clock"]==good
+                  raw=t["cycles" if good else "packets"]
+                  lost=[]
+                  for name in ("system","microphone"):
+                      one=raw[name]
+                      points={n for v in one["losses"] for n in range(v["start"],v["start"]+v["frames"])}
+                      assert len(points)==t["capture"][name]
+                      lost.append(points)
+                      assert r["raw"][name]["gap_frames"]==sum(v["frames"] for v in one["gaps"])
+                      history=t["rejections"][name]
+                      assert r["raw"][name]["rejected"]==128*len(history["rows"])==t["input_sizes"][name]["rejected_frames"]
+                      if good:
+                          assert r["interval_xruns"][name]==one["worker_xruns"]
+                  data=t["numbered_returns"]
+                  silent=set()
+                  best=None
+                  for v in data["zero_reads"]["runs"]:
+                      if v["mask"]==3 and v["read"]["both"]==128*v["count"]:
+                          silent.update(range(v["start"],v["start"]+128*v["count"]))
+                          if best is None or v["count"]>best["count"]:
+                              best=v
+                  assert not lost[0]&silent
+                  assert r["longest_received"]==(dict(packet=best["packet"],count=best["count"],start=best["start"],frames=128*best["count"]) if best else None)
+                  assert len(r["aac_silence"])==sum(v["mask"]==3 for v in data["zero_reads"]["runs"])
+                  for k,points in [("system_only",lost[0]-lost[1]),("microphone_only",lost[1]-lost[0]),("shared",lost[1]&lost[0]),("received_system_silence",silent)]:
+                      first=sum(i<48000 for i in points)
+                      assert r["mix"]["first_second"][k]==first and r["mix"]["remaining"][k]==len(points)-first
+                  life=t["capture_lifetime"]
+                  sample=t["capture_schedule"]
+                  for scope,n,lo,hi in [("lifetime",life["runnable_wait_ns"],life["elapsed_ns"],life["elapsed_ns"]),("interval",sample["wait_ns"],sample["inner_ns"],sample["outer_ns"])]:
+                      pair=r["worker"][scope+"_wait_ms_s"]
+                      if not n:
+                          assert pair is None
+                          continue
+                      lower,upper=map(lambda f:Fraction(str(f)),pair)
+                      assert lower<=Fraction(1000*n,hi)<=Fraction(1000*n,lo)<=upper
+                      assert lower+Fraction(1,1000)>Fraction(1000*n,hi) and upper-Fraction(1,1000)<Fraction(1000*n,lo)
+                  print("::notice::startup",r["take"],r["mode"],r["stage"],r["worker"],r["route_xruns"],r["mix"],r["longest_received"])
+                  print("::notice::edges",r["take"],[(k,v["gap_frames"],v["rejected"],len(v["events"])) for k,v in r["raw"].items()],t["capture_slice"],t["priority"]["frames"])
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-8:]:
+                  print("::error::"+line[:250])
+              raise
+          PY
