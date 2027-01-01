@@ -68,6 +68,16 @@ def accepted_runs(packets):
     return runs
 
 
+def longest_received(runs):
+    """Reconstruct the first maximum from accepted packets and all pre-gain buckets."""
+    complete = [r for r in runs if r["mask"] == 3 and r["read"]["both"] == r["count"]*PACKET]
+    if not complete:
+        return None
+    first = max(complete, key=lambda r: r["count"])
+    return dict(packet=first["packet"], count=first["count"], start=first["start"],
+                frames=first["count"]*PACKET)
+
+
 def capture(text, data, sizes, records, lower, upper):
     zero = zero_packets(text, "system")
     expected = masks(data)
@@ -119,7 +129,20 @@ def capture(text, data, sizes, records, lower, upper):
         run["read"] = pre_gain_span(text, "system", run["packet"], run["count"]*PACKET)
         if run["read"] is None:
             raise ValueError("partial pre-gain observation")
-    return dict(packets=packets, runs=runs)
+    result = dict(packets=packets, runs=runs)
+    # Older fixtures did not print a summary. Never infer it was emitted.
+    lines = re.findall(r"^system longest retained stereo silence(.*)$", text, re.M)
+    if lines:
+        line, = lines
+        match = re.fullmatch(r": packet (\d+) count (\d+), start (-?\d+) frames (\d+)\. "
+                             r"Both channels were zero before gain at every position, with no missing frames\.", line)
+        if not match:
+            raise ValueError("invalid stereo silence summary")
+        row = dict(zip(("packet", "count", "start", "frames"), map(int, match.groups()), strict=True))
+        if row != longest_received(runs):
+            raise ValueError("stereo silence disagrees with pre-gain reads")
+        result["longest_received"] = row
+    return result
 
 
 def check_rejection(row, start, step, offset):
@@ -165,5 +188,12 @@ def summarize(data, refused):
                 or sum(read.values()) != raw["count"]*PACKET):
             raise ValueError("zero read counts disagree")
         counts.update(read)
-    return dict(raw=len(packets), rejected=sum(p in refused for p in expected),
-                counter_edges=dict(totals), pre_gain=dict(counts))
+    result = dict(raw=len(packets), rejected=sum(p in refused for p in expected),
+                  counter_edges=dict(totals), pre_gain=dict(counts))
+    if "longest_received" in evidence:
+        row = evidence["longest_received"]
+        if (not isinstance(row, dict) or any(type(v) is not int for v in row.values())
+                or row != longest_received(evidence["runs"])):
+            raise ValueError("invalid retained stereo silence")
+        result["longest_received"] = row
+    return result

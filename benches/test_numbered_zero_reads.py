@@ -2,7 +2,7 @@
 from copy import deepcopy
 from unittest import TestCase
 
-from numbered_zero_reads import accepted_runs, capture, mix_window, summarize
+from numbered_zero_reads import accepted_runs, capture, longest_received, mix_window, summarize
 from worker_trace_pair import NODES
 
 TEXT = """system: 500/500 aligned frames, rejected 0, latest rate unavailable
@@ -31,6 +31,28 @@ def sample(text=TEXT, records=None):
 
 
 class ZeroReads(TestCase):
+    def test_first_longest_fully_observed_stereo_silence(self):
+        line = ("\nsystem longest retained stereo silence: packet 3 count 1, start 384 frames 128. "
+                "Both channels were zero before gain at every position, with no missing frames.")
+        full = TEXT.replace("neither 1, left 2, right 3, both 100, missing 4, unchecked 18",
+                            "neither 0, left 0, right 0, both 128, missing 0, unchecked 0")
+        self.assertNotIn("longest_received", summarize(sample(full), {}))
+        data = sample(full+line)
+        self.assertEqual(summarize(data, {})["longest_received"], dict(packet=3, count=1, start=384, frames=128))
+        for bad in (TEXT+line, full+line+line, full+line[:-1], full+line.replace("384", "385")):
+            with self.assertRaises(ValueError):
+                sample(bad)
+        for key, value in (("packet", 4), ("count", True), ("start", 0), ("frames", 256)):
+            bad = deepcopy(data)
+            bad["zero_reads"]["longest_received"][key] = value
+            with self.assertRaises(ValueError):
+                summarize(bad, {})
+
+    def test_longest_tie_is_in_delivery_order(self):
+        runs = [dict(packet=p, start=s, count=n, mask=m, read=dict(both=n*128))
+                for p,s,n,m in [(1, 0, 1, 3), (5, 700, 2, 3), (8, 400, 2, 3), (20, 900, 3, 1)]]
+        self.assertEqual(longest_received(runs), dict(packet=5, count=2, start=700, frames=256))
+
     def test_measure_delivery_and_read_independently(self):
         data = sample()
         self.assertEqual(data["zero_reads"]["packets"][0]["xruns"],
