@@ -38,7 +38,7 @@ system clock rejection: packet 4 starts 192 for 128 frames, cycle 48256, steps s
                 rejected(original+"\n"+changes.replace(before, after), "system", sizes)
 
     decisions = """
-system input: 9 packets, forward gaps 1
+system input: 9 packets, forward gaps 1, largest 128
 system missing frames: expired 0, holes 128, underrun 4
 system late after underrun: 4 frames, behind cursor 1..=480 4, 481..=2400 0, 2401..=9600 0
 system gap buffer: 0 prior 128 frames held 1 ns, next dequeue 5 ns after return

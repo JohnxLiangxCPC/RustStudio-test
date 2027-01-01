@@ -1,7 +1,7 @@
 name: Verify gap neighbors against the bounded rejection trace
 on:
   push:
-    branches: [probe/admission-907-20270101]
+    branches: [probe/admission-908-20270101]
 permissions:
   contents: read
 env:
