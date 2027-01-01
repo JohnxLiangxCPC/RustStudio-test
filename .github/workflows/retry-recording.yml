@@ -1,7 +1,7 @@
-name: Verify saved packet length recovery under H264 load
+name: Check natural packet recovery when a low latency player closes
 on:
   push:
-    branches: [probe/return-880-20270101]
+    branches: [probe/player-881-20270101]
 permissions:
   contents: read
 env:
@@ -26,7 +26,7 @@ jobs:
         working-directory: benches
         run: |
           set -o pipefail
-          python3 -B -m unittest test_lite_compare test_capture_slice 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
+          python3 -B -m unittest test_lite_player_return test_lite_compare test_capture_slice 2>&1 | tee "$RUNNER_TEMP/result" || { tail -15 "$RUNNER_TEMP/result" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/result" | sed 's/^/::notice::/'
       - name: Format the comparison
         run: |
@@ -72,24 +72,18 @@ jobs:
           from pathlib import Path
           import json
           import traceback
-          from lite_compare import run
-          from contextlib import ExitStack
-          from cut_pressure import Load,frame_count
-          for frames,middle,normal in ((128,256,True),(256,128,True),(512,128,True),(128,512,False)):
+          from lite_player_return import run
+          for initial,middle in ((256,128),(512,256),(512,128)):
               try:
-                  with ExitStack() as stack:
-                      load=Load(stack,0,True,None,unpinned=True,encoder_nice=0)
-                      before=frame_count(load.progress)
-                      row=run(Path("/lite"),Path("/portal"),frames,middle_period=middle,uninterrupted=normal)
-                      encoded=frame_count(load.progress)-before
-                      assert encoded>0 and load.encoder.poll() is None
-                  assert ("pause" not in row)==normal and "second_pause" not in row
+                  row=run(Path("/lite"),Path("/portal"),initial,middle)
                   a,b=row["takes"]
                   assert all(x["middle_packets"]>0 for x in a["lengths"])
                   assert all(x["middle_packets"]==0 for x in b["lengths"])
                   assert ("shared_change" in b)==bool(a["holes"][2] or b["holes"][2])
-                  print("::notice::return",frames,middle,normal,encoded,a["lengths"])
-                  print("::notice::saves",[(t["decoded"]["pictures"],t["holes"],t["rejected_repeats"],t["packets"]) for t in row["takes"]])
+                  print("::notice::negotiated",initial,middle,row["load_frames"],a["lengths"])
+                  for t in (a,b):
+                      d=t["decoded"]
+                      print("::notice::saved",t["packets"],d["pictures"],d["segments"],d["tone_path"],t["holes"],t["rejected_repeats"],d["weak"])
               except Exception as exc:
                   for info in traceback.extract_tb(exc.__traceback__)[-6:]:
                       print("::error::"+Path(info.filename).name+" "+str(info.lineno)+" "+info.name)

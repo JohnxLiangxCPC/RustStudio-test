@@ -1616,7 +1616,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
 
         write_tone(tone, row.get("system_hz", 660))
         mic_port = "tone-mic:capture"
-        player = start(["pw-play", "--target", "0", tone], audio)
+        playback = ["pw-play", "--target", "0"]
+        if row.get("temporary_playback"):
+            playback.extend(["--latency", str(row["lite_compare"])])
+        player = start([*playback, tone], audio)
         source = wait_for(player, lambda: nodes(audio).get("pw-play"))
         run(audio, "pw-cli", "set-param", str(source[0]), "PortConfig", PORTS.replace("Input", "Output"))
         link("pw-play:output", "test-output:playback")
@@ -1732,7 +1735,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             audio.pop("RUSTSTUDIO_PRIVATE_REPEAT_LOCK", None)
             if row.get("hold_second"):
                 audio["RUSTSTUDIO_PRIVATE_REPEAT_LOCK"] = "1"
-            else:
+            elif not row.get("temporary_playback"):
                 run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(period))
             row["stage"] = "compare-saves"
             folder.mkdir()
@@ -1748,7 +1751,13 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             def set_period(frames):
                 run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(frames))
 
-            exercise(row, folder, proc, log, connect, wait, lambda: run(audio, "pw-dump"), inspect, portal, cli,
+            read_take = inspect
+            if row.get("temporary_playback"):
+                from functools import partial
+                from lite_player_return import player_switch, stable_tail
+                set_period = player_switch(row, folder, start, run, nodes, link, audio, root, wait, player)
+                read_take = partial(inspect, on_audio=stable_tail)
+            exercise(row, folder, proc, log, connect, wait, lambda: run(audio, "pw-dump"), read_take, portal, cli,
                      set_period=set_period)
             row["stage"] = "complete"
             return
