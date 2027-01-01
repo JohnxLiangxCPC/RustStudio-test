@@ -275,7 +275,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
           temporary_player=None, lock_period=False, recorder_lock=False, player_first=False,
           recorder_nice=None, no_gap_trace=False, expect_first=None, server_pause_ms=None, paired_workers=False,
           paired_delay_us=None, encoder_batch=False, capture_slice=None, no_profiler=False,
-          trace_driver_timers=False, player_pause_ms=None, packet_clocks_only=False):
+          trace_driver_timers=False, player_pause_ms=None, packet_clocks_only=False, numbered_returns=False):
     from cut_pressure import Load
     from native_priority import recorder_error
     if packet_clocks_only:
@@ -319,6 +319,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                      and quantum is None and expect_first == "system" and encoder_fps == 30
                      and not (trace_wakeups or trace_encoder or trace_driver_timers
                               or decode_audio_gaps or aac_edits or gst_aac))
+    if numbered_returns and not cycle_control:
+        raise ValueError("numbered returns require the loaded 128-frame cycle control")
     if capture_slice is not None and (capture_slice not in ("inherited", "short", "native", "100us")
                                       or (capture_slice == "100us" and not cycle_control)
                                       or (capture_slice == "native" and paired_workers
@@ -404,8 +406,12 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         node = wait_for(source, lambda: nodes(video).get("studio-mock"))[0]
         report["stage"] = "playback"
         tone = root / "tone.wav"
-        run(audio, "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-            "sine=frequency=660:sample_rate=48000:duration=100", "-ac", "2", tone)
+        if numbered_returns:
+            from numbered_returns import numbered_wave
+            numbered_wave(tone)
+        else:
+            run(audio, "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                "sine=frequency=660:sample_rate=48000:duration=100", "-ac", "2", tone)
         if temporary_player is not None:
             silence = root / "silence.wav"
             run(audio, "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
@@ -444,6 +450,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             client = logging_env(client, 3)
         from full_hd_lock import locked_client, verify_locks
         capture = locked_client(root, client) if lock_period else client
+        if numbered_returns:
+            capture = dict(capture, RUSTSTUDIO_PRIVATE_NUMBERED_RETURNS="1")
         scenario = "trace-edits" if aac_edits else "trace-segments"
         if no_gap_trace:
             scenario = "short-audio-slice" if capture_slice == "native" else "segments"
@@ -607,6 +615,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             report[key] = dict(requested_ms=server_pause_ms or player_pause_ms,
                                **describe(audio_stop, points[0][1], points[1][0], text))
         report["input_sizes"] = input_sizes(text)
+        if numbered_returns:
+            from numbered_returns import parse
+            report["numbered_returns"] = parse(text, report["input_sizes"]["system"])
         report["playback_hints"] = recording_hints(output, diagnostics, report["input_sizes"])
         output, _ = source.communicate(timeout=4)
         match = re.fullmatch(r"slots=(\d+) frames=(\d+) busy=(\d+)\s*", output)
@@ -952,6 +963,8 @@ if __name__ == "__main__":
                         help="skip pw-profiler for ordinary negotiated recordings and read worker counters twice")
     parser.add_argument("--no-gap-trace", action="store_true",
                         help="record without --trace-gaps and verify the ordinary summary")
+    parser.add_argument("--numbered-returns", action="store_true",
+                        help="label synthetic system packets in the 128-frame loaded cycle control")
     parser.add_argument("--trace-cycles", action="store_true",
                         help="match individual mixer gaps to packet dispatch and driver cycles")
     parser.add_argument("--trace-driver-timers", action="store_true",
@@ -1022,7 +1035,7 @@ if __name__ == "__main__":
               server_pause_ms=args.audio_server_pause_ms, player_pause_ms=args.audio_player_pause_ms,
               paired_workers=args.paired_workers,
               paired_delay_us=args.paired_delay_us, capture_slice=args.capture_slice, no_profiler=args.no_profiler,
-              packet_clocks_only=args.packet_clocks_only)
+              packet_clocks_only=args.packet_clocks_only, numbered_returns=args.numbered_returns)
     finally:
         print(json.dumps(result, separators=(",", ":")), flush=True)
     if args.require_complete_audio and result["capture"]["missing"]:
