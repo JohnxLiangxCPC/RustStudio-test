@@ -110,6 +110,16 @@ fn mixer_deadline_includes_the_tail_carried_into_the_next_picture() {
                 stats.repeat_positions,
                 Some(if consumed { [0, 0, 128] } else { [0, 128, 0] })
             );
+            // The device-free benchmark consumes the same summary lines as
+            // a live recorder. Emit no PCM or absolute timestamps.
+            let mut summary = Vec::new();
+            mixer.stats.write_dequeue(&mut summary, "system").unwrap();
+            println!("\nrepeat fixture {step} {written} {returned}");
+            for line in std::str::from_utf8(&summary).unwrap().lines() {
+                if line.starts_with("system rejected repeat") {
+                    println!("{line}");
+                }
+            }
             assert_eq!(mixer.buffers[0].corrected_end(), Some(FOLLOW as u64));
             mixer.finish();
             mixer.render(&mut audio, &mut output[written..], step);
