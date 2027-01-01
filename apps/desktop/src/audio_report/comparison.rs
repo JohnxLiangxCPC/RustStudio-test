@@ -381,11 +381,22 @@ fn combined_change(previous: Saved, current: Saved) -> Option<String> {
     // A lower union can conceal higher loss on one of the two inputs.
     let [system, mic] =
         [0, 1].map(|i| rate_change(previous, current, previous.holes[i], current.holes[i]));
-    Some(format!(
+    let mut text = format!(
         "Either input (overlap counted once)  ·  {} → {} ms/min  ·  {change}\nSystem {system}  ·  Mic {mic}",
         previous.rate(before),
         current.rate(after)
-    ))
+    );
+    if previous.shared > 0 || current.shared > 0 {
+        let overlap = rate_change(previous, current, previous.shared, current.shared);
+        write!(
+            text,
+            "\nBoth inputs together  ·  {} → {} ms/min  ·  {overlap}",
+            previous.rate(previous.shared),
+            current.rate(current.shared)
+        )
+        .unwrap();
+    }
+    Some(text)
 }
 
 fn report(previous: Saved, current: Saved) -> String {
@@ -1167,11 +1178,27 @@ mod tests {
         history.push(Some(take(96_000, [144, 144], 144)));
         let text = copy_comparison(&mut app, egui::vec2(360.0, 680.0));
         assert!(text.contains("150.00 → 90.00 ms/min  ·  down 60.00 ms/min"));
+        assert!(text.contains("Both inputs together  ·  30.00 → 90.00 ms/min  ·  up 60.00 ms/min"));
         assert_eq!(
             text.lines().nth(2),
             Some("System up 30.00 ms/min  ·  Mic down 30.00 ms/min")
         );
         assert!(!app.audio_report().contains("System up"));
+    }
+
+    #[test]
+    fn compare_simultaneous_gaps_independently_of_the_union() {
+        let single = take(48_000, [48, 0], 0);
+        let shared = take(96_000, [96, 96], 96);
+        let line = "Both inputs together  ·  ";
+        assert!(!report(single, single).contains(line));
+        assert!(report(shared, single).contains("60.00 → 0.00 ms/min  ·  down 60.00 ms/min"));
+        let equal = report(shared, take(48_000, [48, 48], 48));
+        assert!(equal.contains("Both inputs together  ·  60.00 → 60.00 ms/min  ·  unchanged"));
+        let a = take(u64::MAX, [2, 2], 1);
+        let b = take(u64::MAX, [2, 2], 2);
+        assert!(report(a, b).contains("Both inputs together  ·  <0.01 → <0.01 ms/min  ·  up <0.01"));
+        assert!(combined_change(shared, take(48_000, [0, 48], 48)).is_none());
     }
 
     #[test]

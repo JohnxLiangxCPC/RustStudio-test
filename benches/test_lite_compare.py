@@ -274,6 +274,19 @@ class CompareSaved(unittest.TestCase):
         result = check(REPORT, ["a", "b"], self.inspect)
         self.assertEqual([r["holes"] for r in result], [[48, 96, 24], [0, 0, 0]])
 
+    def test_shared_change_tracks_the_saved_intersection_in_clipboard_order(self):
+        anchor = "Lite comparison Previous"
+        tag = "Both inputs together  ·  30.00 → 0.00 ms/min  ·  down 30.00 ms/min"
+        line = "Lite comparison "+tag+"\n"
+        text = REPORT.replace(anchor, line+anchor)
+        result = check(text, ["a", "b"], self.inspect)
+        self.assertEqual(result[1]["shared_change"], tag)
+        self.assertNotIn("shared_change", check(REPORT, ["a", "b"], self.inspect)[1])
+        for wrong in (line*2, line.replace("down", "up"), line.replace("30.00", "150.00"),
+                      line.replace("→ 0.00", "→ 30.00")):
+            with self.assertRaises(ValueError):
+                check(text.replace(line, wrong), ["a", "b"], self.inspect)
+
     def test_combined_change_uses_each_saved_duration_and_deduplicates_shared_gaps(self):
         text = REPORT.replace("holes 0 0 0", "holes 144 144 144").replace(
             "0 frames  ·  0.00 ms/min", "144 frames  ·  90.00 ms/min").replace(
@@ -281,6 +294,9 @@ class CompareSaved(unittest.TestCase):
             "System down 60.00 ms/min  ·  Mic down 120.00", "System up 30.00 ms/min  ·  Mic down 30.00")
         result = check(text, ["a", "b"], self.inspect)
         self.assertTrue(result[1]["change"].endswith("down 60.00 ms/min"))
+        tag = "Both inputs together  ·  30.00 → 90.00 ms/min  ·  up 60.00 ms/min"
+        with_shared = text.replace("Lite comparison Previous", f"Lite comparison {tag}\nLite comparison Previous")
+        self.assertEqual(check(with_shared, ["a", "b"], self.inspect)[1]["shared_change"], tag)
         self.assertEqual(result[1]["input_changes"], "System up 30.00 ms/min  ·  Mic down 30.00 ms/min")
         for before, after in [("System up", "System down"), ("Mic down", "Mic up"), ("Mic down 30", "Mic down 60")]:
             with self.assertRaises(ValueError):

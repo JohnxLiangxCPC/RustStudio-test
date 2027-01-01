@@ -119,6 +119,8 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             and "Lite slice request 1" not in text):
         text = packet_report(text, packets)
     lines = re.findall(r"^Lite comparison (.*)$", text, re.M)
+    # Earlier clipboard reports have only the union and per-input changes.
+    shared_line = lines.pop(3) if len(lines) > 3 and lines[3].startswith("Both inputs together ") else None
     repeats = repeat_counts(text, lines)
     if hold_second:
         # The previous and latest settings belong to two separate saved controls.
@@ -154,6 +156,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     outputs = []
     combined = []
     by_input = []
+    shared_rates = []
     for index, label in enumerate(("Previous", "Latest")):
         decoded = inspect(folders[index], 30, counts[index])
         frames = decoded["pictures"] * 1600
@@ -199,6 +202,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
 
         combined.append(Fraction((sum(holes[:2])-holes[2])*60000, frames))
         by_input.append([Fraction(n*60000, frames) for n in holes[:2]])
+        shared_rates.append(Fraction(holes[2]*60000, frames))
         if single:
             system, mic, shared = holes
             expected = (f"Saved buffer gaps  ·  720p30  ·  {frames/48000:.3f} s  ·  ms/min"
@@ -265,6 +269,13 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     if lines[2] != changes:
         raise ValueError("comparison disagrees with per-input gap changes")
     outputs[1]["input_changes"] = changes
+    if shared_line is not None:
+        old, new = shared_rates
+        expected = (f"Both inputs together  ·  {display(old)} → {display(new)} ms/min"
+                    f"  ·  {delta(old, new)}")
+        if not any(shared_rates) or shared_line != expected:
+            raise ValueError("wrong simultaneous gap change")
+        outputs[1]["shared_change"] = shared_line
     change = delta(previous, latest)
     expected = (f"Either input (overlap counted once)  ·  {display(previous)} → "
                 f"{display(latest)} ms/min  ·  {change}")
