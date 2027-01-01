@@ -1,7 +1,7 @@
-name: Verify consecutive EMPTY callbacks and staggered PCM returns
+name: Distinguish malformed single polls from mismatched pairs
 on:
   push:
-    branches: [probe/separate-empty-866-20270101]
+    branches: [probe/empty-exit-867-20270101]
 permissions:
   contents: read
   checks: read
@@ -121,6 +121,16 @@ jobs:
                       poll=path["empty_poll"]
                       if path["frames"]==256:
                           assert poll is not None and path["double_clocks"]=="matched"
+                          assert poll["first"]==poll["second"]=="inside"
+                          if path["packet"]!=304:
+                              prior,=[t0 for t0 in path["timing"] if t0["offset"]==-128]
+                              a,b,c=prior["samples"]
+                              for key in ("monitor","source"):
+                                  assert a[key]["empty_poll"]==c[key]["empty_poll"]=="inside"
+                                  assert b[key]["empty_poll"] is None and c[key]["xruns"]-a[key]["xruns"]==2
+                              for key in ("system","microphone"):
+                                  assert a[key]["state"]==b[key]["state"]=="not_triggered"
+                                  assert a[key]["xruns"]==c[key]["xruns"]
                           print("::notice::paired",path["packet"],poll)
                           if path["packet"] in (304,5136):
                               split=poll["split_pcm"]
@@ -231,6 +241,16 @@ jobs:
                       poll=path["empty_poll"]
                       if path["frames"]==256:
                           assert poll is not None and path["double_clocks"]=="matched"
+                          assert poll["first"]==poll["second"]=="inside"
+                          if path["packet"]!=304:
+                              prior,=[t0 for t0 in path["timing"] if t0["offset"]==-128]
+                              a,b,c=prior["samples"]
+                              for key in ("monitor","source"):
+                                  assert a[key]["empty_poll"]==c[key]["empty_poll"]=="inside"
+                                  assert b[key]["empty_poll"] is None and c[key]["xruns"]-a[key]["xruns"]==2
+                              for key in ("system","microphone"):
+                                  assert a[key]["state"]==b[key]["state"]=="not_triggered"
+                                  assert a[key]["xruns"]==c[key]["xruns"]
                           print("::notice::paired",path["packet"],poll)
                           if path["packet"] in (304,5136):
                               split=poll["split_pcm"]

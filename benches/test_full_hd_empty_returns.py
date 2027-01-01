@@ -131,11 +131,14 @@ class RecorderClocks(unittest.TestCase):
                                                    first_empty="microphone", second_empty_wait_ns=60_000,
                                                    empty_callback_delay_ns=[69950, 70050]))
         for data, key, bad in ((cb, "before_first_ns", 7_577_999), (cb, "waits_ns", [5_500_001, 59_999, 2_000_000]),
-                               (early["last_route"], "lead_ns", 80_000), (early["last_route"], "lead_ns", 180_000)):
+                               (early["last_route"], "lead_ns", 80_000)):
             old = data[key]
             data[key] = bad
             self.assertIsNone(poll())
             data[key] = old
+        early["last_route"]["lead_ns"] = 180_000
+        with self.assertRaisesRegex(ValueError, "before its poll exit"):
+            poll()
         early.update(routes=["peer_empty", "empty_sized"], last_route=dict(index=1, lead_ns=20_000))
         self.assertIsNone(poll())
         cb.update(routes=["empty_sized", "peer_empty", "peer_pcm"], last_route=dict(index=0, lead_ns=2_120_000))
