@@ -1,11 +1,12 @@
 //! Device-free replay of four labelled deliveries in a 100 ms window.
 //! Only their labels and the repeated start are observations. Surrounding
 //! PCM, microphone, deadlines and the swapped order are controls.
-use super::super::{EndpointStats, Levels};
+use super::super::{EndpointStats, Levels, late_summary};
 use super::sample;
 use crate::playout::Audio;
 use studio_core::audio::{ClockedInput, FRAMES, RejectionStats};
 use studio_media::Stereo;
+use studio_platform::linux::audio::GraphTime;
 
 const WINDOW: usize = 10 * FRAMES;
 const SIZE: usize = 128;
@@ -29,17 +30,60 @@ struct Mixer {
 impl Mixer {
     fn push(&mut self, at: usize, source: usize, len: usize) {
         let packet: Vec<_> = (source..source + len).map(pcm).collect();
+        let clock = GraphTime {
+            cycle: at as u64,
+            ticks: at as u64,
+            rate: (1, 48_000),
+        };
+        self.stats
+            .dispatch
+            .graph
+            .observe(clock, at as u64, len as u64);
         self.stats
             .observe(&mut self.buffers[0], at as u64, &packet, false);
     }
 
     fn new() -> Self {
         let mut m = Self::default();
+        m.stats.dispatch.graph.enable_trace();
         m.stats.dispatch.rejected = Some(RejectionStats::default());
         m.buffers[1].push(0, &[MIC; WINDOW], false).unwrap();
         m.push(0, 0, GAP - SIZE);
         m.push(GAP - SIZE, GAP - SIZE, SIZE);
         m
+    }
+
+    fn report_pair(&self) {
+        let stamps = &self.stats.stamps;
+        let mut summary = Vec::new();
+        self.stats.write_dequeue(&mut summary, "system").unwrap();
+        self.stats
+            .dispatch
+            .graph
+            .write_report(&mut summary, "system", stamps.gaps, 0)
+            .unwrap();
+        println!(
+            "system: replay, rejected {}, latest rate unavailable",
+            self.stats.rejected
+        );
+        println!(
+            "system input: {} packets, forward gaps {}, widest {} frames",
+            stamps.packets, stamps.gaps, stamps.widest
+        );
+        let gaps = self.buffers[0].gaps();
+        println!(
+            "system missing frames: expired {}, holes {}, underrun {}",
+            gaps.expired, gaps.holes, gaps.underrun
+        );
+        println!("{}", late_summary("system", self.buffers[0].late_frames()));
+        for line in std::str::from_utf8(&summary).unwrap().lines() {
+            if line.starts_with("system rejected repeat")
+                || line.starts_with("system clock rejection")
+                || line.starts_with("system gap ")
+            {
+                println!("{line}");
+            }
+        }
     }
 
     fn finish(&mut self) {
@@ -112,14 +156,8 @@ fn mixer_deadline_includes_the_tail_carried_into_the_next_picture() {
             );
             // The device-free benchmark consumes the same summary lines as
             // a live recorder. Emit no PCM or absolute timestamps.
-            let mut summary = Vec::new();
-            mixer.stats.write_dequeue(&mut summary, "system").unwrap();
             println!("\nrepeat fixture {step} {written} {returned}");
-            for line in std::str::from_utf8(&summary).unwrap().lines() {
-                if line.starts_with("system rejected repeat") {
-                    println!("{line}");
-                }
-            }
+            mixer.report_pair();
             assert_eq!(mixer.buffers[0].corrected_end(), Some(FOLLOW as u64));
             mixer.finish();
             mixer.render(&mut audio, &mut output[written..], step);
@@ -129,6 +167,17 @@ fn mixer_deadline_includes_the_tail_carried_into_the_next_picture() {
                 mixer.buffers[0].gaps().underrun,
                 cursor.saturating_sub(FOLLOW) as u64
             );
+            let recovery = mixer.levels.shared.longest_confirmed_wait_detail();
+            if cursor == WINDOW {
+                assert!(recovery.is_none());
+            } else {
+                let wait = recovery.unwrap();
+                let stable = cursor.max(RETURN) as u64;
+                assert_eq!(wait.span, GAP as u64..stable);
+                assert_eq!(wait.input_returns, [Some(stable), None]);
+                assert_eq!(wait.brief_frames, if consumed { SIZE as u64 } else { 0 });
+                println!("{}", crate::control::mix_returns::location(wait));
+            }
             mixer.check(&output, |i| match i {
                 GAP..RETURN => None,
                 RETURN..FOLLOW => Some(returned + (i - RETURN)),

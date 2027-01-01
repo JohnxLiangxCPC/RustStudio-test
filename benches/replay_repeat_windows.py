@@ -2,7 +2,7 @@
 import re
 import sys
 
-from clock_rejections import repeat_count
+from clock_rejections import annotate
 
 
 def verify(text):
@@ -14,14 +14,31 @@ def verify(text):
     # packet precedes the prior packet, the return and the rejection.
     sizes = dict(packets=4, min_frames=128, max_frames=3884, rejected_frames=128)
     gap = dict(start=4012, frames=128, prior_frames=128)
-    rows = {3: (dict(start=4140, start_step=0, reasons=[], frames=128), 0)}
+    track = dict(gaps=[gap], losses=[dict(start=4012, frames=128)])
     for i, marker in enumerate(markers):
         key = tuple(map(int, marker.groups()))
         if key not in expected:
             raise ValueError("unexpected or duplicate replay")
         expected.remove(key)
         end = markers[i+1].start() if i+1 < len(markers) else len(text)
-        sample = repeat_count(text[marker.end():end], "system", sizes, [gap], [2], rows, 0)
+        report = text[marker.end():end]
+        result = annotate(report, "system", sizes, track, None, None, None)
+        sample = result.get("repeated_returns")
+        pair, = result["gap_packets"]
+        row, = result["rows"]
+        accepted = dict(accepted=True, late_frames=0, rejection="absent")
+        refused = dict(accepted=False, late_frames=None, rejection="matched")
+        if (pair != dict(packet=2, prior=accepted, returning=accepted, following=refused)
+                or row["packet"] != 3 or row["mix_overlap"] != 0
+                or row["neighbors"] != [dict(gap=0, role="following")]):
+            raise ValueError(f"incorrect packet admission at {key}")
+        positions = re.findall(r"^Continuous coverage after last miss .*system (\d+), microphone uninterrupted$",
+                               report, re.M)
+        # The 4000-frame playout has already pulled 4320 mixer frames.
+        # A terminal read leaves too little coverage to confirm a recovery.
+        expected_positions = {3200: ["4140"], 4000: ["4320"], 4800: []}
+        if positions != expected_positions[key[1]]:
+            raise ValueError(f"incorrect confirmed return at {key}")
         consumed = key[1] > 3200
         unavailable = 128 if consumed else 0
         readable = 128-unavailable
