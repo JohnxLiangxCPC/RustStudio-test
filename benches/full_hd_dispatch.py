@@ -312,7 +312,7 @@ def long_poll_quick_return(gap):
     return parts["wait"]*48000 >= 2*period and (parts["after"]+sum(tail))*48000 < period
 
 
-def verify_packet_clocks(text, tracks, *, double=False):
+def shared_clocks(text, tracks, *, double=False):
     """Compare the recorder's 48 kHz boundaries without using profiler indices."""
     from full_hd_empty_returns import trailing, waited_period
     from recording_xruns import gap_history
@@ -336,10 +336,48 @@ def verify_packet_clocks(text, tracks, *, double=False):
         return result
 
     left, right = windows("system"), windows("microphone")
+    return [(key, left[key], right[key]) for key in sorted(left.keys() & right.keys())]
+
+
+def verify_spacing(text, tracks):
+    """Independently group equal steps without copying any absolute driver stamps."""
+    from itertools import groupby, pairwise
+
+    def steps():
+        for old, new in pairwise(shared_clocks(text, tracks)):
+            (base, width), (a, _), (b, _) = old
+            (start, size), (c, _), (d, _) = new
+            distance = start-base
+            if (a is not None and a == b and c is not None and c == d and width == size
+                    and distance > size and c[1]-a[1] == distance):
+                yield size, distance
+            else:
+                yield None
+
+    best = None
+    for key, intervals in groupby(steps()):
+        n = sum(1 for _ in intervals)
+        if key is not None and n >= 3 and (best is None or n+1 > best["events"]):
+            size, distance = key
+            best = dict(events=n+1, width=size, spacing=distance)
+    prefix = "Longest regular sequence of shared one-packet losses:"
+    lines = []
+    if best is not None:
+        us = best["spacing"]*1_000_000//48000
+        lines.append(f"{prefix} {best['events']} losses of {best['width']} frames, "
+                     f"{best['spacing']} frames apart ({us} us) on both mix and graph clocks.")
+    if [s for s in text.splitlines() if s.startswith(prefix)] != lines:
+        raise ValueError("inconsistent shared loss spacing")
+    return best
+
+
+def verify_packet_clocks(text, tracks, *, double=False):
+    """Compare the recorder's 48 kHz boundaries without using profiler indices."""
+    from full_hd_empty_returns import waited_period
+
     totals = dict(matched=0, different=0, unverified=0)
     short = {True: 0, False: 0, None: 0}
-    for key in left.keys() & right.keys():
-        (a, system), (b, mic) = left[key], right[key]
+    for key, (a, system), (b, mic) in shared_clocks(text, tracks, double=double):
         if a is None or b is None:
             group = "unverified"
         else:

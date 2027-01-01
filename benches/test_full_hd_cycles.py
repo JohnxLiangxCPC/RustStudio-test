@@ -791,6 +791,30 @@ class SharedPacketReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid final"):
             verify_packet_clocks(text+line, tracks)
 
+    def test_loss_spacing_uses_both_graph_clocks_and_equal_mix_distances(self):
+        from full_hd_dispatch import verify_spacing
+
+        tracks = {}
+        text = ""
+        for name in ("system", "microphone"):
+            text += f"{name} gap trace: 5 intervals, 0 omitted\n"
+            tracks[name] = dict(gaps=[])
+            for start in (0, 9600, 19200, 28800, 48000):
+                text += f"{name} gap cycles: {start+500} to {start+756}, missing 128 input frames\n"
+                tracks[name]["gaps"].append(dict(start=start, prior_frames=128, frames=128, driver_step=256,
+                                                 shared_frames=128))
+        line = ("Longest regular sequence of shared one-packet losses: 4 losses of 128 frames, "
+                "9600 frames apart (200000 us) on both mix and graph clocks.\n")
+        self.assertEqual(verify_spacing(text+line, tracks), dict(events=4, width=128, spacing=9600))
+        for bad in ("", line*2, line.replace("9600", "4800"), line.replace("4 losses", "5 losses")):
+            with self.assertRaisesRegex(ValueError, "loss spacing"):
+                verify_spacing(text+bad, tracks)
+        for copies in (1, 2):
+            drifted = text.replace("10100 to 10356", "10101 to 10357", copies)
+            self.assertIsNone(verify_spacing(drifted, tracks))
+        tracks["system"]["gaps"][1]["shared_frames"] = 127
+        self.assertIsNone(verify_spacing(text, tracks))
+
     def test_packet_clocks_require_raw_driver_and_mix_agreement(self):
         from full_hd_dispatch import verify_packet_clocks
         text = ""

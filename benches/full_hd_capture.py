@@ -951,6 +951,8 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                                                          tracks["system"], report["rejections"]["system"])
                 blocks = report["source_blocks"]
                 blocks["mix"] = match_mix(text, blocks, tracks["system"], SECONDS * RATE)
+                from full_hd_dispatch import verify_spacing
+                report["shared_spacing"] = verify_spacing(text, tracks)
                 from fixture_steps import explain
                 report["fixture_steps"] = {
                     name: explain(text, name, report["input_sizes"][name], tracks[name], report["rejections"][name])
