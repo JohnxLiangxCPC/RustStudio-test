@@ -2,7 +2,7 @@
 from unittest import TestCase
 
 from numbered_route import ROLES
-from numbered_silence import summarize
+from numbered_silence import link_returns, summarize
 
 
 def fixture():
@@ -19,6 +19,35 @@ def fixture():
 
 
 class Silence(TestCase):
+    def test_silent_return_keeps_only_the_contiguous_missing_tail(self):
+        data, route = fixture()
+        data["zero_reads"]["packets"][0].update(offset=256, wait_ns=0)
+        data["zero_reads"]["runs"][0]["start"] = 512
+        gap = dict(packet=1, start=256, frames=256, wait_ns=0, rejected=[False, False])
+        tracks = dict(system=dict(losses=[dict(start=256, frames=10), dict(start=340, frames=50),
+                                         dict(start=390, frames=122)]),
+                      microphone=dict(losses=[dict(start=384, frames=128)]))
+        runs = summarize(data, set(), dict(status="discontinuous"))
+        link_returns(runs, data, [gap], tracks)
+        self.assertEqual(runs[0]["preceding_gap"], dict(start=256, frames=256, wait_ns=0,
+                                                       system_missing_tail=172, shared_missing_tail=128,
+                                                       fully_received=True))
+        tracks["system"]["losses"][-1]["frames"] -= 1
+        runs[0]["read"]["both"] -= 1
+        link_returns(runs, data, [gap], tracks)
+        self.assertEqual(runs[0]["preceding_gap"]["system_missing_tail"], 0)
+        self.assertFalse(runs[0]["preceding_gap"]["fully_received"])
+        for change in (dict(start=255), dict(frames=257), dict(rejected=[False, True]),
+                       dict(wait_ns=None), dict(packet=2)):
+            with self.assertRaises(ValueError):
+                link_returns(runs, data, [gap | change], tracks)
+
+    def test_matching_positions_do_not_identify_a_delivery(self):
+        data, route = fixture()
+        runs = summarize(data, set(), route)
+        link_returns(runs, data, [dict(packet=3, start=-100, frames=128)], {})
+        self.assertNotIn("preceding_gap", runs[0])
+
     def test_disjoint_delivery_windows_and_source_order(self):
         data, route = fixture()
         row, = summarize(data, set(), route)

@@ -87,13 +87,14 @@ def compare(take):
     if "aac_silence" in data:
         from numbered_aac import verify
         out["aac_silence"] = verify(take)
-    if "route_error" in data:
+    if "route_error" in data or "route" in data and "zero_reads" not in data:
         raise ValueError("incomplete route counters")
     if "route" in data:
         from numbered_route import summarize as route_summary
-        from numbered_silence import summarize as silent_runs
+        from numbered_silence import link_returns, summarize as silent_runs
         out["route"] = route_summary(take, out["source_edges"]["gaps"])
         out["silence"] = silent_runs(data, rejected, out["route"])
+        link_returns(out["silence"], data, out["source_edges"]["gaps"], tracks)
     return out
 
 

@@ -21,6 +21,40 @@ def delivery_counts(rows, totals):
     return result
 
 
+def link_returns(runs, data, gaps, tracks):
+    """Join by packet number and exact raw boundaries, including failed profiles."""
+    from capture_slice_xruns import missing_intervals
+
+    def suffix(name, start, end):
+        # Adjacent losses can have different causes. Stop at the first good frame.
+        cursor = end
+        for a, b in reversed(missing_intervals(tracks[name]["losses"], start, end)):
+            if b != cursor:
+                break
+            cursor = a
+        return end-cursor
+
+    zeros = {p["packet"]: p for p in data["zero_reads"]["packets"]}
+    returns = {g["packet"]: g for g in gaps}
+    for run in runs:
+        p = run["packet"]
+        if any(n in returns for n in range(p+1, p+run["packets"])):
+            raise ValueError("timestamp gap inside continuous silence")
+        if p not in returns:
+            continue
+        gap, raw = returns[p], zeros[p]
+        start, width = gap["start"], gap["frames"]
+        end = start+width
+        if (gap["rejected"][1] or raw["offset"] != width or run["position"] != end
+                or raw["wait_ns"] != gap["wait_ns"]):
+            raise ValueError("silent return disagrees with timestamp gap")
+        system = suffix("system", start, end)
+        mic = suffix("microphone", start, end)
+        run["preceding_gap"] = dict(start=start, frames=width, wait_ns=gap["wait_ns"],
+                                     system_missing_tail=system, shared_missing_tail=min(system, mic),
+                                     fully_received=run["read"]["both"] == run["packets"]*PACKET)
+
+
 def summarize(data, refused, route):
     labels = expand(data)
     evidence = data["zero_reads"]

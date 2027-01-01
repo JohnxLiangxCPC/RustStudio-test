@@ -1,7 +1,7 @@
-name: Replay startup schedules and independently count received and absent samples
+name: Verify accepted stereo silence immediately following a real joint loss
 on:
   push:
-    branches: [probe/verify-startup-857-20270101]
+    branches: [probe/return-858-20270101]
 permissions:
   contents: read
   checks: read
@@ -106,6 +106,19 @@ jobs:
                       assert lower+Fraction(1,1000)>Fraction(1000*n,hi) and upper-Fraction(1,1000)<Fraction(1000*n,lo)
                   print("::notice::startup",r["take"],r["mode"],r["stage"],r["worker"],r["route_xruns"],r["mix"],r["longest_received"])
                   print("::notice::edges",r["take"],[(k,v["gap_frames"],v["rejected"],len(v["events"])) for k,v in r["raw"].items()],t["capture_slice"],t["priority"]["frames"])
+              linked=[(r["take"],s) for r in checked for s in r["silence"] if "preceding_gap" in s]
+              (take,run),=linked
+              assert take==1 and run["packet"]==9604 and run["read"]["both"]==128
+              assert run["preceding_gap"]==dict(start=1227104,frames=256,wait_ns=110621,system_missing_tail=256,shared_missing_tail=256,fully_received=True)
+              print("::notice::edges verified",run["source_skip"],run["preceding_gap"])
+              raw=rows[0]["numbered_returns"]["zero_reads"]["packets"]
+              next(v for v in raw if v["packet"]==9604)["wait_ns"]+=1
+              try:
+                  report(rows)
+              except ValueError:
+                  pass
+              else:
+                  raise AssertionError("accepted conflicting return wait")
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
                   print("::error::"+line[:250])
