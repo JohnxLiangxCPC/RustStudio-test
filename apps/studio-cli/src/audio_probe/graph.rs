@@ -1499,6 +1499,7 @@ impl Stats {
                 self.steady_wait.write(out, name)?;
             }
             self.size_trace.write(out, name, origin)?;
+            self.size_trace.write_growth(out, name, trace)?;
             self.write_deliveries(out, name, origin)?;
             writeln!(out, "{name} gap handoffs: {} pairs", trace.len())?;
             writeln!(out, "{name} gap scheduler: {} pairs", trace.len())?;

@@ -72,6 +72,65 @@ impl Trace {
         });
     }
 
+    // Join by delivery number after capture. Equal timestamps can refer to a
+    // rejected packet. A raw gap is not proof of missing mixer output.
+    pub(super) fn write_growth(
+        &self,
+        out: &mut impl Write,
+        name: &str,
+        gaps: &[super::Interval],
+    ) -> Result<()> {
+        for change in &self.changes {
+            let Some(extra) = change.after.checked_sub(change.before) else {
+                continue;
+            };
+            let Some(clock) = &change.clock else {
+                continue;
+            };
+            if extra == 0
+                || change.offset != i128::from(extra)
+                || clock.marked
+                || clock.reset != Some(true)
+                || clock.corrected != Some(change.offset)
+            {
+                continue;
+            }
+            let Ok(end) = gaps.binary_search_by_key(&change.packet, |gap| gap.packet) else {
+                continue;
+            };
+            let mut count = 0;
+            for gap in gaps[..=end].iter().rev() {
+                if gap.packet + count != change.packet
+                    || gap.prior_frames != change.before
+                    || gap.missing != extra
+                    || gap.driver != Some(change.after)
+                    || gap.after.checked_sub(gap.before) != Some(change.after)
+                {
+                    break;
+                }
+                count += 1;
+            }
+            if count == 0 {
+                continue;
+            }
+            let span = if count == 1 {
+                "one timestamp gap".to_owned()
+            } else {
+                format!("{count} consecutive timestamp gaps")
+            };
+            writeln!(
+                out,
+                "{name} packet {} grew from {} to {} frames and was accepted with a clock reset. The driver and cycle clocks each advanced {} frames per step across {span} ending here ({} frames of timestamp gaps). Compare with a steady PipeWire period.",
+                change.packet,
+                change.before,
+                change.after,
+                change.after,
+                count * extra
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn write(&self, out: &mut impl Write, name: &str, origin: u64) -> Result<()> {
         writeln!(
             out,
@@ -175,6 +234,56 @@ mod tests {
                     "mic size clock: packet 2 rejected, marked false, corrected offset -"
                 )
             );
+        }
+    }
+
+    fn growth(steps: &[(u64, u64)], marked: bool, reset: Option<bool>) -> String {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        observe(&mut stats, 0, 128);
+        for (i, &(first, cycle)) in steps.iter().enumerate() {
+            let clock = GraphTime {
+                cycle,
+                ticks: cycle,
+                rate: (1, 48_000),
+            };
+            let last = i + 1 == steps.len();
+            stats.observe(clock, first, if last { 256 } else { 128 });
+            if last {
+                stats.size_clock(i as u64 + 1, marked, reset, first.checked_sub(128));
+            }
+        }
+        let mut out = Vec::new();
+        let gaps = stats.trace.as_ref().unwrap().len() as u64;
+        stats.write_report(&mut out, "system", gaps, 0).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn describe_the_gap_immediately_before_the_larger_packet_too() {
+        let text = growth(&[(256, 256), (512, 512)], false, Some(true));
+        assert!(text.contains("system packet 2 grew from 128 to 256 frames"));
+        assert!(text.contains("2 consecutive timestamp gaps ending here (256 frames"));
+        assert_eq!(text.matches("steady PipeWire period").count(), 1);
+    }
+
+    #[test]
+    fn separate_earlier_gaps_and_exclude_other_clock_progress() {
+        let text = growth(&[(256, 256), (384, 384), (640, 640)], false, Some(true));
+        assert!(text.contains("one timestamp gap ending here (128 frames"));
+        let text = growth(&[(256, 128), (512, 384)], false, Some(true));
+        assert!(text.contains("one timestamp gap ending here (128 frames"));
+        let text = growth(&[(256, 128)], false, Some(true));
+        assert!(!text.contains("grew from"));
+    }
+
+    #[test]
+    fn no_growth_advice_for_rejection_marked_restart_or_other_offsets() {
+        for (marked, reset) in [(true, Some(true)), (false, Some(false)), (false, None)] {
+            assert!(!growth(&[(256, 256)], marked, reset).contains("grew from"));
+        }
+        for at in [128, 255, 257] {
+            assert!(!growth(&[(at, at)], false, Some(true)).contains("grew from"));
         }
     }
 
