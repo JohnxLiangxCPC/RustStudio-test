@@ -9,6 +9,41 @@ from pipewire_retry_recording import pre_gain_span, zero_packets
 from worker_trace_pair import NODES, ProfileBreak, _counter_rows, _gap_counter_bounds
 
 
+def mix_window(evidence, track, missing):
+    """Compare run-local reads with the complete 60-second system loss list."""
+    from capture_slice_xruns import number
+
+    end = 60 * 48_000
+    last = total = 0
+    losses = []
+    for loss in track["losses"]:
+        start, frames = number(loss["start"]), number(loss["frames"])
+        if not frames or start < last or start+frames > end:
+            raise ValueError("invalid system loss interval")
+        last = start+frames
+        total += frames
+        losses.append((start, last))
+    if total != number(missing):
+        raise ValueError("incomplete system loss list")
+
+    before = after = unchecked = overlap = 0
+    for run in evidence["runs"]:
+        start = run["start"]
+        stop = start+PACKET*run["count"]
+        left = max(0, min(0, stop)-start)
+        right = max(0, stop-max(start, end))
+        lost = sum(max(0, min(b, stop)-max(a, start)) for a, b in losses)
+        read = run["read"]
+        unseen = read["unchecked"]-left-right
+        if unseen < 0 or not read["missing"] <= lost <= read["missing"]+unseen:
+            raise ValueError("zero reads disagree with mixer positions")
+        before += left
+        after += right
+        unchecked += unseen
+        overlap += lost
+    return dict(before=before, after=after, unchecked_inside=unchecked, loss_overlap=overlap)
+
+
 def masks(data):
     result = {}
     for row in data["channels"]:

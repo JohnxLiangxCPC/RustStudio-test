@@ -72,9 +72,12 @@ def compare(take):
         from numbered_channels import summarize
         out["channels"] = summarize(data, rejected)
         if "zero_reads" in data:
-            from numbered_zero_reads import summarize as read_summary
+            from numbered_zero_reads import mix_window, summarize as read_summary
             rows = take["rejections"]["system"]["rows"]
             out["zero_reads"] = read_summary(data, {r["packet"]: r for r in rows})
+            tracks = take["packets"] if "packets" in take else take["cycles"]
+            out["zero_reads"]["window"] = mix_window(
+                data["zero_reads"], tracks["system"], take["capture"]["system"])
     if "runs" in data:
         from numbered_coverage import coverage
         out["coverage"] = coverage(data, rejected)

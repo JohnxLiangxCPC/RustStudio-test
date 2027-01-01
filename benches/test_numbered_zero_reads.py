@@ -2,7 +2,7 @@
 from copy import deepcopy
 from unittest import TestCase
 
-from numbered_zero_reads import accepted_runs, capture, summarize
+from numbered_zero_reads import accepted_runs, capture, mix_window, summarize
 from worker_trace_pair import NODES
 
 TEXT = """system: 500/500 aligned frames, rejected 0, latest rate unavailable
@@ -42,6 +42,27 @@ class ZeroReads(TestCase):
         records[-4]["count"] += 1
         data = sample(TEXT.replace(", clock accepted", ""), records)
         self.assertEqual(summarize(data, {})["counter_edges"], dict(unobserved=1, wait_short=1))
+
+    def test_distinguish_unchecked_lead_and_tail_from_missing_mix_frames(self):
+        end = 60*48_000
+        losses = dict(losses=[dict(start=2, frames=2), dict(start=end-4, frames=4)])
+        data = dict(runs=[
+            dict(start=-100, count=1, read=dict(missing=2, unchecked=100)),
+            dict(start=end-8, count=1, read=dict(missing=1, unchecked=123)),
+            dict(start=-640, count=2, read=dict(missing=0, unchecked=256)),
+            dict(start=end+1, count=1, read=dict(missing=0, unchecked=128)),
+        ])
+        self.assertEqual(mix_window(data, losses, 6),
+                         dict(before=356, after=248, unchecked_inside=3, loss_overlap=6))
+        for i, key, n in [(0, "missing", 3), (0, "unchecked", 99), (1, "unchecked", 122)]:
+            bad = deepcopy(data)
+            bad["runs"][i]["read"][key] = n
+            with self.assertRaises(ValueError):
+                mix_window(bad, losses, 6)
+        with self.assertRaises(ValueError):
+            mix_window(data, losses, 7)
+        with self.assertRaises(ValueError):
+            mix_window(data, dict(losses=losses["losses"][::-1]), 6)
 
     def test_rejection_has_no_read_and_requires_both_transition_clocks(self):
         text = TEXT.replace("rejected 0", "rejected 1").replace("0 retained", "1 retained")
