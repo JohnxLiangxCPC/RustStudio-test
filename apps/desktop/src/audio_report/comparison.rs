@@ -1197,7 +1197,9 @@ mod tests {
         assert!(equal.contains("Both inputs together  ·  60.00 → 60.00 ms/min  ·  unchanged"));
         let a = take(u64::MAX, [2, 2], 1);
         let b = take(u64::MAX, [2, 2], 2);
-        assert!(report(a, b).contains("Both inputs together  ·  <0.01 → <0.01 ms/min  ·  up <0.01"));
+        assert!(
+            report(a, b).contains("Both inputs together  ·  <0.01 → <0.01 ms/min  ·  up <0.01")
+        );
         assert!(combined_change(shared, take(48_000, [0, 48], 48)).is_none());
     }
 
