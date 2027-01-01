@@ -1,0 +1,85 @@
+"""Relative recorder timings for retained raw gaps. Never store clock origins."""
+from native_dispatch import check_samples, handoff, handoff_samples
+
+
+def summary(gaps):
+    short = [(i, d) for i, d in enumerate(gaps) if d["short_wait"]]
+    count = sum(d["handoff_reached_period"] for _, d in short)
+    unavailable = sum(d["short_wait"] is None for d in gaps)
+    result = dict(short=len(short), reached=count, unavailable=unavailable)
+    if short:
+        index, peak = max(short, key=lambda row: row[1]["handoff_ns"])
+        result.update(gap=index, peak_ns=peak["handoff_ns"], consumer_ns=peak["consumer_ns"])
+    return result
+
+
+def verify_summary(text, name, gaps):
+    """Check the CLI against the separate per-packet timings in trace order."""
+    result = summary(gaps)
+    prefix = f"{name} returning packets:"
+    line = (f"{prefix} {result['short']} of {len(gaps)} traced gaps with runnable wait below prior duration, "
+            f"{result['unavailable']} unavailable")
+    if result["short"]:
+        line += (f", {result['reached']} of those short waits with handoff at least prior duration, "
+                 f"peak dequeue to delivery {result['peak_ns']} ns at gap {result['gap']} "
+                 f"including {result['consumer_ns']} ns after dispatch")
+    if [s for s in text.splitlines() if s.startswith(prefix)] != ([line] if gaps else []):
+        raise ValueError("returning packet summary disagrees with handoff trace")
+    return result
+
+
+def capture(text, name, track):
+    events = track["gap_adjustments"]["events"]
+    samples = handoff_samples(text, name, len(events))
+    rows = []
+    for event, (sched, buf, send) in zip(events, zip(*samples, strict=True), strict=True):
+        check_samples(sched, None)
+        if (not buf or not send or buf["frames"] != event["prior"]
+                or max(*buf.values(), *send.values()) >= 2**64):
+            raise ValueError("invalid native handoff data")
+        durations = handoff(buf, send)
+        rows.append(dict(packet=event["packet"], wait_ns=sched and sched["wait_ns"],
+                         hold_ns=durations["held"], producer_ns=durations["producer"],
+                         consumer_ns=durations["consumer"]))
+    gaps = checked(track, rows)
+    verify_summary(text, name, gaps)
+    return rows
+
+
+def checked(track, rows):
+    events = track["gap_adjustments"]["events"]
+    if not isinstance(rows, list) or len(rows) != len(events):
+        raise ValueError("incomplete handoff coverage")
+    transitions = {e["packet"]: e["wait_ns"] for e in track.get("packet_transitions", {}).get("events", [])}
+    fields = {"packet", "hold_ns", "producer_ns", "consumer_ns"}
+    result = []
+    buckets = dict(below=0, reached=0, unavailable=0)
+    for item, edge in zip(rows, events, strict=True):
+        if (not isinstance(item, dict) or set(item) != fields | {"wait_ns"}
+                or any(type(item[k]) is not int or not 0 <= item[k] < 2**64 for k in fields)
+                or item["packet"] != edge["packet"]):
+            raise ValueError("invalid saved gap handoff")
+        wait = item["wait_ns"]
+        if (wait is not None and (type(wait) is not int or not 0 <= wait < 2**64)
+                or transitions.get(item["packet"], wait) != wait):
+            raise ValueError("inconsistent handoff wait")
+        total = item["hold_ns"] + item["producer_ns"] + item["consumer_ns"]
+        duration = edge["prior"]*10**9
+        short = None if wait is None else wait*48000 < duration
+        buckets["unavailable" if short is None else "below" if short else "reached"] += 1
+        result.append(dict(short_wait=short, handoff_reached_period=total*48000 >= duration,
+                           handoff_ns=total, consumer_ns=item["consumer_ns"]))
+    if "runnable_waits" in track:
+        all_gaps = track["runnable_waits"]["gap"]
+        if any(n > all_gaps[k] for k, n in buckets.items()):
+            raise ValueError("handoffs exceed runnable wait totals")
+    return result
+
+
+def review_handoffs(track):
+    rows = track["gap_handoffs"]
+    result = summary(checked(track, rows))
+    result.update(retained=len(rows), omitted=track["gap_adjustments"]["omitted"])
+    if "gap" in result:
+        result["packet"] = rows[result["gap"]]["packet"]
+    return result

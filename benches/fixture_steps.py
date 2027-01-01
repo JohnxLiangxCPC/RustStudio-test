@@ -52,6 +52,9 @@ def verify_snapshots(text, name, sizes, changes, data, gaps):
                  packet_transitions=changes)
     track["gap_adjustments"] = parse(text, name, track)
     rows = checked(track)
+    if " returning packets:" in text:
+        from probe_handoffs import capture
+        capture(text, name, track)
     if rows["omitted"]:
         raise ValueError("need complete adjustment windows")
     for event, saved in zip(gaps, rows["events"], strict=True):

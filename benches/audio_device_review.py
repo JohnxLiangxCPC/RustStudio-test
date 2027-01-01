@@ -111,6 +111,8 @@ def packet_summary(track, result):
     """Raw admission is independent of coverage at mix time."""
     from probe_packets import checked_repeats, checked_sizes, checked_transitions, rejected_samples
 
+    if "gap_handoffs" in track and "gap_adjustments" not in track:
+        raise ValueError("handoffs without gap adjustments")
     if "gap_adjustments" in track and ("packet_sizes" not in track or "packet_counts" not in track):
         raise ValueError("gap adjustments without packet evidence")
     if "packet_transitions" in track and ("packet_sizes" not in track or "packet_counts" not in track):
@@ -147,6 +149,9 @@ def packet_summary(track, result):
         if "gap_adjustments" in track:
             from probe_adjustments import checked, growth
             result["gap_adjustments"] = checked(track)
+            if "gap_handoffs" in track:
+                from probe_handoffs import review_handoffs
+                result["returning_packets"] = review_handoffs(track)
             if "packet_transitions" in result:
                 result["packet_growth"] = growth(result["gap_adjustments"]["events"],
                                                   result["packet_transitions"]["events"])
@@ -310,7 +315,8 @@ def capture(report, *, baseline):
     if baseline and (seconds < 3600 or frames < HOUR):
         needs.append("short_mix")
     tracks = {name: track_summary(report[name], frames) for name in INPUTS}
-    for field in ("packet_sizes", "packet_counts", "rejected_positions", "packet_transitions", "gap_adjustments"):
+    for field in ("packet_sizes", "packet_counts", "rejected_positions", "packet_transitions",
+                  "gap_adjustments", "returning_packets"):
         observed = [field in tracks[name] for name in INPUTS]
         if any(observed) and (not all(observed) or report.get("report_type") is not None):
             raise ValueError("inconsistent dual-input packet evidence")

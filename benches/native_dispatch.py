@@ -39,6 +39,19 @@ def check_samples(scheduler, clock):
         raise ValueError("inconsistent worker clock bounds")
 
 
+def handoff_samples(text, name, count):
+    scheduler = readings(text, name, "dispatch", SCHED,
+                         ("elapsed_ns", "runtime_ns", "wait_ns", "timeslices"), count)
+    buffers = readings(text, name, "buffer",
+                       rf"prior {NUMBER} frames held {NUMBER} ns, next dequeue {NUMBER} ns after return",
+                       ("frames", "held", "after"), count)
+    handoffs = readings(text, name, "handoff",
+                        rf"prior producer {NUMBER} ns consumer {NUMBER} ns, next held {NUMBER} ns "
+                        rf"producer {NUMBER} ns consumer {NUMBER} ns",
+                        ("producer", "consumer", "held", "sent", "received"), count)
+    return scheduler, buffers, handoffs
+
+
 def handoff(buf, send):
     """Reconstruct both deliveries on one recorder clock, including batched packets."""
     prior = buf["held"] + send["producer"] + send["consumer"]
@@ -57,16 +70,8 @@ def collect(text, edges, *, include_earlier=False):
     traces = {}
     for name in TRACKS:
         raw = edges[name]
-        scheduler = readings(text, name, "dispatch", SCHED,
-                             ("elapsed_ns", "runtime_ns", "wait_ns", "timeslices"), len(raw))
+        scheduler, buffers, handoffs = handoff_samples(text, name, len(raw))
         clock = readings(text, name, "worker", CPU, ("cpu_ns", "lower_ns", "upper_ns"), len(raw))
-        buffers = readings(text, name, "buffer",
-                           rf"prior {NUMBER} frames held {NUMBER} ns, next dequeue {NUMBER} ns after return",
-                           ("frames", "held", "after"), len(raw))
-        handoffs = readings(text, name, "handoff",
-                            rf"prior producer {NUMBER} ns consumer {NUMBER} ns, next held {NUMBER} ns "
-                            rf"producer {NUMBER} ns consumer {NUMBER} ns",
-                            ("producer", "consumer", "held", "sent", "received"), len(raw))
         polls = collect_polls(text, name, raw, buffers, handoffs, include_earlier=include_earlier)
         traces[name] = []
         for edge, sched, cpu, (poll, earlier) in zip(raw, scheduler, clock, polls, strict=True):
