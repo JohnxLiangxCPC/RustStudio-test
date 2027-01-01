@@ -39,6 +39,20 @@ def check_samples(scheduler, clock):
         raise ValueError("inconsistent worker clock bounds")
 
 
+def handoff(buf, send):
+    """Reconstruct both deliveries on one recorder clock, including batched packets."""
+    prior = buf["held"] + send["producer"] + send["consumer"]
+    queue = send["held"] + send["sent"]
+    total = queue + send["received"]
+    step = buf["held"] + buf["after"]
+    dispatch = buf["after"] + queue
+    delivered = step + total - prior
+    if (send["producer"] > buf["after"] and send["producer"] != dispatch) or delivered < 0:
+        raise ValueError("out-of-order audio handoff")
+    return dict(dequeue_step=step, previous=prior, delivery_step=delivered,
+                held=send["held"], producer=send["sent"], consumer=send["received"], total=total)
+
+
 def collect(text, edges, *, include_earlier=False):
     traces = {}
     for name in TRACKS:
@@ -62,7 +76,9 @@ def collect(text, edges, *, include_earlier=False):
             traces[name].append(dict(start=edge["start"], frames=edge["frames"], prior_frames=edge["prior_frames"],
                                      scheduler=sched, clock=cpu, poll=poll))
             if include_earlier:
+                index = len(traces[name])-1
                 traces[name][-1]["earlier"] = earlier
+                traces[name][-1]["handoff_ns"] = handoff(buffers[index], handoffs[index])
     return traces
 
 

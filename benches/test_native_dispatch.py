@@ -26,6 +26,27 @@ def example(text=LOG):
 
 
 class DispatchTests(unittest.TestCase):
+    def test_full_capture_handoff_uses_both_dequeue_and_consumer_times(self):
+        from full_hd_dispatch import timing
+        edges = {name: [dict(start=0, frames=128, prior_frames=128, wait_ns=wait)]
+                 for name, wait in (("system", 70), ("microphone", None))}
+        rows = collect(LOG, edges, include_earlier=True)
+        for name in edges:
+            self.assertEqual(timing(rows[name][0])["handoff_ns"],
+                             dict(dequeue_step=172, delivery_step=161, previous=20,
+                                  held=2, producer=6, consumer=1, total=9))
+        self.assertNotIn("handoff_ns", collect(LOG, edges)["system"][0])
+
+    def test_same_dispatch_is_possible_but_delivery_cannot_go_backwards(self):
+        from native_dispatch import handoff
+        buf = dict(held=10, after=40)
+        send = dict(producer=50, consumer=10, held=3, sent=7, received=12)
+        self.assertEqual(handoff(buf, send)["delivery_step"], 2)
+        self.assertEqual(handoff(buf, dict(send, received=10))["delivery_step"], 0)
+        for change in (dict(producer=48), dict(received=9)):
+            with self.assertRaisesRegex(ValueError, "handoff"):
+                handoff(buf, dict(send, **change))
+
     def test_lagging_schedstat_never_replaces_the_cpu_clock(self):
         row = example()
         for track in row["dispatch"].values():

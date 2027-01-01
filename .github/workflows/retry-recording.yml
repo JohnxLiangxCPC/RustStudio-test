@@ -1,7 +1,7 @@
-name: Match terminal clock explanations to saved packet evidence during a loaded recording
+name: Trace both input return paths during short-period playback
 on:
   push:
-    branches: [probe/growth-matched-928-20270101]
+    branches: [probe/capture-delivery-929-20270101]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -65,7 +65,7 @@ jobs:
               failed=0
               dpkg-query -W pipewire-bin
               for opt in "" --recorder-lock; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns $opt --extra-encoder --extra-encoder-nice 0 || failed=1
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first $opt --extra-encoder --extra-encoder-nice 0 || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
@@ -96,16 +96,17 @@ jobs:
                   summary.append((name,p.get("steady_xruns"),p.get("transition_xruns"),s.get("packets"),len(events),s.get("verified_snapshots"),s.get("packet_growth"),len(q.get("rows",[])),q.get("omitted")))
                   assert s.get("verified_snapshots")==len(tracks[name]["gaps"])
                   def row(e):
-                      return tuple(e.get(k) for k in ("packet","prior","width","driver","cycle","offset","queue","buffer","delay","source_skip","inside_skip","xrun_delta","wait_ns","accepted","late_frames"))
-                  if events and not t.get("locks"):
-                      points=[e["packet"] for e in events if e["width"]!=e["prior"]]
-                      print("::notice::changes",name,[row(e) for e in events if any(abs(e["packet"]-k)<=3 for k in points)][:9])
-                      print("::notice::other",name,[row(e) for e in events if all(abs(e["packet"]-k)>3 for k in points)][:6])
+                      d=e["delivery"]
+                      return (e["packet"],e.get("source_skip"),e["xrun_delta"],e["wait_ns"],e["accepted"],e["late_frames"],d["state"],d.get("wake_ns"),d.get("exit_to_dequeue_ns"),d["handoff_ns"],d["consumer_ns"],d.get("signal_spacing_ns"),d.get("exit_minus_prior_ns"),d.get("exit_minus_signal_ns"),d.get("delivery_minus_awake_ns"))
+                  gaps=[e for e in events if "gap" in e]
+                  short=[e for e in gaps if e["delivery"]["short_wait"] and e["xrun_delta"]]
+                  if gaps:
+                      print("::notice::times",name,len(gaps),len(short),[row(e) for e in (short+[e for e in gaps if e not in short])[:4]])
               print("::notice::summary",summary)
               assert all(x[3] for x in summary)
               assert b and sum(x["end"]-x["start"] for x in b["mix"])==t["capture"]["system"] and len(b["edges"]) >= t["input_sizes"]["system"]["size_changes"]
           assert all(not r["capture"]["missing"] or "input_returns" in r.get("cycles",r.get("packets",{}))["interruptions"] for r in rows)
           assert [bool(r["locks"]) for r in rows]==[False,True]
-          assert [r["temporary"]["switch"] for r in rows]==[[256,128,256],[256,256,256]]
+          assert [r["temporary"]["switch"] for r in rows]==[[128,256,128],[128,128,128]]
           assert all(r["stage"]=="complete" and r["capture"]["frames"]==1800 and "rejections" in r and r["player_request"]=="256/48000" and "paired_workers" not in r for r in rows)
           PY

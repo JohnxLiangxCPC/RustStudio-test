@@ -1,0 +1,62 @@
+"""Callback clock bounds and actual dequeue-to-mixer delays."""
+import unittest
+
+from fixture_delivery import attach, describe
+from test_full_hd_wake import example
+
+
+def sample():
+    gap = example()["cycles"]["system"]["gaps"][0]
+    dispatch = gap["dispatch"]
+    dispatch["handoff_ns"] = dict(dequeue_step=5333300, delivery_step=5333400, previous=200,
+                                  held=80, producer=120, consumer=100, total=300)
+    dispatch["signals"]["returning"].update(observed=13, wake_ns=65)
+    return gap
+
+
+class Delivery(unittest.TestCase):
+    def test_ordered_wake_with_late_snapshot_and_nonzero_handoff(self):
+        row = describe(sample())
+        self.assertTrue(row["short_wait"])
+        self.assertEqual(row["state"], "ordered")
+        self.assertEqual(row["delivery_minus_signal_ns"], [410, 420])
+        self.assertEqual(row["delivery_minus_awake_ns"], [345, 355])
+        self.assertEqual(row["signal_spacing_ns"], 1215)
+        self.assertEqual(row["exit_minus_signal_ns"], [40, 50])
+        self.assertEqual(row["exit_to_dequeue_ns"], 70)
+
+    def test_unobserved_wakes_and_different_widths(self):
+        gap = sample()
+        for wake, status in [(None, "no_wake"), (0, "outside"), (48, "uncertain")]:
+            gap["dispatch"]["signals"]["returning"]["wake_ns"] = wake
+            row = describe(gap)
+            self.assertEqual(row["state"], status)
+            self.assertNotIn("delivery_minus_awake_ns", row)
+        for changes, state in [(dict(wait_ns=None), "no_wait_sample"), (dict(aligned=False), "unmatched"),
+                               (dict(returning=11), "unmatched"), (dict(frames=256), "unmatched")]:
+            row = describe(dict(gap, **changes))
+            self.assertEqual(row["state"], state)
+            self.assertEqual(row["handoff_ns"], 300)
+            self.assertNotIn("wake_ns", row)
+
+    def test_exact_period_and_contradictions(self):
+        gap = sample()
+        gap["dispatch"]["order"] = None
+        for wait, short in ((2666666, True), (2666667, False), (None, None)):
+            row = describe(dict(gap, wait_ns=wait))
+            self.assertIs(row["short_wait"], short)
+        gap["dispatch"]["handoff_ns"]["delivery_step"] -= 1
+        with self.assertRaises(ValueError):
+            describe(gap)
+        gap = sample()
+        gap["dispatch"]["signals"]["preceding"]["cycle"] += 1
+        with self.assertRaises(ValueError):
+            describe(gap)
+
+    def test_join_only_unchanged_gap_rows(self):
+        gap = dict(sample(), xrun_delta=1)
+        steps = dict(edges=[dict(packet=3), dict(gap=0, prior=128, offset=128, wait_ns=1250, xrun_delta=1)])
+        attach(steps, dict(gaps=[gap]))
+        self.assertEqual(steps["edges"][1]["delivery"]["wake_ns"], 65)
+        with self.assertRaises(ValueError):
+            attach(steps, dict(gaps=[dict(gap, xrun_delta=None)]))

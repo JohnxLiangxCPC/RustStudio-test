@@ -1,0 +1,63 @@
+"""Time the actual returning packet without estimating a wake from runnable wait."""
+from full_hd_return_order import bounds
+from full_hd_wake import delivery, read_timing
+
+RATE = 48_000
+NS = 1_000_000_000
+
+
+def describe(gap):
+    dispatch = gap["dispatch"]
+    h = dispatch["handoff_ns"]
+    period = gap["prior_frames"]*NS
+    wait = gap["wait_ns"]
+    if (not period or any(type(v) is not int or v < 0 for v in h.values())
+            or h["total"] != h["held"]+h["producer"]+h["consumer"]
+            or h["delivery_step"] != h["dequeue_step"]+h["total"]-h["previous"]
+            or wait is not None and (type(wait) is not int or wait < 0)):
+        raise ValueError("inconsistent input dispatch times")
+    row = dict(short_wait=None if wait is None else wait*RATE < period,
+               dequeue_step_ns=h["dequeue_step"], delivery_step_ns=h["delivery_step"],
+               handoff_ns=h["total"], consumer_ns=h["consumer"],
+               handoff_reached_period=h["total"]*RATE >= period)
+    if not gap.get("aligned") or gap["frames"] != gap["prior_frames"] or gap["returning"] != gap["before"]+2:
+        return dict(state="unmatched", **row)
+    order = dispatch.get("order")
+    if not order or bounds(order, "exit_ns") is None or bounds(order, "dequeue_ns") is None:
+        return dict(state="no_anchor", **row)
+    timing = read_timing(gap, None, require_pair=False)
+    if timing is None:
+        return dict(state="no_wait_sample", **row)
+    exit_time, dequeue = order["exit_ns"], order["dequeue_ns"]
+    signal = order.get("return_input_ns")
+    observed = delivery(gap, exit_time, dequeue)
+    row.update(state=observed["state"], exit_to_dequeue_ns=timing["dequeue_minus_exit_ns"],
+               final_poll_ns=dispatch["poll_ns"]["wait"])
+    if signal is not None:
+        row.update(exit_minus_signal_ns=observed["exit_minus_signal_ns"],
+                   delivery_minus_signal_ns=[t+h["total"]-signal for t in dequeue])
+    if "signal_to_awake_ns" in observed:
+        row["wake_ns"] = observed["signal_to_awake_ns"]
+        if observed["state"] == "ordered":
+            row["delivery_minus_awake_ns"] = [t+h["total"] for t in observed["dequeue_minus_awake_ns"]]
+    prior = order.get("prior_input_ns")
+    if prior is not None:
+        sample = dispatch["signals"]["preceding"]
+        if (not sample or sample["cycle"] != gap["returning"]-1
+                or sample["exit_minus_signal_ns"] != [t-prior for t in exit_time]):
+            raise ValueError("unmatched prior signal")
+        row["exit_minus_prior_ns"] = sample["exit_minus_signal_ns"]
+        if signal is not None:
+            if signal <= prior:
+                raise ValueError("non-advancing input signals")
+            row["signal_spacing_ns"] = signal-prior
+    return row
+
+
+def attach(steps, track):
+    edges = [e for e in steps["edges"] if "gap" in e]
+    for i, (e, gap) in enumerate(zip(edges, track["gaps"], strict=True)):
+        if (e["gap"] != i or e["offset"] != gap["frames"] or e["prior"] != gap["prior_frames"]
+                or e["wait_ns"] != gap["wait_ns"] or e["xrun_delta"] != gap["xrun_delta"]):
+            raise ValueError("input gap order changed")
+        e["delivery"] = describe(gap)

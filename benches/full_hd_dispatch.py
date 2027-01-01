@@ -14,6 +14,8 @@ def timing(row):
     clock, poll, scheduler = row["clock"], row["poll"], row["scheduler"]
     result = dict(cpu_ns=None, off_cpu_ns=None, waited_period=None,
                   poll_ns=partition(poll), earlier=row["earlier"], phase_cpu_ns=None)
+    if "handoff_ns" in row:
+        result["handoff_ns"] = row["handoff_ns"]
     if clock is not None:
         result["cpu_ns"] = clock["cpu_ns"]
         result["off_cpu_ns"] = [max(0, clock[key] - clock["cpu_ns"]) for key in ("lower_ns", "upper_ns")]
