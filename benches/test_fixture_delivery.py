@@ -72,6 +72,21 @@ class Delivery(unittest.TestCase):
         attach(steps, dict(gaps=[gap]))
         self.assertNotIn("targets", edge["delivery"])
 
+    def test_summary_includes_unavailable_and_uses_first_peak(self):
+        from fixture_delivery import verify_summary
+        unavailable = describe(dict(sample(), wait_ns=None))
+        steps = dict(edges=[dict(packet=0), dict(gap=0, delivery=unavailable)])
+        line = "system returning packets: 0 of 1 traced gaps with runnable wait below prior duration, 1 unavailable"
+        self.assertEqual(verify_summary(line, "system", steps), dict(short=0, reached=0, unavailable=1))
+        steps["edges"].extend(dict(gap=i, delivery=describe(sample())) for i in (1, 2))
+        line = (line.replace("0 of 1", "2 of 3") + ", 0 of those short waits with handoff at least prior duration, "
+                "peak dequeue to delivery 300 ns at gap 1 including 100 ns after dispatch")
+        self.assertEqual(verify_summary(line, "system", steps)["gap"], 1)
+        for invalid in ("", line+"\n"+line, line.replace("gap 1", "gap 2"), line.replace("100 ns", "200 ns")):
+            with self.assertRaisesRegex(ValueError, "handoff trace"):
+                verify_summary(invalid, "system", steps)
+        self.assertEqual(verify_summary(line, "microphone", dict(edges=[]))["short"], 0)
+
     def test_join_only_unchanged_gap_rows(self):
         gap = dict(sample(), xrun_delta=1)
         steps = dict(edges=[dict(packet=3), dict(gap=0, prior=128, offset=128, wait_ns=1250, xrun_delta=1)])

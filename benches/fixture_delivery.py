@@ -54,6 +54,26 @@ def describe(gap):
     return row
 
 
+def verify_summary(text, name, steps):
+    """Check the CLI against the separate per-packet timings in trace order."""
+    gaps = [e["delivery"] for e in steps["edges"] if "gap" in e]
+    short = [(i, d) for i, d in enumerate(gaps) if d["short_wait"]]
+    count = sum(d["handoff_reached_period"] for _, d in short)
+    unavailable = sum(d["short_wait"] is None for d in gaps)
+    prefix = f"{name} returning packets:"
+    line = (f"{prefix} {len(short)} of {len(gaps)} traced gaps with runnable wait below prior duration, "
+            f"{unavailable} unavailable")
+    result = dict(short=len(short), reached=count, unavailable=unavailable)
+    if short:
+        index, peak = max(short, key=lambda row: row[1]["handoff_ns"])
+        line += (f", {count} of those short waits with handoff at least prior duration, peak dequeue to delivery "
+                 f"{peak['handoff_ns']} ns at gap {index} including {peak['consumer_ns']} ns after dispatch")
+        result.update(gap=index, peak_ns=peak["handoff_ns"], consumer_ns=peak["consumer_ns"])
+    if [s for s in text.splitlines() if s.startswith(prefix)] != ([line] if gaps else []):
+        raise ValueError("returning packet summary disagrees with handoff trace")
+    return result
+
+
 def attach(steps, track):
     edges = [e for e in steps["edges"] if "gap" in e]
     for i, (e, gap) in enumerate(zip(edges, track["gaps"], strict=True)):
