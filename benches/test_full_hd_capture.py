@@ -25,6 +25,12 @@ class MinuteTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 capture_attempt(invalid)
 
+    def test_temporary_request_must_shorten_explicit_playback(self):
+        for baseline, middle in ((128, 128), (256, 256), (256, 512), (384, 128)):
+            with self.assertRaisesRegex(ValueError, "single temporary player"):
+                hd.trial(None, None, None, None, {}, player_frames=baseline, temporary_player=middle,
+                         trace_cycles=True, aac_edits=True, decode_audio_gaps=True)
+
     def test_driver_trace_requires_continuous_short_period(self):
         for quantum, options in ((None, {}), (128, {}), (256, dict(trace_cycles=True)),
                                  (None, dict(trace_cycles=True, temporary_player=128))):

@@ -50,6 +50,17 @@ class QuantumLock(TestCase):
                 with self.assertRaises(ValueError):
                     capture_periods(frames, first, True, wrong)
 
+    def test_explicit_playback_period_must_survive_lock(self):
+        short = [dict(frames=128)]
+        long = [dict(frames=256)]
+        for first in (True, False):
+            expected = (128, 256) if first else (256, 128)
+            self.assertEqual(capture_periods(128, first, False, short+long, baseline=256), expected)
+            self.assertEqual(capture_periods(128, first, True, short if first else long, baseline=256),
+                             (expected[0], expected[0]))
+        with self.assertRaisesRegex(ValueError, "different playback"):
+            capture_periods(128, False, True, [dict(frames=512)], baseline=256)
+
     def test_release_to_longer_period_requires_a_new_clock_sample(self):
         rows = [dict(type="clock", id=3, rate="1/48000", nsec=round(i*512e9/48000), duration=512)
                 for i in range(48)]

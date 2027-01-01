@@ -297,7 +297,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         raise ValueError("need a continuous traced recorder priority trial")
     if temporary_player is not None:
         from full_hd_player import SCHEDULE, join, leave
-        if (temporary_player not in (128, 256, 512) or quantum is not None or player_frames is not None
+        if (temporary_player not in (128, 256, 512) or quantum is not None
+                or (player_frames is not None and (player_frames not in (256, 512)
+                                                   or player_frames <= temporary_player))
                 or reference_pause or trace_encoder or not (trace_cycles and decode_audio_gaps and aac_edits)):
             raise ValueError("need negotiated recording with traced edited audio and a single temporary player")
         schedule = SCHEDULE
@@ -586,7 +588,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 raise ValueError("capture stream survived recorder exit")
             if player_first:
                 leave(extra, player, nodes, audio)
-            release_frames = 512 if player_first else temporary_player
+            release_frames = (player_frames or 512) if player_first else temporary_player
             extra = join(start, run, nodes, link, client, audio, silence, release_frames)
             verify_locks(json.loads(run(audio, "pw-dump")), False)
             time.sleep(0.5)
@@ -657,6 +659,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             finish(report, folder, raw, graph, points, quantum, text, trace_cycles or reference_pause, pause,
                    logs=logs, decode_audio_gaps=decode_audio_gaps, aac_edits=aac_edits, gst_aac=gst_aac,
                    temporary_player=temporary_player, phase_points=phase_points, release=release,
+                   player_frames=player_frames,
                    initial=initial, paired=paired, driver_log=root / "audio.log" if trace_driver_timers else None)
         except ProfileBreak:
             if paired is not None and "packets" in report:
@@ -772,7 +775,7 @@ def retain_rejections(report, text, records, points):
 
 def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause, *, logs=None,
            decode_audio_gaps=False, aac_edits=False, gst_aac=False, temporary_player=None, phase_points=None,
-           release=None, initial=None, paired=None, driver_log=None):
+           release=None, initial=None, paired=None, driver_log=None, player_frames=None):
     """Check the files even when the profiler cannot prove cycle continuity."""
     report["stage"] = "profile"
     try:
@@ -816,10 +819,10 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             if initial is not None:
                 report["initial"] = verify_playback(records, driver, *initial, temporary_player)
             if release is not None:
-                frames = 512 if initial is not None else temporary_player
+                frames = (player_frames or 512) if initial is not None else temporary_player
                 report["release"] = verify_playback(records, driver, *release, frames)
             outer, middle = capture_periods(temporary_player, initial is not None, bool(report["locks"]),
-                                            worker["periods"])
+                                            worker["periods"], baseline=player_frames)
             report["temporary"] = analyze(records, phase_points, middle, report["input_sizes"], text,
                                           baseline=outer, player_first=initial is not None)
         if trace_cycles:

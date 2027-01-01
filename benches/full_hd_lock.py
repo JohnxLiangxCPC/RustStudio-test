@@ -37,15 +37,18 @@ def verify_locks(objects, enabled):
     return sorted(found)
 
 
-def capture_periods(frames, first, locked, periods):
+def capture_periods(frames, first, locked, periods, *, baseline=None):
     """Expected outer and middle periods, independently checked against the raw packets."""
     if not locked:
-        return (frames, 512) if first else (512, frames)
+        outer = baseline or 512
+        return (frames, outer) if first else (outer, frames)
     if len(periods) != 1:
         raise ValueError("driver changed period during lock")
     actual = periods[0]["frames"]
     if (first and actual != frames) or (not first and actual <= frames):
         raise ValueError("capture lock did not retain the initial period")
+    if not first and baseline is not None and actual != baseline:
+        raise ValueError("lock retained a different playback period")
     return actual, actual
 
 
