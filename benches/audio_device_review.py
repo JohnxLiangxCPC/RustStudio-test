@@ -140,6 +140,7 @@ def packet_summary(track, result):
         result["packet_counts"] = dict(raw=packets, rejected=rejected)
         if "repeated_returns" in track:
             checked_repeats(track)
+            result["timestamp_gaps"] = track["timestamp_gaps"]
             result["repeated_returns"] = track["repeated_returns"]
         if "rejected_positions" in track:
             result["rejected_samples"] = rejected_samples(dict(rejected_frames=dropped,

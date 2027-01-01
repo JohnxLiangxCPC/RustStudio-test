@@ -65,7 +65,7 @@ def checked_repeats(track):
     rejected = counts["rejected"]
     accepted = counts["raw"]-rejected
     if (type(n) is not int or type(gaps) is not int or not 0 < n <= min(rejected, accepted//2, gaps)
-            or gaps >= counts["raw"]):
+            or gaps+n >= counts["raw"]):
         raise ValueError("impossible repeat population")
     # The remaining accepted and rejected packets must independently fit
     # within the observed length bounds. Do not assign a guessed length.

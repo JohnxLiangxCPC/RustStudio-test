@@ -85,6 +85,7 @@ class DevicePacketReview(unittest.TestCase):
         self.assertEqual(repeat["windows"]["open"], 128)
         self.assertEqual(repeat["positions"]["different"], 110)
         self.assertEqual(repeat["reported"], 1)
+        self.assertEqual(result["tracks"]["system"]["timestamp_gaps"], 1)
         self.assertNotIn("located", repeat)
         self.assertNotIn("repeated_returns", result["tracks"]["microphone"])
         for extra in (count*2, pos, count+win, count+pos+win.replace("0 intact", "1 intact"),
@@ -92,7 +93,7 @@ class DevicePacketReview(unittest.TestCase):
             with self.assertRaises(ValueError):
                 attach_packets(dict(coverage=track["coverage"], timestamp_gaps=1), text+extra,
                                "system", 360002, 1, False)
-        for change in (dict(timestamp_gaps=0), dict(repeated_returns={"reported": True}),
+        for change in (dict(timestamp_gaps=0), dict(timestamp_gaps=360001), dict(repeated_returns={"reported": True}),
                        dict(repeated_returns=dict(repeat, untrusted="ignored")),
                        dict(repeated_returns=dict(repeat, positions=dict(repeat["positions"], equal=7)))):
             with self.assertRaises(ValueError):
@@ -110,6 +111,31 @@ class DevicePacketReview(unittest.TestCase):
         row["packet_counts"]["raw"] = 2
         with self.assertRaisesRegex(ValueError, "population"):
             checked_repeats(row)
+
+    def test_variable_repeat_population_matches_possible_packet_lengths(self):
+        from itertools import product
+        from probe_packets import checked_repeats
+
+        # Four accepted packets, two rejections. For each repeat, the two
+        # preceding accepted lengths and the rejected length must coincide.
+        # Enumerate possible totals independently of the range calculation.
+        lengths = range(96, 100)
+        for count in (1, 2):
+            allowed = set()
+            for repeats in product(range(97, 100), repeat=count):
+                for accepted in product(lengths, repeat=4-2*count):
+                    for refused in product(lengths, repeat=2-count):
+                        allowed.add((2*sum(repeats)+sum(accepted), sum(repeats)+sum(refused)))
+            for kept, dropped in product(range(384, 397), range(192, 199)):
+                row = dict(timestamp_gaps=count, packet_counts=dict(raw=6, rejected=2),
+                           packet_sizes=dict(minimum=96, maximum=99, raw_frames=kept+dropped,
+                                             rejected_frames=dropped),
+                           repeated_returns=dict(reported=count))
+                if (kept, dropped) in allowed:
+                    checked_repeats(row)
+                else:
+                    with self.assertRaises(ValueError):
+                        checked_repeats(row)
 
     def test_packet_counts_use_the_same_raw_clock_as_wait_groups(self):
         row = self.sample()

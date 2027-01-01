@@ -1,7 +1,7 @@
-name: Replay a clock rejection and check raw repeat counts against admission totals
+name: Verify 182 packet populations and both synthetic device review paths
 on:
   push:
-    branches: [probe/device-repeats-868-20270101]
+    branches: [probe/dual-device-869-20270101]
 permissions:
   contents: read
   checks: read
@@ -77,4 +77,27 @@ jobs:
                       print("::notice::repeat",out["repeated_returns"])
                       print("::notice::checked historical packet sizes",name,out["packet_counts"],out["packet_sizes"])
           assert checked[0]["events"][0]["packet"]==16405
+          import subprocess
+          from test_audio_device_review import DevicePacketReview
+          case=DevicePacketReview()
+          row=case.sample()
+          path=folder/"device.json"
+          def cli(data,code):
+              path.write_text(json.dumps(data))
+              call=subprocess.run([sys.executable,"-B","benches/audio_device_review.py",str(path),"--origin","synthetic"],capture_output=True,text=True)
+              assert call.returncode==code and (code!=2 or call.stdout=="")
+              if code!=2: return json.loads(call.stdout)
+          system=row["system"]
+          system["timestamp_gaps"]=1
+          system["packet_sizes"].update(minimum=480,maximum=480,raw_frames=172800960,rejected_frames=480,changes=0)
+          system["rejected_positions"]["both_differ"]+=352
+          system["repeated_returns"]=dict(reported=1,positions=dict(equal=8,different=462,unavailable=10),
+                                           windows=dict(open=480,occupied=0,unavailable=0,intact=0))
+          result=cli(row,1)
+          assert not result["physical_hour_for_review"]
+          assert result["baseline"]["any_missing"]==0
+          assert result["baseline"]["tracks"]["system"]["repeated_returns"]==system["repeated_returns"]
+          system["repeated_returns"]["windows"]["intact"]=1
+          cli(row,2)
+          print("::notice::CLI retained synthetic status and rejected inconsistent intact pairs")
           PY
