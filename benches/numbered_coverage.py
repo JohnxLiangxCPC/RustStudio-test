@@ -81,6 +81,20 @@ def coverage(data, rejected):
         label = labels.get(packet)
         missing = None if label is None else bounds(accepted.count(0, label, label+PACKET))
         events.append(dict(packet=packet, absent_from_accepted=missing))
+    # Restrict interior holes to the span of known accepted labels. Neither
+    # leading silence nor the unplayed tail provides a source boundary.
+    distinct = accepted.count(1)
+    interior = None
+    if distinct:
+        first = accepted.index(1)
+        end = accepted.rindex(1)+1
+        holes = end-first-distinct
+        inside = sum(first <= i < end and not accepted[i] for i in refused)
+        interior = dict(span=end-first, absent_from_accepted=bounds(holes),
+                        absent_from_all=[max(0, holes-inside-PACKET*(unseen_accepted+unseen_rejected)),
+                                         holes-inside])
+    verified_accepted = len(labels)-(len(rejected)-unseen_rejected)
     return dict(unknown_packets=dict(accepted=unseen_accepted, rejected=unseen_rejected),
-                distinct_accepted=accepted.count(1), distinct_rejected=len(refused),
+                interior=interior, duplicate_accepted=verified_accepted*PACKET-distinct,
+                distinct_accepted=distinct, distinct_rejected=len(refused),
                 rejected_absent_from_accepted=bounds(absent), repeats=events)

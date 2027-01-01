@@ -31,6 +31,21 @@ class LabelRuns(TestCase):
         self.assertEqual(result["rejected_absent_from_accepted"], [64, 192])
         self.assertEqual(result["distinct_accepted"], 256)
 
+    def test_interior_excludes_unplayed_tail_and_outside_rejections(self):
+        data = dict(packets=6, verified=6, runs=[[0, 0, 5], [5, 320, 1]], events=[])
+        result = coverage(data, {0, 2, 4})
+        self.assertEqual(result["interior"], dict(span=384, absent_from_accepted=[64, 64],
+                                                 absent_from_all=[0, 0]))
+        self.assertEqual(result["rejected_absent_from_accepted"], [320, 320])
+        self.assertEqual(result["duplicate_accepted"], 64)
+        self.assertIsNone(coverage(data, set(range(6)))["interior"])
+
+    def test_unknowns_change_bounds_on_interior_holes(self):
+        data = dict(packets=5, verified=3, runs=[[0, 0, 1], [2, 128, 1], [4, 640, 1]], events=[])
+        result = coverage(data, {2, 3})
+        self.assertEqual(result["interior"], dict(span=768, absent_from_accepted=[384, 512],
+                                                 absent_from_all=[128, 384]))
+
     def test_conflicting_counts_and_ranges(self):
         for runs in ([], [[0, 1, 1]], [[1, 1, 2]], [[0, -1, 2]], [[0, 4_799_745, 2]],
                      [[0, 0, 1], [0, 128, 1]], [[0, 0, True], [1, 128, 1]]):
