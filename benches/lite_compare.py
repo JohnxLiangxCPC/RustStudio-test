@@ -412,11 +412,18 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
         if trace is None:
             change(index)
             return
-        with trace(graph, capture_task(json.loads(dump()), graph)):
-            change(index)
+        with trace(graph, capture_task(json.loads(dump()), graph)) as mark:
+            change(index, mark)
 
-    def change(index):
-        set_period(row["middle_period"])
+    def change(index, mark=None):
+        def request(frames):
+            if mark:
+                mark()
+            set_period(frames)
+            if mark:
+                mark()
+
+        request(row["middle_period"])
         time.sleep(.25)
         if row.get("temporary_playback") and any(held):
             owners = verify_locks(json.loads(dump()), held[index])
@@ -424,7 +431,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
                 raise ValueError("lock owners changed during playback")
             if held[index]:
                 row["active_owners"] = owners
-        set_period(row["lite_compare"])
+        request(row["lite_compare"])
 
     try:
         graph = connect()

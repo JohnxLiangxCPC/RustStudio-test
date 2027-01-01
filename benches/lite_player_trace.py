@@ -50,11 +50,12 @@ def check_totals(text, take, sizes):
     return frames
 
 
-def review_take(text, take, graph, records, points, paired, expected):
+def review_take(text, take, graph, records, points, paired, changes, expected):
     from clock_rejections import correlate
     from full_hd_capture import input_sizes
     from full_hd_cycles import summarize
     from full_hd_schedule import attach
+    from lite_player_route import observe
 
     lower, upper = points[0][1], points[-1][0]
     check_period(records, graph, lower, upper, expected)
@@ -67,6 +68,7 @@ def review_take(text, take, graph, records, points, paired, expected):
     tracks = summarize(text, records, worker, lower, upper, frames, graph["Dummy-Driver"][0])
     result = dict(worker=worker, cycles=tracks, input_sizes=sizes,
                   rejections=correlate(text, sizes, tracks, records, lower, upper))
+    result["route"] = observe(text, records, graph, lower, upper, changes, tracks)
     attach(result, paired["timeline"], points, text)
     result["paired_workers"]["sampler"] = paired["sampler"]
     return result
@@ -88,14 +90,16 @@ class Trace:
             time.sleep(.08)
             first = sample(handle)
             with observe(self.daemon, task, None) as paired:
-                yield
-                time.sleep(2.5)
+                changes = []
+                time.sleep(.04)
+                yield lambda: changes.append(time.monotonic_ns())
+                time.sleep(2.46)
             last = sample(handle)
             profiler.send_signal(signal.SIGINT)
             if profiler.wait(timeout=3):
                 raise RuntimeError("Lite playback profiler exit")
             raw.seek(0)
-            self.windows.append((graph, json.load(raw), (first, last), paired))
+            self.windows.append((graph, json.load(raw), (first, last), paired, changes))
 
     def review(self, text, row):
         parts = text.split("Lite length report end\n")
