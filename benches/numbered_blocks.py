@@ -108,3 +108,39 @@ def compare(text, sizes, track, rejections):
     if not totals["labelled"]:
         raise ValueError("no verified source labels")
     return dict(runs=runs, totals=totals, edges=list(boundaries.values()))
+
+
+def match_mix(text, blocks, track, frames):
+    """Only compare exact pre-gain samples adjacent to a measured mixer loss."""
+    lines = [s for s in text.splitlines() if s.startswith(("system labelled mix", "system labelled loss"))]
+    head = re.fullmatch(r"system labelled mix: (\d+) frames, (\d+) gaps, incomplete false",
+                        lines[0] if lines else "")
+    returns = track["mix_returns"]
+    if (not head or not 0 < int(head[1]) == frames or not 0 <= int(head[2]) == len(returns) == len(lines)-1 <= 64):
+        raise ValueError("missing or incomplete labelled mix")
+    by_gap = {x["gap"]: x for x in blocks["edges"] if "gap" in x}
+    result = []
+    previous = -1
+    for line, loss in zip(lines[1:], returns, strict=True):
+        match = re.fullmatch(r"system labelled loss: (\d+) (\d+) (\d+|-) (\d+|-)", line)
+        if not match:
+            raise ValueError("malformed labelled loss")
+        start, end = map(int, match.groups()[:2])
+        before, after = (None if n == "-" else int(n) for n in match.groups()[2:])
+        if (not previous < start < end <= frames or (start, end) != (loss["start"], loss["end"])
+                or start == 0 and before is not None or end == frames and after is not None
+                or any(n is not None and n >= FRAMES for n in (before, after))):
+            raise ValueError("labelled loss disagrees with mixer coverage")
+        previous = end
+        skip = after-before-1 if before is not None and after is not None else None
+        row = dict(start=start, end=end, before=before, after=after, source_skip=skip)
+        if "gap" in loss:
+            edge = by_gap.get(loss["gap"])
+            if edge is None or end not in edge["mix_ends"]:
+                raise ValueError("labelled loss has no matching raw gap")
+            prior, current = edge["prior"][-1], edge["current"][0]
+            row.update(packet=edge["packet"], gap=loss["gap"],
+                       before_delta=before-prior-(PACKET-1) if before is not None and isinstance(prior, int) else None,
+                       after_delta=after-current if after is not None and isinstance(current, int) else None)
+        result.append(row)
+    return result

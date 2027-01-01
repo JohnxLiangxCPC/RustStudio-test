@@ -1,7 +1,7 @@
 """Changing packet widths, partial stereo labels and independent source clocks."""
 import unittest
 
-from numbered_blocks import compare, unpack
+from numbered_blocks import compare, match_mix, unpack
 
 
 class LabelledBlocks(unittest.TestCase):
@@ -67,3 +67,47 @@ system size changes: 0 retained, 0 omitted"""
                          ("0 omitted", "1 omitted"), ("packet 3 driver", "packet 2 driver")):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 compare(self.text.replace(old, new), self.sizes, self.track, self.decisions)
+
+
+class LabelledMix(unittest.TestCase):
+    text = """system labelled mix: 960 frames, 2 gaps, incomplete false
+system labelled loss: 12 16 11 12
+system labelled loss: 512 640 511 640"""
+    track = dict(mix_returns=[dict(start=12, end=16), dict(start=512, end=640, gap=0)])
+    blocks = dict(edges=[dict(gap=0, packet=3, prior=[384], current=[512, 768], mix_ends=[640])])
+
+    def test_relative_to_the_last_prior_and_first_returning_frame(self):
+        first, second = match_mix(self.text, self.blocks, self.track, 960)
+        self.assertEqual(first["source_skip"], 0)
+        self.assertNotIn("packet", first)
+        self.assertEqual(second["packet"], 3)
+        self.assertEqual((second["source_skip"], second["before_delta"], second["after_delta"]), (128, 0, 128))
+        reverse = match_mix(self.text.replace("511 640", "511 384"), self.blocks, self.track, 960)[1]
+        self.assertEqual((reverse["source_skip"], reverse["after_delta"]), (-128, -128))
+
+    def test_invalid_and_unknown_boundaries(self):
+        for old, new in (("false", "true"), ("2 gaps", "1 gaps"), ("960", "961"), ("512", "513"),
+                         ("640 511", "641 511"), ("511", "4800000"), ("511", "unknown")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                match_mix(self.text.replace(old, new), self.blocks, self.track, 960)
+        with self.assertRaises(ValueError):
+            match_mix(self.text, {"edges": []}, self.track, 960)
+        mixed = match_mix(self.text.replace("511 640", "- 640"), self.blocks, self.track, 960)[1]
+        self.assertIsNone(mixed["source_skip"])
+        self.assertIsNone(mixed["before_delta"])
+        self.assertEqual(mixed["after_delta"], 128)
+        edge = dict(self.blocks["edges"][0], prior=[256, "unknown"], current=["zero"])
+        raw = match_mix(self.text, dict(edges=[edge]), self.track, 960)[1]
+        self.assertEqual(raw["source_skip"], 128)
+        self.assertIsNone(raw["before_delta"])
+        self.assertIsNone(raw["after_delta"])
+
+    def test_recording_edges_and_complete_control(self):
+        text = self.text.replace("12 16 11 12", "0 16 - 12").replace("512 640 511 640", "512 960 511 -")
+        track = dict(mix_returns=[dict(start=0, end=16), dict(start=512, end=960)])
+        self.assertEqual([x["source_skip"] for x in match_mix(text, self.blocks, track, 960)], [None, None])
+        for old, new in (("- 12", "0 12"), ("511 -", "511 512")):
+            with self.assertRaises(ValueError):
+                match_mix(text.replace(old, new), self.blocks, track, 960)
+        control = "system labelled mix: 960 frames, 0 gaps, incomplete false"
+        self.assertEqual(match_mix(control, dict(edges=[]), dict(mix_returns=[]), 960), [])

@@ -946,9 +946,11 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             report["aac_losses"], report["aac_cuts"] = decode_losses(
                 folder, report["files"], decoded, text, tracks, SECONDS * RATE, edited=aac_edits, gst=gst_aac)
             if report.get("labelled_switch") and "rejections" in report:
-                from numbered_blocks import compare as compare_blocks
+                from numbered_blocks import compare as compare_blocks, match_mix
                 report["source_blocks"] = compare_blocks(text, report["input_sizes"]["system"],
                                                          tracks["system"], report["rejections"]["system"])
+                blocks = report["source_blocks"]
+                blocks["mix"] = match_mix(text, blocks, tracks["system"], SECONDS * RATE)
             if "temporary" in report:
                 from full_hd_phase import compare
                 from full_hd_player import transition_audio
