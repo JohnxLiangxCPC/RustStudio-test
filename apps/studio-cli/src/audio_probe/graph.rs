@@ -1,5 +1,6 @@
 //! Compare the driver, monotonic cycle and delay-adjusted timestamps
 //! only in terms of elapsed 48 kHz frames. Their origins may differ.
+mod handoff;
 mod raw_wait;
 mod ready_pairs;
 mod recording_wait;
@@ -1500,6 +1501,7 @@ impl Stats {
             }
             self.size_trace.write(out, name, origin)?;
             self.size_trace.write_growth(out, name, trace)?;
+            handoff::write(out, name, trace)?;
             self.write_deliveries(out, name, origin)?;
             writeln!(out, "{name} gap handoffs: {} pairs", trace.len())?;
             writeln!(out, "{name} gap scheduler: {} pairs", trace.len())?;
