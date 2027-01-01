@@ -1754,6 +1754,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if row.get("second_request", 960) != 960:
                 audio["RUSTSTUDIO_PRIVATE_REPEAT_FRAMES"] = str(row["second_request"])
             log = stack.enter_context(tempfile.TemporaryFile(mode="w+"))
+            audio.pop("RUSTSTUDIO_PRIVATE_TRACE_GAPS", None)
+            trace = None
+            if row.get("trace_player"):
+                from lite_player_trace import Trace
+                audio["RUSTSTUDIO_PRIVATE_TRACE_GAPS"] = "1"
+                trace = Trace(start, audio, audio_server)
             proc = launch(2, ["lite-repeat", folder], log)
             def set_period(frames):
                 run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(frames))
@@ -1766,7 +1772,10 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 read_take = (partial(inspect_restarts, inspect, edited=edited) if row.get("audit_cuts")
                              else partial(inspect, on_audio=stable_tail))
             exercise(row, folder, proc, log, connect, wait, lambda: run(audio, "pw-dump"), read_take, portal, cli,
-                     set_period=set_period)
+                     set_period=set_period, trace=trace)
+            if trace is not None:
+                log.seek(0)
+                trace.review(log.read(), row)
             if edited:
                 from saved_aac_history import verify_edits
                 log.seek(0)

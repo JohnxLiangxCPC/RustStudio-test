@@ -401,14 +401,21 @@ def read_slice(task, proc, portal, cli):
                 leader_ns=parse((task.parents[2]/"sched").read_text()))
 
 
-def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, *, set_period=None):
+def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, *, set_period=None, trace=None):
     from pipewire_retry_recording import capture_task, pause_recorder
 
     held = (row.get("hold_first", False), row.get("hold_second", False))
     if any(held):
         from full_hd_lock import verify_locks
 
-    def switch(index):
+    def switch(index, graph):
+        if trace is None:
+            change(index)
+            return
+        with trace(graph, capture_task(json.loads(dump()), graph)):
+            change(index)
+
+    def change(index):
         set_period(row["middle_period"])
         time.sleep(.25)
         if row.get("temporary_playback") and any(held):
@@ -438,7 +445,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             cpu = min(os.sched_getaffinity(0))
             pressure_placement(task, ((cpu, cpu), None, None), apply=True)
         if "middle_period" in row:
-            switch(0)
+            switch(0, graph)
             time.sleep(.12)
         if not row.get("uninterrupted"):
             row["pause"] = pause_recorder(task, proc, portal, cli, 95)
@@ -461,7 +468,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
                 if first_partial(folder, wait) == first:
                     raise ValueError("player trial reused the first folder")
                 time.sleep(.28)
-                switch(1)
+                switch(1, second_graph)
             if row.get("pause_held"):
                 if first_partial(folder, wait) == first:
                     raise ValueError("second take reused the first folder")

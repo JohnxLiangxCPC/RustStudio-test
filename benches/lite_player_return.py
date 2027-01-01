@@ -135,8 +135,11 @@ def player_switch(row, folder, start, run, nodes, link, audio, root, wait, origi
     return change
 
 
-def run(lite, portal, initial, middle, *, hold_second=False, order=None, audit_cuts=False, preroll=False):
+def run(lite, portal, initial, middle, *, hold_second=False, order=None, audit_cuts=False, preroll=False,
+        trace=False):
     """Keep the original player and both capture links up during the change."""
+    if type(trace) is not bool or trace and order is None:
+        raise ValueError("paired tracing requires two extended recordings")
     if type(preroll) is not bool or preroll and (not audit_cuts or order is None):
         raise ValueError("preroll requires a five-segment cut audit")
     if type(audit_cuts) is not bool:
@@ -152,6 +155,8 @@ def run(lite, portal, initial, middle, *, hold_second=False, order=None, audit_c
     from pipewire_retry_recording import trial
 
     row = dict(lite_compare=initial, middle_period=middle, temporary_playback=True, uninterrupted=True)
+    if trace:
+        row["trace_player"] = True
     if audit_cuts:
         row.update(audit_cuts=True, aac_edits=preroll)
     if hold_second:
