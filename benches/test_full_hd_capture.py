@@ -570,6 +570,36 @@ class InterruptedProfile(unittest.TestCase):
                     self.assertNotIn("packets", report)
 
     @patch("full_hd_capture.verify_files", return_value=[])
+    def test_broken_profile_keeps_rejected_deliveries_without_clock_counts(self, verify):
+        sizes = dict(packets=10, min_frames=480, max_frames=480)
+        text = self.packet_evidence() + """
+system: test, rejected 1, latest rate unavailable
+system clock rejections: 1 retained, 0 omitted, 0 omitted frames
+system clock rejection: packet 3 starts 0 for 480 frames, cycle 48000, steps start 0 cycle 0, reasons none, empty none
+microphone: test, rejected 0, latest rate unavailable
+microphone clock rejections: 0 retained, 0 omitted, 0 omitted frames"""
+        points = [(0, 10, (0, 0, 0)), (2_000_000_000, 2_000_000_001, (1, 1, 1))]
+        for after, step in ((140, 2), (110, 1), (130, 1)):
+            for sample in (text, text.replace("packet 3 starts", "packet 10 starts")):
+                report = dict(input_sizes=dict(system=dict(sizes, rejected_frames=480),
+                                              microphone=dict(sizes, rejected_frames=0)))
+                error = hd.ProfileBreak(130, after, step)
+                with (patch("full_hd_capture.observe", side_effect=error),
+                      self.assertRaises(hd.ProfileBreak) as raised):
+                    hd.finish(report, "folder", io.StringIO("[]"), {}, points, 128, sample, True, None)
+                self.assertIs(raised.exception, error)
+                self.assertNotIn("cycles", report)
+                self.assertIn("files", report)
+                if sample == text:
+                    row, = report["rejections"]["system"]["rows"]
+                    self.assertEqual(row["packet"], 3)
+                    self.assertIsNone(row["observations"])
+                    self.assertEqual(report["rejections"]["microphone"]["rows"], [])
+                else:
+                    self.assertNotIn("rejections", report)
+                    self.assertIn("rejection_error", report)
+
+    @patch("full_hd_capture.verify_files", return_value=[])
     def test_discontinuous_clock_keeps_only_independent_packet_evidence(self, verify):
         text = self.packet_evidence()
         for sample in (text, text.replace("worker: 0", "worker: 1"), text.replace("outside 520", "outside 0")):

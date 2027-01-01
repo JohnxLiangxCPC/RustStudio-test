@@ -763,12 +763,15 @@ def retain_packets(report, text):
     return pairs
 
 
-def retain_rejections(report, text, records, points):
+def retain_rejections(report, text, records=None, points=None):
     if "input_sizes" in report and "packets" in report:
-        from clock_rejections import correlate
+        from clock_rejections import correlate, packet_rejections
         try:
-            report["rejections"] = correlate(text, report["input_sizes"], report["packets"],
-                                             records, points[0][1], points[1][0])
+            if records is None:
+                report["rejections"] = packet_rejections(text, report["input_sizes"], report["packets"])
+            else:
+                report["rejections"] = correlate(text, report["input_sizes"], report["packets"],
+                                                 records, points[0][1], points[1][0])
         except (ValueError, KeyError):
             report["rejection_error"] = "inconsistent rejection evidence"
 
@@ -908,6 +911,9 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                     retain_rejections(report, text, records, points)
         broken = report["discontinuity"]
         if pairs is not None and "unaligned" not in broken:
+            # Skipped or reversed observations invalidate profiler counts.
+            # The recorder still knows which deliveries it rejected.
+            retain_rejections(report, text)
             from worker_trace_pair import uninterrupted_gap_bounds
             try:
                 local = uninterrupted_gap_bounds(records, points[0][1], points[1][0], pairs)
