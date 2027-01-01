@@ -332,8 +332,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         raise ValueError("slice comparison needs a normal nice 0 encoder and paired, cycle-only or unprofiled capture")
     if player_pause_ms is not None:
         if (type(player_pause_ms) is not int or not 1 <= player_pause_ms <= 100
-                or not trace_driver_timers or player_frames != 128 or server_pause_ms is not None
-                or reference_pause or trace_encoder or capture_slice is not None or no_profiler):
+                or player_frames != 128 or server_pause_ms is not None
+                or reference_pause or trace_encoder or no_profiler
+                or not numbered_returns and (not trace_driver_timers or capture_slice is not None)):
             raise ValueError("need a single traced 1 to 100 ms private player pause with 128-frame playback")
         schedule = (1, 25, SECONDS-2)
     audio_stop = None
@@ -618,6 +619,9 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
         if numbered_returns:
             from numbered_returns import parse
             report["numbered_returns"] = parse(text, report["input_sizes"]["system"])
+            if player_pause_ms is not None:
+                from numbered_player import offsets
+                report["audio_player_pause"]["zero_ticks"] = offsets(text, audio_stop[1])
         report["playback_hints"] = recording_hints(output, diagnostics, report["input_sizes"])
         output, _ = source.communicate(timeout=4)
         match = re.fullmatch(r"slots=(\d+) frames=(\d+) busy=(\d+)\s*", output)
@@ -1002,7 +1006,7 @@ if __name__ == "__main__":
     parser.add_argument("--paired-workers", action="store_true",
                         help="sample both private PipeWire server and capture workers during --trace-cycles")
     parser.add_argument("--audio-player-pause-ms", type=int,
-                        help="pause only the private 128-frame pw-play child at 25 seconds (1..100 ms, requires driver timers)")
+                        help="pause only the private 128-frame pw-play child at 25 seconds (1..100 ms, driver timers or numbered returns)")
     parser.add_argument("--audio-server-pause-ms", type=int,
                         help="pause the private test audio daemon at 25 seconds (1..100 ms, requires --trace-cycles)")
     parser.add_argument("--reference-pause", action="store_true",

@@ -142,7 +142,7 @@ def profiled_schedule(take):
                 sampler_cpu_ns=sampler["cpu_ns"])
 
 
-def recording_conditions(take):
+def recording_conditions(take, *, player_trial=False):
     """Check finished media and workload independently of the profiler clock."""
     config = take["capture_slice"]
     mode = config["mode"]
@@ -168,9 +168,12 @@ def recording_conditions(take):
             or (period is not None and (type(period) is not int or period <= 0))):
         raise ValueError("invalid CPU quota or period")
     timers = take.get("driver_deadlines", {})
+    if player_trial:
+        from numbered_player import inspect_hold
+        inspect_hold(take)
     if (not isinstance(timers, dict) or "pause" in timers
-            or any(take.get(k) is not None for k in
-                   ("pause", "audio_server_pause", "audio_player_pause", "driver_timer_error"))):
+            or not player_trial and take.get("audio_player_pause") is not None
+            or any(take.get(k) is not None for k in ("pause", "audio_server_pause", "driver_timer_error"))):
         raise ValueError("interrupted recording or invalid timer evidence")
     priority = take["priority"]
     load = re.fullmatch(r"allowed=([1-9][0-9]*) encoded=([0-9]+) load_us=([0-9]+)", take["external"])

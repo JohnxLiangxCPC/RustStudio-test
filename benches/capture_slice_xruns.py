@@ -351,13 +351,13 @@ def repeated_doubles(take):
     return rows
 
 
-def cycle_controls(takes):
+def cycle_controls(takes, *, player_trial=False):
     """Keep startup and post-start controls distinct. Never pool a failed clock."""
     if not takes:
         raise ValueError("no recordings")
     rows = []
     for i, take in enumerate(takes, 1):
-        mode, _, media = recording_conditions(take)
+        mode, _, media = recording_conditions(take, player_trial=player_trial)
         if (take.get("slice_cycles_only") is not True or take.get("gap_trace") is not True
                 or take.get("profiler") is False or mode not in ("inherited", "native", "short", "100us")
                 or {"paired_workers", "one_packet", "aac_cuts", "aac_losses", "driver_deadlines"}.intersection(take)):
