@@ -113,6 +113,39 @@ class RecorderClocks(unittest.TestCase):
         tracks["system"], tracks["microphone"] = tracks["microphone"], tracks["system"]
         self.assertEqual(poll()["split_pcm"]["first"], "system")
 
+    def test_separate_empty_polls_then_separate_pcm_polls(self):
+        take, first, last, cb, poll = self.split_pair()
+        first["intervening"] = 2
+        first["poll_ns"]["intervening"] += 70_000
+        early = first["earlier"]["callback"]
+        early.update(count=2, routes=["empty_sized", "peer_empty"], waits_ns=[5_500_000, 60_000],
+                     wait_ns=5_560_000, wall_ns=5_610_000, before_ns=5000, after_ns=45_000,
+                     before_first_ns=5_575_000, last_route=dict(index=0, lead_ns=100_000))
+        last["intervening"] = 3
+        last["poll_ns"]["intervening"] += 70_000
+        cb.update(count=3, routes=["peer_empty", "empty_sized", "peer_pcm"],
+                  waits_ns=[5_500_000, 60_000, 2_000_000], wait_ns=7_560_000,
+                  wall_ns=7_618_000, before_ns=5500, after_ns=52_500,
+                  before_first_ns=7_578_000, last_route=dict(index=1, lead_ns=2_040_000))
+        self.assertEqual(poll()["split_pcm"], dict(first="microphone", callback_delay_ns=[26950, 27050],
+                                                   first_empty="microphone", second_empty_wait_ns=60_000,
+                                                   empty_callback_delay_ns=[69950, 70050]))
+        for data, key, bad in ((cb, "before_first_ns", 7_577_999), (cb, "waits_ns", [5_500_001, 59_999, 2_000_000]),
+                               (early["last_route"], "lead_ns", 80_000), (early["last_route"], "lead_ns", 180_000)):
+            old = data[key]
+            data[key] = bad
+            self.assertIsNone(poll())
+            data[key] = old
+        early.update(routes=["peer_empty", "empty_sized"], last_route=dict(index=1, lead_ns=20_000))
+        self.assertIsNone(poll())
+        cb.update(routes=["empty_sized", "peer_empty", "peer_pcm"], last_route=dict(index=0, lead_ns=2_120_000))
+        self.assertEqual(poll()["split_pcm"]["first_empty"], "system")
+        self.assertEqual(poll()["split_pcm"]["first"], "microphone")
+        tracks = take["packets"]
+        tracks["system"], tracks["microphone"] = tracks["microphone"], tracks["system"]
+        self.assertEqual(poll()["split_pcm"]["first_empty"], "microphone")
+        self.assertEqual(poll()["split_pcm"]["first"], "system")
+
     def test_peer_pcm_must_match_the_other_routes_final_poll(self):
         take, first, last, cb, poll = self.split_pair()
         self.assertEqual(poll()["split_pcm"], dict(first="microphone", callback_delay_ns=[26950, 27050]))

@@ -452,16 +452,30 @@ def split_pcm_return(rows, name, early, late):
     a, b = (rows[n]["dispatch"] for n in (name, other))
     first, second = (d["earlier"]["callback"] for d in (a, b))
     source, target = a["poll_ns"], b["poll_ns"]
-    if (second["count"] != 2 or source.get("first_to_input") != 0 or target.get("first_to_input") != 0
-            or late["waits_ns"] != [early["waits_ns"][0], source["wait"]]):
+    split_empty = first["count"] == 2 and second["count"] == 3
+    if (source.get("first_to_input") != 0 or target.get("first_to_input") != 0
+            or second["count"] != (3 if split_empty else 2)
+            or late["waits_ns"] != [*early["waits_ns"], source["wait"]]):
         return None
     a0, a1 = a["callback_cycle_ns"]
     b0, b1 = b["callback_cycle_ns"]
-    if first["count"] == 2:
+    if first["count"] == 2 and not split_empty:
         return staggered_pcm_return(name, early, late, first, second, source, target, (b0-a1, b1-a0))
-    if (first["count"] != 1 or second["before_ns"] != first["before_ns"]+source["before"]
+    if (first["count"] != (2 if split_empty else 1)
+            or second["before_ns"] != first["before_ns"]+source["before"]
             or second["before_first_ns"] != first["before_first_ns"]+early["final_ns"]):
         return None
+    if split_empty:
+        # Both inputs saw the same two EMPTY polls. Either can resume first.
+        # Check their local callback spacing independently of the PCM order.
+        own_first = early["routes"][0] == "empty_sized"
+        left, right = (early, late) if own_first else (late, early)
+        minimum = right["local_ns"][0]-left["local_ns"][1]
+        maximum = right["local_ns"][1]-left["local_ns"][0]
+        wait = early["waits_ns"][1]
+        limit = first["wall_ns"]-early["waits_ns"][0]+source["between_polls"]
+        if maximum < wait or minimum > limit:
+            return None
     # The early trace stops measuring at the first callback. The later
     # trace covers the rest of that poll and some work between iterations.
     tail = second["after_ns"]-first["after_ns"]-source["after"]
@@ -471,7 +485,11 @@ def split_pcm_return(rows, name, early, late):
     upper = min(b1-a0, tail+late["final_ns"]+target["between_polls"])
     if lower > upper:
         return None
-    return dict(first=name, callback_delay_ns=[lower, upper])
+    result = dict(first=name, callback_delay_ns=[lower, upper])
+    if split_empty:
+        result.update(first_empty=name if own_first else other, second_empty_wait_ns=wait,
+                      empty_callback_delay_ns=[max(wait, minimum), min(limit, maximum)])
+    return result
 
 
 def paired_empty_poll(rows, size):
@@ -490,10 +508,19 @@ def paired_empty_poll(rows, size):
         if system["waits_ns"] != mic["waits_ns"] or system["final_ns"] != mic["final_ns"]:
             return None
     else:
-        if paths == (["empty_sized", "peer_pcm"], ["empty_sized"]):
-            split = split_pcm_return(rows, "microphone", mic, system)
-        elif paths == (["empty_sized"], ["empty_sized", "peer_pcm"]):
-            split = split_pcm_return(rows, "system", system, mic)
+        for name, early, late in (("microphone", mic, system), ("system", system, mic)):
+            # Match the two views of the same EMPTY iterations before the
+            # extra PCM poll. The routes must be complementary on each poll.
+            order = early["routes"]
+            if order == ["empty_sized"]:
+                peer = order
+            elif order in (["empty_sized", "peer_empty"], ["peer_empty", "empty_sized"]):
+                peer = order[::-1]
+            else:
+                continue
+            if late["routes"] == [*peer, "peer_pcm"]:
+                split = split_pcm_return(rows, name, early, late)
+                break
         if split is None:
             return None
     lo = max(system["exit_ns"][0], mic["exit_ns"][0])

@@ -1,7 +1,7 @@
-name: Check numbered returns against runnable and blocking waits
+name: Verify consecutive EMPTY callbacks and staggered PCM returns
 on:
   push:
-    branches: [probe/return-poll-865-20270101]
+    branches: [probe/separate-empty-866-20270101]
 permissions:
   contents: read
   checks: read
@@ -119,11 +119,18 @@ jobs:
                                   assert node["current_signal_ns"]==(a[key]["signal_ns"] if a[key]["signal_state"]=="current" else None)
                       peer=path["microphone"]
                       poll=path["empty_poll"]
-                      print("::notice::return",r["take"],path["packet"],path["frames"],s["runnable_ns"],s["final_ns"],peer["runnable_ns"],peer["final_ns"],path["silent_frames"],None if not poll else [poll["wait_ns"],poll["exit_ns"]],path["xruns"])
                       if path["frames"]==256:
+                          assert poll is not None and path["double_clocks"]=="matched"
+                          print("::notice::paired",path["packet"],poll)
+                          if path["packet"] in (304,5136):
+                              split=poll["split_pcm"]
+                              assert split["first"]==split["first_empty"]=="microphone"
+                              assert split["second_empty_wait_ns"]==s["callbacks"][1]["wait_ns"]
+                              assert poll["wait_ns"]==s["callbacks"][0]["wait_ns"]
                           for t0 in path["timing"]:
-                              if t0["offset"] in (-256,-128,0):
-                                  print("::notice::tick",path["packet"],t0["offset"],[[[v[k]["xruns"],v[k]["state"],v[k]["current_signal_ns"],v[k]["empty_poll"]] for k in ("playback","monitor","source","system","microphone")] for v in t0["samples"]])
+                              if t0["offset"]==-128:
+                                  print("::notice::pre",path["packet"],[[[v[k]["xruns"],v[k]["state"],v[k]["current_signal_ns"],v[k]["empty_poll"]] for k in ("playback","monitor","source","system","microphone")] for v in t0["samples"]])
+                  print("::notice::paths",r["take"],[(u["packet"],u["frames"],u["system"]["runnable_ns"],u["system"]["final_ns"],u["xruns"]) for u in r["gap_paths"]])
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
                   print("::error::"+line[:250])
@@ -222,11 +229,18 @@ jobs:
                                   assert node["current_signal_ns"]==(a[key]["signal_ns"] if a[key]["signal_state"]=="current" else None)
                       peer=path["microphone"]
                       poll=path["empty_poll"]
-                      print("::notice::return",r["take"],path["packet"],path["frames"],s["runnable_ns"],s["final_ns"],peer["runnable_ns"],peer["final_ns"],path["silent_frames"],None if not poll else [poll["wait_ns"],poll["exit_ns"]],path["xruns"])
                       if path["frames"]==256:
+                          assert poll is not None and path["double_clocks"]=="matched"
+                          print("::notice::paired",path["packet"],poll)
+                          if path["packet"] in (304,5136):
+                              split=poll["split_pcm"]
+                              assert split["first"]==split["first_empty"]=="microphone"
+                              assert split["second_empty_wait_ns"]==s["callbacks"][1]["wait_ns"]
+                              assert poll["wait_ns"]==s["callbacks"][0]["wait_ns"]
                           for t0 in path["timing"]:
-                              if t0["offset"] in (-256,-128,0):
-                                  print("::notice::tick",path["packet"],t0["offset"],[[[v[k]["xruns"],v[k]["state"],v[k]["current_signal_ns"],v[k]["empty_poll"]] for k in ("playback","monitor","source","system","microphone")] for v in t0["samples"]])
+                              if t0["offset"]==-128:
+                                  print("::notice::pre",path["packet"],[[[v[k]["xruns"],v[k]["state"],v[k]["current_signal_ns"],v[k]["empty_poll"]] for k in ("playback","monitor","source","system","microphone")] for v in t0["samples"]])
+                  print("::notice::paths",r["take"],[(u["packet"],u["frames"],u["system"]["runnable_ns"],u["system"]["final_ns"],u["xruns"]) for u in r["gap_paths"]])
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
                   print("::error::"+line[:250])
