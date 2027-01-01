@@ -221,6 +221,73 @@ def worker_slice(report):
     return {"audio_worker_slice_us": 500}
 
 
+def interruption_summary(report, mixed, either, shared):
+    """Recheck saved JSON independently for each capture. Copy only measured fields."""
+    from probe_continuity import check_sources, merged_ranges, validate_interruptions
+
+    saved = report["interruptions"]
+    result = {k: integer(saved, k) for k in ("confirmed", "unconfirmed", "wait_frames", "longest_frames")}
+    if "brief_frames" in saved:
+        result["brief_frames"] = integer(saved, "brief_frames")
+    if "longest_wait" in saved:
+        result["longest_wait"] = {k: integer(saved["longest_wait"], k)
+                                  for k in ("start", "end", "missing", "brief")}
+    if "wait_sources" in saved:
+        result["wait_sources"] = {k: integer(saved["wait_sources"], k) for k in (*INPUTS, "both")}
+    if ("input_returns" in saved or "return_zeros" in saved) and "wait_sources" not in saved:
+        raise ValueError("missing recovery source counts")
+    if "input_returns" in saved:
+        values = saved["input_returns"]
+        result["input_returns"] = {k: None if values[k] is None else integer(values, k) for k in INPUTS}
+    if "return_zeros" in saved:
+        zeros = saved["return_zeros"]
+        if (not isinstance(zeros, list) or len(zeros) != 2
+                or any(not isinstance(pair, list) or len(pair) != 2 for pair in zeros)
+                or any(type(n) is not int or not 0 <= n <= 480 for pair in zeros for n in pair)):
+            raise ValueError("invalid stable return zeros")
+        result["return_zeros"] = [pair.copy() for pair in zeros]
+
+    traces, inputs = {}, {}
+    for name in INPUTS:
+        if "mix_losses" not in report[name]:
+            continue
+        trace = report[name]["mix_losses"]
+        if type(trace["complete"]) is not bool:
+            raise ValueError("invalid mixer trace status")
+        traces[name] = trace
+        if not trace["complete"]:
+            continue
+        rows = trace["spans"]
+        if not isinstance(rows, list) or len(rows) > 768:
+            raise ValueError("invalid saved mixer ranges")
+        previous = 0
+        inputs[name] = []
+        for row in rows:
+            start = integer(row, "start")
+            end = start + integer(row, "frames", 1)
+            if not previous <= start < end <= mixed:
+                raise ValueError("invalid saved mixer range")
+            inputs[name].append((start, end))
+            previous = end
+        if sum(b-a for a, b in inputs[name]) != report[name]["missing"]:
+            raise ValueError("inconsistent saved mixer loss")
+    if len(traces) == 1:
+        raise ValueError("incomplete dual-input mixer traces")
+    spans, _ = merged_ranges(traces or None)
+    if spans is not None and sum(b-a for a, b in spans) != either:
+        raise ValueError("inconsistent shared mixer loss")
+    if "longest_wait" in result:
+        verified = spans is not None
+        if saved.get("verified_ranges") is not verified:
+            raise ValueError("incorrect recovery verification status")
+        result["verified_ranges"] = verified
+    elif "verified_ranges" in saved:
+        raise ValueError("no recovered wait to verify")
+    validate_interruptions(result, mixed, either, spans, inputs=inputs if spans is not None else None)
+    check_sources(result, report, shared, inputs if spans is not None else None)
+    return result
+
+
 def capture(report, *, baseline):
     if (report.get("interrupted", False) is not False or "interrupted_worker" in report
             or "interrupted_waits" in report or "dispatch_stop" in report):
@@ -267,6 +334,8 @@ def capture(report, *, baseline):
                   both_missing=both, only_missing=dict(system=system-both, microphone=mic-both),
                   tracks=tracks, pulses=pulses, limitations=needs)
     result.update(worker_slice(report))
+    if "interruptions" in report:
+        result["interruptions"] = interruption_summary(report, frames, result["any_missing"], both)
     if "worker" in report:
         if report.get("report_type") is not None:
             raise ValueError("unexpected worker counters in offline replay")

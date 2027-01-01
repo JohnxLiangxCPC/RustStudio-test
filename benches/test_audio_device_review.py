@@ -412,6 +412,62 @@ def prefix():
 
 
 class RecoveryReview(unittest.TestCase):
+    def recovery(self, seconds):
+        from audio_probe_report import saved_mix_losses
+
+        result = fixture(seconds)
+        result["both_missing"] = 128
+        result["system"].update(missing=256, holes=256, longest_gap=128)
+        result["microphone"].update(missing=128, holes=128, longest_gap=128)
+        end = result["mixed_frames"] - 480
+        text = f"""Mix interruptions (10 ms return): 1 confirmed, 0 unconfirmed, wait 384 frames total, 384 frames longest
+Mix brief returns in confirmed waits: 128 frames
+Longest recovered wait in full mix at 48 kHz: start frame {end-384}, stable from frame {end}, 256 missing, 128 briefly complete
+Recovered wait loss at 48 kHz: 128 system only, 0 microphone only, 128 both missing
+Continuous coverage after last miss in this wait (48 kHz mix frame): system {end}, microphone {end-256}
+Stable return leading zeros before gain (first 480 frames): system left 0, right 1, microphone left 0, right 480
+system mix losses: 2 spans
+system mix loss: {end-384} for 128 frames, observed
+system mix loss: {end-128} for 128 frames, unseen
+microphone mix losses: 1 spans
+microphone mix loss: {end-384} for 128 frames, observed"""
+        saved_mix_losses(text, result, host=False, gap=None)
+        return json.loads(json.dumps(result))
+
+    def test_independent_baseline_and_fresh_recovery_windows(self):
+        baseline, fresh = self.recovery(3600), self.recovery(6)
+        fresh["interruptions"]["input_returns"]["device"] = "PRIVATE"
+        out = review(baseline, "synthetic", permission=(prefix(), fresh))
+        self.assertNotIn("PRIVATE", json.dumps(out))
+        self.assertEqual(out["baseline"]["interruptions"], baseline["interruptions"])
+        retry = out["recovery"]["permission"]["restarted"]["interruptions"]
+        self.assertEqual(retry["input_returns"], dict(system=6*RATE-480, microphone=6*RATE-736))
+        self.assertTrue(retry["verified_ranges"])
+        fresh["system"]["mix_losses"] = dict(complete=False)
+        with self.assertRaisesRegex(ValueError, "verification status"):
+            review(fresh, "synthetic")
+        fresh["interruptions"]["verified_ranges"] = False
+        self.assertFalse(review(fresh, "synthetic")["baseline"]["interruptions"]["verified_ranges"])
+
+    def test_saved_return_positions_and_counts_are_rechecked(self):
+        for path, value in (
+            (("interruptions", "input_returns", "microphone"), HOUR-735),
+            (("interruptions", "wait_sources", "both"), 127),
+            (("interruptions", "brief_frames"), True),
+            (("interruptions", "confirmed"), 2),
+            (("interruptions", "return_zeros", 1, 1), 481),
+            (("interruptions", "verified_ranges"), 1),
+            (("system", "mix_losses", "spans", 1, "start"), HOUR-609),
+            (("microphone", "mix_losses", "spans", 0, "frames"), 127),
+        ):
+            sample = self.recovery(3600)
+            target = sample
+            for k in path[:-1]:
+                target = target[k]
+            target[path[-1]] = value
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                review(sample, "synthetic")
+
     def test_interrupted_worker_and_restart_have_independent_clocks(self):
         from worker_clock import attach, take_interrupted
 
