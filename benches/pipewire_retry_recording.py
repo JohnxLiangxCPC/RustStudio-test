@@ -1733,6 +1733,9 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if fps != 30 or period not in (128, 256, 512) or not profile:
                 raise ValueError("expected a private comparison at 720p30")
             audio.pop("RUSTSTUDIO_PRIVATE_REPEAT_LOCK", None)
+            audio.pop("RUSTSTUDIO_PRIVATE_AAC_PREROLL", None)
+            if edited:
+                audio["RUSTSTUDIO_PRIVATE_AAC_PREROLL"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_PERIOD_ORDER", None)
             audio.pop("RUSTSTUDIO_PRIVATE_FULL_HD_PAIR", None)
             if row.get("hold_first") or row.get("hold_second"):
@@ -1760,10 +1763,14 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
                 from functools import partial
                 from lite_player_return import inspect_restarts, player_switch, stable_tail
                 set_period = player_switch(row, folder, start, run, nodes, link, audio, root, wait, player)
-                read_take = (partial(inspect_restarts, inspect) if row.get("audit_cuts")
+                read_take = (partial(inspect_restarts, inspect, edited=edited) if row.get("audit_cuts")
                              else partial(inspect, on_audio=stable_tail))
             exercise(row, folder, proc, log, connect, wait, lambda: run(audio, "pw-dump"), read_take, portal, cli,
                      set_period=set_period)
+            if edited:
+                from saved_aac_history import verify_edits
+                log.seek(0)
+                verify_edits(log.read(), row["takes"])
             row["stage"] = "complete"
             return
 

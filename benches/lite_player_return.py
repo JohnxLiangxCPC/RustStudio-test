@@ -49,7 +49,7 @@ def compare_windows(restarted, continuous, cuts, frames):
     return result
 
 
-def inspect_restarts(inspect, folder, fps, count):
+def inspect_restarts(inspect, folder, fps, count, *, edited=False):
     """Replay identical AAC bytes with zero, one and three packets of decoder history."""
     from aac_adts import packet_offsets
     from pipewire_retry_recording import decode_packets, replay_cuts
@@ -62,10 +62,11 @@ def inspect_restarts(inspect, folder, fps, count):
 
     def compare(segments, lengths, independent, continuous):
         counts = [s["audio_packets"] for s in segments]
-        if lengths != [n*1024 for n in counts]:
-            raise ValueError("expected unedited AAC packet lengths")
+        expected = [s["video_packets"]*1600 if edited else s["audio_packets"]*1024 for s in segments]
+        if lengths != expected:
+            raise ValueError("unexpected AAC presentation lengths")
         reference = weak_stereo_windows(continuous, frames)
-        with joined_aac(folder, segments) as stream:
+        with joined_aac(folder, segments, edited=edited) as stream:
             offsets = list(packet_offsets(stream, sum(counts)))
             offsets.append(stream.tell())
 
@@ -76,12 +77,12 @@ def inspect_restarts(inspect, folder, fps, count):
                 raise ValueError("changed continuous AAC reference")
             for previous in (0, 1, 3):
                 samples, cuts = replay_cuts(counts, frames, previous, continuous, decode)
-                if previous == 0 and samples != independent:
-                    raise ValueError("cold replay differs from independent MP4 decode")
+                if previous == (3 if edited else 0) and samples[:len(independent)] != independent:
+                    raise ValueError("replayed AAC differs from independent MP4 decode")
                 windows = compare_windows(weak_stereo_windows(samples, frames), reference, cuts, frames)
                 comparisons.append(dict(history=previous, cuts=cuts, differences=windows))
 
-    result = inspect(folder, fps, count, on_decode=compare, on_audio=stable_tail)
+    result = inspect(folder, fps, count, edited=edited, on_decode=compare, on_audio=stable_tail)
     if len(comparisons) != 3 or any(len(c["cuts"]) != result["segments"]-1 for c in comparisons):
         raise ValueError("incomplete decoder comparisons")
     return dict(result, restarts=comparisons)
@@ -134,8 +135,10 @@ def player_switch(row, folder, start, run, nodes, link, audio, root, wait, origi
     return change
 
 
-def run(lite, portal, initial, middle, *, hold_second=False, order=None, audit_cuts=False):
+def run(lite, portal, initial, middle, *, hold_second=False, order=None, audit_cuts=False, preroll=False):
     """Keep the original player and both capture links up during the change."""
+    if type(preroll) is not bool or preroll and (not audit_cuts or order is None):
+        raise ValueError("preroll requires a five-segment cut audit")
     if type(audit_cuts) is not bool:
         raise ValueError("invalid cut audit")
     if type(hold_second) is not bool:
@@ -150,7 +153,7 @@ def run(lite, portal, initial, middle, *, hold_second=False, order=None, audit_c
 
     row = dict(lite_compare=initial, middle_period=middle, temporary_playback=True, uninterrupted=True)
     if audit_cuts:
-        row["audit_cuts"] = True
+        row.update(audit_cuts=True, aac_edits=preroll)
     if hold_second:
         row.update(hold_second=True, second_request=960)
     if order is not None:

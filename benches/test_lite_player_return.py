@@ -53,6 +53,11 @@ class PlayerReturn(TestCase):
         with self.assertRaisesRegex(ValueError, "invalid decoder"):
             compare_windows(a, b, cuts, 960)
 
+    def test_preroll_requires_extended_audited_playback(self):
+        for flags in (dict(audit_cuts=True), dict(order="on-first"), dict(hold_second=True)):
+            with self.assertRaisesRegex(ValueError, "preroll requires"):
+                run(None, None, 512, 128, preroll=True, **flags)
+
     def test_only_shorter_player_requests(self):
         with self.assertRaisesRegex(ValueError, "second period setting"):
             run(None, None, 512, 128, hold_second=1)

@@ -1677,7 +1677,8 @@ fn lite_session() {
         && (matches!(
             scenario.as_str(),
             "lite-paced" | "lite-720p60" | "lite-paced-full-hd" | "lite-1080p60"
-        ) || env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some())
+        ) || env::var_os("RUSTSTUDIO_PRIVATE_PAUSE_RETRY").is_some()
+            || (scenario == "lite-repeat" && repeat::period_pair().is_some()))
         && env::var_os("RUSTSTUDIO_PRIVATE_AAC_PREROLL").as_deref() == Some("1".as_ref());
     desktop.recorder.aac_preroll = preroll_trial;
     if let Some(expected) = parent.as_deref()
