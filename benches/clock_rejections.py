@@ -182,9 +182,15 @@ def annotate(text, name, sizes, track, stamps, lower, upper):
             empty["mix_overlap"] = overlap(row["start"]+empty["offset"], empty["frames"])
         row["neighbors"] = links.get(packet, [])
         # Count all matching observations without picking an xrun counter.
-        row["observations"] = stamps[cycle] if lower < cycle < upper else None
+        row["observations"] = stamps[cycle] if stamps is not None and lower < cycle < upper else None
         result["rows"].append(row)
     return result
+
+
+def packet_rejections(text, sizes, tracks):
+    """Keep recorder evidence without treating an absent profiler as zero observations."""
+    return {name: annotate(text, name, sizes[name], tracks[name], None, None, None)
+            for name in ("system", "microphone")}
 
 
 def correlate(text, sizes, tracks, records, lower, upper):

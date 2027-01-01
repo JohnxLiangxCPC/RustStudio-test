@@ -636,6 +636,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             report["capture_schedule"] = capture_schedule(*points)
         if no_profiler:
             if packet_clocks_only:
+                from clock_rejections import packet_rejections
                 from full_hd_cycles import packet_only
                 from full_hd_dispatch import verify_packet_clocks, verify_recorder
                 report["stage"] = "packet clocks"
@@ -644,6 +645,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                 report["packet_clocks"] = verify_packet_clocks(text, packets)
                 report["double_clocks"] = verify_packet_clocks(text, packets, double=True)
                 report["packets"] = packets
+                report["rejections"] = packet_rejections(text, report["input_sizes"], packets)
             finish_ordinary(report, folder, points)
             return
         profiler.send_signal(signal.SIGINT)

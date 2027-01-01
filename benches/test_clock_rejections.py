@@ -2,7 +2,7 @@
 from collections import Counter
 import unittest
 
-from clock_rejections import annotate, correlate, rejected, repeat_count
+from clock_rejections import annotate, correlate, packet_rejections, rejected, repeat_count
 
 
 class RejectionTests(unittest.TestCase):
@@ -38,6 +38,32 @@ microphone gap trace: 0 intervals, 0 omitted"""
         result = correlate(text, sizes, tracks, records, 10**9, 2*10**9)
         self.assertEqual([row["observations"] for row in result["system"]["rows"]], [None, 2])
         self.assertEqual(result["microphone"]["rows"], [])
+
+    def test_no_profiler_preserves_both_inputs_without_inventing_clock_counts(self):
+        text = self.text + """
+microphone: 128/256 aligned frames, rejected 1, latest rate unavailable
+microphone clock rejections: 1 retained, 0 omitted, 0 omitted frames
+microphone clock rejection: packet 5 starts 192 for 128 frames, cycle 48256, steps start 0 cycle 0, reasons none, empty none
+microphone gap trace: 1 intervals, 0 omitted
+microphone gap cycles: 48000 to 48256, missing 128 input frames
+microphone gap native: 0 packet 4 driver 256, available 1 to 1
+microphone rejected repeated starts immediately after one-packet gaps: 1
+microphone rejected repeat positions: 0 equal, 128 different, 0 unavailable
+microphone rejected repeat windows: 128 open, 0 occupied, 0 unavailable, 1 intact pairs"""
+        sizes = dict(system=self.sizes, microphone=self.sizes | dict(rejected_frames=128))
+        tracks = dict(system=self.track, microphone=dict(gaps=self.track["gaps"], losses=[]))
+        result = packet_rejections(text, sizes, tracks)
+        a, b = result["system"]["rows"]
+        c, = result["microphone"]["rows"]
+        self.assertEqual([row["observations"] for row in (a, b, c)], [None]*3)
+        self.assertEqual([row["mix_overlap"] for row in (a, b, c)], [0, 4, 0])
+        self.assertEqual(c["neighbors"], [dict(gap=0, role="following")])
+        self.assertNotIn("cycle", c)
+        repeats = result["microphone"]["repeated_returns"]
+        self.assertEqual((repeats["located"], repeats["windows"]["intact"]), (1, 1))
+        for bad in ("128 open, 1 occupied", "127 open, 0 occupied"):
+            with self.assertRaises(ValueError):
+                packet_rejections(text.replace("128 open, 0 occupied", bad), sizes, tracks)
 
     def test_malformed_counts_steps_or_gap_links_fail_closed(self):
         for old, new in [("rejected 2", "rejected 1"), ("packet 4 starts", "packet 3 starts"),
