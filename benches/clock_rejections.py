@@ -48,6 +48,9 @@ def rejected(text, name, sizes):
         last = packet
     if frames + sum(row["frames"] for row, _ in rows.values()) != sizes["rejected_frames"]:
         raise ValueError("rejected frame totals disagree")
+    if rows and f"{name} size changes:" in text:
+        from probe_packets import transitions
+        transitions(text, name, rejections=rows)
     return rows, dict(omitted=omitted, omitted_frames=frames)
 
 

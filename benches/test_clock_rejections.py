@@ -17,6 +17,26 @@ system gap native: 0 packet 4 driver 256, available 1 to 1"""
     track = dict(gaps=[dict(start=64, frames=128, prior_frames=128)],
                  losses=[dict(start=64, frames=100), dict(start=180, frames=16)])
 
+    def test_rejection_at_length_change_needs_same_raw_cycle_even_without_profiler(self):
+        changes = """system size changes: 1 retained, 0 omitted
+system size change: packet 4 starts 192, 256 to 128 frames, offset 0, cycle 48256, wait 453 ns
+system size clock: packet 4 rejected, marked false, corrected offset 0"""
+        sizes = dict(self.sizes, max_frames=256, rejected_frames=128)
+        original = """system: test, rejected 1, latest rate unavailable
+system clock rejections: 1 retained, 0 omitted, 0 omitted frames
+system clock rejection: packet 4 starts 192 for 128 frames, cycle 48256, steps start 256 cycle 256, reasons none, empty none"""
+        rows, _ = rejected(original+"\n"+changes, "system", sizes)
+        self.assertEqual(rows[4][1], 48256)
+        from probe_packets import transitions
+        event, = transitions(changes, "system", rejections=rows)["events"]
+        self.assertNotIn("cycle", event)
+        self.assertNotIn("start", event)
+        self.assertEqual(event["wait_ns"], 453)
+        for before, after in (("48256", "48257"), ("192", "191"), ("to 128", "to 256"),
+                              ("offset 0, cycle", "offset 1, cycle"), ("rejected", "reset")):
+            with self.subTest(before=before), self.assertRaisesRegex(ValueError, "length trace"):
+                rejected(original+"\n"+changes.replace(before, after), "system", sizes)
+
     def test_duplicate_tick_and_empty_span_do_not_imply_lost_packet(self):
         report = annotate(self.text, "system", self.sizes, self.track, Counter({48000: 3}), 47900, 49000)
         a, b = report["rows"]

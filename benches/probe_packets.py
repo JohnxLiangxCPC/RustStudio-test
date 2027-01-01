@@ -94,7 +94,7 @@ def checked_repeats(track):
         check_windows(repeat["windows"], positions, n, dict(min_frames=a, max_frames=b))
 
 
-def transitions(text, name):
+def transitions(text, name, *, rejections=None):
     """Keep relative packet indices, waits and admission decisions, never graph timestamps."""
     lines = re.findall(rf"^{name} (size (?:changes?|clock):.*)$", text, re.M)
     header = re.fullmatch(r"size changes: (\d+) retained, (\d+) omitted", lines[0]) if lines else None
@@ -102,14 +102,22 @@ def transitions(text, name):
         raise ValueError(f"invalid {name} size trace")
     events = []
     for change, clock in zip(lines[1::2], lines[2::2], strict=True):
-        edge = re.fullmatch(r"size change: packet (\d+) starts -?\d+, (\d+) to (\d+) frames, "
-                            r"offset (-?\d+), cycle \d+, wait (?:unknown|(\d+) ns)", change)
+        edge = re.fullmatch(r"size change: packet (\d+) starts (-?\d+), (\d+) to (\d+) frames, "
+                            r"offset (-?\d+), cycle (\d+), wait (?:unknown|(\d+) ns)", change)
         decision = re.fullmatch(r"size clock: packet (\d+) (?:unavailable|(continuous|reset|rejected), "
                                 r"marked (true|false), corrected offset (?:unknown|(-?\d+)))", clock)
         if not edge or not decision or edge[1] != decision[1]:
             raise ValueError(f"unpaired {name} size change")
-        events.append(dict(packet=int(edge[1]), before=int(edge[2]), after=int(edge[3]),
-                           offset=int(edge[4]), wait_ns=None if edge[5] is None else int(edge[5]),
+        packet, start, before, after, offset, cycle = map(int, edge.groups()[:6])
+        if rejections is not None and packet in rejections:
+            # Both recorder traces refer to the same raw delivery, even if
+            # the profiler clock cannot be used for xrun attribution.
+            row, stamp = rejections[packet]
+            if (decision[2] != "rejected" or stamp != cycle or row["start"] != start
+                    or row["frames"] != after or row.get("start_step") != before+offset):
+                raise ValueError("rejected delivery disagrees with packet length trace")
+        events.append(dict(packet=packet, before=before, after=after,
+                           offset=offset, wait_ns=None if edge[7] is None else int(edge[7]),
                            clock=decision[2], marked=None if decision[3] is None else decision[3] == "true",
                            corrected=None if decision[4] is None else int(decision[4])))
     return dict(events=events, omitted=int(header[2]))

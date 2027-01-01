@@ -36,7 +36,7 @@ class TemporaryPlayback(TestCase):
         verify_admission(head+details, "system", sizes, [edge])
         self.assertEqual(edge["rejection"], "matched")
         for a, b in (("starts 0", "starts 2"), ("steps start 0", "steps start 2"),
-                     ("for 256", "for 512"), ("packet 1", "packet 2")):
+                     ("for 256", "for 512"), ("packet 1", "packet 2"), ("cycle 0,", "cycle 1,")):
             with self.subTest(a=a), self.assertRaises(ValueError):
                 verify_admission(head+details.replace(a, b), "system", sizes, [edge])
 
