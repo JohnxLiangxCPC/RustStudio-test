@@ -1,9 +1,10 @@
 name: Verify device clock acceptance and rejection evidence separately from mixer loss
 on:
   push:
-    branches: [probe/device-rejected-863-20270101]
+    branches: [probe/replay-rejected-devices-864-20270101]
 permissions:
   contents: read
+  checks: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
@@ -19,8 +20,52 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_audio_device_review test_clock_rejections test_numbered_silence test_numbered_startup test_lite_pause_retry 2>&1 | tee "$RUNNER_TEMP/tests" || {
+          python3 -B -m unittest test_audio_device_review test_clock_rejections test_numbered_silence test_numbered_startup test_lite_pause_retry test_recording_xruns test_numbered_return_report test_full_hd_repeat_report 2>&1 | tee "$RUNNER_TEMP/tests" || {
             tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Read synthetic measurements 164686422990
+        id: source164686422990
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164686422990" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '2745ccbf2f32b911fa02e4987cd6df1d8bdd9b67 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164686422990/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164686422990
+        if: always() && steps.source164686422990.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,5):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          from audio_device_review import packet_summary
+          from probe_packets import attach_packets
+          from numbered_return_report import report
+          checked=report(rows)
+          for t in rows:
+              for name in ("system","microphone"):
+                  p=t["input_sizes"][name]
+                  rejected=t["rejections"][name]
+                  n=len(rejected["rows"])+rejected["omitted"]
+                  missed=rejected["omitted_frames"]+sum(r["frames"] for r in rejected["rows"])
+                  assert missed==p["rejected_frames"]
+                  sizes="{} packet sizes: {} raw frames, {} rejected frames, min {}, max {}, {} changes".format(name,p["raw"],missed,p["min_frames"],p["max_frames"],p["size_changes"])
+                  out=dict(coverage=dict(accepted=p["raw"]-missed),resyncs=0)
+                  track=dict(coverage=out["coverage"])
+                  attach_packets(track,sizes,name,p["packets"],n,False)
+                  packet_summary(track,out)
+                  assert out["packet_counts"]=={"raw":p["packets"],"rejected":n}
+                  assert "rejected_samples" not in out
+                  if n:
+                      print("::notice::checked historical packet sizes",name,out["packet_counts"],out["packet_sizes"])
+          assert checked[0]["events"][0]["packet"]==16405
+          PY

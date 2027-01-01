@@ -32,11 +32,18 @@ class DevicePacketReview(unittest.TestCase):
            "0 left differs, 0 right differs, 0 both differ\n")
 
     def sample(self, text=None):
+        from audio_probe_report import device_row
         from probe_packets import attach_packets
         row = fixture()
-        for name, rejected in (("system", 1), ("microphone", 0)):
-            attach_packets(row[name], self.system+self.mic if text is None else text,
-                           name, 360001+rejected, rejected, False)
+        text = self.system+self.mic if text is None else text
+        for name, count in (("system", 1), ("microphone", 0)):
+            detail = (f"{name}: {HOUR}/{HOUR} aligned frames, missing 0, peak 0.4, discontinuities 0, "
+                      f"resyncs 0, rejected {count}, latest rate +0.0 ppm, missing runs 0, longest 0 frames\n"
+                      f"{name} input: {360001+count} packets, forward gaps 0, widest 0 frames, "
+                      f"overlaps 0, repeated timestamps {count}, backwards 0\n"
+                      f"{name} missing frames: expired 0, holes 0, underrun 0\n")
+            packets, rejected, *_ = device_row(detail+text, name, HOUR, recovery=False)
+            attach_packets(row[name], detail+text, name, packets, rejected, False)
         return row
 
     def test_rejected_frames_are_never_added_to_mixed_loss(self):
@@ -56,6 +63,22 @@ class DevicePacketReview(unittest.TestCase):
         self.assertEqual(legacy["packet_sizes"], system["packet_sizes"])
         self.assertNotIn("rejected_samples", legacy)
         self.assertNotIn("packet_counts", legacy)
+
+    def test_packet_counts_use_the_same_raw_clock_as_wait_groups(self):
+        row = self.sample()
+        for name in ("system", "microphone"):
+            track = row[name]
+            n = track["packet_counts"]["raw"]
+            track["timestamp_gaps"] = 0
+            empty = dict(below=0, reached=0, unavailable=0)
+            track["runnable_waits"] = dict(packets=n, contiguous=dict(empty, below=360000),
+                                           gap=empty, other=dict(empty, unavailable=n-360001))
+        review(row, "synthetic")
+        trace = row["system"]["runnable_waits"]
+        trace["packets"] -= 1
+        trace["other"]["unavailable"] -= 1
+        with self.assertRaisesRegex(ValueError, "packet totals"):
+            review(row, "synthetic")
 
     def test_malformed_or_unpaired_evidence_is_not_a_measured_zero(self):
         from probe_packets import attach_packets
