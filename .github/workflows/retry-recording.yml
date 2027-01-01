@@ -1,7 +1,7 @@
 name: Replay loaded numbered measurements against retained clock rejections
 on:
   push:
-    branches: [probe/replay-numbered-804-20270101]
+    branches: [probe/replay-numbered-805-20270101]
 permissions:
   contents: read
   checks: read
@@ -26,16 +26,16 @@ jobs:
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read synthetic measurements 164682744667
-        id: source164682744667
+      - name: Read synthetic measurements 164684660974
+        id: source164684660974
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164682744667" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'c13e87f3328c595d53f33a7a6974614a85acdc5c failure' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164682744667/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164682744667
-        if: always() && steps.source164682744667.outcome == 'success'
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164684660974" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '4be24efbdcf55fa5c8590b8229df3edc992edff6 success' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164684660974/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164684660974
+        if: always() && steps.source164684660974.outcome == 'success'
         run: |
           python3 - "$RUNNER_TEMP" <<'PY'
           import base64,gzip,json,sys
@@ -58,8 +58,8 @@ jobs:
               assert checked==cli
               for t,r in zip(rows,checked,strict=True):
                   assert r["continuous_clock"]==(t["stage"]=="complete")
-                  assert ("coverage" in r)==False
-                  print("::notice::take 798 "+str({k:v for k,v in r.items() if k not in ("coverage","events","source_edges")}))
+                  assert ("coverage" in r)==True
+                  print("::notice::take 801 "+str({k:v for k,v in r.items() if k not in ("coverage","events","source_edges")}))
                   if r["events"]:
                       print("::notice::source order "+str((r["take"],r["events"]))[:1200])
                   if "coverage" in r:
