@@ -94,3 +94,87 @@ def summarize(take):
     report = cadence([r["start"] for r in starts])
     report.update(rows=starts, other_shared_frames=take["capture"]["both"]-len(starts)*PACKET)
     return report
+
+
+def compare(takes):
+    """Review a matched three-load run. Never join events across recordings."""
+    from worker_trace_pair import NODES
+
+    results = []
+    loads = set()
+    setup = None
+    for take in takes:
+        fps = take["extra_encoder_fps"]
+        if fps is not None and (type(fps) is not int or fps not in (25, 30)):
+            raise ValueError("unexpected encoder rate")
+        if fps in loads or take["extra_encoder"] is not (fps is not None):
+            raise ValueError("duplicate or inconsistent load")
+        loads.add(fps)
+        cpus = take["allowed"]
+        config = (cpus, "node_logs" in take)
+        if (setup is not None and setup != config or type(cpus) is not int or cpus < 2
+                or take["locks"] != sorted(NODES) or take["player_request"] != "256/48000"
+                or take["release"]["frames"] != 256 or len(take["files"]) != 7):
+            raise ValueError("different capture configuration")
+        setup = config
+        worker = take["worker"]
+        cycles = worker["cycles"]
+        if (type(cycles) is not int or cycles <= 0 or worker["period_changes"] != 0
+                or worker["periods"] != [dict(frames=PACKET, cycles=cycles)]
+                or any(type(x) is not int or x < 0 for x in worker["xruns"])
+                or worker["xruns"] != [take["cycles"][n]["worker_xruns"] for n in TRACKS]):
+            raise ValueError("inconsistent capture clock")
+        encoded = 0
+        if fps is not None:
+            priority = take["priority"]
+            encoded = priority["frames"]
+            if (type(encoded) is not int or encoded <= 0 or priority["encoder_nice"] != 0
+                    or priority["capture_nice"] != 0 or priority["encoder_policy"] != "other"):
+                raise ValueError("unexpected encoder workload")
+        elif "priority" in take:
+            raise ValueError("unexpected external encoder")
+        expected = f"allowed={cpus} encoded={encoded} load_us="
+        load = take["external"]
+        if not load.startswith(expected) or not load[len(expected):].isdecimal():
+            raise ValueError("inconsistent external CPU report")
+        cpu = int(load[len(expected):])
+        if bool(cpu) != bool(encoded):
+            raise ValueError("no encoder progress")
+        result = summarize(take)
+        rows = result.pop("rows")
+        shared = 0
+        for a in take["cycles"]["system"]["mix_returns"]:
+            for b in take["cycles"]["microphone"]["mix_returns"]:
+                shared += max(0, min(a["end"], b["end"])-max(a["start"], b["start"]))
+        if type(shared) is not int or shared != take["capture"]["both"]:
+            raise ValueError("joint loss differs from actual intersections")
+        verified = 0
+        for a, b in zip(rows, rows[1:]):
+            distance = b["start"]-a["start"]
+            ticks = b["returning"]-a["returning"]
+            if ticks <= 0:
+                raise ValueError("non-advancing return cycle")
+            if distance == STEP and ticks*PACKET == distance:
+                verified += 1
+        results.append(dict(fps=fps, encoded=encoded, encoder_cpu_us=cpu, shared_frames=shared,
+                            worker_xruns=worker["xruns"], exact_with_75_cycles=verified,
+                            both_xrun=sum(all(x is not None and x > 0 for x in r["xruns"]) for r in rows),
+                            rejected=[len(take["rejections"][n]["rows"]) for n in TRACKS], **result))
+    if loads != {None, 25, 30}:
+        raise ValueError("expected three encoder loads")
+    return results
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("files", type=Path, nargs=3, help="individual successful full_hd_capture JSON reports")
+    args = parser.parse_args()
+    try:
+        report = compare(json.loads(path.read_text()) for path in args.files)
+    except (KeyError, ValueError, IndexError, TypeError, AttributeError, OSError):
+        parser.error("invalid or incomplete three-load recording reports")
+    print(json.dumps(report, indent=2))
