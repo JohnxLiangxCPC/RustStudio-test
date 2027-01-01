@@ -449,6 +449,21 @@ def post_start(takes):
     return rows
 
 
+def missing_intervals(losses, start, end):
+    """Intersect mixer positions without counting one delivery as a second loss."""
+    previous = 0
+    intervals = []
+    for loss in losses:
+        left, size = number(loss["start"]), number(loss["frames"])
+        if left < previous or not size:
+            raise ValueError("invalid mixer loss order")
+        previous = left + size
+        first, last = max(start, left), min(end, previous)
+        if first < last:
+            intervals.append((first, last))
+    return intervals
+
+
 def repeat_samples(take, name):
     """Recover delivery order separately from clock continuity and aggregate PCM."""
     from full_hd_empty_returns import counter_range, waited_period
@@ -460,7 +475,8 @@ def repeat_samples(take, name):
             or sizes["max_frames"] != 128 or number(sizes["rejected_frames"]) != 128*len(rows)):
         raise ValueError("expected complete fixed-size rejection history")
     continuous = take["stage"] == "complete"
-    track = take["cycles" if continuous else "packets"][name]
+    tracks = take["cycles" if continuous else "packets"]
+    track = tracks[name]
     gaps = track["gaps"]
     bounds = take.get("discontinuity", {}).get("unaligned", {}).get("gap_bounds", {}).get(name)
     if bounds is not None and len(bounds) != len(gaps):
@@ -489,9 +505,15 @@ def repeat_samples(take, name):
         if (row["start_step"] or row["reasons"] or gap["frames"] != 128 or gap["prior_frames"] != 128
                 or packet-1 in rejected or packet-2 in rejected):
             continue
-        overlap = sum(max(0, min(end+128, loss["start"]+loss["frames"])-max(end, loss["start"]))
-                      for loss in track["losses"])
-        if overlap > 128 or number(row["mix_overlap"]) != overlap:
+        # The missing packet and the rejected packet occupy adjacent ranges.
+        # Use both mix timelines, including losses without a unique gap owner.
+        peer = tracks["microphone" if name == "system" else "system"]
+        own = missing_intervals(track["losses"], gap["start"], end)
+        other = missing_intervals(peer["losses"], gap["start"], end)
+        shared = sum(max(0, min(b, d)-max(a, c)) for a, b in own for c, d in other)
+        only = sum(b-a for a, b in own) - shared
+        overlap = sum(b-a for a, b in missing_intervals(track["losses"], end, end+128))
+        if number(row["mix_overlap"]) != overlap:
             raise ValueError("invalid rejected repeat overlap")
         xruns = None
         if continuous and gap.get("aligned") and gap.get("xrun_delta") is not None:
@@ -499,6 +521,7 @@ def repeat_samples(take, name):
         elif bounds is not None:
             xruns = counter_range(bounds[i])
         events.append(dict(packet=packet, gap_start=gap["start"], mix_overlap=overlap,
+                           gap_mix=dict(input_only=only, shared=shared),
                            gap_waited_period=waited_period(gap), gap_xruns=xruns))
 
     # A missing line may be an old recording. Even a complete packet history

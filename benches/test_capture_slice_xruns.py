@@ -326,6 +326,25 @@ class CycleControls(TestCase):
         with self.assertRaisesRegex(ValueError, "complete"):
             repeat_samples(take, "system")
 
+    def test_prior_loss_and_rejected_repeat_cover_different_mix_intervals(self):
+        from capture_slice_xruns import repeat_samples
+
+        t = self.repeated_return()
+        t["input_sizes"]["system"]["packets"] = 12
+        row, = t["rejections"]["system"]["rows"]
+        row["packet"] = 8
+        t["packets"]["system"]["losses"] = [dict(start=500, frames=64), dict(start=564, frames=72)]
+        row["mix_overlap"] = 8
+        for peer, shared in [([], 0), ([dict(start=500, frames=128)], 128),
+                             ([dict(start=480, frames=32), dict(start=620, frames=12)], 20)]:
+            t["packets"]["microphone"]["losses"] = peer
+            event, = repeat_samples(t, "system")["events"]
+            self.assertEqual(event["gap_mix"], dict(input_only=128-shared, shared=shared))
+            self.assertEqual(event["mix_overlap"], 8)
+        t["packets"]["microphone"]["losses"] = [dict(start=500, frames=80), dict(start=579, frames=1)]
+        with self.assertRaisesRegex(ValueError, "mixer loss order"):
+            repeat_samples(t, "system")
+
     def test_rejected_neighbor_or_marked_packet_excludes_the_repeat(self):
         from capture_slice_xruns import repeat_samples
 
