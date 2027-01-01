@@ -41,6 +41,38 @@ def observe(log=LOG, *, absent=False, count=1, timed=False, rises=(3, 5), both=F
 
 
 class CycleLoss(unittest.TestCase):
+    def test_per_input_returns_across_mixer_splits_with_and_without_profile(self):
+        from full_hd_cycles import packet_only
+
+        text = LOG + """
+Mix interruptions (10 ms return): 1 confirmed, 0 unconfirmed, wait 520 frames total, 520 frames longest
+Mix brief returns in confirmed waits: 0 frames
+Longest recovered wait in full mix at 48 kHz: start frame 200, stable from frame 720, 520 missing, 0 briefly complete
+Recovered wait loss at 48 kHz: 0 system only, 520 microphone only, 0 both missing
+Continuous coverage after last miss in this wait (48 kHz mix frame): system uninterrupted, microphone 720"""
+        for read in (lambda t: packet_only(t, 2000), lambda t: observe(t, both=True)):
+            summary = read(text)["interruptions"]
+            self.assertEqual(summary["input_returns"], dict(system=None, microphone=720))
+            self.assertEqual(summary["longest_wait"]["missing"], 520)
+            with self.assertRaisesRegex(ValueError, "source intervals"):
+                read(text.replace("frame 200,", "frame 201,").replace("frame 720,", "frame 721,")
+                     .replace("microphone 720", "microphone 721"))
+
+    def test_brief_return_does_not_displace_the_last_individual_recovery(self):
+        from full_hd_cycles import recovery_windows
+
+        mix = dict(ranges=[dict(start=10, frames=64, system={}, microphone={}),
+                           dict(start=74, frames=64, system={}, microphone={}),
+                           dict(start=266, frames=128, system={})])
+        text = """Mix interruptions (10 ms return): 1 confirmed, 0 unconfirmed, wait 384 frames total, 384 frames longest
+Mix brief returns in confirmed waits: 128 frames
+Longest recovered wait in full mix at 48 kHz: start frame 10, stable from frame 394, 256 missing, 128 briefly complete
+Recovered wait loss at 48 kHz: 128 system only, 0 microphone only, 128 both missing
+Continuous coverage after last miss in this wait (48 kHz mix frame): system 394, microphone 138"""
+        self.assertEqual(recovery_windows(text, mix, 960)["input_returns"], dict(system=394, microphone=138))
+        with self.assertRaisesRegex(ValueError, "mixer ranges"):
+            recovery_windows(text.replace("128 system", "129 system").replace("128 both", "127 both"), mix, 960)
+
     def test_adjacent_gap_pair_requires_the_same_decision_and_late_bins(self):
         from full_hd_cycles import adjacent_returns
 

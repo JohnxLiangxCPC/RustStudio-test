@@ -520,6 +520,35 @@ def prefix_timing(text, name, track):
                                dispatch_ns=dispatch, delivery_ns=delivery)
 
 
+def recovery_windows(text, mix, total):
+    """Verify stable returns on the mixer clock, including when the profiler repeats a tick."""
+    from probe_continuity import interruptions
+
+    merged = []
+    inputs = {name: [] for name in TRACKS}
+    for part in mix["ranges"]:
+        start, end = part["start"], part["start"]+part["frames"]
+        if merged and merged[-1][1] == start:
+            merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+        for name in TRACKS:
+            if name in part:
+                inputs[name].append((start, end))
+    result = interruptions(text, total, sum(b-a for a, b in merged), merged, inputs=inputs)
+    if result and "wait_sources" in result:
+        wait = result["longest_wait"]
+        counts = dict(system=0, microphone=0, both=0)
+        for part in mix["ranges"]:
+            a = max(wait["start"], part["start"])
+            b = min(wait["end"], part["start"]+part["frames"])
+            names = [name for name in TRACKS if name in part]
+            counts["both" if len(names) == 2 else names[0]] += max(0, b-a)
+        if counts != result["wait_sources"]:
+            raise ValueError("recovery counts disagree with mixer ranges")
+    return result
+
+
 def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
     from lite_mixer_onsets import mix_origin
 
@@ -528,6 +557,8 @@ def match_mixer(text, tracks, expected_frames, clocks, intervals, shared):
     total, mix = mixer_report(text, tracks)
     if total != expected_frames or not mix or mix["ranges"] is None:
         raise ValueError("need complete per-input mixer positions")
+    if returns := recovery_windows(text, mix, total):
+        tracks["interruptions"] = returns
     for name, node in zip(TRACKS, NODES, strict=True):
         cycles = clocks.get(node, ())
         base = shared.index(cycles[0]["stamp"]) if cycles else None

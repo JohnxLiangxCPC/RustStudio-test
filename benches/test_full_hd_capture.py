@@ -600,6 +600,23 @@ microphone clock rejections: 0 retained, 0 omitted, 0 omitted frames"""
                     self.assertIn("rejection_error", report)
 
     @patch("full_hd_capture.verify_files", return_value=[])
+    def test_repeated_ticks_keep_verified_mix_returns_without_xrun_assignment(self, verify):
+        text = self.packet_evidence() + """
+Mix interruptions (10 ms return): 1 confirmed, 0 unconfirmed, wait 520 frames total, 520 frames longest
+Mix brief returns in confirmed waits: 0 frames
+Longest recovered wait in full mix at 48 kHz: start frame 200, stable from frame 720, 520 missing, 0 briefly complete
+Recovered wait loss at 48 kHz: 0 system only, 520 microphone only, 0 both missing
+Continuous coverage after last miss in this wait (48 kHz mix frame): system uninterrupted, microphone 720"""
+        report = {}
+        points = [(100, 120, (0, 0, 0)), (200, 210, (1, 1, 1))]
+        with (patch("full_hd_capture.observe", side_effect=hd.ProfileBreak(130, 130, 1)),
+              self.assertRaises(hd.ProfileBreak)):
+            hd.finish(report, "folder", io.StringIO("[]"), {}, points, 128, text, True, None)
+        self.assertNotIn("cycles", report)
+        self.assertEqual(report["packets"]["interruptions"]["input_returns"], dict(system=None, microphone=720))
+        self.assertIsNone(report["packets"]["microphone"]["gaps"][0]["xrun_delta"])
+
+    @patch("full_hd_capture.verify_files", return_value=[])
     def test_discontinuous_clock_keeps_only_independent_packet_evidence(self, verify):
         text = self.packet_evidence()
         for sample in (text, text.replace("worker: 0", "worker: 1"), text.replace("outside 520", "outside 0")):
