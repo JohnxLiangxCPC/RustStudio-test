@@ -1,0 +1,96 @@
+"""Check 200 ms recurrence in strictly matched shared skips of one 128-frame packet."""
+from collections import Counter
+
+PACKET = 128
+RATE = 48_000
+STEP = RATE // 5
+TRACKS = ("system", "microphone")
+
+
+def cadence(starts):
+    """Adjacent gaps only. Keep one-period runs distinct from skips of several periods."""
+    previous = None
+    exact = multiples = longest = run = 0
+    phases = Counter()
+    for start in starts:
+        if type(start) is not int or start < 0 or previous is not None and start <= previous:
+            raise ValueError("unordered mix starts")
+        phases[start % STEP] += 1
+        distance = None if previous is None else start-previous
+        run = run+1 if distance == STEP else 1
+        if distance == STEP:
+            exact += 1
+        if distance is not None and distance % STEP == 0:
+            multiples += 1
+        longest = max(longest, run)
+        previous = start
+    return dict(events=len(starts), intervals=max(0, len(starts)-1), exact=exact, multiples=multiples,
+                longest=longest, most_same_phase=max(phases.values(), default=0))
+
+
+def evidence(take, name):
+    track = take["cycles"][name]
+    edges = [e for e in take["fixture_steps"][name]["edges"] if "gap" in e]
+    gaps = track["gaps"]
+    for i, (gap, edge) in enumerate(zip(gaps, edges, strict=True)):
+        if (edge["gap"] != i or edge["offset"] != gap["frames"] or edge["prior"] != gap["prior_frames"]
+                or edge["wait_ns"] != gap["wait_ns"] or edge["xrun_delta"] != gap["xrun_delta"]):
+            raise ValueError("inconsistent raw packet evidence")
+    result = {}
+    end = total = 0
+    for loss in track["mix_returns"]:
+        a, b = loss["start"], loss["end"]
+        if not end <= a < b <= RATE*60:
+            raise ValueError("invalid mixer range")
+        total += b-a
+        end = b
+        if "gap" not in loss or b-a != PACKET or loss["last_status"] != "visible":
+            continue
+        i = loss["gap"]
+        if type(i) is not int or not 0 <= i < len(gaps):
+            raise ValueError("invalid gap index")
+        g, e = gaps[i], edges[i]
+        if (g["start"] != a or g["frames"] != PACKET or g["shared_frames"] != PACKET
+                or not g.get("aligned") or g["returning"] != g["before"]+2
+                or e["prior"] != PACKET or e["width"] != PACKET
+                or e["accepted"] is not True or e["late_frames"] != 0):
+            continue
+        returning = g["return_window"]["returning"]
+        if not returning or not returning["in_worker"]:
+            continue
+        result[a] = (g, e)
+    if total != take["capture"][name]:
+        raise ValueError("incomplete mixer intervals")
+    return result
+
+
+def summarize(take):
+    """Never pool different takes or infer periodicity from a failed profiler."""
+    if (take["stage"] != "complete" or "discontinuity" in take or not take.get("locks")
+            or take["temporary"]["switch"] != [128]*3 or take["capture"]["frames"] != 1800
+            or not take.get("labelled_switch") or any(take["rejections"][n]["omitted"] for n in TRACKS)):
+        raise ValueError("need complete locked short-period capture")
+    system, mic = (evidence(take, name) for name in TRACKS)
+    starts = []
+    for row, mix in zip(take["source_blocks"]["mix"], take["cycles"]["system"]["mix_returns"], strict=True):
+        a = row["start"]
+        if (a, row["end"], row.get("gap")) != (mix["start"], mix["end"], mix.get("gap")):
+            raise ValueError("source labels moved relative to the mix")
+        if a not in system or a not in mic:
+            continue
+        left, edge = system[a]
+        right, peer = mic[a]
+        if row["packet"] != edge["packet"]:
+            raise ValueError("source packet changed")
+        if (left["returning"] != right["returning"] or row["source_skip"] != PACKET
+                or edge["source_skip"] != PACKET or row["before_delta"] != 0 or row["after_delta"] != 0):
+            continue
+        starts.append(dict(start=a, returning=left["returning"],
+                           xruns=[g["xrun_delta"] for g in (left, right)],
+                           waits_ns=[g["wait_ns"] for g in (left, right)],
+                           packet=edge["packet"], mic_packet=peer["packet"]))
+    if len(starts)*PACKET > take["capture"]["both"]:
+        raise ValueError("shared skips exceed joint loss")
+    report = cadence([r["start"] for r in starts])
+    report.update(rows=starts, other_shared_frames=take["capture"]["both"]-len(starts)*PACKET)
+    return report

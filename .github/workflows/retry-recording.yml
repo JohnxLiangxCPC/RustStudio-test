@@ -1,7 +1,7 @@
-name: Run full recorder checks with 256 frame playback and no node debug logging
+name: Compare one packet loss intervals across three encoder loads
 on:
   push:
-    branches: [probe/loaded-control-937-20270101]
+    branches: [probe/packet-cadence-938-20270101]
 permissions:
   contents: read
 env:
@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
+          python3 -B -m unittest test_fixture_cadence test_probe_handoffs test_fixture_delivery test_probe_adjustments test_fixture_steps test_numbered_blocks test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
             tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -64,12 +64,14 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for opt in "" --recorder-lock; do
-                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns $opt --extra-encoder --extra-encoder-nice 0 || failed=1
+              for fps in 30 25 0; do
+                opt=""
+                if test "$fps" -gt 0; then opt="--extra-encoder-fps $fps --extra-encoder-nice 0"; fi
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --trace-wakeups --player-first --recorder-lock $opt || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -82,34 +84,31 @@ jobs:
           sys.path.insert(0,"benches")
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
-          for t in rows:
-              print("::notice::capture",t["stage"],t.get("locks"),t.get("capture"),len(t.get("files",[])),t.get("priority",{}).get("frames"),t.get("release"))
-              tracks=t.get("cycles",t.get("packets",{}))
-              b=t.get("source_blocks")
-              print("::notice::labels",b and b["totals"],b and [(x["start"], x["end"],x["source_skip"],x.get("packet")) for x in b["mix"]][-8:], t.get("discontinuity",{}).get("unaligned",{}).get("repeated_edges"))
-              summary=[]
+          from fixture_cadence import summarize
+          assert [r["extra_encoder_fps"] or 0 for r in rows]==[30,25,0]
+          for r in rows:
+              fps=r["extra_encoder_fps"] or 0
+              c=r.get("capture",{})
+              b=r.get("source_blocks",{})
+              tracks=r.get("cycles",r.get("packets",{}))
+              errors=r.get("discontinuity",{}).get("unaligned",{})
+              counts=[]
               for name in ("system","microphone"):
-                  q=t.get("rejections",{}).get(name,{})
-                  p=t.get("temporary",{}).get(name,{}).get("profile",{})
-                  s=t.get("fixture_steps",{}).get(name,{})
-                  events=s.get("edges",[])
-                  summary.append((name,p.get("steady_xruns"),p.get("transition_xruns"),s.get("packets"),len(events),s.get("verified_snapshots"),s.get("packet_growth"),len(q.get("rows",[])),q.get("omitted")))
-                  assert s.get("verified_snapshots")==len(tracks[name]["gaps"]) and s.get("returning_packets")
-                  m=tracks[name].get("target_signals")
-                  summary[-1]+= (s.get("returning_packets"),t.get("node_logs",{}).get(name),(len(m["observations"]),m["unmatched"]) if m else None)
-                  assert m is None and 'node_logs' not in t
-                  def row(e):
-                      d=e["delivery"]
-                      return (e["packet"],e.get("source_skip"),e["xrun_delta"],e["wait_ns"],e["accepted"],e["late_frames"],d["state"],d.get("wake_ns"),d.get("exit_to_dequeue_ns"),d["handoff_ns"],d["consumer_ns"],d.get("signal_spacing_ns"),d.get("exit_minus_prior_ns"),d.get("exit_minus_signal_ns"),d.get("final_poll_ns"),d.get("both_in_final"),d.get("both_in_earlier_ready"),[(o.get("notification"),o["status"],o["delta"]) for o in d.get("targets",[])])
-                  gaps=[e for e in events if "gap" in e]
-                  short=[e for e in gaps if e["delivery"]["short_wait"] and e["xrun_delta"]]
-                  if gaps:
-                      print("::notice::times",name,len(gaps),len(short),[row(e) for e in (short+[e for e in gaps if e not in short])[:3]])
-              print("::notice::summary",summary)
-              assert all(x[3] for x in summary)
-              assert b and sum(x["end"]-x["start"] for x in b["mix"])==t["capture"]["system"] and len(b["edges"]) >= t["input_sizes"]["system"]["size_changes"]
-          assert all(not r["capture"]["missing"] or "input_returns" in r.get("cycles",r.get("packets",{}))["interruptions"] for r in rows)
-          assert [bool(r["locks"]) for r in rows]==[False,True]
-          assert [r["temporary"]["switch"] for r in rows]==[[256,128,256],[256,256,256]]
-          assert all(r["stage"]=="complete" and r["capture"]["frames"]==1800 and "rejections" in r and r["player_request"]=="256/48000" and "paired_workers" not in r for r in rows)
+                  q=r["rejections"][name]
+                  s=r["fixture_steps"][name]
+                  assert s["verified_snapshots"]==len(tracks[name]["gaps"]) and s["returning_packets"]
+                  counts.append((s["packets"],s["verified_snapshots"],len(q["rows"]),q["omitted"],tracks[name].get("worker_xruns")))
+              print("::notice::capture",fps,r["stage"],[c[k] for k in ("frames","drops","repeats","late_slots","system","microphone","both")],c["encoder"]["over_budget"],len(r["files"]),r["external"],counts,errors.get("repeated_edges"))
+              assert b and sum(x["end"]-x["start"] for x in b["mix"])==c["system"] and len(r["files"])==7
+              assert not c["missing"] or "input_returns" in tracks["interruptions"]
+              assert r["player_request"]=="256/48000" and "paired_workers" not in r
+              if fps:
+                  assert r["priority"]["encoder_nice"]==0 and r["priority"]["frames"]>0
+              if r["stage"]!="complete":
+                  continue
+              report=summarize(r)
+              data=report.pop("rows")
+              print("::notice::cadence",fps,report,[d["start"] for d in data])
+              print("::notice::details",fps,[(d["start"],d["returning"],d["packet"],d["xruns"],d["waits_ns"]) for d in data][:10])
+          assert all(r["stage"]=="complete" for r in rows)
           PY
