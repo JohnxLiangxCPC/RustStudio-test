@@ -88,7 +88,9 @@ def compare(take):
         raise ValueError("incomplete route counters")
     if "route" in data:
         from numbered_route import summarize as route_summary
+        from numbered_silence import summarize as silent_runs
         out["route"] = route_summary(take, out["source_edges"]["gaps"])
+        out["silence"] = silent_runs(data, rejected, out["route"])
     return out
 
 

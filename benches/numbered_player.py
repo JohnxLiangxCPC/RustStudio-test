@@ -75,7 +75,8 @@ def report(takes):
         summary = compare(take)
         results.append(dict(take=i, mode=mode, continuous_clock=row["continuous_clock"],
                             missing=row["missing"], shared=row["shared"], route=summary["route"],
-                            zero_reads=summary["zero_reads"], gaps=summary["source_edges"]["gaps"],
+                            zero_reads=summary["zero_reads"], silence=summary["silence"],
+                            gaps=summary["source_edges"]["gaps"],
                             channels=summary["channels"], boundaries=summary["coverage"]["boundaries"],
                             hold=inspect_hold(take) if held else None))
     return results
