@@ -523,6 +523,46 @@ class InterruptedProfile(unittest.TestCase):
                  "at least prior duration 0 gaps 0 frames, unavailable 0 gaps 0 frames")
         return text
 
+    @patch("full_hd_capture.verify_files", return_value=[dict(video_packets=300)])
+    def test_full_driver_break_retains_packets_and_rejects_cycle_attribution(self, verify):
+        from recording_xruns import DriverTickBreak
+
+        graph = {name: (i, 100+i) for i, name in enumerate(("Dummy-Driver", *hd.NODES))}
+        points = [(0, 500_000_000, (0, 0, 0)), (58_000_000_000, 58_000_000_010, (1, 0, 1))]
+        text = self.packet_evidence()
+        sizes = dict(packets=10, min_frames=480, max_frames=480, rejected_frames=0)
+        for name in ("system", "microphone"):
+            text += (f"\n{name}: test, rejected 0, latest rate unavailable"
+                     f"\n{name} clock rejections: 0 retained, 0 omitted, 0 omitted frames")
+        for stamp, delta in [(100, 0), (1_000_000_000, 1), (59_000_000_000, -1_000_000)]:
+            stamps = [100, 1_000_000_000, 57_000_000_000, 59_000_000_000]
+            stamps.insert(stamps.index(stamp)+1, stamp+delta)
+            records = []
+            for i, ns in enumerate(stamps):
+                records.extend([dict(type="info", count=i),
+                                dict(type="clock", id=0, duration=480, rate="1/48000", nsec=ns),
+                                dict(type="driver", id=0)])
+                for name in hd.NODES:
+                    records.append(dict(type="follower", name=name, id=graph[name][0], xrun_count=i))
+            for raw in (text, text.replace("worker: 0", "worker: 1"), self.packet_evidence()):
+                report = dict(input_sizes=dict(system=sizes, microphone=sizes))
+                with self.subTest(stamp=stamp, delta=delta), self.assertRaises(DriverTickBreak):
+                    hd.finish(report, "folder", io.StringIO(json.dumps(records)), graph, points, None, raw, True, None)
+                self.assertEqual(report["files"], verify.return_value)
+                self.assertEqual(report["stage"], "cycles")
+                self.assertNotIn("cycles", report)
+                self.assertIn("worker", report)
+                self.assertEqual(report["discontinuity"], dict(scope="input_ticks", offset_ns=stamp-500_000_000,
+                                                               clock_step_ns=delta, tick_step=-48 if delta < 0 else 0))
+                if raw == text:
+                    self.assertEqual(report["rejections"]["system"]["rows"], [])
+                    self.assertIsNone(report["packets"]["microphone"]["gaps"][0]["xrun_delta"])
+                elif raw == self.packet_evidence():
+                    self.assertIn("rejection_error", report)
+                else:
+                    self.assertIn("packet_error", report)
+                    self.assertNotIn("packets", report)
+
     @patch("full_hd_capture.verify_files", return_value=[])
     def test_discontinuous_clock_keeps_only_independent_packet_evidence(self, verify):
         text = self.packet_evidence()

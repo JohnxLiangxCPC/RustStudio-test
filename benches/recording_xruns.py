@@ -61,6 +61,16 @@ def profile_cycles(records):
         raise ValueError("expected two distinct RustStudio inputs")
 
 
+class DriverTickBreak(ValueError):
+    """Adjacent observed driver timestamps fail the 48 kHz ordering check."""
+
+    def __init__(self, before, after):
+        super().__init__("repeated or reversed driver clock")
+        self.before = before
+        self.after = after
+        self.tick_step = ticks(after) - ticks(before)
+
+
 def profiles(records):
     """Keep the two named capture streams, allowing independent audio clocks."""
     if not isinstance(records, list):
@@ -80,8 +90,9 @@ def profiles(records):
         selected = rows[visible[0]:visible[-1]+1]
         if any(c["driver"] != clock or not c["duration"] or c["rate"] != "1/48000" for c in selected):
             raise ValueError("missing driver or unsupported audio clock")
-        if any(ticks(b["stamp"]) <= ticks(a["stamp"]) for a, b in zip(selected, selected[1:])):
-            raise ValueError("repeated or reversed driver clock")
+        for a, b in zip(selected, selected[1:]):
+            if ticks(b["stamp"]) <= ticks(a["stamp"]):
+                raise DriverTickBreak(a["stamp"], b["stamp"])
         result[node] = selected
     return result
 

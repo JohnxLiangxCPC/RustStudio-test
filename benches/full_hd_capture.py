@@ -725,6 +725,34 @@ def clock_context(records, lower, upper, error):
         return dict(previous=step(index-1), failed=step(index), following=step(index+1))
 
 
+def retain_packets(report, text):
+    """Preserve validated recorder data independently of a rejected profiler clock."""
+    from full_hd_cycles import packet_only
+    from full_hd_dispatch import verify_recorder
+    from recording_xruns import gap_history
+
+    try:
+        packets = packet_only(text, SECONDS * RATE)
+        verify_recorder(text, packets)
+        pairs = {name: [(int(a), int(b)) for a, b in gap_history(text, name)[0]]
+                 for name in ("system", "microphone")}
+    except (ValueError, KeyError):
+        report["packet_error"] = "invalid or incomplete recorder trace"
+        return None
+    report["packets"] = packets
+    return pairs
+
+
+def retain_rejections(report, text, records, points):
+    if "input_sizes" in report and "packets" in report:
+        from clock_rejections import correlate
+        try:
+            report["rejections"] = correlate(text, report["input_sizes"], report["packets"],
+                                             records, points[0][1], points[1][0])
+        except (ValueError, KeyError):
+            report["rejection_error"] = "inconsistent rejection evidence"
+
+
 def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, pause, *, logs=None,
            decode_audio_gaps=False, aac_edits=False, gst_aac=False, temporary_player=None, phase_points=None,
            release=None, initial=None, paired=None, driver_log=None):
@@ -766,8 +794,19 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
             from full_hd_cycles import summarize
             from full_hd_dispatch import verify_recorder
             report["stage"] = "cycles"
-            report["cycles"] = summarize(text, records, worker, points[0][1], points[1][0],
-                                         SECONDS * RATE, graph["Dummy-Driver"][0], pause=pause, signals=signals)
+            from recording_xruns import DriverTickBreak
+            lower, upper = points[0][1], points[1][0]
+            try:
+                report["cycles"] = summarize(text, records, worker, lower, upper, SECONDS * RATE,
+                                             graph["Dummy-Driver"][0], pause=pause, signals=signals)
+            except DriverTickBreak as error:
+                # observe() checks only the inner interval in nanoseconds.
+                # profiles() checks all captured input clocks rounded to 48 kHz.
+                report["discontinuity"] = dict(scope="input_ticks", offset_ns=error.before-lower,
+                                               clock_step_ns=error.after-error.before, tick_step=error.tick_step)
+                if text and retain_packets(report, text) is not None:
+                    retain_rejections(report, text, records, points)
+                raise
             verify_recorder(text, report["cycles"])
             if report.get("slice_cycles_only"):
                 from full_hd_dispatch import verify_packet_clocks
@@ -794,21 +833,8 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         context = clock_context(records, points[0][1], points[1][0], error)
         if context is not None:
             report["discontinuity"]["steps"] = context
-        pairs = None
-        if trace_cycles and text:
-            from full_hd_cycles import packet_only
-            from full_hd_dispatch import verify_recorder
-            try:
-                packets = packet_only(text, SECONDS * RATE)
-                verify_recorder(text, packets)
-                from recording_xruns import gap_history
-                pairs = {name: [(int(a), int(b)) for a, b in gap_history(text, name)[0]]
-                         for name in ("system", "microphone")}
-            except ValueError:
-                # Keep the primary failure and never publish a partial trace.
-                report["packet_error"] = "invalid or incomplete recorder trace"
-            else:
-                report["packets"] = packets
+        pairs = retain_packets(report, text) if trace_cycles and text else None
+        packets = report.get("packets")
         if error.after == error.before and error.step == 1:
             # Keep the strict failure. Deltas between unique observations
             # cannot identify an individual cycle inside a repeated run.
@@ -844,13 +870,7 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                                                             pairs, packets, totals["gap_bounds"])
                         except (ValueError, KeyError):
                             totals["local_error"] = "inconsistent local counter evidence"
-                    if "input_sizes" in report and "packets" in report:
-                        from clock_rejections import correlate
-                        try:
-                            report["rejections"] = correlate(text, report["input_sizes"], report["packets"],
-                                                             records, points[0][1], points[1][0])
-                        except ValueError:
-                            report["rejection_error"] = "inconsistent rejection evidence"
+                    retain_rejections(report, text, records, points)
         broken = report["discontinuity"]
         if pairs is not None and "unaligned" not in broken:
             from worker_trace_pair import uninterrupted_gap_bounds

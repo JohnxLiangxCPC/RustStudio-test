@@ -342,6 +342,26 @@ class CycleControls(TestCase):
         row["reasons"] = ["header"]
         self.assertEqual(repeat_samples(take, "system")["events"], [])
 
+    def test_full_clock_failure_preserves_only_independent_inner_counters(self):
+        t = cycle_take()
+        t["packets"] = t.pop("cycles")
+        t["stage"] = "cycles"
+        with self.assertRaisesRegex(ValueError, "incomplete profile"):
+            cycle_controls([t])
+        t["discontinuity"] = dict(scope="input_ticks", offset_ns=-42, clock_step_ns=1, tick_step=0)
+        row, = cycle_controls([t])
+        self.assertFalse(row["continuous_clock"])
+        self.assertNotIn("events", row)
+        self.assertEqual(row["interval_xruns"], dict(system=4, microphone=4))
+        for step in (-1, 1, True):
+            t["discontinuity"]["tick_step"] = step
+            with self.assertRaisesRegex(ValueError, "rejected driver tick"):
+                cycle_controls([t])
+        t["discontinuity"]["tick_step"] = 0
+        t["cycles"] = t["packets"]
+        with self.assertRaisesRegex(ValueError, "rejected driver tick"):
+            cycle_controls([t])
+
     def test_repeated_clock_stays_rejected(self):
         t = cycle_take()
         del t["worker"], t["cycles"], t["packet_clocks"], t["double_clocks"]

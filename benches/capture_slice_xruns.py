@@ -382,13 +382,28 @@ def cycle_controls(takes):
                     row["repeats"] = audit(take)
                     row["double_windows"] = repeated_doubles(take)
                     row["single_returns"] = single_returns(take)
-        elif take["stage"] == "complete" and "discontinuity" not in take:
+        elif (take["stage"] == "complete" and "discontinuity" not in take
+              or take["stage"] == "cycles" and take.get("discontinuity", {}).get("scope") == "input_ticks"):
             worker = take["worker"]
             if (worker["periods"] != [dict(frames=128, cycles=worker["cycles"])]
                     or worker["period_changes"] or not number(worker["cycles"])
                     or worker["slices"] != sample["slices"] or worker["span_us"] != sample["inner_ns"]//1000
                     or any(worker[k+"_us"] != sample[k+"_ns"]//1000 for k in ("cpu", "wait"))):
                 raise ValueError("inconsistent profiled worker interval")
+            if take["stage"] == "cycles":
+                broken = take["discontinuity"]
+                delta, step = broken["clock_step_ns"], broken["tick_step"]
+                if ("cycles" in take or "packets" not in take or type(broken["offset_ns"]) is not int
+                        or type(step) is not int or step > 0 or type(delta) is not int
+                        or abs(delta*48000-step*10**9) >= 10**9):
+                    raise ValueError("inconsistent rejected driver tick")
+                # Inner counters survive. The surrounding profile does not supply
+                # a continuous driver timeline for either input.
+                row.update(continuous_clock=False, step_ns=delta, tick_step=step,
+                           offset_ns=broken["offset_ns"],
+                           interval_xruns=dict(zip(TRACKS, map(number, worker["xruns"]), strict=True)))
+                rows.append(row)
+                continue
             counts = {n: partition(take["cycles"][n]) for n in TRACKS}
             if worker["xruns"] != [counts[n]["worker"] for n in TRACKS]:
                 raise ValueError("inconsistent worker xrun counters")
