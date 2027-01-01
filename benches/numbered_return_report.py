@@ -84,6 +84,9 @@ def compare(take):
         if "gap_packets" in data:
             from numbered_gaps import gap_report
             out["source_edges"] = gap_report(take)
+    if "aac_silence" in data:
+        from numbered_aac import verify
+        out["aac_silence"] = verify(take)
     if "route_error" in data:
         raise ValueError("incomplete route counters")
     if "route" in data:

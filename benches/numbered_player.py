@@ -79,6 +79,8 @@ def report(takes):
                             gaps=summary["source_edges"]["gaps"],
                             channels=summary["channels"], boundaries=summary["coverage"]["boundaries"],
                             hold=inspect_hold(take) if held else None))
+        if "aac_silence" in summary:
+            results[-1]["aac_silence"] = summary["aac_silence"]
     return results
 
 

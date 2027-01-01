@@ -916,13 +916,18 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
         # context. A successful decode must not clear a failed profile.
         stage = report["stage"]
         report["stage"] = "decoding"
-        decoded = array("f") if decode_audio_gaps else None
+        numbered = report.get("numbered_returns", {})
+        check_silence = "zero_reads" in numbered and not aac_edits
+        decoded = array("f") if decode_audio_gaps or check_silence else None
         report["files"] = verify_files(folder, decoded=decoded, edited=aac_edits)
         if aac_edits:
             from segment_tools import verify_edit_line
             verify_edit_line(text, [s["presented"] for s in report["files"]])
         tracks = report.get("cycles") or report.get("packets")
-        if decoded is not None and tracks is not None:
+        if check_silence and tracks is not None:
+            from numbered_aac import measure
+            numbered["aac_silence"] = measure(numbered, tracks, report["files"], SECONDS*RATE, decoded)
+        if decode_audio_gaps and tracks is not None:
             from full_hd_audio import decode_losses
             report["aac_losses"], report["aac_cuts"] = decode_losses(
                 folder, report["files"], decoded, text, tracks, SECONDS * RATE, edited=aac_edits, gst=gst_aac)
