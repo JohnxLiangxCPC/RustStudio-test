@@ -37,6 +37,9 @@ class PlayerReturn(TestCase):
     def test_only_shorter_player_requests(self):
         with self.assertRaisesRegex(ValueError, "second period setting"):
             run(None, None, 512, 128, hold_second=1)
+        for order, hold in (("bad", False), ("on-first", True), ("off-first", True)):
+            with self.assertRaisesRegex(ValueError, "period order"):
+                run(None, None, 512, 128, order=order, hold_second=hold)
         for a, b in ((128, 256), (256, 256), (512, 512), (512, 1), (256.0, 128), (256, 128.0)):
             with self.assertRaisesRegex(ValueError, "shorter"):
                 run(None, None, a, b)

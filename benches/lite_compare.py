@@ -111,11 +111,11 @@ def repeat_counts(text, lines):
     return counts
 
 
-def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin_first=False, hold_second=False, require_first_gap=True):
+def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin_first=False, hold_second=False, hold_first=False, require_first_gap=True):
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
     packets = re.findall(r"^Lite saved packets (\d+) (\d+)$", text, re.M)
-    if (second_request == 960 and not hold_second
+    if (second_request == 960 and not hold_second and not hold_first
             and "Lite slice request 1" not in text):
         text = packet_report(text, packets)
     lines = re.findall(r"^Lite comparison (.*)$", text, re.M)
@@ -129,9 +129,11 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
         raise ValueError("incomplete packet length reports")
     sequences = [re.findall(r"^Lite length report (Raw packet lengths  ·  .*)$", part, re.M)
                  for part in reports[:-1]] or [[], []]
-    if hold_second:
-        # The previous and latest settings belong to two separate saved controls.
-        tag = "Keep audio period steady  ·  Previous off  ·  Latest on"
+    if hold_second and hold_first:
+        raise ValueError("expected a change of period setting")
+    if hold_second or hold_first:
+        order = "Previous on  ·  Latest off" if hold_first else "Previous off  ·  Latest on"
+        tag = "Keep audio period steady  ·  " + order
         if lines.count(tag) != 1:
             raise ValueError("missing or incorrect period comparison")
         lines.remove(tag)
@@ -243,9 +245,9 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             outputs[-1]["worker_cpus_at_open"] = opened[index]
         if cpus:
             outputs[-1]["worker_cpus_at_stop"] = cpus[index]
-    if hold_second:
-        outputs[0]["steady_requested"] = False
-        outputs[1]["steady_requested"] = True
+    if hold_second or hold_first:
+        outputs[0]["steady_requested"] = hold_first
+        outputs[1]["steady_requested"] = hold_second
     notes = []
     if second_request != 960:
         for i, name in enumerate(("System audio", "Microphone")):
@@ -301,15 +303,15 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     return outputs
 
 
-def verify_return(text, initial, middle, takes):
-    """Reconstruct both raw totals from the copied report and verify a clean repeat."""
+def verify_return(text, initial, middle, takes, *, hold_first=False):
+    """Reconstruct both raw totals in save order. Only the unlocked take can change."""
     parts = text.split("Lite length report end\n")
     if len(parts) != 3 or "Lite length report " in parts[2]:
         raise ValueError("missing or duplicate length reports")
     for index, (part, take) in enumerate(zip(parts[:2], takes, strict=True)):
         totals = re.findall(r"^Lite raw totals (\d+) (\d+) (\d+)$", part, re.M)
         notes = re.findall(r"^Lite length report (.*)$", part, re.M)
-        changed = index == 0 and initial != middle
+        changed = index == int(hold_first) and initial != middle
         expected = f"{min(initial, middle)}–{max(initial, middle)}" if changed else str(initial)
         if len(notes) != 2*int(changed) or take["packets"] != [expected, expected]:
             raise ValueError("unexpected packet range or length report count")
@@ -402,11 +404,25 @@ def read_slice(task, proc, portal, cli):
 def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, *, set_period=None):
     from pipewire_retry_recording import capture_task, pause_recorder
 
+    held = (row.get("hold_first", False), row.get("hold_second", False))
+    if any(held):
+        from full_hd_lock import verify_locks
+
+    def switch(index):
+        set_period(row["middle_period"])
+        time.sleep(.25)
+        if row.get("temporary_playback") and any(held):
+            owners = verify_locks(json.loads(dump()), held[index])
+            if owners != row["owners"][index]:
+                raise ValueError("lock owners changed during playback")
+            if held[index]:
+                row["active_owners"] = owners
+        set_period(row["lite_compare"])
+
     try:
         graph = connect()
-        if row.get("hold_second"):
-            from full_hd_lock import verify_locks
-            row["owners"] = [verify_locks(json.loads(dump()), False)]
+        if any(held):
+            row["owners"] = [verify_locks(json.loads(dump()), held[0])]
         first = first_partial(folder, wait)
         time.sleep(.28)
         task = capture_task(json.loads(dump()), graph)
@@ -422,9 +438,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             cpu = min(os.sched_getaffinity(0))
             pressure_placement(task, ((cpu, cpu), None, None), apply=True)
         if "middle_period" in row:
-            set_period(row["middle_period"])
-            time.sleep(.25)
-            set_period(row["lite_compare"])
+            switch(0)
             time.sleep(.12)
         if not row.get("uninterrupted"):
             row["pause"] = pause_recorder(task, proc, portal, cli, 95)
@@ -439,18 +453,15 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             a, b = row["slices"]
             if not a["worker_ns"] == a["leader_ns"] == b["leader_ns"] > b["worker_ns"] == SHORT_NS:
                 raise ValueError("short slice was not limited to the second audio worker")
-        if row.get("hold_second"):
+        if any(held):
             if any(second_graph[k][1] == graph[k][1] for k in NODES):
                 raise ValueError("first capture node survived reselection")
-            row["owners"].append(verify_locks(json.loads(dump()), True))
+            row["owners"].append(verify_locks(json.loads(dump()), held[1]))
             if row.get("temporary_playback"):
                 if first_partial(folder, wait) == first:
                     raise ValueError("player trial reused the first folder")
                 time.sleep(.28)
-                set_period(row["middle_period"])
-                time.sleep(.25)
-                row["active_owners"] = verify_locks(json.loads(dump()), True)
-                set_period(row["lite_compare"])
+                switch(1)
             if row.get("pause_held"):
                 if first_partial(folder, wait) == first:
                     raise ValueError("second take reused the first folder")
@@ -459,7 +470,7 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
                 row["second_pause"] = pause_recorder(task, proc, portal, cli, 95)
         if proc.wait(timeout=15):
             raise ValueError("repeat failed")
-        if row.get("hold_second"):
+        if any(held):
             row["owners"].append(verify_locks(json.loads(dump()), False))
     except Exception:
         log.seek(0)
@@ -472,16 +483,16 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
     text = log.read()
     if row.get("short_second"):
         text = slice_report(text)
-    if row.get("hold_second"):
+    if any(held):
         row["requests"] = re.findall(r"^Lite period request (\d+)$", text, re.M)
-        if row["requests"] != ["0", "1"]:
+        if row["requests"] != [str(int(setting)) for setting in held]:
             raise ValueError("saved period requests disagree with the two selections")
     row["takes"] = check(text, [first, second], inspect, expected_cpus=cpus,
                          require_first_gap=not row.get("uninterrupted"),
                          second_request=row.get("second_request", 960), pin_first=row.get("pin_first", False),
-                         hold_second=row.get("hold_second", False))
+                         hold_first=held[0], hold_second=held[1])
     single_worker_rates(text, row["takes"])
-    if row.get("hold_second"):
+    if any(held):
         advice = re.findall(r"^Lite playback advice (\d+) (\d+)$", text, re.M)
         if len(advice) != 2:
             raise ValueError("missing playback advice counters")
@@ -491,12 +502,12 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             expected = sum(loss > 0 and int(size.split("–")[-1]) < request
                            for loss, size in zip(take["holes"][:2], take["packets"], strict=True))
             take["advice"] = list(map(int, advice[index]))
-            if take["advice"] != ([0, expected] if index else [expected, 0]):
+            if take["advice"] != ([0, expected] if held[index] else [expected, 0]):
                 raise ValueError("playback advice disagrees with the saved period request")
         if row.get("pause_held") and not row["takes"][1]["advice"][1]:
             raise ValueError("did not exercise steady period advice")
     if "middle_period" in row:
-        verify_return(text, row["lite_compare"], row["middle_period"], row["takes"])
+        verify_return(text, row["lite_compare"], row["middle_period"], row["takes"], hold_first=held[0])
 
 
 def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None,

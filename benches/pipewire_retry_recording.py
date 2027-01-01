@@ -1733,8 +1733,12 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if fps != 30 or period not in (128, 256, 512) or not profile:
                 raise ValueError("expected a private comparison at 720p30")
             audio.pop("RUSTSTUDIO_PRIVATE_REPEAT_LOCK", None)
-            if row.get("hold_second"):
+            audio.pop("RUSTSTUDIO_PRIVATE_PERIOD_ORDER", None)
+            audio.pop("RUSTSTUDIO_PRIVATE_FULL_HD_PAIR", None)
+            if row.get("hold_first") or row.get("hold_second"):
                 audio["RUSTSTUDIO_PRIVATE_REPEAT_LOCK"] = "1"
+                if "hold_first" in row:
+                    audio["RUSTSTUDIO_PRIVATE_PERIOD_ORDER"] = "on-first" if row["hold_first"] else "off-first"
             elif not row.get("temporary_playback"):
                 run(audio, "pw-metadata", "-r", REMOTE, "-n", "settings", "0", "clock.force-quantum", str(period))
             row["stage"] = "compare-saves"

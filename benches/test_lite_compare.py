@@ -149,6 +149,12 @@ class CompareSaved(unittest.TestCase):
                 "Lite raw totals 5 2560 0\nLite raw totals 5 2560 0\nLite length report end\n")
         verify_return(text, 512, 128, takes)
         self.assertEqual([s["middle_packets"] for s in takes[0]["lengths"]], [2, 1])
+        first, second, _ = text.split("Lite length report end\n")
+        reverse = second+"Lite length report end\n"+first+"Lite length report end\n"
+        verify_return(reverse, 512, 128, takes[::-1], hold_first=True)
+        self.assertEqual([s["middle_packets"] for s in takes[1]["lengths"]], [0, 0])
+        with self.assertRaises(ValueError):
+            verify_return(reverse, 512, 128, takes[::-1])
         for bad in (text.replace("1280", "1664"), text.replace("1 packet ", "1 packets "),
                     text.replace("2560 0", "2560 2"), text+"Lite length report old\n",
                     text.replace("System audio", "Microphone"), text.replace("2 packets", "3 packets")):

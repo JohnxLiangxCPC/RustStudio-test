@@ -56,7 +56,7 @@ def player_switch(row, folder, start, run, nodes, link, audio, root, wait, origi
     def change(frames):
         nonlocal extra, reference
         if frames == middle and reference is None:
-            if row["link_checks"] >= 1 + int(row.get("hold_second", False)):
+            if row["link_checks"] >= 1 + int(row.get("hold_second", False) or row.get("hold_first", False)):
                 raise ValueError("unexpected extra playback request")
             reference = snapshot(False)
             extra = join(start, run, nodes, link, audio, root, middle)
@@ -76,10 +76,12 @@ def player_switch(row, folder, start, run, nodes, link, audio, root, wait, origi
     return change
 
 
-def run(lite, portal, initial, middle, *, hold_second=False):
+def run(lite, portal, initial, middle, *, hold_second=False, order=None):
     """Keep the original player and both capture links up during the change."""
     if type(hold_second) is not bool:
         raise ValueError("invalid second period setting")
+    if order is not None and (hold_second or order not in ("on-first", "off-first")):
+        raise ValueError("invalid period order")
     if (type(initial) is not int or type(middle) is not int or initial not in (256, 512)
             or middle not in (128, 256) or middle >= initial):
         raise ValueError("expected a shorter private playback request")
@@ -89,6 +91,8 @@ def run(lite, portal, initial, middle, *, hold_second=False):
     row = dict(lite_compare=initial, middle_period=middle, temporary_playback=True, uninterrupted=True)
     if hold_second:
         row.update(hold_second=True, second_request=960)
+    if order is not None:
+        row.update(hold_first=order == "on-first", hold_second=order == "off-first", second_request=960)
     with ExitStack() as stack:
         load = Load(stack, 0, True, None, unpinned=True, encoder_nice=0)
         before = frame_count(load.progress)
@@ -96,7 +100,10 @@ def run(lite, portal, initial, middle, *, hold_second=False):
         row["load_frames"] = frame_count(load.progress)-before
         if load.encoder.poll() is not None or row["load_frames"] <= 0:
             raise ValueError("competing encoder did not progress")
-    if (not row.get("links_retained") or row["link_checks"] != 1+int(hold_second)
+    if order is not None and any(t["decoded"]["segments"] != 5 or t["decoded"]["pictures"] < 123
+                                 for t in row["takes"]):
+        raise ValueError("incomplete extended player comparison")
+    if (not row.get("links_retained") or row["link_checks"] != 1+int(hold_second or order is not None)
             or row["stage"] != "complete" or "pause" in row or "second_pause" in row):
         raise ValueError("incomplete uninterrupted player transition")
     return row
