@@ -2186,7 +2186,10 @@ mod tests {
         let mut input = ClockedInput::default();
         // Packet 2 repeats the return timestamp with different PCM. Only
         // packets 3 and 4 should contribute received silence across frame 480.
-        for (i, start) in [0, 256, 256, 384, 512, 640, 768, 896].into_iter().enumerate() {
+        for (i, start) in [0, 256, 256, 384, 512, 640, 768, 896]
+            .into_iter()
+            .enumerate()
+        {
             let value = if (2..=4).contains(&i) { 0.0 } else { 0.25 };
             let samples = [[value; 2]; 128];
             let graph = &mut endpoint.dispatch.graph;

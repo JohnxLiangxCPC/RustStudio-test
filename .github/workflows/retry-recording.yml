@@ -1,7 +1,7 @@
-name: Test repeated starts with real pre-gain and missing positions
+name: Check the formatted mixed rejection and silence case
 on:
   push:
-    branches: [probe/rejected-silence-850-20270101]
+    branches: [probe/rejected-stereo-check-851-20270101]
 permissions:
   contents: read
 env:
