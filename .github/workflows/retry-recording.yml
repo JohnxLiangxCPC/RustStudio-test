@@ -1,7 +1,7 @@
-name: Check decoded tone estimates and lead offsets
+name: Independently verify playback and capture wake timing at exact delivery edges
 on:
   push:
-    branches: [probe/check-numbered-aac-842-20270101]
+    branches: [probe/replay-numbered-840-20270101]
 permissions:
   contents: read
   checks: read
@@ -26,30 +26,247 @@ jobs:
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Independently solve the normal equations on mixed square and sine waves
+      - name: Read synthetic measurements 164710257461
+        id: source164710257461
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cd benches
-          python3 -B - <<'PY'
-          from numbered_aac import levels
-          import math as m
-          errors=[]
-          for n in [128,256,512,768]:
-              for offset in [0,1,300,938,11117]:
-                  for amp in [0,.1,.55]:
-                      f=m.tau/48000
-                      y=[.01+amp*m.sin(f*440*i+.6)+(.3 if m.sin(f*660*i-.9)>0 else -.3) for i in range(offset,offset+n)]
-                      xs=[[1,m.sin(f*440*i),m.cos(f*440*i),m.sin(f*660*i),m.cos(f*660*i)] for i in range(n)]
-                      a=[[sum(row[i]*row[j] for row in xs) for j in range(5)]+[sum(v*row[i] for v,row in zip(y,xs))] for i in range(5)]
-                      for j in range(5):
-                          k=max(range(j,5),key=lambda k:abs(a[k][j]))
-                          a[j],a[k]=a[k],a[j]
-                          a[j]=[v/a[j][j] for v in a[j]]
-                          for i in range(5):
-                              if i!=j:
-                                  a[i]=[v-a[i][j]*u for v,u in zip(a[i],a[j])]
-                      actual=levels(y)
-                      for key,i in [('microphone',1),('system',3)]:
-                          errors.append(abs(actual[key]-m.hypot(a[i][-1],a[i+1][-1])))
-          print("::notice::levels comparisons",len(errors),"max error",max(errors))
-          assert len(errors)==120 and max(errors)<1e-10
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164710257461" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'ee66063033ec7626ea4c7c2d0f2582ff9a521d64 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164710257461/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164710257461
+        if: always() && steps.source164710257461.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,5):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          import traceback,subprocess
+          from numbered_return_report import report
+          try:
+              path=folder/"recordings.json"
+              path.write_text(json.dumps(dict(takes=rows)))
+              checked=report(rows)
+              cli=json.loads(subprocess.check_output([sys.executable,"-B","benches/numbered_return_report.py",str(path)]))
+              assert checked==cli
+              for t,r in zip(rows,checked,strict=True):
+                  assert r["continuous_clock"]==(t["stage"]=="complete")
+                  assert ("coverage" in r)==True
+                  if r["events"]:
+                      print("::notice::source order "+str((r["take"],r["events"]))[:1200])
+                  assert len(t["files"])==7 and sum(f["video_packets"] for f in t["files"])==1801
+                  trace=t["numbered_returns"]
+                  assert t["input_sizes"]["system"]["packets"]==r["packets"]==trace["packets"]
+                  for event in r["events"]:
+                      prior,a,b,c=event["labels"]
+                      if None not in (prior,a,b):
+                          gap=set(range(prior+128,prior+256))
+                          returned=set(range(a,a+128))
+                          rejected=set(range(b,b+128))
+                          assert event["next_labels"]==dict(returned=len(gap&returned), rejected=len(gap&rejected), rejected_only_in_pair=len((gap&rejected)-returned))
+                          assert event["pair_overlap"]==len(returned&rejected)
+                  if "runs" in trace:
+                      # Independent set union for withheld spans and interval merge for accepted ranges.
+                      rejected={e["packet"] for e in t["rejections"]["system"]["rows"]}
+                      unique=set()
+                      accepted=[]
+                      for packet,first,n in trace["runs"]:
+                          for j in range(n):
+                              start=first+128*j
+                              if packet+j in rejected:
+                                  unique.update(range(start,start+128))
+                              else:
+                                  accepted.append((start,start+128))
+                      merged=[]
+                      for a,b in sorted(accepted):
+                          if merged and merged[-1][1]>=a:
+                              merged[-1]=(merged[-1][0], max(merged[-1][1],b))
+                          else:
+                              merged.append((a,b))
+                      seen=r["coverage"]
+                      assert seen["distinct_accepted"]==sum(b-a for a,b in merged)
+                      assert seen["distinct_rejected"]==len(unique)
+                      outside=sum(not any(a<=k<b for a,b in merged) for k in unique)
+                      assert seen["rejected_absent_from_accepted"][1]==outside
+                      unknown=seen["unknown_packets"]
+                      assert sum(unknown.values())==r["packets"]-r["verified"]
+                      assert len(accepted)+unknown["accepted"]==r["packets"]-len(rejected)
+                      interior=merged[-1][1]-merged[0][0]-seen["distinct_accepted"]
+                      duplicate=len(accepted)*128-seen["distinct_accepted"]
+                      assert seen["duplicate_accepted"]==duplicate
+                      assert seen["interior"]["absent_from_accepted"][1]==interior
+                      assert seen["interior"]["absent_from_all"][1]==interior-sum(merged[0][0]<=k<merged[-1][1] and not any(a<=k<b for a,b in merged) for k in unique)
+                      edges=seen["boundaries"]
+                      assert edges["leading_unknown"]+edges["trailing_unknown"]+sum(b["unknown"] for b in edges["brackets"])==sum(unknown.values())
+                      first=trace["runs"][0][1]
+                      _,last,n=trace["runs"][-1]
+                      assert last+n*128-first==r["verified"]*128+sum(b["source_skip"] for b in edges["brackets"])
+                      if "gap_packets" in trace:
+                          native=r["source_edges"]
+                          ids=trace["gap_packets"]
+                          assert [e["packet"] for e in native["gaps"]]==ids
+                          assert len(ids)+sum(native["other_edges"].values())==r["packets"]-1
+                          raw={p+j:f+128*j for p,f,n in trace["runs"] for j in range(n)}
+                          for g in native["gaps"]:
+                              p=g["packet"]
+                              assert [raw.get(p-1),raw.get(p)]==g["labels"]
+                              if p in raw and p-1 in raw:
+                                  assert raw[p]-raw[p-1]-128==g["source_skip"]
+                              else:
+                                  assert g["source_skip"] is None
+                              assert g["system_only"]+g["shared"]<=g["frames"]
+                          print("::notice::edges "+str((r["take"],native["other_edges"],len(ids),r["rates"]["wait_ms_s"],r["interval_xruns"],seen["interior"],seen["duplicate_accepted"],seen["rejected_absent_from_accepted"]))[:600])
+              from capture_slice_xruns import sample_controls
+              summary=sample_controls(rows)
+              for t,r,m in zip(rows,checked,summary,strict=True):
+                  assert r["events"]==m["repeat_samples"]["system"]["events"]
+                  for name,s in m["repeat_samples"].items():
+                      assert ("windows" in s)==bool(s["events"])
+                      if not s["events"]:
+                          continue
+                      pos=s["positions"]
+                      count=len(s["events"])
+                      prior=s["windows"]
+                      assert prior["open"]+prior["unavailable"]+prior["occupied"]==count*128
+                      assert prior["intact"]*128<=min(prior["open"],pos["equal"]+pos["different"])
+                      for e in s["events"]:
+                          gap=e["gap_start"]
+                          if pos["unavailable"]>=128 or not 0<=gap<=2880000-256:
+                              assert e["read_bound"] is None
+                              continue
+                          prefix=0
+                          filled=0
+                          for slot in range(1,1801):
+                              end=prefix
+                              while end<slot*1600:
+                                  end+=480
+                              if end>gap+128+pos["unavailable"]:
+                                  break
+                              filled=slot
+                              prefix=end
+                          assert e["read_bound"]==dict(max_read_end=prefix,max_pictures=filled,min_unread_gap=min(128,max(0,gap+128-prefix)))
+                      print("::notice::windows "+str((r["take"],name,s))[:1100])
+              for t,r in zip(rows,checked,strict=True):
+                  trace=t["numbered_returns"]
+                  cap=r["coverage"]["unverified_stereo_frames"]
+                  refused={q["packet"] for q in t["rejections"]["system"]["rows"]}
+                  for k in ("accepted","rejected"):
+                      assert cap[k]==sum(q["paired"]-q["disagree"] for q in trace["channels"] if (q["packet"] in refused)==(k=="rejected"))
+                  inner=r["coverage"]["interior"]
+                  for rng,limit in [(inner["absent_from_accepted"],cap["accepted"]),(inner["absent_from_all"],sum(cap.values())),
+                                    (r["coverage"]["rejected_absent_from_accepted"],cap["accepted"])]:
+                      assert rng[0]==max(0,rng[1]-limit)
+                  assert len(trace["channels"])==r["packets"]-r["verified"]
+                  verified={p+i for p,_,n in trace["runs"] for i in range(n)}
+                  assert [a["packet"] for a in trace["channels"]]==sorted(set(range(r["packets"]))-verified)
+                  assert sum(sum(r["channels"][key].values()) for key in ("leading","interior","trailing"))==len(trace["channels"])
+                  assert ("zero_reads" in r)==True
+                  if "zero_reads" in r:
+                      rejected={v["packet"] for v in t["rejections"]["system"]["rows"]}
+                      zeros={a["packet"] for a in trace["channels"] if max(a["left"]["zeros"],a["right"]["zeros"])==128}
+                      assert len(zeros)==r["zero_reads"]["raw"]
+                      assert len(zeros & rejected)==r["zero_reads"]["rejected"]
+                      assert sum(r["zero_reads"]["pre_gain"].values())==128*len(zeros-rejected)
+                      obs=trace["zero_reads"]["packets"]
+                      assert {q["packet"] for q in obs}==zeros
+                      for q in obs:
+                          if q["packet"]==0:
+                              assert q["xruns"] is q["wait_ns"] is q["offset"] is None
+              for t,r in zip(rows,checked,strict=True):
+                  trace=t["numbered_returns"]
+                  assert len(t["files"])==7 and sum(f["video_packets"] for f in t["files"])==1801
+                  silence=r["silence"]
+                  route=r["route"]
+                  assert len(silence)==sum(run["mask"]==3 for run in trace["zero_reads"]["runs"])
+                  raw={p+i:k+128*i for p,k,n in trace["runs"] for i in range(n)}
+                  rejected={q["packet"] for q in t["rejections"]["system"]["rows"]}
+                  zeros={q["packet"] for q in trace["zero_reads"]["packets"]}
+                  gaps=set(trace["gap_packets"])
+                  targets=sorted((zeros | rejected | gaps)-{0})
+                  assert route["status"]==trace["route"]["status"]
+                  if route["status"]=="observed":
+                      assert [e["packet"] for e in route["events"]]==targets
+                      assert route["totals"]==trace["route"]["totals"]
+                      for e,orig in zip(route["events"],trace["route"]["events"],strict=True):
+                          p=e["packet"]
+                          assert [e["gap"],e["rejected"],e["zero"]]==[p in gaps,p in rejected,p in zeros]
+                          for j,name in enumerate(("before","delivery","after")):
+                              for k,v in orig["counts"].items():
+                                  value=v[j]
+                                  if value is None:
+                                      assert e[name] is None
+                                  else:
+                                      assert e[name][k]==[value["minimum"],value["maximum"]]
+                                      assert 0<=value["minimum"]<=value["maximum"]<=route["totals"][k]
+                  else:
+                      assert not r["continuous_clock"] and route["unavailable"]==len(targets)
+                  for s in silence:
+                      start=s["packet"]
+                      stop=start+s["packets"]
+                      assert set(range(start,stop))<=zeros-rejected
+                      if all(p in raw and p not in rejected for p in (start-1,stop)):
+                          assert s["source_skip"]==raw[stop]-raw[start-1]-128
+                      else:
+                          assert s["source_skip"] is None
+                      if s["xruns"] and s["xruns"]["deliveries"]:
+                          for k,delta in s["xruns"]["deliveries"].items():
+                              if delta is None:
+                                  continue
+                              parts=[e["delivery"][k] for e in route["events"] if start<=e["packet"]<stop]
+                              assert len(parts)==stop-start and sum(a for a,b in parts)==sum(b for a,b in parts)==delta
+
+              for t,r in zip(rows,checked,strict=True):
+                  trans=r["route"]
+                  if trans["status"]!="observed":
+                      continue
+                  raw=t["numbered_returns"]["route"]
+                  all_events={e["packet"]:e for e in trans["events"]}
+                  for e,src in zip(trans["events"],raw["events"],strict=True):
+                      assert "timing" in src
+                      assert len(e["timing"])==len(src["timing"])
+                      for point,original in zip(e["timing"],src["timing"],strict=True):
+                          assert point["offset"]==original["offset"]
+                          for sample,stored in zip(point["samples"],original["samples"],strict=True):
+                              for node,v in sample.items():
+                                  assert all(v[k]==x for k,x in stored[node].items())
+                                  valid=v["finished"] and v["state"]=="ordered" and v["signal_state"] in {"current","previous"}
+                                  assert bool(valid)==("finish_in_cycle_ns" in v)
+                                  if valid:
+                                      ns=v["signal_in_cycle_ns"]+v["wake_ns"]+v["work_ns"]
+                                      assert ns==v["finish_in_cycle_ns"] and v["past_period"]==(ns>=2666667)
+                  report=[]
+                  for run in r["silence"]:
+                      if run["packet"]==0 or run.get("timing") is None:
+                          continue
+                      first=run["packet"]
+                      span=[all_events[p] for p in range(first,first+run["packets"])]
+                      groups=run["timing"]
+                      def read(e,at):
+                          return next((g["samples"] for g in e["timing"] if g["offset"]==at),[])
+                      for name,items in [("prior",[read(span[0],-span[0]["step"])]),("deliveries",[read(e,0) for e in span]),("next_period",[read(span[-1],128)])]:
+                          summary=groups[name]
+                          single=[item[0] for item in items if len(item)==1]
+                          assert summary["unique"]==len(single)
+                          assert summary["repeated"]==sum(len(item)>1 for item in items)
+                          assert summary["missing"]+summary["repeated"]+len(single)==len(items)
+                          for node,s in summary["nodes"].items():
+                              actual=[v[node] for v in single]
+                              assert s["stale"]==sum(v["state"]=="wake_before_signal" for v in actual)
+                              assert s["not_triggered"]==sum(v["state"]=="not_triggered" for v in actual)
+                              for field,count,peak in [("wake_ns","wakes","max_wake_ns"),("finish_in_cycle_ns","completed","max_finish_ns")]:
+                                  measured=[v[field] for v in actual if v.get(field) is not None]
+                                  assert len(measured)==s[count] and max(measured,default=None)==s[peak]
+                      report.append((first,run["packets"],[(g["nodes"]["playback"]["stale"],g["nodes"]["playback"]["completed"],g["nodes"]["playback"]["max_wake_ns"]) for g in groups.values()]))
+                  print("::notice::timing "+str((r["take"],report))[:1550])
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-8:]:
+                  print("::error::"+line[:220])
+              raise
           PY
