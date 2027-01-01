@@ -146,6 +146,32 @@ class SliceSummary(TestCase):
             self.assertEqual(result["single_"+group], 128)
             self.assertEqual(result["single_wait_one"], 0)
 
+    def test_packet_schedule_uses_each_observed_period_without_relaxing_controls(self):
+        from capture_slice_report import packet_schedule
+
+        for size in (256, 512):
+            rows = self.packet_rows()
+            row = rows[0]
+            row.update(player_frames=size, player_request=f"{size}/48000")
+            row["capture"].update(both=size, system=size, microphone=size, missing=size)
+            row["packet_clocks"]["matched"] = size
+            for i, (name, track) in enumerate(row["packets"].items()):
+                row["input_sizes"][name].update(min_frames=size, max_frames=size)
+                track["losses"][0]["frames"] = size
+                track["gaps"][0].update(frames=size, shared_frames=size, prior_frames=size,
+                                        driver_step=2*size, wait_ns=size*10**9//48000+i)
+            result = packet_schedule(row)
+            self.assertEqual(result["single_wait_one"], size)
+            self.assertEqual(result["other_shared"], 0)
+            with self.assertRaisesRegex(ValueError, "audio settings"):
+                compare(rows, packet_clocks=True)
+            gap = row["packets"]["microphone"]["gaps"][0]
+            gap["driver_step"] -= 1
+            with self.assertRaisesRegex(ValueError, "single packet clocks"):
+                packet_schedule(row)
+            row["packet_clocks"].update(matched=0, unverified=size)
+            self.assertEqual(packet_schedule(row)["single_unverified"], size)
+
     def test_packet_slice_separates_partial_and_double_gaps(self):
         from test_full_hd_empty_returns import recorder_pair
         rows = self.packet_rows()

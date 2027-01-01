@@ -62,18 +62,23 @@ def packet_schedule(take):
         for gap in track["gaps"]:
             if gap.get("xrun_delta") is not None:
                 raise ValueError("unexpected recorder-only xrun")
-            if not gap["shared_frames"] == gap["frames"] == gap["prior_frames"] == 128:
+            # The balanced slice experiment fixes 128 frames upstream. A
+            # recorder-only trace can also negotiate another packet length.
+            size = gap["prior_frames"]
+            if type(size) is not int or size <= 0:
+                raise ValueError("invalid observed packet length")
+            if not gap["shared_frames"] == gap["frames"] == size:
                 continue
-            start = gap["start"]
-            if start in spans:
+            key = gap["start"], size
+            if key in spans:
                 raise ValueError("duplicate shared packet")
             left = gap.get("driver_minus_raw_start")
-            if type(left) is not int or left != gap.get("driver_minus_raw_end") or gap["driver_step"] != 256:
+            if type(left) is not int or left != gap.get("driver_minus_raw_end") or gap["driver_step"] != 2*size:
                 left = None
             reached = waited_period(gap)
             if gap["dispatch"]["waited_period"] is not reached:
                 raise ValueError("inconsistent packet wait")
-            spans[start] = left, reached
+            spans[key] = left, reached
         return spans
 
     a, b = map(windows, inputs)
@@ -85,17 +90,18 @@ def packet_schedule(take):
     if shared != capture["both"]:
         raise ValueError("shared mixer coverage disagrees")
     ranges = [(e["start"], e["frames"]) for e in pairs["events"]]
-    for start in a.keys() & b.keys():
-        ranges.append((start, 128))
-        (left, one), (right, two) = a[start], b[start]
+    for key in a.keys() & b.keys():
+        ranges.append(key)
+        _, size = key
+        (left, one), (right, two) = a[key], b[key]
         if None in (left, right):
-            single["unverified"] += 128
+            single["unverified"] += size
         elif left != right:
-            single["different"] += 128
+            single["different"] += size
         else:
-            single["matched"] += 128
+            single["matched"] += size
             group = "unknown" if None in (one, two) else ("neither", "one", "both")[one+two]
-            waits[group] += 128
+            waits[group] += size
     if single != take["packet_clocks"]:
         raise ValueError("inconsistent single packet clocks")
     end = 0
