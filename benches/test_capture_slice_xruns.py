@@ -274,6 +274,40 @@ class CycleControls(TestCase):
         with self.assertRaisesRegex(ValueError, "counts disagree"):
             cycle_controls([t])
 
+    def test_read_limit_includes_whole_mixer_blocks_and_excludes_unverified_returns(self):
+        from capture_slice_xruns import read_bound
+
+        self.assertEqual(read_bound(2_096_812, 0),
+                         dict(max_pictures=1310, max_read_end=2_096_160, min_unread_gap=128))
+        self.assertEqual(read_bound(2_688_928, 0),
+                         dict(max_pictures=1680, max_read_end=2_688_000, min_unread_gap=128))
+        # First picture commits 1,920 samples. It may bisect the
+        # preceding gap or the return, even though only 1,600 were sent.
+        self.assertEqual(read_bound(1856, 0)["min_unread_gap"], 64)
+        self.assertEqual(read_bound(1791, 0)["max_pictures"], 0)
+        self.assertEqual(read_bound(1791, 1)["min_unread_gap"], 0)
+        for start, lost in ((-1, 0), (2_880_000-255, 0), (1000, 128), (1000, 130)):
+            self.assertIsNone(read_bound(start, lost))
+        for invalid in (False, -1, 0.0):
+            with self.assertRaises(ValueError):
+                read_bound(1000, invalid)
+
+    def test_bound_matches_enumerated_picture_fills_at_every_phase(self):
+        from capture_slice_xruns import read_bound
+
+        cursors = [0]
+        for n in range(1, 8):
+            cursor = cursors[-1]
+            while cursor < 1600*n:
+                cursor += 480
+            cursors.append(cursor)
+        for start in range(4800, 9600):
+            for unavailable in (0, 1, 32, 64, 96, 127):
+                latest = max(c for c in cursors if c-start-128 <= unavailable)
+                result = read_bound(start, unavailable)
+                self.assertEqual(result["max_read_end"], latest)
+                self.assertEqual(result["min_unread_gap"], max(0, min(128, start+128-latest)))
+
     def test_buffered_sample_totals_do_not_assign_audio_to_individual_repeats(self):
         from capture_slice_xruns import repeat_samples
 

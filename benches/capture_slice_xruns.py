@@ -464,6 +464,27 @@ def missing_intervals(losses, start, end):
     return intervals
 
 
+def read_bound(gap_start, unavailable):
+    """Latest possible committed prefix in the isolated 1080p30 recorder.
+
+    Each refresh happens between picture fills. A fill pulls entire 480
+    frame blocks, including the unused tail. Every position before the
+    read cursor is necessarily unavailable. The reverse need not hold.
+    """
+    if type(gap_start) is not int or type(unavailable) is not int or unavailable < 0:
+        raise ValueError("invalid read bound")
+    packet, step, block = 128, 1600, 480
+    if gap_start < 0 or gap_start+2*packet > 1800*step or unavailable >= packet:
+        return None
+    # Even if all unavailability in the take were at this one return, the
+    # cursor cannot pass its first possible readable sample.
+    limit = gap_start+packet+unavailable
+    pictures = (limit//block*block)//step
+    cursor = (pictures*step+block-1)//block*block
+    return dict(max_pictures=pictures, max_read_end=cursor,
+                min_unread_gap=min(packet, max(0, gap_start+packet-cursor)))
+
+
 def repeat_samples(take, name):
     """Recover delivery order separately from clock continuity and aggregate PCM."""
     from full_hd_empty_returns import counter_range, waited_period
@@ -535,6 +556,9 @@ def repeat_samples(take, name):
         if positions is not None and (set(positions) != {"equal", "different", "unavailable"}
                                       or sum(map(number, positions.values())) != 128*len(events)):
             raise ValueError("inconsistent repeated sample totals")
+    if positions is not None and take["capture"]["frames"] == 1800:
+        for event in events:
+            event["read_bound"] = read_bound(event["gap_start"], positions["unavailable"])
     result = dict(events=events, positions=positions)
     if live is not None and "windows" in live:
         from clock_rejections import check_windows
