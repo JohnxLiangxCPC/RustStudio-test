@@ -238,6 +238,26 @@ class CompareSaved(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(bad, ["a", "b"], self.inspect)
 
+    def test_repeat_comparison_requires_both_inputs_in_each_saved_take(self):
+        values = ("6 1 0", "6 2 1", "unavailable", "6 1 0")
+        raw = "".join(f"Lite saved repeats {v}\n" for v in values)
+        row = ("Lite comparison Microphone rejected repeated starts after one-packet gaps"
+               "  ·  Previous 1  ·  Latest 0  ·  Raw counts, separate from missing frames.\n")
+        text = raw+REPORT.replace("Lite comparison Shared", row+"Lite comparison Shared")
+        a, b = check(text, ["a", "b"], self.inspect)
+        self.assertEqual(a["rejected_repeats"], [0, 1])
+        self.assertEqual(b["rejected_repeats"], [None, 0])
+        self.assertEqual(b["holes"], [0, 0, 0])
+        for bad in (text.replace(row, ""), text+row, text.replace("Previous 1", "Previous 2"),
+                    text.replace("6 2 1", "6 0 1"), text.replace("6 2 1", "2 1 1"),
+                    text.replace("6 2 1", "6 5 1"), text.replace("repeats unavailable", "missing"),
+                    text.replace(raw, ""), text.replace("Microphone rejected", "System audio rejected")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check(bad, ["a", "b"], self.inspect)
+        unknown = text.replace("6 1 0\nLite saved 30", "unavailable\nLite saved 30")
+        unknown = unknown.replace("Latest 0  ·  Raw", "Latest unavailable  ·  Raw")
+        self.assertEqual(check(unknown, ["a", "b"], self.inspect)[1]["rejected_repeats"], [None, None])
+
     def test_overlap_is_in_both_and_the_second_take_can_be_clear(self):
         result = check(REPORT, ["a", "b"], self.inspect)
         self.assertEqual([r["holes"] for r in result], [[48, 96, 24], [0, 0, 0]])

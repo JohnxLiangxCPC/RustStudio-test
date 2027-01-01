@@ -160,8 +160,17 @@ pub(super) fn check(
         println!("Lite rates {}", rates.next().expect("saved buffer rates"));
         assert!(rates.next().is_none());
         for input in app.recorder.saved_inputs.as_ref().unwrap() {
-            let sizes = input.timing.unwrap().packet_sizes.unwrap();
+            let timing = input.timing.unwrap();
+            let sizes = timing.packet_sizes.unwrap();
             println!("Lite saved packets {} {}", sizes.minimum, sizes.maximum);
+            if let Some(t) = timing.dequeue {
+                println!(
+                    "Lite saved repeats {} {} {}",
+                    t.packets, timing.gaps, t.rejected_repeat_after_gap
+                );
+            } else {
+                println!("Lite saved repeats unavailable");
+            }
             println!(
                 "Lite raw totals {} {} {}",
                 sizes.packets, sizes.raw_frames, sizes.changes

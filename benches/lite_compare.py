@@ -79,6 +79,38 @@ def worker_readings(text, scope):
     return rows
 
 
+def repeat_counts(text, lines):
+    """Check the extra comparison rows against both snapshots in capture order."""
+    raw = re.findall(r"^Lite saved repeats(.*)$", text, re.M)
+    if not raw:
+        return None
+    if len(raw) != 4:
+        raise ValueError("incomplete saved repeat counters")
+    counts = []
+    for fields in raw:
+        if fields == " unavailable":
+            counts.append(None)
+            continue
+        match = re.fullmatch(r" (\d{1,20}) (\d{1,20}) (\d{1,20})", fields)
+        if not match:
+            raise ValueError("invalid saved repeat fields")
+        packets, gaps, count = map(int, match.groups())
+        if not (count <= gaps and count*3 <= packets and gaps+count < packets < 2**64):
+            raise ValueError("inconsistent repeat and packet counts")
+        counts.append(count)
+
+    for i, name in enumerate(("System audio", "Microphone")):
+        pair = counts[i::2]
+        if any(pair):
+            a, b = ("unavailable" if n is None else str(n) for n in pair)
+            expected = (f"{name} rejected repeated starts after one-packet gaps  ·  Previous {a}"
+                        f"  ·  Latest {b}  ·  Raw counts, separate from missing frames.")
+            if lines.count(expected) != 1:
+                raise ValueError("repeat comparison disagrees with saved inputs")
+            lines.remove(expected)
+    return counts
+
+
 def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin_first=False, hold_second=False, require_first_gap=True):
     counts = [int(v) for v in re.findall(r"^Lite saved (\d+) frames$", text, re.M)]
     inputs = re.findall(r"^Lite saved holes (\d+) (\d+) (\d+)$", text, re.M)
@@ -87,6 +119,7 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             and "Lite slice request 1" not in text):
         text = packet_report(text, packets)
     lines = re.findall(r"^Lite comparison (.*)$", text, re.M)
+    repeats = repeat_counts(text, lines)
     if hold_second:
         # The previous and latest settings belong to two separate saved controls.
         tag = "Keep audio period steady  ·  Previous off  ·  Latest on"
@@ -175,6 +208,8 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             if lines[offset+2+i] != f"{name}  ·  {n} {unit}  ·  {amount} ms/min":
                 raise ValueError("comparison disagrees with saved holes or decoded duration")
         outputs.append(dict(holes=holes, packets=sizes, decoded=decoded))
+        if repeats is not None:
+            outputs[-1]["rejected_repeats"] = repeats[2*index:2*index+2]
         if any(timings):
             outputs[-1]["worker"] = timings[index]
         if any(recorded):
