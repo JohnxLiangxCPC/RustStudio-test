@@ -84,6 +84,11 @@ def compare(take):
         if "gap_packets" in data:
             from numbered_gaps import gap_report
             out["source_edges"] = gap_report(take)
+    if "route_error" in data:
+        raise ValueError("incomplete route counters")
+    if "route" in data:
+        from numbered_route import summarize as route_summary
+        out["route"] = route_summary(take, out["source_edges"]["gaps"])
     return out
 
 

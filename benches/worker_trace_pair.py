@@ -348,7 +348,7 @@ class ProfileBreak(ValueError):
         self.step = step
 
 
-def _counter_rows(records, lower, upper, *, allow_equal, allow_skips=False):
+def _counter_rows(records, lower, upper, *, allow_equal, allow_skips=False, nodes=NODES):
     """Preserve profiler order and validate every follower, including repeated timestamps."""
     def number(item, key):
         value = item[key]
@@ -372,7 +372,7 @@ def _counter_rows(records, lower, upper, *, allow_equal, allow_skips=False):
                 current = {}
                 rows.append((stamp, count, number(item, "id"), current))
             count = None
-        elif kind == "follower" and current is not None and item["name"] in NODES:
+        elif kind == "follower" and current is not None and item["name"] in nodes:
             name = item["name"]
             if name in current:
                 raise ValueError("duplicate follower")
@@ -384,7 +384,7 @@ def _counter_rows(records, lower, upper, *, allow_equal, allow_skips=False):
             raise ValueError("profiler discontinuity")
         if u < t or (u == t and not allow_equal) or m <= n or (not allow_skips and m != n + 1):
             raise ProfileBreak(t, u, m - n)
-        for name in NODES:
+        for name in nodes:
             if name not in a or name not in b or a[name][0] != b[name][0] or a[name][1] > b[name][1]:
                 raise ValueError("follower discontinuity")
     return rows

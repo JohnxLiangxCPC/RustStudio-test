@@ -783,6 +783,13 @@ def finish(report, folder, raw, graph, points, quantum, text, trace_cycles, paus
                                                     records, points[0][1], points[1][0])
             except (ValueError, KeyError):
                 numbered["zero_error"] = "incomplete zero delivery evidence"
+            else:
+                from numbered_route import capture as route_counters
+                try:
+                    numbered["route"] = route_counters(text, numbered, report["input_sizes"]["system"],
+                                                       records, graph, points[0][1], points[1][0])
+                except (ValueError, KeyError):
+                    numbered["route_error"] = "incomplete route counters"
         if driver_log is not None:
             from driver_deadlines import inspect
             try:
