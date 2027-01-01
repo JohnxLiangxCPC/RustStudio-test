@@ -317,6 +317,32 @@ def return_zeros(text, first):
     return [report[:2], report[2:]]
 
 
+def received_silence(text, first, zeros):
+    """Cross-check the copied report using the validated MP4 bounds and raw PCM."""
+    bounds = re.findall(r"^Lite return mix bounds (\d+) (\d+)$", text, re.M)
+    if len(bounds) != 1:
+        raise ValueError("missing received silence bounds")
+    start, end = map(int, bounds[0])
+    if end <= start:
+        raise ValueError("invalid received silence bounds")
+    result = {}
+    for name, pair in zip(("System audio", "Microphone"), zeros, strict=True):
+        prefix = f"Lite {name} received silence before gain"
+        lines = [s for s in text.splitlines() if s.startswith(prefix)]
+        length = min(pair)
+        expected = []
+        if length:
+            inside = sum(start <= n < end for n in range(first, first+length))
+            expected.append(
+                f"{prefix}  ·  Both channels zero at mix frames {first}..{first+length} "
+                f"(end excluded, first 10 ms of stable return)  ·  "
+                f"{inside} frames in published video, {length-inside} outside")
+            result[name] = dict(start=first, frames=length, inside=inside)
+        if lines != expected:
+            raise ValueError("received silence disagrees with stereo samples or saved bounds")
+    return result
+
+
 def return_stages(text, first):
     """Require the exact unrounded recovery position, and both channels at each stage."""
     import math
@@ -544,6 +570,7 @@ def review(row, text, first, saved, inspect):
                         raise ValueError("pre-codec comparison requires aligned timelines")
                     row[key]["return_stages"] = return_stages(part, end)
                     row[key]["return_zeros"] = return_zeros(part, end)
+                    row[key]["received_silence"] = received_silence(part, end, row[key]["return_zeros"])
             sources = [s for s in part.splitlines() if s.startswith("Lite Recovered wait loss")]
             if sources:
                 match = re.fullmatch(

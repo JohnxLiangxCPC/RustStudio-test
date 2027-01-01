@@ -83,6 +83,23 @@ class LitePauseRetry(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "playout delay"):
                 playout_delay(text, frames, failed)
 
+    def test_received_silence_checks_partial_publication_and_channel_intersection(self):
+        from lite_pause_retry import received_silence
+
+        bounds = "Lite return mix bounds 480 960\n"
+        line = ("Lite System audio received silence before gain  ·  Both channels zero at mix frames "
+                "432..560 (end excluded, first 10 ms of stable return)  ·  80 frames in published video, 48 outside\n")
+        zeros = [[128, 480], [0, 480]]
+        self.assertEqual(received_silence(bounds+line, 432, zeros),
+                         {"System audio": dict(start=432, frames=128, inside=80)})
+        self.assertEqual(received_silence(bounds, 432, [[0, 1], [0, 0]]), {})
+        for invalid in (line, bounds, bounds*2+line, bounds+line*2,
+                        bounds+line.replace("80 frames", "81 frames"),
+                        bounds+line.replace("432..560", "431..559"),
+                        bounds+line.replace("System audio", "Microphone")):
+            with self.assertRaisesRegex(ValueError, "received silence"):
+                received_silence(invalid, 432, zeros)
+
     def test_return_zeros_require_exact_pcm_and_channel_order(self):
         from lite_pause_retry import return_zeros
 
