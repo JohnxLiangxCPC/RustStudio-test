@@ -2177,6 +2177,53 @@ mod tests {
     }
 
     #[test]
+    fn stereo_silence_excludes_rejected_zero_and_unread_hole() {
+        use studio_core::audio::ClockedInput;
+
+        let mut endpoint = super::super::EndpointStats::default();
+        endpoint.dispatch.graph.enable_trace();
+        endpoint.dispatch.rejected = Some(Default::default());
+        let mut input = ClockedInput::default();
+        // Packet 2 repeats the return timestamp with different PCM. Only
+        // packets 3 and 4 should contribute received silence across frame 480.
+        for (i, start) in [0, 256, 256, 384, 512, 640, 768, 896].into_iter().enumerate() {
+            let value = if (2..=4).contains(&i) { 0.0 } else { 0.25 };
+            let samples = [[value; 2]; 128];
+            let graph = &mut endpoint.dispatch.graph;
+            trace(graph, start, start, &samples);
+            graph.observe(time(start, start), start, 128);
+            endpoint.observe(&mut input, start, &samples, false);
+        }
+        assert_eq!(endpoint.rejected, 1);
+        assert_eq!(endpoint.dispatch.rejected_repeat_after_gap, 1);
+        assert_eq!(endpoint.dispatch.repeat_positions, Some([0, 128, 0]));
+        assert_eq!(endpoint.dispatch.repeat_windows.open, 128);
+        assert_eq!(endpoint.dispatch.repeat_windows.intact, 1);
+
+        let graph = &mut endpoint.dispatch.graph;
+        let mut pcm = [[0.0; 2]; 480];
+        for start in [0, 480] {
+            let coverage = input.read_coverage(start, &mut pcm);
+            let missing: Vec<_> = coverage.missing_offsets().collect();
+            let expected = if start == 0 { 128..256 } else { 0..0 };
+            let expected: Vec<_> = expected.collect();
+            assert_eq!(missing, expected);
+            graph.observe_zero_read(start, &pcm, &coverage);
+            for (i, frame) in pcm.into_iter().enumerate() {
+                let zero = matches!(start + i as u64, 128..256 | 384..640);
+                assert_eq!(frame, [if zero { 0.0 } else { 0.25 }; 2]);
+            }
+        }
+        assert_eq!(graph.zero_packets.runs.len(), 1);
+        let mut out = Vec::new();
+        graph.write_deliveries(&mut out, "system", 0).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(
+            "system longest retained stereo silence: packet 3 count 2, start 384 frames 256."
+        ));
+    }
+
+    #[test]
     fn stereo_silence_keeps_the_earliest_longest_retained_match() {
         let mut stats = Stats::default();
         stats.enable_trace();
