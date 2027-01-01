@@ -274,6 +274,74 @@ class CycleControls(TestCase):
         with self.assertRaisesRegex(ValueError, "counts disagree"):
             cycle_controls([t])
 
+    def test_buffered_sample_totals_do_not_assign_audio_to_individual_repeats(self):
+        from capture_slice_xruns import repeat_samples
+
+        take = cycle_take()
+        take["input_sizes"]["system"].update(packets=100, rejected_frames=256)
+        take["rejections"] = dict(system=dict(omitted=0, omitted_frames=0, rows=[]))
+        history = take["rejections"]["system"]
+        gaps = take["cycles"]["system"]["gaps"]
+        gaps.append(gaps[0] | dict(start=1500, wait_ns=None))
+        for i, start in enumerate((628, 1628)):
+            history["rows"].append(dict(packet=3+i*8, frames=128, start=start, start_step=0,
+                                        reasons=[], cycle_step=128, mix_overlap=0,
+                                        neighbors=[dict(gap=i, role="following")]))
+        self.assertIsNone(repeat_samples(take, "system")["positions"])
+        pcm = dict(equal=24, different=120, unavailable=112)
+        history["repeated_returns"] = dict(reported=2, located=2, upper=2, positions=pcm)
+        out = repeat_samples(take, "system")
+        self.assertEqual(out["positions"], pcm)
+        a, b = out["events"]
+        self.assertNotIn("positions", a)
+        self.assertEqual(a["gap_xruns"], [2, 2])
+        self.assertFalse(a["gap_waited_period"])
+        self.assertIsNone(b["gap_waited_period"])
+        for bad in (dict(equal=True), dict(extra=0), dict(different=119)):
+            history["repeated_returns"]["positions"] = pcm | bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "sample|integer"):
+                repeat_samples(take, "system")
+
+    def test_repeated_clock_keeps_bounds_and_validates_complete_rejection_history(self):
+        from capture_slice_xruns import repeat_samples
+
+        take = self.repeated_return()
+        take["input_sizes"]["system"]["packets"] = 40
+        history = take["rejections"]["system"]
+        row, = history["rows"]
+        row["packet"] = 10
+        take["discontinuity"]["unaligned"]["gap_bounds"]["system"][0]["maximum"] = 1
+        event, = repeat_samples(take, "system")["events"]
+        self.assertEqual(event["gap_xruns"], [0, 1])
+        for bad in (dict(packet=1), dict(start=627), dict(mix_overlap=128),
+                    dict(neighbors=row["neighbors"]*2)):
+            history["rows"] = [row | bad]
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                repeat_samples(take, "system")
+        history["rows"] = [row]
+        history["repeated_returns"] = dict(reported=1, located=1, upper=2)
+        with self.assertRaisesRegex(ValueError, "count"):
+            repeat_samples(take, "system")
+        history["omitted"] = 1
+        with self.assertRaisesRegex(ValueError, "complete"):
+            repeat_samples(take, "system")
+
+    def test_rejected_neighbor_or_marked_packet_excludes_the_repeat(self):
+        from capture_slice_xruns import repeat_samples
+
+        take = self.repeated_return()
+        take["input_sizes"]["system"].update(packets=40, rejected_frames=256)
+        history = take["rejections"]["system"]
+        row, = history["rows"]
+        row.update(packet=10)
+        for previous in (8, 9):
+            history["rows"] = [dict(packet=previous, frames=128, neighbors=[]), row]
+            self.assertEqual(repeat_samples(take, "system")["events"], [])
+        history["rows"][0]["packet"] = 7
+        self.assertEqual(len(repeat_samples(take, "system")["events"]), 1)
+        row["reasons"] = ["header"]
+        self.assertEqual(repeat_samples(take, "system")["events"], [])
+
     def test_repeated_clock_stays_rejected(self):
         t = cycle_take()
         del t["worker"], t["cycles"], t["packet_clocks"], t["double_clocks"]

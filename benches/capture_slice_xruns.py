@@ -434,6 +434,79 @@ def post_start(takes):
     return rows
 
 
+def repeat_samples(take, name):
+    """Recover delivery order separately from clock continuity and aggregate PCM."""
+    from full_hd_empty_returns import counter_range, waited_period
+
+    sizes = take["input_sizes"][name]
+    history = take["rejections"][name]
+    rows = history["rows"]
+    if (history["omitted"] or history["omitted_frames"] or sizes["min_frames"] != 128
+            or sizes["max_frames"] != 128 or number(sizes["rejected_frames"]) != 128*len(rows)):
+        raise ValueError("expected complete fixed-size rejection history")
+    continuous = take["stage"] == "complete"
+    track = take["cycles" if continuous else "packets"][name]
+    gaps = track["gaps"]
+    bounds = take.get("discontinuity", {}).get("unaligned", {}).get("gap_bounds", {}).get(name)
+    if bounds is not None and len(bounds) != len(gaps):
+        raise ValueError("invalid gap bounds length")
+    rejected = set()
+    seen = set()
+    events = []
+    last = -1
+    for row in rows:
+        packet = number(row["packet"])
+        if not last < packet < sizes["packets"] or row["frames"] != 128:
+            raise ValueError("invalid rejected delivery order")
+        last = packet
+        rejected.add(packet)
+        following = [number(link["gap"]) for link in row["neighbors"] if link["role"] == "following"]
+        if not following:
+            continue
+        if len(following) != 1 or packet < 2 or following[0] in seen or following[0] >= len(gaps):
+            raise ValueError("ambiguous following packet")
+        i, = following
+        seen.add(i)
+        gap = gaps[i]
+        end = gap["start"] + gap["frames"]
+        if row["start"] - row["start_step"] != end:
+            raise ValueError("following packet disagrees with return")
+        if (row["start_step"] or row["reasons"] or gap["frames"] != 128 or gap["prior_frames"] != 128
+                or packet-1 in rejected or packet-2 in rejected):
+            continue
+        overlap = sum(max(0, min(end+128, loss["start"]+loss["frames"])-max(end, loss["start"]))
+                      for loss in track["losses"])
+        if overlap > 128 or number(row["mix_overlap"]) != overlap:
+            raise ValueError("invalid rejected repeat overlap")
+        xruns = None
+        if continuous and gap.get("aligned") and gap.get("xrun_delta") is not None:
+            xruns = [number(gap["xrun_delta"])]*2
+        elif bounds is not None:
+            xruns = counter_range(bounds[i])
+        events.append(dict(packet=packet, gap_start=gap["start"], mix_overlap=overlap,
+                           gap_waited_period=waited_period(gap), gap_xruns=xruns))
+
+    # A missing line may be an old recording. Even a complete packet history
+    # cannot recover what was still in the mix buffer at rejection time.
+    live = history.get("repeated_returns")
+    positions = None
+    if live is not None:
+        if not events or any(number(live[k]) != len(events) for k in ("reported", "located", "upper")):
+            raise ValueError("live repeat count disagrees with packet history")
+        positions = live.get("positions")
+        if positions is not None and (set(positions) != {"equal", "different", "unavailable"}
+                                      or sum(map(number, positions.values())) != 128*len(events)):
+            raise ValueError("inconsistent repeated sample totals")
+    return dict(events=events, positions=positions)
+
+
+def sample_controls(takes):
+    rows = post_start(takes)
+    for take, row in zip(takes, rows, strict=True):
+        row["repeat_samples"] = {n: repeat_samples(take, n) for n in TRACKS}
+    return rows
+
+
 def individual(takes):
     """Report each original position without aggregating across a broken order."""
     if not takes:
@@ -471,6 +544,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--repeat-samples", action="store_true",
+                       help="check per-input rejected samples in balanced post-start controls")
     modes.add_argument("--post-start", action="store_true",
                        help="compare four balanced 100 and 500 us controls with checkpoint coverage")
     modes.add_argument("--cycle-controls", action="store_true",
@@ -479,8 +554,8 @@ if __name__ == "__main__":
                         help="show separate observations including rejected repeat windows, without pooling")
     args = parser.parse_args()
     try:
-        analyze = post_start if args.post_start else cycle_controls if args.cycle_controls else (
-            individual if args.per_take else report)
+        analyze = sample_controls if args.repeat_samples else post_start if args.post_start else (
+            cycle_controls if args.cycle_controls else individual if args.per_take else report)
         print(json.dumps(analyze(json.loads(args.report.read_bytes())["takes"]), indent=2))
     except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
         parser.error(str(exc))
