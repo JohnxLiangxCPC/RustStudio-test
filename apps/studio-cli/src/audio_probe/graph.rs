@@ -1351,6 +1351,26 @@ impl Stats {
             self.zero_packets.len(),
             self.zero_packets.omitted
         )?;
+        // Match positions, not packet identity. A clock reset can replace
+        // earlier samples. Exclude synthetic fill and partially checked runs.
+        if let Some(run) = self
+            .zero_packets
+            .runs
+            .iter()
+            .filter(|run| {
+                run.channels == 3 && run.frames > 0 && run.mixed == [0, 0, 0, run.frames, 0]
+            })
+            .max_by_key(|run| (run.frames, std::cmp::Reverse(run.sequence)))
+        {
+            writeln!(
+                out,
+                "{name} longest retained stereo silence: packet {} count {}, start {} frames {}. Both channels were zero before gain at every position, with no missing frames.",
+                run.sequence,
+                run.packets,
+                i128::from(run.first) - i128::from(origin),
+                run.frames
+            )?;
+        }
         if self.zero_packets.omitted != 0 {
             writeln!(
                 out,
@@ -2104,6 +2124,65 @@ mod tests {
     fn trace(stats: &mut Stats, cycle: u64, first: u64, samples: &[studio_media::Stereo]) {
         let current = Stats::test_boundary(time(cycle, cycle), first, samples.len() as u64);
         stats.trace_zeros(&current, samples);
+    }
+
+    #[test]
+    fn stereo_silence_requires_complete_received_positions() {
+        use studio_core::audio::ClockedInput;
+
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        let mut input = ClockedInput::default();
+        let silent = [[0.0; 2]; 128];
+        let mut pcm = [[0.0; 2]; 480];
+        for i in 0..3 {
+            let start = 128 * i;
+            trace(&mut stats, start, start, &silent);
+            stats.observe(time(start, start), start, 128);
+            if i != 0 {
+                stats.accept_clock(i);
+            }
+            input.push(start, &silent, false).unwrap();
+        }
+        let render = |stats: &Stats| {
+            let mut out = Vec::new();
+            stats.write_deliveries(&mut out, "system", 16).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert!(!render(&stats).contains("stereo silence"));
+        let coverage = input.read_coverage(0, &mut pcm);
+        stats.observe_zero_read(0, &pcm, &coverage);
+        assert!(render(&stats).contains(
+            "system longest retained stereo silence: packet 1 count 2, start 112 frames 256."
+        ));
+        for mixed in [
+            [0, 0, 0, 255, 1],
+            [0, 0, 0, 255, 0],
+            [1, 0, 0, 255, 0],
+            [0, 1, 0, 255, 0],
+        ] {
+            stats.zero_packets.runs[0].mixed = mixed;
+            assert!(!render(&stats).contains("stereo silence"));
+        }
+    }
+
+    #[test]
+    fn stereo_silence_keeps_the_earliest_longest_retained_match() {
+        let mut stats = Stats::default();
+        stats.enable_trace();
+        for (i, frames) in [64, 128, 128, 256].into_iter().enumerate() {
+            let start = i as u64 * 480;
+            let left = if i == 3 { 0.1 } else { 0.0 };
+            trace(&mut stats, start, start, &vec![[left, 0.0]; frames]);
+            stats.observe(time(start, start), start, frames as u64);
+            stats.accept_clock(i as u64);
+            stats.zero_packets.runs[i].mixed[3] = frames as u64;
+        }
+        let mut out = Vec::new();
+        stats.write_deliveries(&mut out, "mic", 0).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.matches("stereo silence").count(), 1);
+        assert!(text.contains("mic longest retained stereo silence: packet 1 count 1, start 480 frames 128."));
     }
 
     #[test]
