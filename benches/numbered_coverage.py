@@ -89,9 +89,20 @@ def coverage(data, rejected):
     unseen_accepted = data["packets"]-len(labels)-unseen_rejected
     absent = sum(not accepted[i] for i in refused)
 
+    # A failed packet can still have some exact paired stereo frames. Their
+    # positions are unknown, but only agreeing pairs could fill a source hole.
+    possible = dict(accepted=PACKET*unseen_accepted, rejected=PACKET*unseen_rejected)
+    evidence = {}
+    if "channels" in data:
+        from numbered_channels import failures
+        possible = dict(accepted=0, rejected=0)
+        for row, _ in failures(data, labels):
+            key = "rejected" if row["packet"] in rejected else "accepted"
+            possible[key] += row["paired"]-row["disagree"]
+        evidence["unverified_stereo_frames"] = possible
+
     def bounds(absent):
-        # Unverified accepted packets could contain any of these labels.
-        return [max(0, absent-PACKET*unseen_accepted), absent]
+        return [max(0, absent-possible["accepted"]), absent]
 
     events = []
     for event in data["events"]:
@@ -109,10 +120,10 @@ def coverage(data, rejected):
         holes = end-first-distinct
         inside = sum(first <= i < end and not accepted[i] for i in refused)
         interior = dict(span=end-first, absent_from_accepted=bounds(holes),
-                        absent_from_all=[max(0, holes-inside-PACKET*(unseen_accepted+unseen_rejected)),
+                        absent_from_all=[max(0, holes-inside-sum(possible.values())),
                                          holes-inside])
     verified_accepted = len(labels)-(len(rejected)-unseen_rejected)
-    return dict(unknown_packets=dict(accepted=unseen_accepted, rejected=unseen_rejected),
+    return dict(**evidence, unknown_packets=dict(accepted=unseen_accepted, rejected=unseen_rejected),
                 boundaries=breaks(labels, data["packets"], rejected),
                 interior=interior, duplicate_accepted=verified_accepted*PACKET-distinct,
                 distinct_accepted=distinct, distinct_rejected=len(refused),

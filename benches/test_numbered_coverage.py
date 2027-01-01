@@ -50,6 +50,30 @@ class LabelRuns(TestCase):
         self.assertEqual(result["interior"], dict(span=768, absent_from_accepted=[384, 512],
                                                  absent_from_all=[128, 384]))
 
+    def test_only_equal_stereo_pairs_can_supply_missing_labels(self):
+        def failed(i, zeros, diff):
+            side = dict(first=None, zeros=zeros, invalid=0, jumps=0)
+            return dict(packet=i, left=side, right=side, paired=128-zeros, disagree=diff)
+
+        data = dict(packets=5, verified=3, runs=[[0, 0, 1], [2, 128, 1], [4, 640, 1]], events=[])
+        self.assertNotIn("unverified_stereo_frames", coverage(data, {2, 3}))
+        data["channels"] = [failed(1, 128, 0), failed(3, 16, 4)]
+        result = coverage(data, {2, 3})
+        self.assertEqual(result["unverified_stereo_frames"], dict(accepted=0, rejected=108))
+        self.assertEqual(result["rejected_absent_from_accepted"], [128, 128])
+        self.assertEqual(result["interior"], dict(span=768, absent_from_accepted=[512, 512],
+                                                 absent_from_all=[276, 384]))
+        data["channels"][0] = failed(1, 32, 15)
+        result = coverage(data, {2, 3})
+        self.assertEqual(result["rejected_absent_from_accepted"], [47, 128])
+        self.assertEqual(result["interior"]["absent_from_accepted"], [431, 512])
+        data["channels"][0]["disagree"] = 97
+        with self.assertRaises(ValueError):
+            coverage(data, {2, 3})
+        data["channels"].pop(0)
+        with self.assertRaises(ValueError):
+            coverage(data, {2, 3})
+
     def test_brackets_separate_unknown_deliveries_from_missing_source_labels(self):
         data = dict(packets=11, verified=5, runs=[[1, 0, 2], [4, 256, 1], [5, 512, 1], [8, 0, 1]], events=[])
         result = coverage(data, {2, 3, 8})["boundaries"]

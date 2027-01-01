@@ -71,20 +71,25 @@ def classify(row):
     return "discontinuous"
 
 
-def summarize(data, rejected):
-    labels = expand(data)
+def failures(data, labels):
     rows = data["channels"]
     if not isinstance(rows, list) or len(rows) > 256:
         raise ValueError("invalid channel list")
     missing = (i for i in range(data["packets"]) if i not in labels)
-    totals = {name: Counter() for name in ("leading", "interior", "trailing")}
-    rejected_counts = Counter()
-    first, last = next(iter(labels)), next(reversed(labels))
     for i, row in zip(missing, rows, strict=True):
         if type(row["packet"]) is not int or i != row["packet"]:
             raise ValueError("channel failure disagrees with verified packet ranges")
+        yield row, classify(row)
+
+
+def summarize(data, rejected):
+    labels = expand(data)
+    totals = {name: Counter() for name in ("leading", "interior", "trailing")}
+    rejected_counts = Counter()
+    first, last = next(iter(labels)), next(reversed(labels))
+    for row, kind in failures(data, labels):
+        i = row["packet"]
         region = "leading" if i < first else "trailing" if i > last else "interior"
-        kind = classify(row)
         totals[region][kind] += 1
         if i in rejected:
             rejected_counts[kind] += 1
