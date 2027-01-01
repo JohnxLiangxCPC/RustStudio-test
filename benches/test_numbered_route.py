@@ -2,7 +2,7 @@
 from copy import deepcopy
 from unittest import TestCase
 
-from numbered_route import ROLES, capture, summarize
+from numbered_route import ROLES, capture, gap_context, summarize
 from test_numbered_zero_reads import TEXT, SIZES
 
 LOG = TEXT + "\nsystem gap trace: 0 intervals, 0 omitted\n"
@@ -56,16 +56,36 @@ class Route(TestCase):
     def test_same_delivery_requires_same_clocks(self):
         log = LOG.replace("0 intervals", "1 intervals")+"system gap cycles: 128 to 256, missing 128 input frames\n"
         take = example(log=log, gaps=[3])
-        take["cycles"] = dict(system=dict(gaps=[dict(driver_step=128)]))
-        self.assertEqual(len(summarize(take, [dict(packet=3, xruns=[0, 0])])["events"]), 1)
+        take["cycles"] = dict(system=dict(gaps=[dict(driver_step=128)]), microphone=dict(gaps=[]))
+        take["numbered_returns"].update(packets=4)
+        take["numbered_returns"]["zero_reads"]["packets"][0]["mask"] = 3
+        gap = dict(packet=3, xruns=[0, 0], frames=128, start=200, shared=0, system_only=0,
+                   following_rejected=False)
+        event, = summarize(take, [gap])["events"]
+        self.assertIsNone(event["context"]["following_mask"])
         with self.assertRaises(ValueError):
             example(log=log.replace("128 to", "127 to"), gaps=[3])
         with self.assertRaises(ValueError):
-            summarize(take, [dict(packet=3, xruns=[1, 1])])
+            summarize(take, [dict(gap, xruns=[1, 1])])
 
         take["cycles"]["system"]["gaps"][0]["driver_step"] = 256
         with self.assertRaises(ValueError):
-            summarize(take, [dict(packet=3, xruns=[0, 0])])
+            summarize(take, [gap])
+
+    def test_match_by_position_not_gap_ordinal_or_admission(self):
+        take = example()
+        trace = take["numbered_returns"]
+        trace["packets"] = 6
+        trace["zero_reads"]["packets"][0].update(mask=2, rejected=True)
+        peer = dict(start=0, frames=128)
+        take["cycles"] = dict(microphone=dict(gaps=[dict(peer, start=256), peer, peer]))
+        gaps = [dict(peer, packet=2, shared=64, system_only=32, following_rejected=True),
+                dict(peer, start=128, packet=3, shared=0, system_only=0, following_rejected=False)]
+        rows = gap_context(take, gaps)
+        self.assertEqual(rows[2], dict(frames=128, shared=64, system_only=32, microphone_candidates=[1, 2],
+                                       return_mask=0, following_mask=2, following_rejected=True))
+        self.assertEqual(rows[3]["microphone_candidates"], [])
+        self.assertEqual((rows[3]["return_mask"], rows[3]["following_mask"]), (2, 0))
 
     def test_refused_repeat_at_zero_step_preserves_only_context(self):
         log = LOG.replace("rejected 0", "rejected 1").replace("0 retained", "1 retained")

@@ -58,6 +58,27 @@ def capture(text, data, sizes, records, graph, lower, upper):
     return dict(status="observed", totals=totals, events=result)
 
 
+def gap_context(take, gaps):
+    """Join zero masks by delivery index and microphone candidates by raw mix span."""
+    if not gaps:
+        return {}
+    data = take["numbered_returns"]
+    tracks = take["cycles" if take["stage"] == "complete" else "packets"]
+    masks = {q["packet"]: q["mask"] for q in data["zero_reads"]["packets"]}
+    result = {}
+    for gap in gaps:
+        p, start, frames = gap["packet"], gap["start"], gap["frames"]
+        peers = [i for i, other in enumerate(tracks["microphone"]["gaps"])
+                 if other["start"] == start and other["frames"] == frames]
+        # A missing follower and a delivered packet without a fully zero channel
+        # are different observations. Never advance past a rejected packet.
+        following = masks.get(p+1, 0) if p+1 < data["packets"] else None
+        result[p] = dict(frames=frames, shared=gap["shared"], system_only=gap["system_only"],
+                         microphone_candidates=peers, return_mask=masks.get(p, 0),
+                         following_mask=following, following_rejected=gap["following_rejected"])
+    return result
+
+
 def summarize(take, gaps):
     data = take["numbered_returns"]
     zeros = {row["packet"]: row for row in data["zero_reads"]["packets"]}
@@ -85,6 +106,7 @@ def summarize(take, gaps):
         steps = {g["packet"]: raw["driver_step"]
                  for g, raw in zip(gaps, tracks["system"]["gaps"], strict=True)}
 
+    context = gap_context(take, gaps)
     rows = []
     for p, event in zip(packets, route["events"], strict=True):
         step = event["step"]
@@ -117,4 +139,6 @@ def summarize(take, gaps):
             raise ValueError("route and gap edge disagree")
         rows.append(dict(packet=p, zero=p in zeros, gap=p in returns, rejected=p in refused,
                          step=step, **phases))
+        if p in context:
+            rows[-1]["context"] = context[p]
     return dict(status="observed", totals=totals, events=rows)
