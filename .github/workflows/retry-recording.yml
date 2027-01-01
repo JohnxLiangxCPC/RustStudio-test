@@ -1,11 +1,10 @@
-name: Distinguish malformed single polls from mismatched pairs
+name: Replay a clock rejection and check raw repeat counts against admission totals
 on:
   push:
-    branches: [probe/empty-exit-867-20270101]
+    branches: [probe/device-repeats-868-20270101]
 permissions:
   contents: read
   checks: read
-  actions: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
@@ -21,21 +20,21 @@ jobs:
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_numbered_paths test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_route test_numbered_player test_numbered_silence test_numbered_channels test_numbered_zero_reads test_numbered_gaps test_numbered_returns test_numbered_return_report test_numbered_coverage test_clock_rejections test_recording_xruns test_worker_trace_pair test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
+          python3 -B -m unittest test_numbered_paths test_full_hd_empty_returns test_audio_device_review test_clock_rejections test_numbered_silence test_numbered_startup test_lite_pause_retry test_recording_xruns test_numbered_return_report test_full_hd_repeat_report 2>&1 | tee "$RUNNER_TEMP/tests" || {
             tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read synthetic measurements 164720410658
-        id: source164720410658
+      - name: Read synthetic measurements 164686422990
+        id: source164686422990
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164720410658" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'c058cbf8af5657d81b5a1bd692e9d6fea027759d failure' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164720410658/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164720410658
-        if: always() && steps.source164720410658.outcome == 'success'
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164686422990" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '2745ccbf2f32b911fa02e4987cd6df1d8bdd9b67 failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164686422990/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164686422990
+        if: always() && steps.source164686422990.outcome == 'success'
         run: |
           python3 - "$RUNNER_TEMP" <<'PY'
           import base64,gzip,json,sys
@@ -48,221 +47,34 @@ jobs:
               assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
               rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
           sys.path.insert(0,"benches")
-          import traceback,subprocess
-          from numbered_startup import report
-          try:
-              path=folder/"recordings.json"
-              path.write_text(json.dumps(dict(takes=rows)))
-              checked=report(rows)
-              cli=json.loads(subprocess.check_output([sys.executable,"-B","benches/numbered_startup.py",str(path)]))
-              assert checked==cli
-              assert [r["mode"] for r in checked]=="inherited native native inherited".split()
-              from fractions import Fraction
-              from numbered_return_report import report as external
-              try:
-                  external(rows)
-              except ValueError as e:
-                  assert "post-start" in str(e)
-              else:
-                  raise AssertionError("accepted startup as a post-start control")
-              for r,t in zip(checked,rows,strict=True):
-                  good=t["stage"]=="complete"
-                  assert r["continuous_clock"]==good
-                  raw=t["cycles" if good else "packets"]
-                  lost=[]
-                  for name in ("system","microphone"):
-                      one=raw[name]
-                      points={n for v in one["losses"] for n in range(v["start"],v["start"]+v["frames"])}
-                      assert len(points)==t["capture"][name]
-                      lost.append(points)
-                      assert r["raw"][name]["gap_frames"]==sum(v["frames"] for v in one["gaps"])
-                      history=t["rejections"][name]
-                      assert r["raw"][name]["rejected"]==128*len(history["rows"])==t["input_sizes"][name]["rejected_frames"]
-                      if good:
-                          assert r["interval_xruns"][name]==one["worker_xruns"]
-                  data=t["numbered_returns"]
-                  silent=set()
-                  best=None
-                  for v in data["zero_reads"]["runs"]:
-                      if v["mask"]==3 and v["read"]["both"]==128*v["count"]:
-                          silent.update(range(v["start"],v["start"]+128*v["count"]))
-                          if best is None or v["count"]>best["count"]:
-                              best=v
-                  assert not lost[0]&silent
-                  assert r["longest_received"]==(dict(packet=best["packet"],count=best["count"],start=best["start"],frames=128*best["count"]) if best else None)
-                  assert len(r["aac_silence"])==sum(v["mask"]==3 for v in data["zero_reads"]["runs"])
-                  for k,points in [("system_only",lost[0]-lost[1]),("microphone_only",lost[1]-lost[0]),("shared",lost[1]&lost[0]),("received_system_silence",silent)]:
-                      first=sum(i<48000 for i in points)
-                      assert r["mix"]["first_second"][k]==first and r["mix"]["remaining"][k]==len(points)-first
-                  life=t["capture_lifetime"]
-                  sample=t["capture_schedule"]
-                  for scope,n,lo,hi in [("lifetime",life["runnable_wait_ns"],life["elapsed_ns"],life["elapsed_ns"]),("interval",sample["wait_ns"],sample["inner_ns"],sample["outer_ns"])]:
-                      pair=r["worker"][scope+"_wait_ms_s"]
-                      if not n:
-                          assert pair is None
-                          continue
-                      lower,upper=map(lambda f:Fraction(str(f)),pair)
-                      assert lower<=Fraction(1000*n,hi)<=Fraction(1000*n,lo)<=upper
-                      assert lower+Fraction(1,1000)>Fraction(1000*n,hi) and upper-Fraction(1,1000)<Fraction(1000*n,lo)
-                  gaps=raw["system"]["gaps"]
-                  assert len(r["gap_paths"])==len(gaps)
-                  for g,path in zip(gaps,r["gap_paths"],strict=True):
-                      s=path["system"]
-                      assert s["final_ns"]==g["dispatch"]["poll_ns"]["wait"]
-                      assert s["runnable_ns"]==g["wait_ns"]
-                      event=next(e for e in data["route"]["events"] if e["packet"]==path["packet"])
-                      snaps={p["offset"]:p["samples"] for p in event["timing"]}
-                      for tick in path["timing"]:
-                          for a,b in zip(snaps.get(tick["offset"],[]),tick["samples"],strict=True):
-                              for key,node in b.items():
-                                  assert node["xruns"]==a[key]["xruns"] and node["state"]==a[key]["state"]
-                                  assert node["current_signal_ns"]==(a[key]["signal_ns"] if a[key]["signal_state"]=="current" else None)
-                      peer=path["microphone"]
-                      poll=path["empty_poll"]
-                      if path["frames"]==256:
-                          assert poll is not None and path["double_clocks"]=="matched"
-                          assert poll["first"]==poll["second"]=="inside"
-                          if path["packet"]!=304:
-                              prior,=[t0 for t0 in path["timing"] if t0["offset"]==-128]
-                              a,b,c=prior["samples"]
-                              for key in ("monitor","source"):
-                                  assert a[key]["empty_poll"]==c[key]["empty_poll"]=="inside"
-                                  assert b[key]["empty_poll"] is None and c[key]["xruns"]-a[key]["xruns"]==2
-                              for key in ("system","microphone"):
-                                  assert a[key]["state"]==b[key]["state"]=="not_triggered"
-                                  assert a[key]["xruns"]==c[key]["xruns"]
-                          print("::notice::paired",path["packet"],poll)
-                          if path["packet"] in (304,5136):
-                              split=poll["split_pcm"]
-                              assert split["first"]==split["first_empty"]=="microphone"
-                              assert split["second_empty_wait_ns"]==s["callbacks"][1]["wait_ns"]
-                              assert poll["wait_ns"]==s["callbacks"][0]["wait_ns"]
-                          for t0 in path["timing"]:
-                              if t0["offset"]==-128:
-                                  print("::notice::pre",path["packet"],[[[v[k]["xruns"],v[k]["state"],v[k]["current_signal_ns"],v[k]["empty_poll"]] for k in ("playback","monitor","source","system","microphone")] for v in t0["samples"]])
-                  print("::notice::paths",r["take"],[(u["packet"],u["frames"],u["system"]["runnable_ns"],u["system"]["final_ns"],u["xruns"]) for u in r["gap_paths"]])
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-8:]:
-                  print("::error::"+line[:250])
-              raise
-          PY
-      - name: Read synthetic measurements 164721214591
-        id: source164721214591
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164721214591" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '70643771ac35b9c5636cfdd0c000311498717eb4 failure' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164721214591/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164721214591
-        if: always() && steps.source164721214591.outcome == 'success'
-        run: |
-          python3 - "$RUNNER_TEMP" <<'PY'
-          import base64,gzip,json,sys
-          from pathlib import Path
-          folder=Path(sys.argv[1])
-          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
-          rows=[]
-          for i in range(1,5):
-              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
-              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
-              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
-          sys.path.insert(0,"benches")
-          import traceback,subprocess
-          from numbered_startup import report
-          try:
-              path=folder/"recordings.json"
-              path.write_text(json.dumps(dict(takes=rows)))
-              checked=report(rows)
-              cli=json.loads(subprocess.check_output([sys.executable,"-B","benches/numbered_startup.py",str(path)]))
-              assert checked==cli
-              assert [r["mode"] for r in checked]=="native inherited inherited native".split()
-              from fractions import Fraction
-              from numbered_return_report import report as external
-              try:
-                  external(rows)
-              except ValueError as e:
-                  assert "post-start" in str(e)
-              else:
-                  raise AssertionError("accepted startup as a post-start control")
-              for r,t in zip(checked,rows,strict=True):
-                  good=t["stage"]=="complete"
-                  assert r["continuous_clock"]==good
-                  raw=t["cycles" if good else "packets"]
-                  lost=[]
-                  for name in ("system","microphone"):
-                      one=raw[name]
-                      points={n for v in one["losses"] for n in range(v["start"],v["start"]+v["frames"])}
-                      assert len(points)==t["capture"][name]
-                      lost.append(points)
-                      assert r["raw"][name]["gap_frames"]==sum(v["frames"] for v in one["gaps"])
-                      history=t["rejections"][name]
-                      assert r["raw"][name]["rejected"]==128*len(history["rows"])==t["input_sizes"][name]["rejected_frames"]
-                      if good:
-                          assert r["interval_xruns"][name]==one["worker_xruns"]
-                  data=t["numbered_returns"]
-                  silent=set()
-                  best=None
-                  for v in data["zero_reads"]["runs"]:
-                      if v["mask"]==3 and v["read"]["both"]==128*v["count"]:
-                          silent.update(range(v["start"],v["start"]+128*v["count"]))
-                          if best is None or v["count"]>best["count"]:
-                              best=v
-                  assert not lost[0]&silent
-                  assert r["longest_received"]==(dict(packet=best["packet"],count=best["count"],start=best["start"],frames=128*best["count"]) if best else None)
-                  assert len(r["aac_silence"])==sum(v["mask"]==3 for v in data["zero_reads"]["runs"])
-                  for k,points in [("system_only",lost[0]-lost[1]),("microphone_only",lost[1]-lost[0]),("shared",lost[1]&lost[0]),("received_system_silence",silent)]:
-                      first=sum(i<48000 for i in points)
-                      assert r["mix"]["first_second"][k]==first and r["mix"]["remaining"][k]==len(points)-first
-                  life=t["capture_lifetime"]
-                  sample=t["capture_schedule"]
-                  for scope,n,lo,hi in [("lifetime",life["runnable_wait_ns"],life["elapsed_ns"],life["elapsed_ns"]),("interval",sample["wait_ns"],sample["inner_ns"],sample["outer_ns"])]:
-                      pair=r["worker"][scope+"_wait_ms_s"]
-                      if not n:
-                          assert pair is None
-                          continue
-                      lower,upper=map(lambda f:Fraction(str(f)),pair)
-                      assert lower<=Fraction(1000*n,hi)<=Fraction(1000*n,lo)<=upper
-                      assert lower+Fraction(1,1000)>Fraction(1000*n,hi) and upper-Fraction(1,1000)<Fraction(1000*n,lo)
-                  gaps=raw["system"]["gaps"]
-                  assert len(r["gap_paths"])==len(gaps)
-                  for g,path in zip(gaps,r["gap_paths"],strict=True):
-                      s=path["system"]
-                      assert s["final_ns"]==g["dispatch"]["poll_ns"]["wait"]
-                      assert s["runnable_ns"]==g["wait_ns"]
-                      event=next(e for e in data["route"]["events"] if e["packet"]==path["packet"])
-                      snaps={p["offset"]:p["samples"] for p in event["timing"]}
-                      for tick in path["timing"]:
-                          for a,b in zip(snaps.get(tick["offset"],[]),tick["samples"],strict=True):
-                              for key,node in b.items():
-                                  assert node["xruns"]==a[key]["xruns"] and node["state"]==a[key]["state"]
-                                  assert node["current_signal_ns"]==(a[key]["signal_ns"] if a[key]["signal_state"]=="current" else None)
-                      peer=path["microphone"]
-                      poll=path["empty_poll"]
-                      if path["frames"]==256:
-                          assert poll is not None and path["double_clocks"]=="matched"
-                          assert poll["first"]==poll["second"]=="inside"
-                          if path["packet"]!=304:
-                              prior,=[t0 for t0 in path["timing"] if t0["offset"]==-128]
-                              a,b,c=prior["samples"]
-                              for key in ("monitor","source"):
-                                  assert a[key]["empty_poll"]==c[key]["empty_poll"]=="inside"
-                                  assert b[key]["empty_poll"] is None and c[key]["xruns"]-a[key]["xruns"]==2
-                              for key in ("system","microphone"):
-                                  assert a[key]["state"]==b[key]["state"]=="not_triggered"
-                                  assert a[key]["xruns"]==c[key]["xruns"]
-                          print("::notice::paired",path["packet"],poll)
-                          if path["packet"] in (304,5136):
-                              split=poll["split_pcm"]
-                              assert split["first"]==split["first_empty"]=="microphone"
-                              assert split["second_empty_wait_ns"]==s["callbacks"][1]["wait_ns"]
-                              assert poll["wait_ns"]==s["callbacks"][0]["wait_ns"]
-                          for t0 in path["timing"]:
-                              if t0["offset"]==-128:
-                                  print("::notice::pre",path["packet"],[[[v[k]["xruns"],v[k]["state"],v[k]["current_signal_ns"],v[k]["empty_poll"]] for k in ("playback","monitor","source","system","microphone")] for v in t0["samples"]])
-                  print("::notice::paths",r["take"],[(u["packet"],u["frames"],u["system"]["runnable_ns"],u["system"]["final_ns"],u["xruns"]) for u in r["gap_paths"]])
-          except Exception:
-              for line in traceback.format_exc().splitlines()[-8:]:
-                  print("::error::"+line[:250])
-              raise
+          from audio_device_review import packet_summary
+          from probe_packets import attach_packets
+          from numbered_return_report import report
+          checked=report(rows)
+          for t in rows:
+              for name in ("system","microphone"):
+                  p=t["input_sizes"][name]
+                  rejected=t["rejections"][name]
+                  n=len(rejected["rows"])+rejected["omitted"]
+                  missed=rejected["omitted_frames"]+sum(r["frames"] for r in rejected["rows"])
+                  assert missed==p["rejected_frames"]
+                  sizes="{} packet sizes: {} raw frames, {} rejected frames, min {}, max {}, {} changes".format(name,p["raw"],missed,p["min_frames"],p["max_frames"],p["size_changes"])
+                  out=dict(coverage=dict(accepted=p["raw"]-missed),resyncs=0)
+                  raw=t["cycles" if t["stage"]=="complete" else "packets"]
+                  track=dict(coverage=out["coverage"],timestamp_gaps=len(raw[name]["gaps"]))
+                  if "repeated_returns" in rejected:
+                      rep=rejected["repeated_returns"]
+                      sizes+="\n{} rejected repeated starts immediately after one-packet gaps: {}".format(name,rep["reported"])
+                      if "positions" in rep:
+                          sizes+="\n{} rejected repeat positions: {equal} equal, {different} different, {unavailable} unavailable".format(name,**rep["positions"])
+                  attach_packets(track,sizes,name,p["packets"],n,False)
+                  packet_summary(track,out)
+                  assert out["packet_counts"]=={"raw":p["packets"],"rejected":n}
+                  assert "rejected_samples" not in out
+                  if n:
+                      assert out["repeated_returns"]=={"reported":1,"positions":{"equal":0,"different":128,"unavailable":0}}
+                      assert "windows" not in out["repeated_returns"]
+                      print("::notice::repeat",out["repeated_returns"])
+                      print("::notice::checked historical packet sizes",name,out["packet_counts"],out["packet_sizes"])
+          assert checked[0]["events"][0]["packet"]==16405
           PY

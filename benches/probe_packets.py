@@ -52,10 +52,52 @@ def rejected_samples(track):
     return dict(comparable=comparable, different=different, unavailable=frames-comparable)
 
 
+def checked_repeats(track):
+    """A repeat consumes two accepted deliveries and one refusal, all of equal length."""
+    from clock_rejections import check_windows
+
+    repeat = track["repeated_returns"]
+    if not isinstance(repeat, dict) or not set(repeat) <= {"reported", "positions", "windows"}:
+        raise ValueError("invalid repeat fields")
+    sizes, counts = track["packet_sizes"], track["packet_counts"]
+    n = repeat.get("reported")
+    gaps = track.get("timestamp_gaps")
+    rejected = counts["rejected"]
+    accepted = counts["raw"]-rejected
+    if (type(n) is not int or type(gaps) is not int or not 0 < n <= min(rejected, accepted//2, gaps)
+            or gaps >= counts["raw"]):
+        raise ValueError("impossible repeat population")
+    # The remaining accepted and rejected packets must independently fit
+    # within the observed length bounds. Do not assign a guessed length.
+    a, b = sizes["minimum"], sizes["maximum"]
+    dropped = sizes["rejected_frames"]
+    kept = sizes["raw_frames"]-dropped
+    low = max(n*max(97, a), dropped-(rejected-n)*b, (kept-(accepted-2*n)*b+1)//2)
+    high = min(n*b, dropped-(rejected-n)*a, (kept-(accepted-2*n)*a)//2)
+    if low > high:
+        raise ValueError("repeat lengths disagree with accepted and rejected packets")
+    if "positions" not in repeat:
+        if "windows" in repeat:
+            raise ValueError("repeat windows without position counts")
+        return
+    positions = repeat["positions"]
+    if (not isinstance(positions, dict) or set(positions) != {"equal", "different", "unavailable"}
+            or any(type(v) is not int or v < 0 for v in positions.values())
+            or not low <= sum(positions.values()) <= high):
+        raise ValueError("impossible repeat position counts")
+    if "rejected_positions" in track:
+        totals = rejected_samples(dict(rejected_positions=track["rejected_positions"], rejected_frames=dropped))
+        if (positions["equal"] > track["rejected_positions"]["equal"]
+                or any(positions[k] > totals[k] for k in ("different", "unavailable"))):
+            raise ValueError("repeat comparison exceeds all rejection comparisons")
+    if "windows" in repeat:
+        check_windows(repeat["windows"], positions, n, dict(min_frames=a, max_frames=b))
+
+
 def attach_packets(row, text, name, packets, rejected, host):
     """Keep packet and frame counts together, without exporting raw timing or samples."""
     if " packet sizes:" not in text:
-        if " rejected positions:" in text:
+        if " rejected positions:" in text or " rejected repeat" in text:
             raise ValueError("rejected positions require packet sizes")
         return
     if host or "coverage" not in row:
@@ -65,3 +107,11 @@ def attach_packets(row, text, name, packets, rejected, host):
     row["packet_counts"] = dict(raw=packets, rejected=rejected)
     if " rejected positions:" in text:
         row["rejected_positions"] = rejected_positions(text, name, sizes["rejected_frames"])
+    if " rejected repeat" in text:
+        from clock_rejections import repeat_summary
+        limits = dict(min_frames=sizes["minimum"], max_frames=sizes["maximum"],
+                      rejected_frames=sizes["rejected_frames"])
+        repeat = repeat_summary(text, name, limits)
+        if repeat is not None:
+            row["repeated_returns"] = repeat
+            checked_repeats(row)

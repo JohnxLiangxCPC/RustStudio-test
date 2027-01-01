@@ -109,7 +109,10 @@ def gap_timing_summary(track, result):
 
 def packet_summary(track, result):
     """Raw admission is independent of coverage at mix time."""
-    from probe_packets import checked_sizes, rejected_samples
+    from probe_packets import checked_repeats, checked_sizes, rejected_samples
+
+    if "repeated_returns" in track and ("packet_sizes" not in track or "packet_counts" not in track):
+        raise ValueError("repeats without packet evidence")
 
     if "packet_sizes" not in track:
         if "packet_counts" in track or "rejected_positions" in track:
@@ -135,6 +138,9 @@ def packet_summary(track, result):
                 or result["resyncs"] >= packets-rejected):
             raise ValueError("packet totals disagree with trace")
         result["packet_counts"] = dict(raw=packets, rejected=rejected)
+        if "repeated_returns" in track:
+            checked_repeats(track)
+            result["repeated_returns"] = track["repeated_returns"]
         if "rejected_positions" in track:
             result["rejected_samples"] = rejected_samples(dict(rejected_frames=dropped,
                                                                rejected_positions=track["rejected_positions"]))

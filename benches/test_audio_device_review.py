@@ -64,6 +64,53 @@ class DevicePacketReview(unittest.TestCase):
         self.assertNotIn("rejected_samples", legacy)
         self.assertNotIn("packet_counts", legacy)
 
+    def test_repeat_summary_is_a_subset_of_rejections_and_not_added_to_mix_losses(self):
+        from probe_packets import attach_packets
+        row = self.sample()
+        track = row["system"]
+        track["timestamp_gaps"] = 1
+        # Two previously accepted 128-frame packets instead of two 480-frame packets.
+        track["coverage"]["accepted"] -= 704
+        track["coverage"]["measured"] -= RATE
+        track["coverage"]["pending"] += RATE-704
+        track["clock"].update(windows=3599, input_frames=HOUR-RATE, elapsed_ticks=HOUR-RATE)
+        text = self.system.replace("172800608", "172799904")
+        count = "system rejected repeated starts immediately after one-packet gaps: 1\n"
+        pos = "system rejected repeat positions: 8 equal, 110 different, 10 unavailable\n"
+        win = "system rejected repeat windows: 128 open, 0 occupied, 0 unavailable, 0 intact pairs\n"
+        attach_packets(track, text+count+pos+win, "system", 360002, 1, False)
+        result = review(row, "synthetic")["baseline"]
+        self.assertEqual(result["any_missing"], 0)
+        repeat = result["tracks"]["system"]["repeated_returns"]
+        self.assertEqual(repeat["windows"]["open"], 128)
+        self.assertEqual(repeat["positions"]["different"], 110)
+        self.assertEqual(repeat["reported"], 1)
+        self.assertNotIn("located", repeat)
+        self.assertNotIn("repeated_returns", result["tracks"]["microphone"])
+        for extra in (count*2, pos, count+win, count+pos+win.replace("0 intact", "1 intact"),
+                      count+pos.replace("8 equal, 110", "9 equal, 109"), count.replace(": 1", ": 2")):
+            with self.assertRaises(ValueError):
+                attach_packets(dict(coverage=track["coverage"], timestamp_gaps=1), text+extra,
+                               "system", 360002, 1, False)
+        for change in (dict(timestamp_gaps=0), dict(repeated_returns={"reported": True}),
+                       dict(repeated_returns=dict(repeat, untrusted="ignored")),
+                       dict(repeated_returns=dict(repeat, positions=dict(repeat["positions"], equal=7)))):
+            with self.assertRaises(ValueError):
+                review(dict(row, system=dict(track, **change)), "synthetic")
+
+    def test_repeated_return_requires_two_possible_accepted_lengths(self):
+        from probe_packets import checked_repeats
+        row = self.sample()["system"]
+        row.update(timestamp_gaps=1, repeated_returns=dict(reported=1))
+        with self.assertRaisesRegex(ValueError, "repeat lengths"):
+            checked_repeats(row)
+        row["packet_sizes"]["raw_frames"] -= 704
+        checked_repeats(row)
+        self.assertEqual(row["repeated_returns"], dict(reported=1))
+        row["packet_counts"]["raw"] = 2
+        with self.assertRaisesRegex(ValueError, "population"):
+            checked_repeats(row)
+
     def test_packet_counts_use_the_same_raw_clock_as_wait_groups(self):
         row = self.sample()
         for name in ("system", "microphone"):

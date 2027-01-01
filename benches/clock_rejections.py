@@ -74,19 +74,10 @@ def check_windows(windows, positions, count, sizes):
 
 def repeat_count(text, name, sizes, gaps, returns, rows, omitted):
     """Bound the live count using delivery indices, independent of driver ticks."""
-    prefix = f"{name} rejected repeated starts immediately after one-packet gaps"
-    lines = [line for line in text.splitlines() if line.startswith(prefix)]
-    positions = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat positions")]
-    windows = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat windows")]
-    if windows and not positions:
-        raise ValueError("repeat windows without positions")
-    if not lines and positions:
-        raise ValueError("repeat positions without packet count")
-    if not lines:
-        return None  # Zero is suppressed. Older binaries have no counter.
-    if len(lines) != 1 or not (m := re.fullmatch(re.escape(prefix) + r": ([1-9]\d{0,19})", lines[0])):
-        raise ValueError("invalid rejected repeat count")
-    count = int(m[1])
+    result = repeat_summary(text, name, sizes)
+    if result is None:
+        return None
+    count = result["reported"]
     fixed = sizes["min_frames"] == sizes["max_frames"]
     last = max(rows, default=-1)
     located = possible = unknown = 0
@@ -110,7 +101,25 @@ def repeat_count(text, name, sizes, gaps, returns, rows, omitted):
     upper = possible + min(omitted, unknown)
     if not located <= count <= upper:
         raise ValueError("rejected repeat count disagrees with packet order")
-    result = dict(reported=count, located=located, upper=upper)
+    return dict(result, located=located, upper=upper)
+
+
+def repeat_summary(text, name, sizes):
+    """Counters only. Device summaries lack the ordered deliveries needed to locate pairs."""
+    prefix = f"{name} rejected repeated starts immediately after one-packet gaps"
+    lines = [line for line in text.splitlines() if line.startswith(prefix)]
+    positions = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat positions")]
+    windows = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat windows")]
+    if windows and not positions:
+        raise ValueError("repeat windows without positions")
+    if not lines and positions:
+        raise ValueError("repeat positions without packet count")
+    if not lines:
+        return None  # Zero is suppressed. Older binaries have no counter.
+    if len(lines) != 1 or not (m := re.fullmatch(re.escape(prefix) + r": ([1-9]\d{0,19})", lines[0])):
+        raise ValueError("invalid rejected repeat count")
+    count = int(m[1])
+    result = dict(reported=count)
     if positions:
         pattern = (rf"{name} rejected repeat positions: (\d{{1,20}}) equal, "
                    r"(\d{1,20}) different, (\d{1,20}) unavailable")
