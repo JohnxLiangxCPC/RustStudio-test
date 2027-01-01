@@ -47,7 +47,7 @@ def capture(text, data, sizes, records, lower, upper):
         failed = p in refused
         if (raw["mask"] != mask or raw["frames"] != PACKET
                 or raw["clock"] not in (None, "rejected" if failed else "accepted")
-                or failed and refused[p][0]["start"] != raw["start"]):
+                or failed and refused[p][1] != raw["cycle"]):
             raise ValueError("zero packet identity mismatch")
         line, = re.findall(rf"^system delivery dispatch: packet {p} (.*)$", text, re.M)
         timing = dispatch_scheduler(line, "system")
@@ -55,11 +55,14 @@ def capture(text, data, sizes, records, lower, upper):
         if (previous == "none") != (p == 0):
             raise ValueError("invalid previous zero packet edge")
         before = int(previous.split()[0]) if p else raw["cycle"]
+        step = raw["cycle"]-before if p else None
+        offset = int(previous.split()[-1]) if p else None
+        if failed:
+            check_rejection(refused[p][0], raw["start"], step, offset)
         pairs.append((before, raw["cycle"]))
         packets.append(dict(packet=p, start=raw["start"], mask=mask, rejected=failed,
                             wait_ns=timing["runnable_wait_ns"] if timing else None,
-                            cycle_step=raw["cycle"]-before if p else None,
-                            offset=int(previous.split()[-1]) if p else None, xruns=None))
+                            cycle_step=step, offset=offset, xruns=None))
 
     # Retain the independently usable PCM data on a bad profile. The main
     # recording check still rejects skips and backwards timestamps.
@@ -84,6 +87,12 @@ def capture(text, data, sizes, records, lower, upper):
     return dict(packets=packets, runs=runs)
 
 
+def check_rejection(row, start, step, offset):
+    if (row["start"] != start or row["frames"] != PACKET or row.get("cycle_step") != step
+            or row.get("start_step") != (None if offset is None else offset+PACKET)):
+        raise ValueError("zero packet disagrees with rejected clock transition")
+
+
 def summarize(data, refused):
     from full_hd_empty_returns import counter_range
 
@@ -101,6 +110,8 @@ def summarize(data, refused):
                 or any((type(row[k]) is not int if p else row[k] is not None)
                        for k in ("cycle_step", "offset"))):
             raise ValueError("inconsistent zero delivery")
+        if p in refused:
+            check_rejection(refused[p], row["start"], row["cycle_step"], row["offset"])
         bounds = counter_range(row["xruns"])
         if bounds is not None and (not p or row["cycle_step"] <= 0):
             raise ValueError("non-forward zero counter edge")

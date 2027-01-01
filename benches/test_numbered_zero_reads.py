@@ -35,13 +35,32 @@ class ZeroReads(TestCase):
         data = sample()
         self.assertEqual(data["zero_reads"]["packets"][0]["xruns"],
                          dict(minimum=0, maximum=1, observations=[1, 2]))
-        report = summarize(data, set())
+        report = summarize(data, {})
         self.assertEqual(report["counter_edges"], dict(ambiguous=1, wait_short=1))
         self.assertEqual(report["pre_gain"], dict(neither=1, left=2, right=3, both=100, missing=4, unchecked=18))
         records = trace()
         records[-4]["count"] += 1
         data = sample(TEXT.replace(", clock accepted", ""), records)
-        self.assertEqual(summarize(data, set())["counter_edges"], dict(unobserved=1, wait_short=1))
+        self.assertEqual(summarize(data, {})["counter_edges"], dict(unobserved=1, wait_short=1))
+
+    def test_rejection_has_no_read_and_requires_both_transition_clocks(self):
+        text = TEXT.replace("rejected 0", "rejected 1").replace("0 retained", "1 retained")
+        text = text.replace("clock accepted", "clock rejected")
+        line = next(s for s in text.splitlines() if "zero read:" in s)
+        text = text.replace(line, "system clock rejection: packet 3 starts 384 for 128 frames, "
+                            "cycle 256, steps start 128 cycle 128, reasons none, empty none")
+        sizes = dict(SIZES, rejected_frames=128)
+        data = dict(channels=[dict(packet=3, left=dict(zeros=128), right=dict(zeros=128))])
+        data["zero_reads"] = capture(text, data, sizes, trace(), 1, 9000000)
+        row = dict(start=384, frames=128, start_step=128, cycle_step=128)
+        result = summarize(data, {3: row})
+        self.assertEqual((result["raw"], result["rejected"], result["pre_gain"]), (1, 1, {}))
+        for key in row:
+            with self.assertRaises(ValueError):
+                summarize(data, {3: dict(row, **{key: 0})})
+        for old in ("cycle 256,", "start 128", "cycle 128,"):
+            with self.assertRaises(ValueError):
+                capture(text.replace(old, old.replace("2", "3")), data, sizes, trace(), 1, 9000000)
 
     def test_join_only_accepted_contiguous_same_mask_deliveries(self):
         rows = [dict(packet=i, mask=mask, start=start, rejected=i==2)
@@ -61,7 +80,7 @@ class ZeroReads(TestCase):
             bad = deepcopy(data)
             bad["zero_reads"]["packets"][0][key] = value
             with self.assertRaises(ValueError):
-                summarize(bad, set())
+                summarize(bad, {})
         data["zero_reads"]["runs"][0]["read"]["both"] = 99
         with self.assertRaises(ValueError):
-            summarize(data, set())
+            summarize(data, {})

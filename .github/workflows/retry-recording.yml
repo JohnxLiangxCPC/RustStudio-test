@@ -1,7 +1,7 @@
 name: Replay loaded numbered measurements against retained clock rejections
 on:
   push:
-    branches: [probe/replay-numbered-820-20270101]
+    branches: [probe/replay-numbered-821-20270101]
 permissions:
   contents: read
   checks: read
@@ -26,16 +26,16 @@ jobs:
             exit 1
           }
           grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
-      - name: Read synthetic measurements 164692244148
-        id: source164692244148
+      - name: Read synthetic measurements 164696526176
+        id: source164696526176
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/164692244148" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx 'ab62152b530365800396173d85fd90d5ce11f1ba success' || { echo "::error::source check failed"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164692244148/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
-      - name: Check measurement order 164692244148
-        if: always() && steps.source164692244148.outcome == 'success'
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164696526176" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '368fbbf11c6df86bcca36e57ad3391799c651a8e failure' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164696526176/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164696526176
+        if: always() && steps.source164696526176.outcome == 'success'
         run: |
           python3 - "$RUNNER_TEMP" <<'PY'
           import base64,gzip,json,sys
@@ -123,7 +123,6 @@ jobs:
                                   assert g["source_skip"] is None
                               assert g["system_only"]+g["shared"]<=g["frames"]
                           print("::notice::edges "+str((r["take"],native["other_edges"],len(ids),r["rates"]["wait_ms_s"],r["interval_xruns"],seen["interior"],seen["duplicate_accepted"],seen["rejected_absent_from_accepted"]))[:600])
-              assert all("channels" not in r and "zero_reads" not in r for r in checked)
               from capture_slice_xruns import sample_controls
               summary=sample_controls(rows)
               for t,r,m in zip(rows,checked,summary,strict=True):
@@ -154,6 +153,25 @@ jobs:
                               prefix=end
                           assert e["read_bound"]==dict(max_read_end=prefix,max_pictures=filled,min_unread_gap=min(128,max(0,gap+128-prefix)))
                       print("::notice::windows "+str((r["take"],name,s))[:1100])
+              for t,r in zip(rows,checked,strict=True):
+                  trace=t["numbered_returns"]
+                  assert len(trace["channels"])==r["packets"]-r["verified"]
+                  verified={p+i for p,_,n in trace["runs"] for i in range(n)}
+                  assert [a["packet"] for a in trace["channels"]]==sorted(set(range(r["packets"]))-verified)
+                  assert sum(sum(r["channels"][key].values()) for key in ("leading","interior","trailing"))==len(trace["channels"])
+                  assert ("zero_reads" in r)==False
+                  if "zero_reads" in r:
+                      rejected={v["packet"] for v in t["rejections"]["system"]["rows"]}
+                      zeros={a["packet"] for a in trace["channels"] if max(a["left"]["zeros"],a["right"]["zeros"])==128}
+                      assert len(zeros)==r["zero_reads"]["raw"]
+                      assert len(zeros & rejected)==r["zero_reads"]["rejected"]
+                      assert sum(r["zero_reads"]["pre_gain"].values())==128*len(zeros-rejected)
+                      obs=trace["zero_reads"]["packets"]
+                      assert {q["packet"] for q in obs}==zeros
+                      for q in obs:
+                          if q["packet"]==0:
+                              assert q["xruns"] is q["wait_ns"] is q["offset"] is None
+                  print("::notice::sides "+str((r["take"],r["channels"],r.get("zero_reads")))[:760])
           except Exception:
               for line in traceback.format_exc().splitlines()[-8:]:
                   print("::error::"+line[:220])
