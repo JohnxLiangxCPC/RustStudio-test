@@ -1,26 +1,119 @@
-name: Validate saved per-input returns up to the last full window of an hour
+name: Measure stereo tones after each admitted or rejected packet at 1080p30
 on:
   push:
-    branches: [probe/save-returns-913-20270101]
+    branches: [probe/decoded-returns-914-20270101]
 permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
-  retry:
+  lite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Check strict recording and scheduling evidence
+      - name: Verify timings and loss partitions
         shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_lite_input_returns test_lite_missing_runs test_lite_pause_retry test_numbered_route test_numbered_zero_reads test_full_hd_capture test_full_hd_cycles test_full_hd_lock test_full_hd_schedule test_lite_player_trace test_lite_player_route test_audio_device_review test_probe_runnable test_probe_continuity test_clock_rejections test_full_hd_player test_probe_drivers test_lite_player_return test_lite_compare test_probe_relink test_recording_xruns 2>&1 | tee "$RUNNER_TEMP/tests" || {
-            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+          python3 -B -m unittest test_audio_device_review test_numbered_paths test_numbered_single test_numbered_startup test_numbered_aac test_numbered_timing test_numbered_player test_numbered_silence test_numbered_route test_numbered_zero_reads test_numbered_channels test_numbered_return_report test_numbered_coverage test_numbered_gaps test_numbered_returns test_lite_mixer_onsets test_full_hd_audio test_full_hd_phase test_full_hd_lock test_full_hd_player test_probe_drivers test_node_wakeups test_clock_rejections test_cut_pressure test_encoder_activity test_full_hd_capture test_full_hd_cycles test_steady_wait test_native_dispatch test_full_hd_pairs test_recording_xruns test_worker_trace_pair test_repeat_clocks test_full_hd_return_order test_audio_server_hold test_lite_pause_return test_lite_paired_schedule test_full_hd_schedule test_full_hd_empty_returns test_full_hd_wake test_full_hd_one_packet test_full_hd_preceding test_full_hd_empty_schedule test_full_hd_one_packet_report test_capture_slice test_capture_slice_report test_driver_deadlines test_driver_service test_driver_service_report test_capture_cost test_driver_recovery test_recovery_polls test_full_hd_repeat_report test_capture_slice_xruns 2>&1 | tee "$RUNNER_TEMP/checks" || {
+            tail -10 "$RUNNER_TEMP/checks" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
-          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+          if python3 -B full_hd_capture.py cli portal pattern --player-frames 128 --quantum 256 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--player-frames requires --negotiated-quantum' "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --trace-encoder --trace-cycles 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--trace-encoder requires an extra encoder' "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --extra-encoder-nice 0 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- "--extra-encoder-nice requires an extra encoder" "$RUNNER_TEMP/invalid"
+          if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
+          grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
+          grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
+      - name: Install Linux development libraries
+        timeout-minutes: 10
+        run: |
+          sudo timeout 85 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo "::warning::Trying existing package indexes"
+          sudo timeout 225 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Build the native source with Ubuntu headers
+        run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
+      - name: Build recorder
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-wait-trace
+      - name: Build test portal
+        run: |
+          python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
+      - name: Check private capture and every MP4
+        id: capture
+        shell: bash
+        run: |
+          failed=0
+          docker run --rm \
+            -v "$RUNNER_TEMP/pattern:/pattern:ro" \
+            -v "$PWD/target/release/studio-cli:/cli:ro" \
+            -v "$PWD/target/release/examples/test_portal:/portal:ro" \
+            -v "$PWD/benches:/project/benches:ro" \
+            -v "$PWD/backends/studio-platform/tests/fixtures/test-pattern.conf:/project/backends/studio-platform/tests/fixtures/test-pattern.conf:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
+              failed=0
+              dpkg-query -W pipewire-bin
+              for opt in "" --recorder-lock; do
+                python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 $opt --extra-encoder --extra-encoder-nice 0 || failed=1
+              done
+              exit "$failed"
+            ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          if test "$failed" -ne 0; then
+            tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          fi
+      - name: Check packet coverage without exporting raw clocks or media
+        if: always() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
+        run: |
+          python3 -B - "$RUNNER_TEMP/results" <<'PY'
+          import json,sys,traceback
+          sys.path.insert(0,"benches")
+          with open(sys.argv[1]) as stream:
+              rows=[json.loads(s) for s in stream if s.startswith("{")]
+          for t in rows:
+              print("::notice::capture",t["stage"],t.get("locks"),t.get("capture"),len(t.get("files",[])),t.get("priority",{}).get("frames"),t.get("release"))
+              tracks=t.get("cycles",t.get("packets",{}))
+              print("::notice::recovery",tracks.get("interruptions"))
+              for name in ("system","microphone"):
+                  q=t.get("rejections",{}).get(name,{})
+                  c=t.get("cycles",t.get("packets",{})).get(name,{})
+                  g=c.get("gaps",[])
+                  actual=tracks[name]["mix_returns"]
+                  pts=q.get("gap_packets",[])
+                  assert len(pts)==len(g)
+                  samples={part["start"]+part["frames"]:part["input_returns"][name] for part in t.get("aac_losses",[]) if name in part.get("input_returns",{})}
+                  details=[]
+                  for v in actual:
+                      x=samples.get(v["end"])
+                      assert bool(x)==(v["continuous"]>=480)
+                      index=v.get("gap")
+                      p=pts[index] if index is not None else None
+                      level=None if not x else (x["peer_missing"],x["restart_frames"],[round(f,5) for mode in ("independent","continuous") for f in x[mode]])
+                      decisions=None if not p else [p["packet"],g[index].get("wait_ns"),g[index].get("xrun_delta")]+[(p[k]["late_frames"] if p[k]["accepted"] else "rejected") for k in ("prior","returning","following") if k in p]
+                      details.append((v["end"],v["continuous"],v["selected"],v.get("mix_minus_raw"),decisions,level))
+                  weakest=min((f for x in samples.values() for mode in ("independent","continuous") for f in x[mode]),default=None)
+                  print("::notice::returns",name,len(pts),len(actual),sum(1 for p in pts if p["returning"]["accepted"]),sum(1 for p in pts if p.get("following",{}).get("accepted")),len(samples),weakest,sorted(details,key=lambda v:v[2],reverse=True)[:5])
+                  if "temporary" not in t:
+                      u=t.get("discontinuity",{}).get("unaligned",{})
+                      print("::notice::unaligned",name,u.get("repeated_edges"),u.get("xruns"),len(q.get("rows",[])),q.get("omitted"))
+                      continue
+                  r=t["temporary"][name]
+                  profile=r["profile"]
+                  print("::notice::trace",name,profile["steady_xruns"],profile["transition_xruns"],t["input_sizes"][name],len(q.get("rows",[])),q.get("omitted"),q.get("repeated_returns"),[(e["packet"],e["size"],e["offset"],e["clock"],e["rejection"]) for e in r["boundaries"]])
+          assert all(not r["capture"]["missing"] or "input_returns" in r.get("cycles",r.get("packets",{}))["interruptions"] for r in rows)
+          assert [bool(r["locks"]) for r in rows]==[False,True]
+          assert [r["temporary"]["switch"] for r in rows]==[[256,128,256],[256,256,256]]
+          assert all(r["stage"]=="complete" and r["capture"]["frames"]==1800 and "rejections" in r and r["player_request"]=="256/48000" and "paired_workers" not in r for r in rows)
+          PY
