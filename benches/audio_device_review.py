@@ -283,8 +283,8 @@ def interruption_summary(report, mixed, either, shared):
         result["verified_ranges"] = verified
     elif "verified_ranges" in saved:
         raise ValueError("no recovered wait to verify")
-    validate_interruptions(result, mixed, either, spans, inputs=inputs if spans is not None else None)
-    check_sources(result, report, shared, inputs if spans is not None else None)
+    validate_interruptions(result, mixed, either, spans, inputs=inputs)
+    check_sources(result, report, shared, inputs)
     return result
 
 

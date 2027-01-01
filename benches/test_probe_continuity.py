@@ -174,6 +174,9 @@ class InterruptionTests(unittest.TestCase):
         self.assertFalse(read(text)["interruptions"]["verified_ranges"])
         partial = ranges.split("\nmicrophone")[0]+"\nmicrophone mix losses: unavailable"
         self.assertFalse(read(text+partial)["interruptions"]["verified_ranges"])
+        mic_only = "\nsystem mix losses: unavailable\nmicrophone" + ranges.split("\nmicrophone", 1)[1]
+        with self.assertRaisesRegex(ValueError, "source intervals"):
+            read(text.replace(str(end-256), str(end-255))+mic_only)
         self.assertNotIn("interruptions", read(ranges))
         with self.assertRaisesRegex(ValueError, "host mix"):
             read(text+ranges, host=True)

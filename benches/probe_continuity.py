@@ -21,7 +21,7 @@ def check_input_returns(result, inputs):
         if ((value is None) != (count == 0)
                 or value is not None and not start+count <= value <= end):
             raise ValueError("impossible per-input return")
-        if inputs is not None:
+        if inputs is not None and name in inputs:
             last = max((min(b, end) for a, b in inputs[name] if a < end and b > start), default=None)
             if value != last:
                 raise ValueError("per-input return differs from source intervals")
@@ -157,12 +157,16 @@ def loss_ranges(output, data):
     tracks = {k: dict(missing=data[k]["missing"], missing_runs=data[k]["runs"],
                       longest_gap=data[k]["longest"]) for k in ("system", "microphone")}
     traces = mix_losses(output, tracks, data["shared"], data["expected"], allow_unclassified=True)
-    return merged_ranges(traces)
+    spans, detail = merged_ranges(traces)
+    # A joint time-bin comparison requires complete traces on both inputs.
+    return (spans, detail) if spans is not None else (None, None)
 
 
 def merged_ranges(traces):
-    if traces is None or not all(track["complete"] for track in traces.values()):
+    if traces is None:
         return None, None
+    if not all(track["complete"] for track in traces.values()):
+        return None, {name: track for name, track in traces.items() if track["complete"]}
     merged = []
     for start, end in sorted((s["start"], s["start"] + s["frames"])
                              for track in traces.values() for s in track["spans"]):
@@ -195,7 +199,7 @@ def check_sources(returns, data, shared, inputs):
         for name in ("system", "microphone"):
             if sources[name] > data[name]["missing"] - shared:
                 raise ValueError("recovered wait exceeds input loss")
-            if inputs is not None:
+            if inputs is not None and name in inputs:
                 # Clip each disjoint input range independently to the first
                 # longest wait. Brief complete returns contribute to neither.
                 covered = sum(max(0, min(peak["end"], b)-max(peak["start"], a)) for a, b in inputs[name])

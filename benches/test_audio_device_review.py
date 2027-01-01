@@ -448,6 +448,9 @@ microphone mix loss: {end-384} for 128 frames, observed"""
             review(fresh, "synthetic")
         fresh["interruptions"]["verified_ranges"] = False
         self.assertFalse(review(fresh, "synthetic")["baseline"]["interruptions"]["verified_ranges"])
+        fresh["interruptions"]["input_returns"]["microphone"] += 1
+        with self.assertRaisesRegex(ValueError, "source intervals"):
+            review(fresh, "synthetic")
 
     def test_saved_return_positions_and_counts_are_rechecked(self):
         for path, value in (

@@ -1,7 +1,7 @@
-name: Recheck each device recovery independently after saving JSON
+name: Check the surviving source even when the joint timeline is unavailable
 on:
   push:
-    branches: [probe/review-returns-915-20270101]
+    branches: [probe/partial-coverage-916-20270101]
 permissions:
   contents: read
 env:
