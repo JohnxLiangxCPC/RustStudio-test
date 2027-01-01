@@ -508,6 +508,16 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
             raise ValueError("did not exercise steady period advice")
     if "middle_period" in row:
         verify_return(text, row["lite_compare"], row["middle_period"], row["takes"], hold_first=held[0])
+        if row.get("temporary_playback") and any(held):
+            # In this fixture only the unlocked take changes, always to a shorter
+            # period. Neither capture stream is paused or replaced.
+            tips = re.findall(r"^Lite steady suggestion ([0-3])$", text, re.M)
+            for take, tip in zip(row["takes"], tips, strict=True):
+                affected = sum(1 << i for i, size in enumerate(take["lengths"])
+                               if size["middle_packets"] and take["holes"][i])
+                if int(tip) != affected:
+                    raise ValueError("period suggestion does not match this saved input")
+                take["period_tip"] = affected
 
 
 def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None,

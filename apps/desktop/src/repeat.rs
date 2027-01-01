@@ -164,6 +164,18 @@ pub(super) fn check(
             let early = report.matches("before starting the next preview").count();
             let ordinary = report.matches("Compare input gaps with other low-latency playback paused.").count();
             println!("Lite playback advice {ordinary} {early}");
+            let mut tips = report
+                .lines()
+                .filter(|line| line.contains("Try Keep audio period steady"));
+            let route = match tips.next() {
+                None => 0,
+                Some(line) if line.starts_with("System audio ") => 1,
+                Some(line) if line.starts_with("Microphone ") => 2,
+                Some(line) if line.starts_with("Both inputs ") => 3,
+                _ => panic!("unknown steady period suggestion"),
+            };
+            assert!(tips.next().is_none());
+            println!("Lite steady suggestion {route}");
         }
         let mut rates = report.lines().filter(|s| s.starts_with("Saved buffer gaps  ·"));
         println!("Lite rates {}", rates.next().expect("saved buffer rates"));
