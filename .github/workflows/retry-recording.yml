@@ -1,35 +1,241 @@
-name: Verify the formatted graph trace and stereo report
+name: Check retained silence against confirmed player stop and decoded MP4
 on:
   push:
-    branches: [probe/graph-format-848-20270101]
+    branches: [probe/replay-numbered-849-20270101]
 permissions:
   contents: read
+  checks: read
+  actions: read
 env:
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  linux:
+  retry:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Identify locked workspace
-        run: |
-          echo "::notice::$(rustup show active-toolchain)"
-          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
-      - name: Show formatter differences
-        run: |
-          rustfmt --edition 2024 --config skip_children=true --check apps/studio-cli/src/audio_probe/graph.rs > "$RUNNER_TEMP/format" || {
-            split -b3200 "$RUNNER_TEMP/format" "$RUNNER_TEMP/changes-"
-            for f in "$RUNNER_TEMP"/changes-*; do echo "::warning::$(sed 's/%/%25/g' "$f" | paste -sd'|' -)"; done
-            exit 1
-          }
-      - name: Check report replay
+      - name: Check strict recording and scheduling evidence
+        shell: bash
         run: |
           cd benches
-          python3 -B -m unittest test_numbered_zero_reads test_numbered_return_report test_numbered_player test_numbered_aac test_numbered_timing test_numbered_silence test_numbered_gaps test_numbered_returns test_numbered_route test_numbered_channels test_clock_rejections 2>&1 | tee "$RUNNER_TEMP/reports"
-          grep '^Ran ' "$RUNNER_TEMP/reports" | sed 's/^/::notice::/'
+          python3 -B -m unittest test_numbered_aac test_numbered_timing test_numbered_route test_numbered_player test_numbered_silence test_numbered_channels test_numbered_zero_reads test_numbered_gaps test_numbered_returns test_numbered_return_report test_numbered_coverage test_clock_rejections test_recording_xruns test_worker_trace_pair test_full_hd_audio test_driver_service_report test_driver_service test_full_hd_schedule test_lite_paired_schedule test_capture_slice_waits test_audio_hold_report test_audio_server_hold test_recovery_polls test_driver_recovery test_full_hd_empty_returns test_full_hd_wake test_full_hd_return_order test_driver_deadlines test_capture_slice_xruns test_full_hd_repeat_report test_full_hd_empty_schedule test_repeat_clocks test_capture_slice_report test_capture_slice test_full_hd_one_packet_report test_full_hd_cycles test_full_hd_capture 2>&1 | tee "$RUNNER_TEMP/tests" || {
+            tail -10 "$RUNNER_TEMP/tests" | cut -c1-220 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          grep '^Ran ' "$RUNNER_TEMP/tests" | sed 's/^/::notice::/'
+      - name: Read synthetic measurements 164716275240
+        id: source164716275240
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/164716275240" --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '4a91ed3cfe2ffcc8898f06aa7500a0fe3d42abb5 success' || { echo "::error::source check failed"; exit 1; }
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/164716275240/annotations?per_page=100" | jq add > "$RUNNER_TEMP/notes" || { echo "::error::annotation read failed"; exit 1; }
+      - name: Check measurement order 164716275240
+        if: always() && steps.source164716275240.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,gzip,json,sys
+          from pathlib import Path
+          folder=Path(sys.argv[1])
+          notes=[n["message"] for n in json.loads((folder/"notes").read_text())]
+          rows=[]
+          for i in range(1,2):
+              parts=sorted([s.split(" ",3)[2:] for s in notes if s.startswith(f"GZIP {i} ")],key=lambda x:int(x[0].split("/")[0]))
+              assert parts and [k for k,_ in parts]==[f"{j}/{len(parts)}" for j in range(len(parts))]
+              rows.append(json.loads(gzip.decompress(base64.b64decode("".join(b for _,b in parts),validate=True))))
+          sys.path.insert(0,"benches")
+          import traceback,subprocess
+          from numbered_player import report
+          try:
+              path=folder/"recordings.json"
+              path.write_text(json.dumps(dict(takes=rows)))
+              checked=report(rows)
+              cli=json.loads(subprocess.check_output([sys.executable,"-B","benches/numbered_player.py",str(path)]))
+              assert checked==cli
+              from capture_slice_report import recording_conditions
+              for t in rows:
+                  try:
+                      recording_conditions(t)
+                  except ValueError as exc:
+                      assert "interrupted" in str(exc)
+                  else:
+                      raise AssertionError("accepted interruption in baseline")
+              for length,t,r in zip([18],rows,checked,strict=True):
+                  assert r["continuous_clock"]==(t["stage"]=="complete") and r["mode"]=="short"
+                  if not length:
+                      assert r["hold"] is None
+                      continue
+                  h=r["hold"]
+                  assert h["requested_ms"]==length and h["observed_ns"]>=length*10**6
+                  window=set(range(h["confirmed_ticks"]))
+                  raw={q["packet"]:q for q in t["numbered_returns"]["zero_reads"]["packets"]}
+                  for e in h["zero_edges"]:
+                      assert e["end"]-e["start"]==raw[e["packet"]]["cycle_step"]
+                      if e["end"]>e["start"]:
+                          assert e["overlap"]==sum(e["start"]<=tick<e["end"] for tick in window)
+                      else:
+                          assert e["overlap"] is None
+                  print("::notice::paused "+str((r["take"],r["missing"],h))[:1000])
+              for t,r in zip(rows,checked,strict=True):
+                  trace=t["numbered_returns"]
+                  assert len(t["files"])==7 and sum(f["video_packets"] for f in t["files"])==1801
+                  silence=r["silence"]
+                  route=r["route"]
+                  assert len(silence)==sum(run["mask"]==3 for run in trace["zero_reads"]["runs"])
+                  raw={p+i:k+128*i for p,k,n in trace["runs"] for i in range(n)}
+                  rejected={q["packet"] for q in t["rejections"]["system"]["rows"]}
+                  zeros={q["packet"] for q in trace["zero_reads"]["packets"]}
+                  gaps=set(trace["gap_packets"])
+                  targets=sorted((zeros | rejected | gaps)-{0})
+                  assert route["status"]==trace["route"]["status"]
+                  if route["status"]=="observed":
+                      assert [e["packet"] for e in route["events"]]==targets
+                      assert route["totals"]==trace["route"]["totals"]
+                      for e,orig in zip(route["events"],trace["route"]["events"],strict=True):
+                          p=e["packet"]
+                          assert [e["gap"],e["rejected"],e["zero"]]==[p in gaps,p in rejected,p in zeros]
+                          for j,name in enumerate(("before","delivery","after")):
+                              for k,v in orig["counts"].items():
+                                  value=v[j]
+                                  if value is None:
+                                      assert e[name] is None
+                                  else:
+                                      assert e[name][k]==[value["minimum"],value["maximum"]]
+                                      assert 0<=value["minimum"]<=value["maximum"]<=route["totals"][k]
+                  else:
+                      assert not r["continuous_clock"] and route["unavailable"]==len(targets)
+                  for s in silence:
+                      start=s["packet"]
+                      stop=start+s["packets"]
+                      assert set(range(start,stop))<=zeros-rejected
+                      if all(p in raw and p not in rejected for p in (start-1,stop)):
+                          assert s["source_skip"]==raw[stop]-raw[start-1]-128
+                      else:
+                          assert s["source_skip"] is None
+                      if s["xruns"] and s["xruns"]["deliveries"]:
+                          for k,delta in s["xruns"]["deliveries"].items():
+                              if delta is None:
+                                  continue
+                              parts=[e["delivery"][k] for e in route["events"] if start<=e["packet"]<stop]
+                              assert len(parts)==stop-start and sum(a for a,b in parts)==sum(b for a,b in parts)==delta
+
+              from collections import Counter
+              buckets=Counter()
+              for t,r in zip(rows,checked,strict=True):
+                  tracks=t.get("cycles",t.get("packets"))
+                  m=tracks["microphone"]["gaps"]
+                  s=tracks["system"]["gaps"]
+                  trace=t["numbered_returns"]
+                  mute={q["packet"]:q["mask"] for q in trace["zero_reads"]["packets"]}
+                  refused={q["packet"] for q in t["rejections"]["system"]["rows"]}
+                  if r["route"]["status"]!="observed":
+                      continue
+                  events=[e for e in r["route"]["events"] if e["gap"]]
+                  for g,e in zip(s,events,strict=True):
+                      ctx=e["context"]
+                      p=e["packet"]
+                      assert [ctx["return_mask"],ctx["following_mask"]]==[mute.get(i,0) if i<trace["packets"] else None for i in (p,p+1)]
+                      assert ctx["following_rejected"]==(p+1 in refused)
+                      assert ctx["microphone_candidates"]==[i for i,q in enumerate(m) if [q["start"],q["frames"]]==[g["start"],g["frames"]]]
+                      assert ctx["frames"]==g["frames"] and ctx["shared"]==g["shared_frames"]
+                      if e["delivery"] is not None:
+                          v=e["delivery"]
+                          buckets[(g["frames"],len(ctx["microphone_candidates"]),ctx["shared"],ctx["return_mask"],ctx["following_mask"],tuple(v["monitor"]),tuple(v["source"]))]+=1
+              print("::notice::by width "+str(buckets)[:1600])
+              for t,r in zip(rows,checked,strict=True):
+                  trans=r["route"]
+                  if trans["status"]!="observed":
+                      continue
+                  raw=t["numbered_returns"]["route"]
+                  all_events={e["packet"]:e for e in trans["events"]}
+                  for e,src in zip(trans["events"],raw["events"],strict=True):
+                      assert "timing" in src
+                      assert len(e["timing"])==len(src["timing"])
+                      for point,original in zip(e["timing"],src["timing"],strict=True):
+                          assert point["offset"]==original["offset"]
+                          for sample,stored in zip(point["samples"],original["samples"],strict=True):
+                              for node,v in sample.items():
+                                  assert all(v[k]==x for k,x in stored[node].items())
+                                  valid=v["finished"] and v["state"]=="ordered" and v["signal_state"] in {"current","previous"}
+                                  assert bool(valid)==("finish_in_cycle_ns" in v)
+                                  if valid:
+                                      ns=v["signal_in_cycle_ns"]+v["wake_ns"]+v["work_ns"]
+                                      assert ns==v["finish_in_cycle_ns"] and v["past_period"]==(ns>=2666667)
+                  report=[]
+                  for run in r["silence"]:
+                      if run["packet"]==0 or run.get("timing") is None:
+                          continue
+                      first=run["packet"]
+                      span=[all_events[p] for p in range(first,first+run["packets"])]
+                      groups=run["timing"]
+                      def read(e,at):
+                          return next((g["samples"] for g in e["timing"] if g["offset"]==at),[])
+                      for name,items in [("prior",[read(span[0],-span[0]["step"])]),("deliveries",[read(e,0) for e in span]),("next_period",[read(span[-1],128)])]:
+                          summary=groups[name]
+                          single=[item[0] for item in items if len(item)==1]
+                          assert summary["unique"]==len(single)
+                          assert summary["repeated"]==sum(len(item)>1 for item in items)
+                          assert summary["missing"]+summary["repeated"]+len(single)==len(items)
+                          for node,s in summary["nodes"].items():
+                              actual=[v[node] for v in single]
+                              assert s["stale"]==sum(v["state"]=="wake_before_signal" for v in actual)
+                              assert s["not_triggered"]==sum(v["state"]=="not_triggered" for v in actual)
+                              for field,count,peak in [("wake_ns","wakes","max_wake_ns"),("finish_in_cycle_ns","completed","max_finish_ns")]:
+                                  measured=[v[field] for v in actual if v.get(field) is not None]
+                                  assert len(measured)==s[count] and max(measured,default=None)==s[peak]
+                      report.append((first,run["packets"],[(g["nodes"]["playback"]["stale"],g["nodes"]["playback"]["completed"],g["nodes"]["playback"]["max_wake_ns"]) for g in groups.values()]))
+                  print("::notice::timing "+str((r["take"],report))[:1550])
+              for t,r in zip(rows,checked,strict=True):
+                  cuts=[]
+                  cut=-1600
+                  for f in t["files"][:-1]:
+                      cut+=1024*f["audio_packets"]
+                      cuts.append(cut)
+                  tracks=t.get("cycles") or t["packets"]
+                  received=r["zero_reads"]["longest_received"]
+                  hold=r["hold"]["zero_edges"]
+                  print("::notice::longest",received)
+                  n=0
+                  for run,v in zip(r["silence"],r["aac_silence"],strict=True):
+                      assert run["packet"]==v["packet"]
+                      length=128*run["packets"]
+                      controls=True
+                      for k,d in [("before",-1),("during",0),("after",1)]:
+                          start=run["position"]+length*d
+                          sample=v[k]
+                          if start<0 or start+length>2880000:
+                              assert sample is None
+                              controls=False
+                              continue
+                          assert sample["start"]==start and sample["frames"]==length
+                          frames=set(range(start,start+length))
+                          restart=sum(any(c<=i<c+1024 for c in cuts) for i in frames)
+                          assert restart==sample["restart_frames"]
+                          controls &= restart==0
+                          for name in ("system","microphone"):
+                              lost=sum(any(s["start"]<=i<s["start"]+s["frames"] for s in tracks[name]["losses"]) for i in frames)
+                              assert sample["missing"][name]==lost
+                              controls &= not lost
+                          controls &= not any(q["packet"]!=run["packet"] and q["position"]<start+length and start<q["position"]+128*q["packets"] for q in r["silence"])
+                      if abs(run["position"]-1200000)<4800:
+                          n+=1
+                          p=run["packet"]
+                          print("::notice::overlap",p,length,sum(q["overlap"] for q in hold if p<=q["packet"]<p+run["packets"] and q["overlap"]))
+                      else:
+                          continue
+                      if controls and run["read"]["both"]==length:
+                          for c in (0,1):
+                              for key in ("system","microphone"):
+                                  a,b,z=[v[k]["channels"][c][key] for k in ("before","during","after")]
+                                  if min(a,z)>.01:
+                                      print("::notice::levels",r["take"],v["packet"],c,key,round(2*b/(a+z),6),[round(x,6) for x in (a,b,z)])
+                  assert n>=1
+          except Exception:
+              for line in traceback.format_exc().splitlines()[-8:]:
+                  print("::error::"+line[:220])
+              raise
+          PY
