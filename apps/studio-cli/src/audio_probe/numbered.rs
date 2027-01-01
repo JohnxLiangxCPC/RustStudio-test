@@ -6,6 +6,8 @@ mod mixed;
 #[cfg(test)]
 mod playout;
 mod runs;
+#[cfg(test)]
+mod switch;
 use std::io::{self, Write};
 
 const LIMIT: usize = 64;
