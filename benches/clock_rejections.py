@@ -144,6 +144,44 @@ def repeat_summary(text, name, sizes):
     return result
 
 
+def gap_admission(text, name, sizes, count, rows, omitted):
+    """Check prior, returning and following pushes against the independent rejection prefix."""
+    from probe_relink import gap_late_pairs, late_bins
+
+    underrun, = re.findall(rf"^{name} missing frames: expired \d+, holes \d+, underrun (\d+)$", text, re.M)
+    late = late_bins(text, name, int(underrun))
+    pairs = gap_late_pairs(text, name, dict(jumps=count, late=late))
+    last = max(rows, default=-1)
+    tail = {}
+    result = []
+    for pair in pairs:
+        packet = pair["packet"]
+        item = dict(packet=packet)
+        for field, offset in (("prior", -1), ("next", 0), ("following", 1)):
+            number = packet + offset
+            if (field in pair) != (number < sizes["packets"]):
+                raise ValueError("gap neighbors disagree with input length")
+            if field not in pair:
+                continue
+            bins = pair[field]
+            refused = bins is None
+            if omitted and number > last:
+                # A delivery can have multiple roles across consecutive gaps.
+                tail[number] = refused
+                evidence = "unknown"
+            else:
+                if refused != (number in rows):
+                    raise ValueError("gap decision disagrees with clock rejections")
+                evidence = "matched" if refused else "absent"
+            item["returning" if field == "next" else field] = dict(
+                accepted=not refused, late_frames=None if refused else sum(bins), rejection=evidence)
+        result.append(item)
+    known = sum(tail.values())
+    if not 0 <= omitted-known <= sizes["packets"]-1-last-len(tail):
+        raise ValueError("gap decisions disagree with omitted rejections")
+    return result
+
+
 def annotate(text, name, sizes, track, stamps, lower, upper):
     rows, result = rejected(text, name, sizes)
     pairs, _ = gap_history(text, name)
@@ -171,6 +209,8 @@ def annotate(text, name, sizes, track, stamps, lower, upper):
                            rows, result["omitted"])
     if repeats is not None:
         result["repeated_returns"] = repeats
+    if f"{name} gap late:" in text or f"{name} gap following:" in text:
+        result["gap_packets"] = gap_admission(text, name, sizes, len(packets), rows, result["omitted"])
     result["rows"] = []
     for packet, (row, cycle) in rows.items():
         # A repeated raw position may already be covered by accepted PCM.

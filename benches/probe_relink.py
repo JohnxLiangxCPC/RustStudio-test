@@ -249,6 +249,70 @@ def check_gap_timing(output, diagnostics, name, label, stats, missing):
         raise ValueError("unexpected timing advice")
 
 
+def gap_late_pairs(output, name, stats):
+    """Verify adjacent packets and successors without double-counting a shared packet."""
+    count = stats["jumps"]
+    packets, = re.findall(rf"^{name} input: (\d+) packets,", output, re.M)
+    rows = [line for line in output.splitlines() if line.startswith(f"{name} gap late:")]
+    following = [line for line in output.splitlines() if line.startswith(f"{name} gap following:")]
+    native = re.findall(rf"^{name} gap native: (\d+) packet (\d+) driver ", output, re.M)
+    consumers = re.findall(rf"^{name} gap handoff: (\d+) prior producer \d+ ns consumer (\d+) ns, "
+                           r"next held \d+ ns producer \d+ ns consumer (\d+) ns$", output, re.M)
+    intervals = stats.get("intervals_ns")
+    if intervals is None:
+        _, intervals = trace_intervals(output, name, count)
+    if not len(rows) == len(following) == len(native) == len(consumers) == len(intervals) == count:
+        raise ValueError("incomplete late packet pairs")
+    pattern = r"(accepted|rejected) \[(\d+), (\d+), (\d+)\]"
+    seen = {}
+    result = []
+    last = 0
+
+    def remember(number, match, group):
+        bins = [int(match[k]) for k in range(group + 1, group + 4)]
+        value = bins if match[group] == "accepted" else None
+        if (value is None and any(bins)) or seen.setdefault(number, value) != value:
+            raise ValueError("conflicting late packet counts")
+        return value
+
+    for i, line in enumerate(rows):
+        index, packet = map(int, native[i])
+        handoff, before, after = map(int, consumers[i])
+        match = re.fullmatch(rf"{name} gap late: {i} packet {packet} prior {pattern}, next {pattern}, "
+                             r"dispatch interval (\d+) ns", line)
+        if not match or not (last < packet < int(packets)) or i != index or i != handoff:
+            raise ValueError("unmatched late packet pair")
+        dispatch = int(match[9])
+        if dispatch + after - before != intervals[i][2]:
+            raise ValueError("dispatch and delivery disagree")
+        pair = dict(packet=packet, dispatch_ns=dispatch, prior=remember(packet - 1, match, 1),
+                    next=remember(packet, match, 5))
+        prefix = f"{name} gap following: {i} "
+        if packet + 1 == int(packets):
+            if following[i] != prefix + "unavailable":
+                raise ValueError("unexpected successor after final packet")
+        else:
+            successor = re.fullmatch(rf"{prefix}packet {packet + 1} {pattern}", following[i])
+            if not successor:
+                raise ValueError("missing or misaligned successor")
+            pair["following"] = remember(packet + 1, successor, 1)
+        last = packet
+        result.append(pair)
+    for i, total in enumerate(stats["late"]):
+        if sum(bins[i] for bins in seen.values() if bins is not None) > total:
+            raise ValueError("late pairs exceed corrected input counts")
+    return result
+
+
+def late_bins(output, name, underrun):
+    counts, = re.findall(rf"^{name} late after underrun: (\d+) frames, behind cursor "
+                         r"1\.\.=480 (\d+), 481\.\.=2400 (\d+), 2401\.\.=9600 (\d+)$", output, re.M)
+    total, near, middle, far = map(int, counts)
+    if total != near + middle + far or total > underrun:
+        raise ValueError("invalid late input coverage")
+    return [near, middle, far]
+
+
 def repeated_spans(output, row, name, missing, runs, offsets):
     """Require each reconnected input jump to explain one complete mixer gap."""
     count = row[name]["jumps"]

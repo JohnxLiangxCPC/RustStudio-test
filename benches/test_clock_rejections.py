@@ -2,7 +2,7 @@
 from collections import Counter
 import unittest
 
-from clock_rejections import annotate, correlate, packet_rejections, rejected, repeat_count
+from clock_rejections import annotate, correlate, gap_admission, packet_rejections, rejected, repeat_count
 
 
 class RejectionTests(unittest.TestCase):
@@ -36,6 +36,52 @@ system clock rejection: packet 4 starts 192 for 128 frames, cycle 48256, steps s
                               ("offset 0, cycle", "offset 1, cycle"), ("rejected", "reset")):
             with self.subTest(before=before), self.assertRaisesRegex(ValueError, "length trace"):
                 rejected(original+"\n"+changes.replace(before, after), "system", sizes)
+
+    decisions = """
+system input: 9 packets, forward gaps 1
+system missing frames: expired 0, holes 128, underrun 4
+system late after underrun: 4 frames, behind cursor 1..=480 4, 481..=2400 0, 2401..=9600 0
+system gap buffer: 0 prior 128 frames held 1 ns, next dequeue 5 ns after return
+system gap handoff: 0 prior producer 2 ns consumer 1 ns, next held 3 ns producer 1 ns consumer 2 ns
+system gap late: 0 packet 4 prior rejected [0, 0, 0], next rejected [0, 0, 0], dispatch interval 7 ns
+system gap following: 0 packet 5 accepted [4, 0, 0]"""
+
+    def test_rejected_return_and_late_successor_preserve_independent_evidence(self):
+        def read(data):
+            return annotate(self.text+data, "system", self.sizes, self.track, None, None, None)
+
+        row, = read(self.decisions)["gap_packets"]
+        self.assertEqual(row["packet"], 4)
+        self.assertEqual(row["prior"], row["returning"])
+        self.assertEqual(row["returning"], dict(accepted=False, late_frames=None, rejection="matched"))
+        self.assertEqual(row["following"], dict(accepted=True, late_frames=4, rejection="absent"))
+        for old, new in (("prior rejected", "prior accepted"), ("next rejected", "next accepted"),
+                         ("accepted [4", "rejected [0"), ("accepted [4", "accepted [5"),
+                         ("interval 7", "interval 6"), ("following: 0", "following: 1")):
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                read(self.decisions.replace(old, new))
+
+    def test_omissions_bound_unique_refusals_and_available_slots(self):
+        data = self.text + self.decisions
+        def verify(text, n):
+            return gap_admission(text, "system", self.sizes, 1, {2: None}, n)
+
+        for omitted in (2, 5):
+            row, = verify(data, omitted)
+            self.assertEqual(row["returning"]["rejection"], "unknown")
+            self.assertFalse(row["returning"]["accepted"])
+            self.assertEqual(row["following"]["rejection"], "unknown")
+        for n in (1, 6):
+            with self.assertRaisesRegex(ValueError, "omitted rejections"):
+                verify(data, n)
+
+    def test_final_return_has_no_assumed_successor(self):
+        data = (self.text+self.decisions).replace("9 packets", "5 packets").replace(
+            "packet 5 accepted [4, 0, 0]", "unavailable")
+        report = annotate(data, "system", dict(self.sizes, packets=5), self.track, None, None, None)
+        self.assertNotIn("following", report["gap_packets"][0])
+        with self.assertRaisesRegex(ValueError, "input length"):
+            annotate(data, "system", self.sizes, self.track, None, None, None)
 
     def test_duplicate_tick_and_empty_span_do_not_imply_lost_packet(self):
         report = annotate(self.text, "system", self.sizes, self.track, Counter({48000: 3}), 47900, 49000)
