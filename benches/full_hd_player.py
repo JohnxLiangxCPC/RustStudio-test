@@ -42,6 +42,40 @@ def schedule_report(points, *, player_first=False):
                 ("before", first, "during", second, "after"), rows, strict=True)]
 
 
+def verify_admission(text, name, sizes, boundaries):
+    """Match changes to the bounded rejection prefix and the device report."""
+    import re
+    from clock_rejections import rejected
+    from probe_packets import attach_packets
+
+    rows, tail = rejected(text, name, sizes)
+    resets, = re.findall(rf"^{name}: .* resyncs (\d+), rejected ", text, re.M)
+    track = dict(resyncs=int(resets), coverage=dict(accepted=sizes["raw"]-sizes["rejected_frames"]))
+    gaps, = re.findall(rf"^{name} input: \d+ packets, forward gaps (\d+),", text, re.M)
+    track["timestamp_gaps"] = int(gaps)
+    attach_packets(track, text, name, sizes["packets"], len(rows)+tail["omitted"], False)
+    trace = track["packet_transitions"]
+    if trace["omitted"]:
+        raise ValueError("incomplete transition trace")
+    for edge, event in zip(boundaries, trace["events"], strict=True):
+        if (edge["size"] != event["after"] or any(edge[k] != event[k] for k in
+                ("packet", "offset", "wait_ns", "clock", "marked", "corrected"))):
+            raise ValueError("packet transition differs from device report")
+        index = event["packet"]
+        if index in rows:
+            row, _ = rows[index]
+            if (event["clock"] != "rejected" or row["frames"] != event["after"]
+                    or row["start"] != edge["start"] or row["start_step"] != event["before"]+event["offset"]):
+                raise ValueError("inconsistent rejection at packet transition")
+            edge["rejection"] = "matched"
+        elif tail["omitted"] and index > max(rows):
+            edge["rejection"] = "unknown"
+        elif event["clock"] == "rejected":
+            raise ValueError("missing rejection at packet transition")
+        else:
+            edge["rejection"] = "absent"
+
+
 def analyze(records, points, frames, sizes, text, *, baseline=512, player_first=False):
     """Check the counter at both sides of each change and retain relative times only."""
     windows = [(a[1], b[0]) for a, b in zip(points[::2], points[1::2], strict=True)]
@@ -56,6 +90,8 @@ def analyze(records, points, frames, sizes, text, *, baseline=512, player_first=
                               profile=switch_summary(cycles, node, windows, result["switch"]))
     check_packet_order(text, result, observed)
     size_clocks(text, result)
+    for name in INPUTS:
+        verify_admission(text, name, sizes[name], result[name]["boundaries"])
     return result
 
 
