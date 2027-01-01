@@ -55,6 +55,7 @@ def review_take(text, take, graph, records, points, paired, changes, expected):
     from full_hd_capture import input_sizes
     from full_hd_cycles import summarize
     from full_hd_schedule import attach
+    from lite_input_returns import verify
     from lite_player_route import observe
 
     lower, upper = points[0][1], points[-1][0]
@@ -68,6 +69,7 @@ def review_take(text, take, graph, records, points, paired, changes, expected):
     tracks = summarize(text, records, worker, lower, upper, frames, graph["Dummy-Driver"][0])
     result = dict(worker=worker, cycles=tracks, input_sizes=sizes,
                   rejections=correlate(text, sizes, tracks, records, lower, upper))
+    result["recovered_wait"] = verify(text, frames)
     result["route"] = observe(text, records, graph, lower, upper, changes, tracks)
     attach(result, paired["timeline"], points, text)
     result["paired_workers"]["sampler"] = paired["sampler"]

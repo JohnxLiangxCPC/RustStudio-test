@@ -554,6 +554,9 @@ def review(row, text, first, saved, inspect):
         for key, part in (("archived", first_report), ("saved", retry_report)):
             if "Lite Playout after" in text or "Lite Peak playout" in text:
                 row[key]["playout"] = playout_delay(part, row[key]["submitted"], key == "archived")
+            if row.get("return_tones"):
+                from lite_input_returns import verify as verify_inputs
+                row[key]["coverage_wait"] = verify_inputs(part, row[key]["submitted"]*1600)
             locations = [s for s in part.splitlines() if s.startswith("Lite Longest recovered wait")]
             if locations:
                 match = re.fullmatch(

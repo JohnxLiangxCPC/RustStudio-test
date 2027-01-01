@@ -1759,6 +1759,7 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if row.get("trace_player"):
                 from lite_player_trace import Trace
                 audio["RUSTSTUDIO_PRIVATE_TRACE_GAPS"] = "1"
+                audio.update(RUSTSTUDIO_PRIVATE_TONES="1", RUSTSTUDIO_PRIVATE_MIX_RUNS="1")
                 trace = Trace(start, audio, audio_server)
             proc = launch(2, ["lite-repeat", folder], log)
             def set_period(frames):
@@ -1891,7 +1892,8 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             if edited:
                 audio["RUSTSTUDIO_PRIVATE_AAC_PREROLL"] = "1"
             if row.get("return_tones"):
-                audio.update(RUSTSTUDIO_PRIVATE_RETURN_TONES="1", RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING="1")
+                audio.update(RUSTSTUDIO_PRIVATE_RETURN_TONES="1", RUSTSTUDIO_PRIVATE_CHECK_WORKER_TIMING="1",
+                             RUSTSTUDIO_PRIVATE_MIX_RUNS="1")
             if row.get("packet_edges") or row.get("repeat") or row.get("return_tones"):
                 if row.get("packet_edges") and not profile:
                     raise ValueError("missing packet edge profiler")
