@@ -697,7 +697,9 @@ impl Stats {
 
     pub(super) fn snapshot(&self) -> crate::GraphGaps {
         crate::GraphGaps {
-            packet_endpoints: self.previous.map(|last| [self.first_packet_frames, last.frames]),
+            packet_endpoints: self
+                .previous
+                .map(|last| [self.first_packet_frames, last.frames]),
             gap_runs: self.gap_runs,
             longest_gap_run: self.longest_gap_run,
             gap_packets: self.gap_packets,
@@ -1152,7 +1154,11 @@ impl Stats {
             .as_ref()
             .and_then(|_| current.scheduler_since(&prior));
         let wait_ns = scheduler.map(|timing| timing.runnable_wait_ns);
-        let predecessor = if self.trace.as_ref().is_some_and(|trace| trace.len() < MAX_GAPS) {
+        let predecessor = if self
+            .trace
+            .as_ref()
+            .is_some_and(|trace| trace.len() < MAX_GAPS)
+        {
             self.preceding_edge.replace(Predecessor {
                 frames: length,
                 offset: i128::from(first) - i128::from(start) - i128::from(length),
@@ -1186,7 +1192,10 @@ impl Stats {
         // forward gap, including those beyond the optional interval trace.
         self.gap_packets.observe(length, timestamp - length);
         if let Some(tail) = &mut self.tone_tail
-            && self.trace.as_ref().is_some_and(|rows| rows.len() == MAX_GAPS)
+            && self
+                .trace
+                .as_ref()
+                .is_some_and(|rows| rows.len() == MAX_GAPS)
         {
             tail.record(self.packets - 1, &prior, &current, wait_ns, poll.as_ref());
         }
@@ -1587,7 +1596,8 @@ impl Stats {
                     };
                     // Both events use the same monotonic bracket. Do not infer
                     // their timing from the most recent profiler snapshot.
-                    let dequeued = interval.dispatch[1] - interval.next.producer - interval.next.hold;
+                    let dequeued =
+                        interval.dispatch[1] - interval.next.producer - interval.next.hold;
                     let delivered = interval.dispatch[1] + interval.next.consumer;
                     let (a, b) = anchor.offset(dequeued, interval.after);
                     let (c, d) = anchor.offset(delivered, interval.after);
@@ -2182,7 +2192,9 @@ mod tests {
         stats.write_deliveries(&mut out, "mic", 0).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.matches("stereo silence").count(), 1);
-        assert!(text.contains("mic longest retained stereo silence: packet 1 count 1, start 480 frames 128."));
+        assert!(text.contains(
+            "mic longest retained stereo silence: packet 1 count 1, start 480 frames 128."
+        ));
     }
 
     #[test]
@@ -2697,7 +2709,9 @@ mod tests {
         let mut report = Vec::new();
         stats.write_report(&mut report, "system", 2, 0).unwrap();
         let text = String::from_utf8(report).unwrap();
-        let mut lines = text.lines().filter(|s| s.starts_with("system pause return:"));
+        let mut lines = text
+            .lines()
+            .filter(|s| s.starts_with("system pause return:"));
         let parts: Vec<_> = lines.next().unwrap().split_whitespace().collect();
         assert!(lines.next().is_none());
         assert_eq!(parts[3], "1");
@@ -2729,12 +2743,13 @@ mod tests {
             let mut first = 0;
             for i in 0..=70 {
                 if i != 0 {
-                    first += 480 + match i {
-                        1 => 96,
-                        2 => 2048,
-                        70 => 960,
-                        _ => 480,
-                    };
+                    first += 480
+                        + match i {
+                            1 => 96,
+                            2 => 2048,
+                            70 => 960,
+                            _ => 480,
+                        };
                 }
                 let mut edge = Stats::test_boundary(time(first, first * 2), first, 480);
                 edge.native.reasons = match i {
@@ -2799,7 +2814,9 @@ mod tests {
                 text.matches("system pause return:").count(),
                 if traced { MAX_GAPS - 2 } else { 0 }
             );
-            assert!(text.contains("system pause markers: 68 of 70 forward gaps with a stream pause"));
+            assert!(
+                text.contains("system pause markers: 68 of 70 forward gaps with a stream pause")
+            );
             assert!(text.contains("system pause gap frames: 32880 raw frames before mixing"));
             assert_eq!(
                 text.contains("system raw gap stream pauses: 68 of 70 gaps"),
@@ -3218,7 +3235,9 @@ mod tests {
         stats.observe(time(1960, 3920), 1860, 480);
         for (origin, expected) in [(500, -500), (1200, 200)] {
             let mut out = Vec::new();
-            stats.write_report(&mut out, "microphone", 1, origin).unwrap();
+            stats
+                .write_report(&mut out, "microphone", 1, origin)
+                .unwrap();
             let line = format!("Mix anchor microphone: {expected} frames from first gap cycle");
             assert!(String::from_utf8(out).unwrap().lines().any(|s| s == line));
         }

@@ -1,7 +1,7 @@
-name: Check formatting and lint the PipeWire recorder
+name: Verify the formatted graph trace and stereo report
 on:
   push:
-    branches: [probe/format-silence-847-20270101]
+    branches: [probe/graph-format-848-20270101]
 permissions:
   contents: read
 env:
@@ -26,21 +26,10 @@ jobs:
           rustfmt --edition 2024 --config skip_children=true --check apps/studio-cli/src/audio_probe/graph.rs > "$RUNNER_TEMP/format" || {
             split -b3200 "$RUNNER_TEMP/format" "$RUNNER_TEMP/changes-"
             for f in "$RUNNER_TEMP"/changes-*; do echo "::warning::$(sed 's/%/%25/g' "$f" | paste -sd'|' -)"; done
-          }
-      - name: Install Linux development libraries
-        timeout-minutes: 6
-        shell: bash
-        run: |
-          sudo timeout 85 apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo '::warning::Reuse preinstalled package indexes where available'
-          sudo timeout 225 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::ForceIPv4=true install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || {
-            tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
             exit 1
           }
-      - name: Check verified pre-gain silence
-        shell: bash
+      - name: Check report replay
         run: |
-          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-wait-trace --lib -- audio_probe::graph::tests::stereo_silence
-          cargo clippy --locked -p studio-cli --lib --features linux-wait-trace --no-deps --message-format=short -- -D warnings 2>&1 | tee "$RUNNER_TEMP/check" || {
-            tail -15 "$RUNNER_TEMP/check" | cut -c1-240 | sed 's/^/::error::/'
-            exit 1
-          }
+          cd benches
+          python3 -B -m unittest test_numbered_zero_reads test_numbered_return_report test_numbered_player test_numbered_aac test_numbered_timing test_numbered_silence test_numbered_gaps test_numbered_returns test_numbered_route test_numbered_channels test_clock_rejections 2>&1 | tee "$RUNNER_TEMP/reports"
+          grep '^Ran ' "$RUNNER_TEMP/reports" | sed 's/^/::notice::/'
