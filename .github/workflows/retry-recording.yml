@@ -1,7 +1,7 @@
 name: Replay loaded numbered measurements against retained clock rejections
 on:
   push:
-    branches: [probe/replay-numbered-807-20270101]
+    branches: [probe/numbered-verified-808-20270101]
 permissions:
   contents: read
   checks: read
@@ -61,7 +61,6 @@ jobs:
                   assert ("coverage" in r)==False
                   if r["events"]:
                       print("::notice::source order "+str((r["take"],r["events"]))[:1200])
-                  if "coverage" in r:
                   assert len(t["files"])==7 and sum(f["video_packets"] for f in t["files"])==1801
                   trace=t["numbered_returns"]
                   assert t["input_sizes"]["system"]["packets"]==r["packets"]==trace["packets"]
@@ -164,7 +163,6 @@ jobs:
                   assert ("coverage" in r)==True
                   if r["events"]:
                       print("::notice::source order "+str((r["take"],r["events"]))[:1200])
-                  if "coverage" in r:
                   assert len(t["files"])==7 and sum(f["video_packets"] for f in t["files"])==1801
                   trace=t["numbered_returns"]
                   assert t["input_sizes"]["system"]["packets"]==r["packets"]==trace["packets"]
@@ -267,7 +265,6 @@ jobs:
                   assert ("coverage" in r)==True
                   if r["events"]:
                       print("::notice::source order "+str((r["take"],r["events"]))[:1200])
-                  if "coverage" in r:
                   assert len(t["files"])==7 and sum(f["video_packets"] for f in t["files"])==1801
                   trace=t["numbered_returns"]
                   assert t["input_sizes"]["system"]["packets"]==r["packets"]==trace["packets"]
