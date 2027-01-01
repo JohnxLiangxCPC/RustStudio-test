@@ -1,7 +1,7 @@
 name: Measure private playback wakes at spontaneous silent packets and input gaps
 on:
   push:
-    branches: [probe/route-load-833-20270101]
+    branches: [probe/wake-load-834-20270101]
 permissions:
   contents: read
 env:

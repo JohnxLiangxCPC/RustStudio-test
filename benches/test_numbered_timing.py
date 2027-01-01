@@ -72,8 +72,10 @@ class WakeTimes(TestCase):
     def test_nonforward_clocks_and_unobserved_edges(self):
         self.assertEqual(offsets(0), [-128, 0, 128])
         raw = profile()
-        raw[2]["id"] = 12  # outside observation
-        event, totals = trial(raw)
+        raw[2]["id"] = 12  # The lower endpoint still belongs to the validated interval.
+        with self.assertRaisesRegex(ValueError, "driver timing"):
+            trial(raw)
+        event, totals = trial(profile())
         event["timing"] = []
         with self.assertRaises(ValueError):
             check(event, totals, ROLES)
