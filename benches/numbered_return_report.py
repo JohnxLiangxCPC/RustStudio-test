@@ -1,0 +1,86 @@
+"""Compare the source order of a rejected repeat with its independent mixer history."""
+import argparse
+import json
+from pathlib import Path
+
+from capture_slice_xruns import number, repeat_samples, post_start
+from numbered_returns import FRAMES, PACKET
+
+
+def signal(labels):
+    """Intersect source labels, not mix timestamps. Every result is local."""
+    prior, returned, rejected, following = labels
+    for label in labels:
+        if label is not None and number(label)+PACKET > FRAMES:
+            raise ValueError("outside numbered recording")
+
+    def step(a, b):
+        return None if a is None or b is None else b-a
+
+    def overlap(a, b):
+        distance = step(a, b)
+        return None if distance is None else max(0, PACKET-abs(distance))
+
+    # The next 128 labels after the prior packet need not be in either
+    # delivery. Never extend this reference range by the rejected duration.
+    expected = prior + PACKET if prior is not None else None
+    a, b = overlap(expected, returned), overlap(expected, rejected)
+    distinct = None
+    if a is not None and b is not None:
+        both = max(0, min(expected, returned, rejected)+PACKET-max(expected, returned, rejected))
+        distinct = b-both
+    return dict(steps=[step(prior, returned), step(returned, rejected), step(rejected, following)],
+                return_to_following=step(returned, following),
+                pair_overlap=overlap(returned, rejected),
+                next_labels=dict(returned=a, rejected=b, rejected_only_in_pair=distinct))
+
+
+def compare(take):
+    stats = take["input_sizes"]["system"]
+    data = take["numbered_returns"]
+    checked = repeat_samples(take, "system")
+    if (not 0 < number(data["verified"]) <= number(data["packets"]) == number(stats["packets"])
+            or len(data["events"]) > 64 or checked["events"] and checked["positions"] is None):
+        raise ValueError("inconsistent system numbering or missing repeat trace")
+    rejected = {r["packet"] for r in take["rejections"]["system"]["rows"]}
+    events = []
+    known = {}
+    for event, row in zip(checked["events"], data["events"], strict=True):
+        packet = number(row["packet"])
+        if packet != event["packet"]:
+            raise ValueError("numbered event does not match rejected packet")
+        labels = row["labels"]
+        if not isinstance(labels, list) or len(labels) != 4:
+            raise ValueError("invalid numbered event")
+        for i, value in enumerate(labels, packet-2):
+            if i > packet and (i in rejected or i == data["packets"]):
+                if value is not None:
+                    raise ValueError("unexpected following label")
+                continue
+            if known.setdefault(i, value) != value:
+                raise ValueError("conflicting labels for one delivery")
+        events.append(dict(**event, labels=labels, **signal(labels)))
+    verified = sum(label is not None for label in known.values())
+    if verified > data["verified"] or len(known)-verified > data["packets"]-data["verified"]:
+        raise ValueError("label counts disagree with event history")
+    return dict(verified=data["verified"], packets=data["packets"], positions=checked["positions"], events=events)
+
+
+def report(takes):
+    results = []
+    for take, row in zip(takes, post_start(takes), strict=True):
+        counts = (dict(zip(("system", "microphone"), take["worker"]["xruns"], strict=True))
+                  if row["continuous_clock"] else row.get("interval_xruns"))
+        base = {k: row[k] for k in ("take", "mode", "continuous_clock", "missing", "shared", "rates")}
+        results.append(dict(**base, interval_xruns=counts, **compare(take)))
+    return results
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(report(json.loads(args.report.read_bytes())["takes"]), indent=2))
+    except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
+        parser.error(str(exc))
