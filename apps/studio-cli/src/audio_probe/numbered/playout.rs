@@ -7,7 +7,7 @@ use crate::playout::Audio;
 use studio_core::audio::{ClockedInput, FRAMES, RejectionStats};
 use studio_media::Stereo;
 
-const WINDOW: usize = 4800;
+const WINDOW: usize = 10 * FRAMES;
 const SIZE: usize = 128;
 const GAP: usize = 2_096_812 % WINDOW;
 const RETURN: usize = GAP + SIZE;
@@ -99,6 +99,13 @@ fn mixer_deadline_includes_the_tail_carried_into_the_next_picture() {
             let consumed = cursor > GAP;
             let stats = &mixer.stats.dispatch;
             assert_eq!(stats.rejected_repeat_after_gap, 1);
+            assert_eq!(stats.repeat_windows.intact, u64::from(!consumed));
+            assert_eq!(stats.repeat_windows.open, if consumed { 0 } else { 128 });
+            assert_eq!(stats.repeat_windows.occupied, 0);
+            assert_eq!(
+                stats.repeat_windows.unavailable,
+                if consumed { 128 } else { 0 }
+            );
             assert_eq!(
                 stats.repeat_positions,
                 Some(if consumed { [0, 0, 128] } else { [0, 128, 0] })

@@ -1,7 +1,7 @@
-name: Check numbered source orders across real mixer and picture deadlines
+name: Check unread gaps across the playback boundary in both workspace profiles
 on:
   push:
-    branches: [probe/replay-mix-809-20270101]
+    branches: [probe/repeat-window-810-20270101]
 permissions:
   contents: read
 env:
@@ -30,10 +30,26 @@ jobs:
             tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
             exit 1
           }
-      - name: Check admitted source order and read boundaries
+      - name: Run the opt-in worker isolation check
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-platform --features linux-pipewire --lib -- short_audio_slice_is_thread_local --ignored --test-threads=1
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+      - name: Check numbered system deliveries
         shell: bash
         run: |
           rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/numbered.rs
           python3 .github/cargo-check.py test --locked -p studio-cli --features linux-wait-trace --lib -- audio_probe::numbered
-          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-wait-trace --lib -- rejected_repeat_after_gap
+          rustfmt --edition 2024 --check apps/studio-cli/src/audio_probe/repeat_window.rs
+          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-pipewire --lib -- audio_probe::repeat_window
           python3 .github/cargo-check.py test --locked -p studio-core --lib -- audio::
+          cargo clippy --locked -p studio-cli --lib --features linux-wait-trace --no-deps --message-format=short -- -D warnings 2>&1 | tee "$RUNNER_TEMP/check" || {
+            tail -15 "$RUNNER_TEMP/check" | cut -c1-240 | sed 's/^/::error::/'
+            exit 1
+          }

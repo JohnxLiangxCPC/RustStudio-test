@@ -15,6 +15,8 @@ mod numbered;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod pulse_loss;
 #[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
+mod repeat_window;
+#[cfg(all(target_os = "linux", feature = "linux-pipewire"))]
 mod private_tones;
 #[cfg(any(
     test,
@@ -792,6 +794,7 @@ struct Dispatch {
     rejected: Option<studio_core::audio::RejectionStats>,
     // Equal, different and unavailable stereo frames at rejection time.
     repeat_positions: Option<[u64; 3]>,
+    repeat_windows: repeat_window::Windows,
     #[cfg(feature = "linux-wait-trace")]
     numbered: Option<numbered::Trace>,
     graph: graph::Stats,
@@ -871,6 +874,7 @@ impl EndpointStats {
                     out,
                     "{name} rejected repeat positions: {equal} equal, {different} different, {unavailable} unavailable"
                 )?;
+                dispatch.repeat_windows.write(out, name)?;
             }
         }
         writeln!(
@@ -1079,6 +1083,12 @@ impl EndpointStats {
                         positions[0] += equal;
                         positions[1] += different;
                         positions[2] += length - equal - different;
+                        self.dispatch.repeat_windows.observe(
+                            buffer,
+                            first,
+                            length,
+                            equal + different,
+                        );
                     }
                 }
             }
