@@ -1,5 +1,7 @@
 //! Exact stereo labels for the isolated 660 Hz square wave in numbered_returns.py.
 //! Never retain PCM or infer a missing label from an adjacent packet.
+#[cfg(test)]
+mod playout;
 mod runs;
 use std::io::{self, Write};
 
