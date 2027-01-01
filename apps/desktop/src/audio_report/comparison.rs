@@ -11,6 +11,8 @@ struct Saved {
     shared: u64,
     mode: RecordingMode,
     packets: [Option<(u64, u64)>; 2],
+    // Initial length, temporary length and number of temporary raw packets.
+    returns: [Option<(u64, u64, u64)>; 2],
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
     rejected_repeats: [Option<u64>; 2],
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -101,22 +103,16 @@ fn append_worker_rates(
 
 impl Saved {
     fn capture(take: &crate::Recorder, control: &Control) -> Option<Self> {
+        let timing = take.saved_inputs.as_ref()?.each_ref().map(|i| i.timing);
         let saved = Self {
             frames: control.published_submission_frames()?,
             holes: take.published_input_holes?,
             shared: take.published_shared_holes?,
             mode: control.mode(),
-            packets: take
-                .saved_inputs
-                .as_ref()?
-                .each_ref()
-                .map(|input| input.timing.and_then(packet_range)),
+            packets: timing.map(|t| t.and_then(packet_range)),
+            returns: timing.map(|t| t.and_then(super::packet_return)),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
-            rejected_repeats: take
-                .saved_inputs
-                .as_ref()?
-                .each_ref()
-                .map(|input| input.timing.and_then(repeat_count)),
+            rejected_repeats: timing.map(|t| t.and_then(repeat_count)),
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             request: control.audio_latency() as u32,
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -185,6 +181,11 @@ impl Saved {
                     Some((size, _)) => write!(text, "{size}").unwrap(),
                     None => text.push_str("unavailable"),
                 }
+            }
+        }
+        for (name, sequence) in ["System audio", "Microphone"].into_iter().zip(self.returns) {
+            if let Some(sequence) = sequence {
+                super::append_packet_return(text, name, sequence);
             }
         }
         for (name, n) in [
@@ -264,7 +265,12 @@ impl Comparison {
         {
             return Some((previous, current));
         }
-        (before > 0 || after > 0).then_some((previous, current))
+        let temporary = previous
+            .returns
+            .into_iter()
+            .chain(current.returns)
+            .any(|s| s.is_some());
+        (before > 0 || after > 0 || temporary).then_some((previous, current))
     }
 
     pub(super) fn show(&self, ui: &mut Ui) {
@@ -543,6 +549,7 @@ mod tests {
             shared,
             mode: RecordingMode::Hd30,
             packets: [None; 2],
+            returns: [None; 2],
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
             rejected_repeats: [None; 2],
             #[cfg(all(target_os = "linux", feature = "linux-recording"))]
@@ -1184,6 +1191,36 @@ mod tests {
             Some("System up 30.00 ms/min  ·  Mic down 30.00 ms/min")
         );
         assert!(!app.audio_report().contains("System up"));
+    }
+
+    #[test]
+    fn temporary_lengths_follow_their_own_saved_input_even_without_holes() {
+        let mut app = crate::Desktop::new(false);
+        super::super::tests::finish_take(&mut app.recorder, 1);
+        let fixed = take(48_000, [0, 0], 0);
+        let mut first = fixed;
+        first.packets[0] = Some((128, 256));
+        first.returns[0] = Some((256, 128, 7));
+        let mut next = fixed;
+        next.packets[1] = Some((128, 512));
+        next.returns[1] = Some((128, 512, 1));
+        app.recorder.gap_comparison.push(Some(first));
+        app.recorder.gap_comparison.push(Some(next));
+        let text = copy_comparison(&mut app, egui::vec2(480.0, 900.0));
+        let (a, b) = text.split_once("\nLatest  ·").unwrap();
+        assert!(a.contains("System audio  ·  256 → 128 → 256 frames  ·  7 packets at 128"));
+        assert!(b.contains("Microphone  ·  128 → 512 → 128 frames  ·  1 packet at 512"));
+        assert_eq!(text.matches("Raw packet lengths").count(), 2);
+        assert!(!text.contains("Both inputs together"));
+        let history = &mut app.recorder.gap_comparison;
+        history.push(Some(fixed));
+        assert!(history.pair().is_some());
+        history.push(Some(fixed));
+        assert!(history.pair().is_none());
+        history.push(Some(next));
+        assert!(history.pair().is_some());
+        history.push(None);
+        assert!(history.pair().is_none());
     }
 
     #[test]

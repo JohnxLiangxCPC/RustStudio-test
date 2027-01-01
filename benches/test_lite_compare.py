@@ -124,6 +124,20 @@ class CompareSaved(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(sample, ["a", "b"], self.inspect)
 
+    def test_packet_sequences_stay_with_their_original_save(self):
+        a = "Raw packet lengths  ·  System audio  ·  512 → 128 → 512 frames  ·  2 packets at 128 frames before mixing"
+        b = "Raw packet lengths  ·  Microphone  ·  256 → 512 → 256 frames  ·  1 packet at 512 frames before mixing"
+        raw = "".join(f"Lite length report {s}\nLite length report end\n" for s in (a, b))
+        anchor = "Lite comparison System audio  ·  "
+        start, middle, last = REPORT.split(anchor)
+        text = raw+start+"Lite comparison "+a+"\n"+anchor+middle+"Lite comparison "+b+"\n"+anchor+last
+        self.assertEqual(check(text, ["a", "b"], self.inspect)[0]["holes"], [48, 96, 24])
+        for bad in (text.replace("Lite comparison "+a, "Lite comparison "+b),
+                    text.replace("Lite comparison "+b+"\n", ""),
+                    text.replace("2 packets", "3 packets", 1), text+"Lite length report end\n"):
+            with self.assertRaises(ValueError):
+                check(bad, ["a", "b"], self.inspect)
+
     def test_packet_return_uses_both_totals_and_clears_on_repeat(self):
         from lite_compare import verify_return
         takes = [dict(packets=["128–512"]*2), dict(packets=["512"]*2)]

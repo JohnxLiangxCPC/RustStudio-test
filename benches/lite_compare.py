@@ -122,6 +122,13 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
     # Earlier clipboard reports have only the union and per-input changes.
     shared_line = lines.pop(3) if len(lines) > 3 and lines[3].startswith("Both inputs together ") else None
     repeats = repeat_counts(text, lines)
+    # The two standalone reports are captured in save order. A temporary
+    # length on one input must never migrate to its peer or to the next take.
+    reports = text.split("Lite length report end\n")
+    if len(reports) != 1 and (len(reports) != 3 or "Lite length report " in reports[-1]):
+        raise ValueError("incomplete packet length reports")
+    sequences = [re.findall(r"^Lite length report (Raw packet lengths  ·  .*)$", part, re.M)
+                 for part in reports[:-1]] or [[], []]
     if hold_second:
         # The previous and latest settings belong to two separate saved controls.
         tag = "Keep audio period steady  ·  Previous off  ·  Latest on"
@@ -148,7 +155,8 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
         raise ValueError("incomplete recording worker scheduling comparison")
     if not recorded:
         recorded = [None, None]
-    rows = len(cpus) + len(opened) + sum(t is not None for t in timings + recorded)
+    extra = sum(map(len, sequences))
+    rows = len(cpus) + len(opened) + sum(t is not None for t in timings + recorded) + extra
     if len(counts) != 2 or len(inputs) != 2 or not 14+rows <= len(lines) <= 16+rows or len(packets) != 4:
         raise ValueError("incomplete saved comparison")
     if "Buffer gaps per minute" not in lines[0] or "Shared frames" not in lines[-1]:
@@ -162,6 +170,8 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
         frames = decoded["pictures"] * 1600
         offset = 3 + (5 + bool(cpus) + bool(opened) + (timings[0] is not None)
                       + (recorded[0] is not None)) * index
+        if index:
+            offset += len(sequences[0])
         request = second_request if index else 960
         if lines[offset] != f"{label}  ·  720p30  ·  {frames/48000:.3f} s  ·  {request} frames requested":
             raise ValueError("wrong saved duration, mode or latency request")
@@ -194,6 +204,10 @@ def check(text, folders, inspect, *, expected_cpus=None, second_request=960, pin
             sizes.append(lo if lo == hi else f"{lo}–{hi}")
         if lines[offset+1] != f"Raw packet sizes (frames)  ·  System {sizes[0]}  ·  Mic {sizes[1]}":
             raise ValueError("comparison disagrees with raw packet sizes")
+        expected_lengths = sequences[index]
+        if lines[offset+2:offset+2+len(expected_lengths)] != expected_lengths:
+            raise ValueError("packet return differs from saved report")
+        offset += len(expected_lengths)
         if min(holes[:2]) < holes[2] or sum(holes[:2])-holes[2] > frames:
             raise ValueError("impossible saved buffer overlap")
         def per_minute(n):
@@ -487,7 +501,7 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
         raise ValueError("unsupported PipeWire request")
     row = dict(lite_compare=period, second_request=second_request)
     if uninterrupted:
-        if not short_second and (repeat_period in (None, period) or pin_first):
+        if not short_second and (repeat_period in (None, period) and middle_period in (None, period) or pin_first):
             raise ValueError("uninterrupted comparison requires a time slice or packet duration change")
         row["uninterrupted"] = True
     if short_second:
@@ -504,7 +518,7 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
             raise ValueError("second pause requires a period hold")
         row["pause_held"] = True
     if middle_period is not None:
-        if middle_period not in (128, 512) or second_request != 960 or repeat_period is not None:
+        if middle_period not in (128, 256, 512) or second_request != 960 or repeat_period is not None:
             raise ValueError("expected a temporary period within a fixed-request comparison")
         row["middle_period"] = middle_period
     if repeat_period is not None:

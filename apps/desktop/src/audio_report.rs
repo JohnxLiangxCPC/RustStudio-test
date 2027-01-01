@@ -1199,15 +1199,19 @@ fn packet_return(timing: studio_recorder::InputTiming) -> Option<(u64, u64, u64)
         .then_some((first, middle, count))
 }
 
+fn append_packet_return(report: &mut String, name: &str, (first, middle, count): (u64, u64, u64)) {
+    let unit = if count == 1 { "packet" } else { "packets" };
+    write!(
+        report,
+        "\nRaw packet lengths  ·  {name}  ·  {first} → {middle} → {first} frames  ·  {count} {unit} at {middle} frames before mixing"
+    )
+    .unwrap();
+}
+
 fn append_timing(report: &mut String, name: &str, input: &studio_recorder::InputDiagnostics) {
     if let Some(timing) = input.timing {
-        if let Some((first, middle, count)) = packet_return(timing) {
-            let unit = if count == 1 { "packet" } else { "packets" };
-            write!(
-                report,
-                "\nRaw packet lengths  ·  {name}  ·  {first} → {middle} → {first} frames  ·  {count} {unit} at {middle} frames before mixing"
-            )
-            .unwrap();
+        if let Some(sequence) = packet_return(timing) {
+            append_packet_return(report, name, sequence);
         }
         write!(
             report,
