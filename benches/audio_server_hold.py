@@ -75,6 +75,25 @@ def loaded_hold(daemon, config, milliseconds, encoder):
     return stop, dict(inner_ns=cpu[2]-cpu[1], outer_ns=cpu[3]-cpu[0])
 
 
+def worker_windows(observed, timeline):
+    """Compare wait accounting around a confirmed stop, even on a failed profile."""
+    sent, start, end, resumed = observed
+    if not sent <= start < end <= resumed:
+        raise ValueError("inconsistent stop boundaries")
+
+    def window(a, b):
+        limits = timeline.bounds(a, a, b, b)
+        if limits["outer"] is None:
+            raise ValueError("private stop outside worker readings")
+        # A starved sampler might have fewer than two interior readings.
+        # In that case the lower bound remains unknown.
+        return dict(duration_ns=b-a, **limits)
+
+    width = 50_000_000
+    return dict(before=window(sent-width, sent), during=window(start, end),
+                after=window(resumed, resumed+width))
+
+
 def describe(observed, origin, limit, text):
     """No assumption about clock continuity or one packet per interval."""
     from pipewire_cycles import ticks

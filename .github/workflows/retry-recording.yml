@@ -1,7 +1,7 @@
-name: Verify paired encoder CPU bounds through a loaded audio interruption
+name: Compare worker wait counters and native gap returns during loaded stops
 on:
   push:
-    branches: [probe/hold-encoder-997-20270102]
+    branches: [probe/hold-waits-998-20270102]
 permissions:
   contents: read
 env:
@@ -64,7 +64,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for ms in 8 14 22; do
+              for ms in 14 35 55; do
                 opt="--audio-server-pause-ms $ms --extra-encoder-fps 30 --extra-encoder-nice 0"
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first --recorder-lock --paired-workers $opt || failed=1
               done
@@ -88,7 +88,7 @@ jobs:
           from fixture_repeat import pause_coverage
           from fixture_recovery import recovery
           assert len(rows)==3
-          for r,ms in zip(rows,(8,14,22)):
+          for r,ms in zip(rows,(14,35,55)):
               c=r.get("capture",{})
               h=r.get("audio_server_pause",{})
               failure=r.get("discontinuity",{}).get("unaligned",{})
@@ -101,7 +101,12 @@ jobs:
                   a=recovery(r)
                   seen=r["pre_gain_labels"]
                   pause=seen["pause"]
-                  print("::notice::mix",ms,q["mix"],p["encoder"],p["during"],a["mixer"],a["independent"]["delay"],a["continuous"]["delay"],[(n,admission[n]["rejected"],admission[n]["rows"][:5]) for n in ("system","microphone")])
+                  def changes(window):
+                      return [[x["server"][1],x["capture"][1]] if x else None for x in (window["inner"], window["outer"])]
+                  bounds=[changes(h["workers"][phase]) for phase in ("before","during","after")]
+                  first,last=h["mix_interval"]
+                  near={n:[[g["raw_end"]-last,g["gap_frames"],g["xrun_delta"],g["wait_ns"],g["accepted"]] for g in q["tracks"][n]["rows"] if g["raw_end"]>first and g["raw_end"]-g["gap_frames"]<last] for n in ("system","microphone")}
+                  print("::notice::mix",ms,q["mix"],p["encoder"],p["during"],a["mixer"],a["independent"]["delay"],a["continuous"]["delay"],bounds,near,h["resume_ns"])
                   print("::notice::labels",ms,seen["totals"],pause,seen["refused"][:5],[(x["packet"],x["positions"]["start"],x["positions"]["within"],x["read"]["both"]) for x in r["stereo_returns"]["system"]["returns"]+r["stereo_returns"]["system"]["other_runs"]][:8])
                   assert sum(seen["totals"].values())==2880000 and sum(pause["after"].values())==48000
                   assert pause["during"].get("missing",0)==p["during"]["shared"]+p["during"]["system_only"]

@@ -644,6 +644,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             if pause_load is not None:
                 report[key]["encoder_cpu"] = pause_load
             if labelled_switch:
+                from audio_server_hold import worker_windows
+                report[key]["workers"] = worker_windows(audio_stop, paired["timeline"])
                 from lite_mixer_onsets import mix_origin
                 from pipewire_cycles import ticks
                 origin = mix_origin(text, ("system", "microphone"), private=False)

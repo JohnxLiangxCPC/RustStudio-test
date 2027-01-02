@@ -105,6 +105,30 @@ class AudioServerHold(unittest.TestCase):
             self.assertEqual(send.call_args_list[-1], call(77, signal.SIGCONT))
             close.assert_called_once_with(77)
 
+    def test_paired_worker_windows_exclude_signal_transition_costs(self):
+        from lite_paired_schedule import Timeline
+        ms = 1_000_000
+        rows = [(i*ms, i*ms+10, (i, i*3, i), (i, i*5, i)) for i in range(150)]
+        out = server.worker_windows((55*ms, 58*ms, 66*ms, 67*ms), Timeline(rows))
+        for phase, span in (("before", 50), ("during", 8), ("after", 50)):
+            row = out[phase]
+            self.assertEqual(row["duration_ns"], span*ms)
+            self.assertEqual(row["inner"]["server"][1], 3*(span-1))
+            self.assertEqual(row["outer"]["capture"][1], 5*(span+1))
+
+    def test_sparse_worker_samples_keep_unknown_lower_bound(self):
+        from lite_paired_schedule import Timeline
+        ms = 1_000_000
+        rows = [(i*ms, i*ms+2, (i, 0, i), (i, 10, i)) for i in (0, 54, 75, 140)]
+        timeline = Timeline(rows)
+        out = server.worker_windows((55*ms, 58*ms, 66*ms, 67*ms), timeline)
+        self.assertIsNone(out["during"]["inner"])
+        self.assertEqual(out["during"]["outer"]["capture"], [21, 0, 21])
+        with self.assertRaisesRegex(ValueError, "outside worker"):
+            server.worker_windows((55*ms, 58*ms, 95*ms, 96*ms), timeline)
+        with self.assertRaisesRegex(ValueError, "boundaries"):
+            server.worker_windows((55, 54, 56, 57), timeline)
+
     def test_report_signed_distances_for_each_input_on_a_common_clock(self):
         text = ("system gap trace: 1 intervals, 0 omitted\n"
                 "system gap cycles: 470 to 990, missing 40 input frames\n"
