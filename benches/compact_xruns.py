@@ -856,12 +856,63 @@ def shared_losses(tracks, ranges):
     return rows
 
 
-def skipped_positions(worker, ranges, origin, frames):
+def skip_distances(skips, ranges, bounds):
+    """Partition worker losses by nearest skipped sample on the 48 kHz mix timeline."""
+    from bisect import bisect_right
+    from itertools import pairwise
+    low, high = bounds
+    starts = []
+    cuts = {low, high}
+    previous = None
+    for start, stop in skips:
+        if not low <= start < stop <= high or previous is not None and start < previous:
+            raise ValueError("invalid skipped sample intervals")
+        starts.append(start)
+        cuts.update((start-256, start-128, start, stop, stop+128, stop+256))
+        if previous is not None:
+            # Last skipped sample on the left is previous-1. Keep an
+            # equidistant sample separate rather than assigning it twice.
+            middle = (previous-1+start)//2
+            cuts.update((middle, middle+1))
+        previous = stop
+
+    def classify(frame):
+        if not skips:
+            return "no_skip"
+        i = bisect_right(starts, frame)
+        if i and frame < skips[i-1][1]:
+            return "inside"
+        after = frame-skips[i-1][1]+1 if i else float("inf")
+        before = starts[i]-frame if i < len(skips) else float("inf")
+        distance = min(after, before)
+        if distance > 256:
+            return "far"
+        direction = "tie" if after == before else "after" if after < before else "before"
+        return direction + ("_128" if distance <= 128 else "_256")
+
+    cuts = sorted(cuts)
+    counts = {}
+    for part in ranges:
+        start = max(low, part["start"])
+        stop = min(high, part["start"]+part["frames"])
+        if start >= stop:
+            continue
+        channel = "shared" if all(k in part for k in INPUTS) else next(k for k in INPUTS if k in part)
+        i = bisect_right(cuts, start)
+        edges = [start, *cuts[i:bisect_right(cuts, stop-1)], stop]
+        for a, b in pairwise(edges):
+            row = counts.setdefault(classify(a), dict(system=0, microphone=0, shared=0))
+            row[channel] += b-a
+    return counts
+
+
+def skipped_positions(worker, ranges, origin, frames, *, points=None):
     """Intersect every observed driver skip with the saved mix, independent of gap ownership."""
     from itertools import pairwise
     if origin is None:
         return None
     result = dict(disconnected=0, outside=0, windows={})
+    skips = []
     cursor = 0
     for index, (a, b) in enumerate(pairwise(worker), 1):
         if b["sequence"] != a["sequence"]+1:
@@ -874,6 +925,7 @@ def skipped_positions(worker, ranges, origin, frames):
         if start < 0 or stop > frames:
             result["outside"] += 1
             continue
+        skips.append((start, stop))
         following = worker[index+1] if index+1 < len(worker) else None
         if following is None or following["sequence"] != b["sequence"]+1:
             kind = "unknown"
@@ -904,6 +956,11 @@ def skipped_positions(worker, ranges, origin, frames):
         row["shared"] += shared
         row["with_loss"] += int(missing > 0)
         row["with_shared"] += int(shared > 0)
+    if points is not None:
+        first, last = points
+        bounds = ticks(first[1])-origin, ticks(last[0])-origin
+        result["distances"] = (None if result["outside"] or result["disconnected"]
+                               else skip_distances(skips, ranges, bounds))
     return result
 
 
@@ -960,4 +1017,4 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges, frames):
     for view in result.values():
         if sum(v["shared"] for phase in view["observed"]["loss"].values() for v in phase.values()) != total:
             raise ValueError("shared loss disagrees with input phases")
-    return result, shared, skipped_positions(clocks["system"], ranges, origin, frames)
+    return result, shared, skipped_positions(clocks["system"], ranges, origin, frames, points=points)

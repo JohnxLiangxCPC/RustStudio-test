@@ -1,7 +1,7 @@
-name: Check skipped mix coverage and report anonymous validation failure locations
+name: Check distances between missing mix frames and driver skips
 on:
   push:
-    branches: [probe/check-skip-ranges-1242-20270102]
+    branches: [probe/mix-distances-1243-20270102]
 permissions:
   contents: read
 env:
@@ -309,6 +309,17 @@ jobs:
                   windows=skipped["windows"]
                   assert sum(v["missing"] for v in windows.values())<=pos["missing_worker"]
                   assert sum(v["shared"] for v in windows.values())<=pos["shared_worker"]
+                  counts=skipped["distances"]
+                  if counts is not None:
+                      assert sum(sum(v.values()) for v in counts.values())==pos["missing_worker"]
+                      assert sum(v["shared"] for v in counts.values())==pos["shared_worker"]
+                      assert sum(counts.get("inside",{}).values())==sum(v["missing"] for v in windows.values())
+                      assert counts.get("inside",{}).get("shared",0)==sum(v["shared"] for v in windows.values())
+                      for name in ("system","microphone"):
+                          phase=r["compact_xruns"][name]["observed"]["mix_positions"].get("worker",{})
+                          assert sum(v[name]+v["shared"] for v in counts.values())==phase.get("missing",0)
+                  else:
+                      assert skipped["outside"] or skipped["disconnected"]
                   for k,v in windows.items():
                       assert 0<=v["with_shared"]<=v["with_loss"]<=v["count"]<=v["frames"]
                       assert 0<=v["shared"]<=v["missing"]<=v["frames"]

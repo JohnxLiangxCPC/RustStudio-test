@@ -415,6 +415,46 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         self.assertEqual(result["windows"]["unknown"]["count"], 2)
         self.assertNotIn("other", result["windows"])
 
+    def test_worker_skip_distance_counts_each_frame_once_even_between_close_skips(self):
+        from collections import Counter
+        skips = [(400, 528), (657, 785), (1172, 1300)]
+        ranges = [dict(start=0, frames=600, system={}),
+                  dict(start=600, frames=610, system={}, microphone={}),
+                  dict(start=1210, frames=490, microphone={})]
+        result = compact.skip_distances(skips, ranges, (10, 1690))
+        expected = Counter()
+        for frame in range(10, 1690):
+            channel = "system" if frame < 600 else "shared" if frame < 1210 else "microphone"
+            nearest = min(abs(frame-j) for a, b in skips for j in range(a, b))
+            if not nearest:
+                label = "inside"
+            elif nearest > 256:
+                label = "far"
+            else:
+                sides = {j < frame for a, b in skips for j in range(a, b) if abs(frame-j) == nearest}
+                label = ("tie" if len(sides) == 2 else "after" if True in sides else "before")
+                label += "_128" if nearest <= 128 else "_256"
+            expected[label, channel] += 1
+        self.assertEqual({(k, c): n for k, row in result.items() for c, n in row.items() if n}, expected)
+        self.assertEqual(result["tie_128"]["system"], 1)
+        self.assertEqual(result["tie_256"]["shared"], 1)
+        self.assertEqual(compact.skip_distances([], ranges, (10, 1690)),
+                         {"no_skip": dict(system=590, shared=610, microphone=480)})
+        with self.assertRaises(ValueError):
+            compact.skip_distances([(10, 30), (29, 50)], ranges, (10, 1690))
+
+    def test_skip_distance_uses_inner_brackets_and_requires_contiguous_observations(self):
+        points = ((0, 10**6), (9*10**6, 10**7))
+        cycles = [dict(sequence=i, stamp=t*10**6, duration=48) for i, t in enumerate((2, 5, 6))]
+        parts = [dict(start=0, frames=480, system={})]
+        def read():
+            return compact.skipped_positions(cycles, parts, 0, 480, points=points)["distances"]
+        rows = read()
+        self.assertEqual(rows["inside"]["system"], 96)
+        self.assertEqual(sum(r["system"] for r in rows.values()), 384)
+        cycles[-1]["sequence"] += 1
+        self.assertIsNone(read())
+
     def test_skip_totals_match_a_frame_by_frame_reference(self):
         from random import Random
         random = Random(20270102)
