@@ -194,6 +194,48 @@ def repeat_skips(reads, repeats, period):
     return dict(states=dict(states), packets=confirmed, distinct=len(labels))
 
 
+def trial_order(runs, reads, pairs, snapshots, period):
+    """Test source continuity offline if the first delivery moved into the gap.
+
+    Require an independent skip, two intact windows and both outer labels.
+    Never fill the recorded minute or infer a real microphone's source order.
+    """
+    if snapshots["omitted"]:
+        raise ValueError("truncated repeat snapshots")
+    confirmed = set(reads["repeat_skips"]["packets"])
+    sources = {row["packet"]: row for row in reads["refused"]}
+    states = Counter()
+    continuous = []
+    for pair, row in zip(pairs, snapshots["rows"], strict=True):
+        p = row["packet"]
+        if p != pair["packet"] or row["frames"] != period or p not in sources:
+            raise ValueError("snapshot does not match repeated delivery")
+        if p not in confirmed:
+            states["unverified"] += 1
+            continue
+        if not row["intact"]:
+            states["unavailable"] += 1
+            continue
+        if row["returned"]["different"] != period:
+            states["not_all_different"] += 1
+            continue
+        source = sources[p]
+        origin = source["start"]
+        first = source.get("halves", [source])[0]["raw"][0]
+        left = at(runs, origin-period-1)
+        right = at(runs, origin+period)
+        if any(at(runs, origin-period+j) != "missing" for j in range(period)):
+            raise ValueError("verified source skip is not preceded by a full hole")
+        if type(left) is not int or type(right) is not int:
+            states["unknown_edge"] += 1
+        elif (left, right) != (first-1, first+2*period):
+            states["discontinuous"] += 1
+        else:
+            continuous.append(p)
+            states["continuous"] += 1
+    return dict(states=dict(states), packets=continuous)
+
+
 def capture(text, take, *, period=PACKET):
     runs = parse(text, RATE*60, take["source_blocks"]["mix"])
     counts = Counter()
@@ -206,7 +248,11 @@ def capture(text, take, *, period=PACKET):
     jumps = adjacent_jumps(runs, blocks, {r["packet"] for r in checks}, period)
     result = dict(runs=len(runs), totals=dict(counts), refused=checks, adjacent=jumps)
     if "repeat_mix" in take:
-        result["repeat_skips"] = repeat_skips(result, take["repeat_mix"]["system"], period)
+        pairs = take["repeat_mix"]["system"]
+        result["repeat_skips"] = repeat_skips(result, pairs, period)
+        snapshots = take["rejections"]["system"].get("repeated_returns", {}).get("snapshots")
+        if snapshots is not None:
+            result["order_trial"] = trial_order(runs, result, pairs, snapshots, period)
     if "audio_server_pause" in take:
         result["pause"] = pause_reads(runs, take["audio_server_pause"], checks)
     return result

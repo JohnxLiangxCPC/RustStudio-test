@@ -221,11 +221,14 @@ system repeat snapshot: packet 6 for 128 frames, gap 0 open, 0 occupied, 128 pas
             for p in rows]
         info = dict(reported=65, positions=dict(equal=0, different=65*128, unavailable=0),
                     windows=dict(open=65*128, occupied=0, unavailable=0, intact=65))
-        result = repeat_snapshots(lines, "system", sizes, info, rows, max(rows), 1)
+        candidates = rows | {194: 128}
+        result = repeat_snapshots(lines, "system", sizes, info, candidates, max(rows), 1)
         self.assertEqual((len(result["rows"]), result["omitted"]), (64, 1))
+        with self.assertRaisesRegex(ValueError, "suffix"):
+            repeat_snapshots(lines, "system", sizes, info, rows, max(rows), 1)
         info["windows"]["intact"] -= 1
         with self.assertRaises(ValueError):
-            repeat_snapshots(lines, "system", sizes, info, rows, max(rows), 1)
+            repeat_snapshots(lines, "system", sizes, info, candidates, max(rows), 1)
 
     def test_rejected_prior_and_return_cannot_count_as_a_repeat(self):
         with self.assertRaisesRegex(ValueError, "packet order"):
@@ -239,6 +242,15 @@ system repeat snapshot: packet 6 for 128 frames, gap 0 open, 0 occupied, 128 pas
         text = "system rejected repeated starts immediately after one-packet gaps: 1"
         self.assertEqual(repeat_count(text, "system", sizes, [gap], [200], rows, 1),
                          dict(reported=1, located=0, upper=1))
+        details = text + """
+system rejected repeat positions: 128 equal, 0 different, 0 unavailable
+system rejected repeat windows: 128 open, 0 occupied, 0 unavailable, 1 intact pairs
+system repeat snapshots: 1 retained, 0 omitted
+system repeat snapshot: packet 201 for 128 frames, gap 128 open, 0 occupied, 0 passed, 0 expired, 0 pending, return 128 equal, 0 different, 0 passed, 0 expired, 0 holes, 0 pending"""
+        report = repeat_count(details, "system", sizes, [gap], [200], rows, 1)
+        self.assertEqual(report["snapshots"]["rows"][0]["packet"], 201)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            repeat_count(details.replace("201", "202"), "system", sizes, [gap], [200], rows, 1)
         for packet in (10, 100, 101, 299):
             with self.subTest(packet=packet), self.assertRaisesRegex(ValueError, "packet order"):
                 repeat_count(text, "system", sizes, [gap], [packet], rows, 1)

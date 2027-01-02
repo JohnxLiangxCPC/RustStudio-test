@@ -96,7 +96,7 @@ def repeat_snapshots(lines, name, sizes, summary, candidates, last, omitted):
             raise ValueError("invalid repeat snapshot")
         p, n, *values = map(int, m.groups())
         if (not previous < p < sizes["packets"] or not max(97, sizes["min_frames"]) <= n <= sizes["max_frames"]
-                or candidates.get(p) != n and (p <= last or not omitted)):
+                or candidates.get(p) != n):
             raise ValueError("repeat snapshot differs from rejected packet")
         previous = p
         gap = dict(zip(fields, values[:5], strict=True))
@@ -116,6 +116,15 @@ def repeat_snapshots(lines, name, sizes, summary, candidates, last, omitted):
         remaining["intact"] -= int(intact)
         hidden -= n-gap["open"]-gap["occupied"]
         result.append(dict(packet=p, frames=n, gap=gap, returned=returned, intact=intact))
+    # The repeat prefix can extend past the independent rejection prefix.
+    # It still has to follow a recorded gap and respect the remaining budget.
+    tail = sum(row["packet"] > last for row in result)
+    if tail > omitted or int(header[2]) > min(omitted-tail, sum(p > previous for p in candidates)):
+        raise ValueError("unaccounted repeat snapshot suffix")
+    if sizes["min_frames"] == sizes["max_frames"]:
+        known = [p for p in candidates if p <= last]
+        if [row["packet"] for row in result if row["packet"] <= last] != known:
+            raise ValueError("missing known repeated delivery")
     if min(hidden, *remaining.values()) < 0:
         raise ValueError("snapshot exceeds live totals")
     check_windows(dict(open=remaining["open"], occupied=remaining["occupied"],
@@ -144,7 +153,9 @@ def repeat_count(text, name, sizes, gaps, returns, rows, omitted):
             continue
         if packet+1 not in rows:
             # Rejections are retained in order. Only a later index could be omitted.
-            unknown += packet+1 > last
+            if packet+1 > last and omitted:
+                candidates[packet+1] = length
+                unknown += 1
             continue
         row, _ = rows[packet+1]
         if row["start_step"] or row["reasons"] or row["frames"] != length:

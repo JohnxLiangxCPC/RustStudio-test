@@ -47,6 +47,35 @@ class Reads(unittest.TestCase):
             reads = capture(text, take, period=period)
             self.assertEqual(reads["repeat_skips"], dict(states=dict(verified=1), packets=[1], distinct=period))
             self.assertEqual(reads["adjacent"]["events"], [dict(position=start+period, step=period)])
+            self.assertNotIn("order_trial", reads)
+            row = dict(packet=1, frames=period, intact=True, returned=dict(different=period))
+            snapshots = dict(rows=[row], omitted=0)
+            refusal["repeated_returns"] = dict(snapshots=snapshots)
+
+            def trial():
+                return capture(text, take, period=period)["order_trial"]
+
+            self.assertEqual(trial(), dict(states=dict(continuous=1), packets=[1]))
+            row["intact"] = False
+            self.assertEqual(trial()["states"], dict(unavailable=1))
+            row["intact"] = True
+            row["returned"]["different"] -= 1
+            self.assertEqual(trial()["states"], dict(not_all_different=1))
+            row["returned"]["different"] = period
+            snapshots["omitted"] = 1
+            with self.assertRaisesRegex(ValueError, "truncated"):
+                trial()
+            snapshots["omitted"] = 0
+            row["packet"] += 1
+            with self.assertRaisesRegex(ValueError, "match"):
+                trial()
+            row["packet"] -= 1
+            gap = take["source_blocks"]["mix"][0]
+            for value, state in ((first-start-1, "discontinuous"), ("zero", "unknown_edge")):
+                gap["before"] = value+start-period-1 if type(value) is int else None
+                text = log((start-period, value), (period, "missing"), (period, first-period),
+                           (2880000-start-period, first+period))
+                self.assertEqual(trial(), dict(states={state: 1}, packets=[]))
             with self.assertRaises(ValueError):
                 repeat_skips(reads, [pair, pair], period)
             reads["adjacent"]["coverage"]["refused"] = period-1
