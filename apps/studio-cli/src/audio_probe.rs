@@ -542,6 +542,19 @@ impl AudioReport {
                         levels.origin.expect("a finished report has mixed audio"),
                     )
                     .expect("failed to print audio graph");
+                if let Some(c) = stat.dispatch.rejected {
+                    println!(
+                        "{name} rejected positions: {} consumed, {} expired, {} holes, {} beyond, {} equal, {} left differs, {} right differs, {} both differ",
+                        c.consumed,
+                        c.expired,
+                        c.holes,
+                        c.beyond,
+                        c.equal,
+                        c.left_differs,
+                        c.right_differs,
+                        c.both_differ
+                    );
+                }
                 if let Some(masks) = &levels.input_masks {
                     let (ranges, omitted) = masks[index].trace().unwrap();
                     if omitted == 0 {

@@ -80,6 +80,36 @@ def partition(ranges, name, rows, prefix):
     return totals
 
 
+def channel_comparisons(text, name, sizes, snapshots):
+    """Verify each stereo split against its snapshot and all rejections on this route."""
+    from probe_packets import rejected_positions
+
+    remaining = rejected_positions(text, name, sizes["rejected_frames"])
+    lines = [s for s in text.splitlines() if s.startswith(name+" repeat channels:")]
+    pattern = (rf"{name} repeat channels: packet (\d{{1,20}}), (\d{{1,20}}) left only, "
+               r"(\d{1,20}) right only, (\d{1,20}) both differ")
+    channels = {}
+    for event, line in zip(snapshots, lines, strict=True):
+        match = re.fullmatch(pattern, line)
+        if not match:
+            raise ValueError("invalid repeat channel comparison")
+        packet, left, right, both = map(int, match.groups())
+        returned = event["returned"]
+        if packet != event["packet"] or left+right+both != returned["different"]:
+            raise ValueError("repeat channels disagree with snapshot")
+        values = dict(equal=returned["equal"], left_differs=left, right_differs=right, both_differ=both,
+                      consumed=returned["passed"], expired=returned["expired"], holes=returned["holes"],
+                      beyond=returned["pending"])
+        for key, value in values.items():
+            remaining[key] -= value
+            if remaining[key] < 0:
+                raise ValueError("repeat channels exceed route comparisons")
+        unavailable = event["frames"]-returned["equal"]-returned["different"]
+        channels[packet] = dict(equal=returned["equal"], left_only=left, right_only=right,
+                                both=both, unavailable=unavailable)
+    return channels
+
+
 def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
     """Verify both sides of each repeat independently of the detailed gap limit."""
     rows, info = inventory
@@ -93,6 +123,7 @@ def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
     snapshots = report.get("snapshots", {}).get("rows", [])
     if len(snapshots) != report.get("reported", 0):
         raise ValueError("missing repeat snapshots")
+    channels = channel_comparisons(text, name, sizes, snapshots)
     label = "System audio" if name == "system" else "Microphone"
     prefix = label + " repeat coverage"
     expected = []
@@ -116,7 +147,7 @@ def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
         expected.append(_repeat_line(prefix, packet, prior, repeated))
         # Only the profiler join needs the raw driver tick. Never include
         # it in the public compact summary, including on partial failure.
-        events[packet] = dict(gap=index, cycle=cycle, intact=event["intact"],
+        events[packet] = dict(gap=index, cycle=cycle, intact=event["intact"], channels=channels[packet],
                               prior=prior["missing"], repeated=repeated["missing"])
         result["pairs"] += 1
         result["compact"] += index >= detailed
@@ -191,6 +222,11 @@ def summarize(text, sizes, capture, frames):
         stats["mix"] = partition(mix["ranges"], name, edges, stats["detailed"])
         stats["repeats"], tracks[name]["events"] = repeats(
             text, name, sizes[name], edges, stats["detailed"], mix["ranges"], frames, inventory)
+        events = tracks[name]["events"]
+        stats["repeat_channels"] = None if events is None else {
+            key: sum(event["channels"][key] for event in events.values())
+            for key in ("equal", "left_only", "right_only", "both", "unavailable")
+        }
         stats["rejection_dispatch"] = rejection_dispatch(
             text, name, inventory, edges, stats["detailed"], tracks[name]["events"], sizes[name])
         if sum(stats["mix"].values()) != capture[name]:

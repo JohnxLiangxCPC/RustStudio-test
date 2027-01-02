@@ -43,9 +43,9 @@ class CompactXruns(unittest.TestCase):
 
         self.assertEqual(joined({}), [])
         self.assertIsNone(joined(None))
-        event = dict(gap=1, cycle=288, intact=True, prior=2, repeated=0, dispatch=None)
+        event = dict(gap=1, cycle=288, intact=True, prior=2, repeated=0, dispatch=None, channels={})
         self.assertEqual(joined({12: event}), [dict(gap=1, wait="below", scope="matched", during=1,
-                                                  following=2, intact=True, rejection_tick="same", dispatch=None,
+                                                  following=2, intact=True, rejection_tick="same", dispatch=None, channels={},
                                                   prior_missing=2, repeated_missing=0)])
         for cycle, expected in [(432, "next"), (144, "earlier"), (700, "unknown")]:
             self.assertEqual(joined({12: dict(event, cycle=cycle)})[0]["rejection_tick"], expected)

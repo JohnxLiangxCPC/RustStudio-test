@@ -53,6 +53,8 @@ class CompactGaps(unittest.TestCase):
 system clock rejections: 1 retained, 0 omitted, 0 omitted frames
 system clock rejection: packet 201 starts 128 for 128 frames, cycle 1200, steps start 0 cycle 100, reasons none, empty none
 system rejected repeated starts immediately after one-packet gaps: 1
+system rejected positions: 0 consumed, 0 expired, 0 holes, 0 beyond, 128 equal, 0 left differs, 0 right differs, 0 both differ
+system repeat channels: packet 201, 0 left only, 0 right only, 0 both differ
 system rejected repeat positions: 128 equal, 0 different, 0 unavailable
 system rejected repeat windows: 128 open, 0 occupied, 0 unavailable, 1 intact pairs
 system repeat snapshots: 1 retained, 0 omitted
@@ -69,7 +71,9 @@ System audio repeat coverage at packet 201: preceding gap 28 of 128 frames missi
 
         summary, events = read(text)
         self.assertEqual(summary, dict(rejected=1, pairs=1, compact=1, prior_missing=28, repeated_missing=2))
-        self.assertEqual(events, {201: dict(gap=64, cycle=1200, intact=True, prior=28, repeated=2)})
+        channels = dict(equal=128, left_only=0, right_only=0, both=0, unavailable=0)
+        self.assertEqual(events, {201: dict(gap=64, cycle=1200, intact=True, prior=28,
+                                           repeated=2, channels=channels)})
         self.assertEqual(read(text, sizes | dict(max_frames=256)), (None, None))
         for old, new in (("cycle 100", "cycle 99"), ("2 of 22", "0 of 22"), ("starts 128", "starts 129"),
                          ("snapshot: packet 201", "snapshot: packet 200"), ("28 of 128", "29 of 128")):
@@ -80,6 +84,25 @@ System audio repeat coverage at packet 201: preceding gap 28 of 128 frames missi
 
         with self.assertRaisesRegex(ValueError, "packet order"):
             read(text.split("system rejected repeated starts")[0])
+
+    def test_channel_counts_respect_partial_retention_and_nonrepeat_budget(self):
+        text = """system rejected positions: 5 consumed, 0 expired, 0 holes, 0 beyond, 153 equal, 30 left differs, 33 right differs, 35 both differ
+system repeat channels: packet 2, 30 left only, 33 right only, 35 both differ"""
+        returned = dict(equal=25, different=98, passed=5, expired=0, holes=0, pending=0)
+        event = dict(packet=2, frames=128, returned=returned)
+
+        def read(value):
+            return compact.channel_comparisons(value, "system", dict(rejected_frames=256), [event])
+
+        self.assertEqual(read(text), {2: dict(equal=25, left_only=30, right_only=33, both=35, unavailable=5)})
+        for old, new in (("packet 2", "packet 3"), ("35 both differ", "34 both differ"),
+                         ("30 left only, 33 right", "31 left only, 32 right"),
+                         ("5 consumed, 0 expired", "4 consumed, 1 expired"),
+                         ("30 left only", "30 right only"), ("system repeat channels", "other")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                read(text.replace(old, new))
+        with self.assertRaises(ValueError):
+            read(text+"\n"+text.splitlines()[-1])
 
     def test_rejection_dispatch_independently_matches_post_gap_measurement(self):
         text = """system rejection dispatch: packet 2, elapsed 70 ns, CPU 0 ns, runnable wait 0 ns, timeslices 0

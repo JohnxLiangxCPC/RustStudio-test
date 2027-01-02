@@ -68,7 +68,7 @@ def compare(name, node, cycles, edges, packets, ranges, events=None):
             pairs.append(dict(gap=i, wait=wait, scope=row["scope"], during=row.get("xruns"),
                               following=row.get("next_xruns"), intact=event["intact"],
                               rejection_tick=rejection_tick(match, by_frame.get(event["cycle"])),
-                              dispatch=event["dispatch"],
+                              dispatch=event["dispatch"], channels=event["channels"],
                               prior_missing=event["prior"], repeated_missing=event["repeated"]))
         bucket = windows.setdefault(wait, {})
         item = bucket.setdefault(state, dict(gaps=0, missing=0))
