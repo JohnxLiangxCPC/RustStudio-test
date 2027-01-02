@@ -171,6 +171,31 @@ def packet_summary(track, result):
                                   changes=changes)
 
 
+def empty_returns(track, result, mixed):
+    """Recheck positions against this input's packet sizes and measured mix totals."""
+    row = track["empty_returns"]
+    marked = integer(row, "marked", 1)
+    count, frames = integer(row, "packets"), integer(row, "frames")
+    sizes = result.get("packet_sizes", {})
+    low, high = sizes.get("minimum", 1), sizes.get("maximum", 9600)
+    gaps = integer(track, "timestamp_gaps")
+    if (not count <= marked <= gaps or not low*count <= frames <= high*count
+            or "packet_counts" in result and gaps >= result["packet_counts"]["raw"]
+            or "raw_frames" in sizes and frames > sizes["raw_frames"]):
+        raise ValueError("invalid EMPTY return totals")
+    checked = dict(marked=marked, packets=count, frames=frames)
+    if "first_read" in row:
+        read = {key: integer(row["first_read"], key) for key in ("zero", "signal", "missing", "unchecked")}
+        length = sum(read.values())
+        if (not count or not low <= length <= high
+                or not low*(count-1) <= frames-length <= high*(count-1)
+                or read["missing"] > result["missing"]
+                or read["signal"]+read["zero"] > mixed-result["missing"]):
+            raise ValueError("invalid first EMPTY return read")
+        checked["first_read"] = read
+    return checked
+
+
 def track_summary(track, mixed):
     missing = integer(track, "missing")
     loss = {kind: integer(track, kind) for kind in ("expired", "holes", "underrun")}
@@ -218,6 +243,9 @@ def track_summary(track, mixed):
         result["coverage"] = dict(accepted=accepted, interrupted=interrupted, pending=pending,
                                   measured_percent=100*measured/accepted)
     packet_summary(track, result)
+    if "empty_returns" in track:
+        result["timestamp_gaps"] = integer(track, "timestamp_gaps")
+        result["empty_returns"] = empty_returns(track, result, mixed)
     return result
 
 

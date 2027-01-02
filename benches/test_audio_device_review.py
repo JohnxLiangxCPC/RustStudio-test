@@ -23,6 +23,45 @@ def fixture(seconds=3600):
     return row
 
 
+class EmptyReturns(unittest.TestCase):
+    def test_save_probe_and_review_first_read_separately_from_mix_loss(self):
+        from audio_probe_report import device_row
+
+        text = f"""system: {HOUR-8}/{HOUR} aligned frames, missing 8, peak 0.50, discontinuities 1, resyncs 1, rejected 0, latest rate unavailable, missing runs 1, longest 8 frames
+system input: 1350004 packets, forward gaps 2, widest 256 frames, overlaps 0, repeated timestamps 0, backwards 0
+system missing frames: expired 0, holes 8, underrun 0
+system gap markers: 0 of 2 forward gaps without a discontinuity flag
+system empty markers: 2 of 2 forward gaps with an EMPTY chunk
+system all-zero returns: 1 of 2 EMPTY-marked gaps, 128 raw frames before clock acceptance
+system first zero return positions: before gain 80 zero, 16 with signal, 8 missing, 24 unchecked"""
+        timing = device_row(text, "system", HOUR, recovery=False)[-1]
+        row = fixture()
+        row["system"].update(timing, holes=8, missing=8, resyncs=1)
+        row["system"]["empty_returns"]["first_read"]["path"] = "discard"
+        saved = review(json.loads(json.dumps(row)), "synthetic")["baseline"]["tracks"]
+        self.assertEqual(saved["system"]["empty_returns"], dict(marked=2, packets=1, frames=128,
+                         first_read=dict(zero=80, signal=16, missing=8, unchecked=24)))
+        self.assertEqual(saved["system"]["missing"], 8)
+        self.assertNotIn("empty_returns", saved["microphone"])
+        old = device_row(text.rsplit("\n", 1)[0], "system", HOUR, recovery=False)[-1]
+        self.assertNotIn("first_read", old["empty_returns"])
+
+    def test_reject_impossible_saved_positions_and_packet_bounds(self):
+        from audio_device_review import track_summary
+
+        track = fixture()["system"]
+        track.update(timestamp_gaps=2, packet_sizes=dict(raw_frames=HOUR+480, rejected_frames=0,
+                     minimum=480, maximum=480, changes=0))
+        first = dict(zero=480, signal=0, missing=0, unchecked=0)
+        valid = dict(marked=2, packets=2, frames=960, first_read=first)
+        self.assertEqual(track_summary(dict(track, empty_returns=valid), HOUR)["empty_returns"], valid)
+        for bad in (dict(valid, marked=3), dict(valid, packets=0, frames=0), dict(valid, frames=961),
+                    dict(valid, first_read=dict(first, zero=479)), dict(valid, first_read=dict(first, signal=False)),
+                    dict(valid, first_read=dict(first, missing=1, zero=479))):
+            with self.assertRaises(ValueError):
+                track_summary(dict(track, empty_returns=bad), HOUR)
+
+
 class DevicePulseWindows(unittest.TestCase):
     @staticmethod
     def traced(seconds):
