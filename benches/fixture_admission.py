@@ -30,31 +30,34 @@ def skips(first, second):
     return None
 
 
+def distinct(rows, misses):
+    """Enumerate the bounded set of retained positions in a minute of labelled playback."""
+    positions = set()
+    if len(rows) > 64:
+        raise ValueError("too many retained rejections")
+    for row in rows:
+        a, length = row["start"], row["frames"]
+        if type(a) is not int or type(length) is not int or length not in (128, 256):
+            raise ValueError("invalid labelled rejection position")
+        positions.update(range(max(0, a), min(RATE*60, a+length)))
+    lost = sum(any(m["start"] <= i < m["end"] for m in misses) for i in positions)
+    return dict(positions=len(positions), missing=lost)
+
+
 def verify_mix(text, traces, tracks):
-    """Independently enumerate distinct positions in a minute of labelled playback."""
+    """Independently reconstruct the CLI's union from the two raw packet inventories."""
     result = {}
     for name, label in zip(TRACKS, ("System audio", "Microphone"), strict=True):
         prefix = label+" rejected packet"
         lines = [s for s in text.splitlines() if s.startswith(prefix)]
         trace = traces[name]
-        rows = trace["rows"]
         expected = []
         if trace["omitted"]:
             expected = [f"{prefix} overlap unavailable (incomplete trace)."]
-        elif rows:
-            positions = set()
-            if len(rows) > 64:
-                raise ValueError("too many retained rejections")
-            for row in rows:
-                a, length = row["start"], row["frames"]
-                if type(a) is not int or type(length) is not int or length not in (128, 256):
-                    raise ValueError("invalid labelled rejection position")
-                positions.update(range(max(0, a), min(RATE*60, a+length)))
-            misses = tracks[name]["mix_returns"]
-            lost = sum(any(m["start"] <= i < m["end"] for m in misses) for i in positions)
-            result[name] = dict(positions=len(positions), missing=lost)
-            expected = [f"{prefix}s covered {len(positions)} distinct frame positions within the recording. "
-                        f"Of these, {lost} were missing from this input in the mix."]
+        elif trace["rows"]:
+            counts = result[name] = distinct(trace["rows"], tracks[name]["mix_returns"])
+            expected = [f"{prefix}s covered {counts['positions']} distinct frame positions within the recording. "
+                        f"Of these, {counts['missing']} were missing from this input in the mix."]
         if lines != expected:
             raise ValueError("rejected positions disagree with mix coverage")
     return result
@@ -125,6 +128,14 @@ def review(take):
                 event.update(skip_before=before, skip_after=after)
             rows.append(event)
         result[name] = dict(rejected=len(rows), near_gaps=near, rows=rows)
+    if "rejected_mix" in take:
+        # Old reports contain per-packet overlap only. Never sum those counts.
+        expected = {n: distinct(take["rejections"][n]["rows"], tracks[n]["mix_returns"])
+                    for n in TRACKS if result[n]["rejected"]}
+        saved = take["rejected_mix"]
+        if saved != expected or any(type(v) is not int for counts in saved.values() for v in counts.values()):
+            raise ValueError("inconsistent saved rejection coverage")
+        result["rejected_mix"] = expected
     return result
 
 

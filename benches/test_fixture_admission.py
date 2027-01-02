@@ -57,6 +57,20 @@ class Admission(unittest.TestCase):
         with self.assertRaises(ValueError):
             review(t)
 
+    def test_saved_coverage_is_rebuilt_even_if_profiler_failed(self):
+        t = refused()
+        self.assertNotIn("rejected_mix", review(t))
+        expected = dict(system=dict(positions=128, missing=0))
+        t["rejected_mix"] = expected
+        self.assertEqual(review(t)["rejected_mix"], expected)
+        t.update(stage="profile", packets=t.pop("cycles"), discontinuity=dict(repeated_edges=2))
+        self.assertEqual(review(t)["rejected_mix"], expected)
+        for bad in ({}, dict(system=dict(positions=128, missing=False)),
+                    dict(microphone=expected["system"]), dict(system=dict(positions=127, missing=0)),
+                    dict(system=dict(positions=128, missing=1))):
+            with self.assertRaisesRegex(ValueError, "saved rejection"):
+                review(t | dict(rejected_mix=bad))
+
     def test_partial_overlap_and_unknown_labels(self):
         t = refused()
         row = t["rejections"]["system"]["rows"][0]
