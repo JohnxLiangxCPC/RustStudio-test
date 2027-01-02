@@ -1,7 +1,7 @@
-name: Compare one runnable interval with all four input notifications
+name: Verify matched waits for unequal prior iterations and shared returns
 on:
   push:
-    branches: [probe/common-wait-signals-1035-20270102]
+    branches: [probe/joint-window-1036-20270102]
 permissions:
   contents: read
 env:

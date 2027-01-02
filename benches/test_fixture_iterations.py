@@ -50,7 +50,9 @@ class PollIdentity(TestCase):
         d["order"].pop("prior_input_ns")
         d["signals"]["preceding"] = None
         self.assertIsNone(pair(x, y)["window"])
-        self.assertNotIn("window", pair(x, gap(3)))
+        d["iteration"]["prior"] = 3
+        d["intervening"] = 1
+        self.assertNotIn("window", pair(x, y))
 
     def test_overlapping_times_do_not_prove_a_shared_poll(self):
         self.assertEqual(pair(gap(), gap(4, 6)), dict(state="system_first", same_prior=True))
