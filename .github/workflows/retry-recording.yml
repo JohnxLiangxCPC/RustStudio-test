@@ -1,7 +1,7 @@
-name: Recheck missing mixer frames in decoded confirmation windows
+name: Check both AAC clocks across segment boundaries
 on:
   push:
-    branches: [probe/aac-overlap-973-20270102]
+    branches: [probe/recovery-cuts-974-20270102]
 permissions:
   contents: read
 env:

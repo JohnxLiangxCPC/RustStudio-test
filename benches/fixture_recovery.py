@@ -80,7 +80,8 @@ def recovery(take):
             a = start+joint
             files = file_ranges(sizes, LEAD_IN+a, STABLE)
             missing = {n: sum(max(0, min(y, a+STABLE)-max(x, a)) for x, y in gaps[n]) for n in TRACKS}
-        if row["files"] != files:
+        if (row["files"] != files or files is not None
+                and any(type(f[k]) is not int for f in row["files"] for k in ("start", "frames"))):
             raise ValueError("incorrect recovery presentation range")
         output[mode] = dict(delay=delay, files=files, missing=missing)
     return output

@@ -66,6 +66,24 @@ class RecoveredTones(unittest.TestCase):
         with self.assertRaises(ValueError):
             recovery(t)
 
+    def test_aac_confirmation_straddles_cut_with_disjoint_input_losses(self):
+        for edited, first in ((True, 400), (False, 656)):
+            t = paused(edited)
+            t["audio_server_pause"]["mix_interval"] = [477616, 478000]
+            for name, a, b in (("system", 410, 420), ("microphone", 425, 600)):
+                t["packets"][name]["mix_returns"] = [dict(start=478000+a, end=478000+b)]
+            q = t["aac_cuts"]["pause_recovery"]
+            q.update(start=478000, mixer=dict(system=420, microphone=600, both=600))
+            for mode in ("independent", "continuous"):
+                q[mode]["files"] = [dict(file="00001.mp4", start=479600, frames=first),
+                                    dict(file="00002.mp4", start=0, frames=2400-first)]
+            result = recovery(t)
+            self.assertEqual(result["independent"]["missing"], dict(system=10, microphone=175))
+            self.assertEqual(result["continuous"]["files"][0]["frames"], first)
+            q["independent"]["files"][1]["start"] = False
+            with self.assertRaisesRegex(ValueError, "presentation range"):
+                recovery(t)
+
     def test_reject_shifted_reports(self):
         for field in ("mixer", "decoder", "range", "padding", "history", "anchor", "truncated"):
             t = paused()
