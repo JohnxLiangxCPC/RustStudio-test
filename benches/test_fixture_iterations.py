@@ -98,6 +98,53 @@ class PollIdentity(TestCase):
         attach(text.replace("4 to 5, request 10 ms", "unavailable"), tracks)
         self.assertIsNone(first["iteration"])
 
+    def test_later_prior_callback_excludes_timeouts_and_the_shared_suffix(self):
+        x, y = gap(1, 7), gap(4, 7)
+        a, b = x["dispatch"], y["dispatch"]
+        a.update(counts=dict(with_callback=3, timeouts=2),
+                 earlier=dict(callback=dict(count=3, routes=["peer_empty", "peer_pcm", "no_buffer"])))
+        b.update(counts=dict(with_callback=1, timeouts=1))
+        for left, right, earlier in ((x, y, "system"), (y, x, "microphone")):
+            row = pair(left, right)
+            self.assertEqual(row["earlier_input"], earlier)
+            self.assertEqual(row["prior_callback"], "peer")
+        routes = a["earlier"]["callback"]["routes"]
+        for label, state in (("peer", "unknown"), ("no_buffer+peer_pcm", "local_skip")):
+            routes[1] = label
+            self.assertEqual(pair(x, y)["prior_callback"], state)
+        routes[1] = "no_buffer"
+        with self.assertRaisesRegex(ValueError, "missing from peer"):
+            pair(x, y)
+        b["counts"] = None
+        self.assertEqual(pair(x, y)["prior_callback"], "unknown")
+        b["counts"] = dict(with_callback=1)
+        for invalid in (0, 1, 5):
+            a["counts"]["with_callback"] = invalid
+            with self.assertRaisesRegex(ValueError, "impossible callback"):
+                pair(x, y)
+
+    def test_exactly_one_intervening_poll_and_summary_reconciliation(self):
+        from fixture_iterations import verify_summary
+
+        x, y = gap(2, 4), gap(3, 4)
+        x["dispatch"].update(counts=dict(with_callback=1),
+                             earlier=dict(callback=dict(count=1, routes=["peer_pcm"])))
+        self.assertEqual(pair(y, x)["prior_callback"], "sole_peer")
+        counts = dict(both=128, returning_only=256, system_first=256, mic_first=128, unknown=128)
+        callbacks = dict(sole_peer=128, unknown=128)
+        main = ("Worker polls for shared losses with matching graph timestamps. "
+                "Both inputs shared the prior and returning polls for 128 frames. "
+                "Only returns shared a poll for 256 frames. Separate returns for 384 frames. "
+                "Unknown for 128 frames.\n")
+        extra = ("Of the 256 frames with separate prior polls and a shared return, "
+                 "128 had a single intervening poll with PCM only on the other input.\n")
+        verify_summary(main+extra, counts, callbacks)
+        for line in (main, extra, extra+main, main+extra*2, main+extra.replace("128", "256")):
+            with self.assertRaisesRegex(ValueError, "worker poll summary"):
+                verify_summary(line, counts, callbacks)
+        with self.assertRaisesRegex(ValueError, "worker poll summary"):
+            verify_summary(main+extra, counts, dict(callbacks, peer=128))
+
     def test_recorder_counts_distinct_frames_without_profiler_evidence(self):
         from fixture_iterations import recorded_spans
 
@@ -123,6 +170,7 @@ class PollIdentity(TestCase):
         self.assertEqual(row["frames"], dict(both=128, returning_only=128, system_first=128,
                                               mic_first=128, unknown=128))
         self.assertEqual(row["shared_wait"], dict(within=128, above=128, unknown=0))
+        self.assertEqual(row["prior_callbacks"], dict(sole_peer=0, peer=0, local_skip=0, unknown=128))
         tracks["system"]["gaps"][0]["wait_ns"] = 1
         with self.assertRaisesRegex(ValueError, "different runnable"):
             recorded_spans(text, tracks)

@@ -78,13 +78,71 @@ def shared_window(left, orders, exits, duration):
                 exit_minus_last_ns=[low-last, high-last])
 
 
-def recorded_spans(text, tracks):
+def prior_callback(first, last):
+    """Locate the poll delivering the later prior packet in the earlier input's trace."""
+    from pipewire_cycles import validate_route_callbacks
+
+    def count(d):
+        total = d["intervening"]
+        if d.get("counts") is None:
+            return 0 if not total else None
+        n = d["counts"]["with_callback"]
+        if type(n) is not int or not 0 <= n <= total:
+            raise ValueError("invalid intervening callback total")
+        return n
+
+    # A callback on either stream is counted on both views of the shared
+    # suffix, even if local skip flags differ. Ready and timeout polls do
+    # not occupy slots in the compact callback array.
+    n, tail = count(first), count(last)
+    if n is None or tail is None:
+        return "unknown"
+    index = n-tail-1
+    if not 0 <= index < first["intervening"]-last["intervening"]:
+        raise ValueError("impossible callback count at split prior polls")
+    cb = (first.get("earlier") or {}).get("callback")
+    if not cb or "routes" not in cb:
+        return "unknown"
+    if cb["count"] != n:
+        raise ValueError("inconsistent split callback count")
+    validate_route_callbacks(cb["routes"], n)
+    route = cb["routes"][index]
+    if route == "peer":  # legacy trace does not identify whether the peer had PCM
+        return "unknown"
+    if route == "peer_pcm":
+        return "sole_peer" if first["intervening"] == 1 else "peer"
+    if route.endswith("+peer_pcm"):
+        return "local_skip"
+    raise ValueError("later prior packet missing from peer PCM trace")
+
+
+def verify_summary(text, counts, callbacks):
+    both, only = counts["both"], counts["returning_only"]
+    split = counts["system_first"]+counts["mic_first"]
+    unknown, sole = counts["unknown"], callbacks["sole_peer"]
+    expected = []
+    if sum(counts.values()):
+        expected.append("Worker polls for shared losses with matching graph timestamps. "
+                        f"Both inputs shared the prior and returning polls for {both} frames. "
+                        f"Only returns shared a poll for {only} frames. Separate returns for {split} frames. "
+                        f"Unknown for {unknown} frames.")
+    if only:
+        expected.append(f"Of the {only} frames with separate prior polls and a shared return, "
+                        f"{sole} had a single intervening poll with PCM only on the other input.")
+    lines = [s for s in text.splitlines() if s.startswith("Worker polls for shared losses")
+             or " frames with separate prior polls and a shared return," in s]
+    if lines != expected or sum(callbacks.values()) != only:
+        raise ValueError("incorrect worker poll summary")
+
+
+def recorded_spans(text, tracks, *, verify_cli=False):
     """Count shared mix frames from the recorder, without assigning driver cycles."""
     from full_hd_dispatch import shared_clocks
 
     attach(text, tracks)
     counts = dict(both=0, returning_only=0, system_first=0, mic_first=0, unknown=0)
     limits = dict(within=0, above=0, unknown=0)
+    callbacks = dict(sole_peer=0, peer=0, local_skip=0, unknown=0)
     for (_, width), (a, left), (b, right) in shared_clocks(text, tracks):
         if a is None or a != b:
             continue
@@ -93,8 +151,12 @@ def recorded_spans(text, tracks):
         if state == "same":
             state = "both" if row["same_prior"] else "returning_only"
             limits[row["limit"]] += width
+            if not row["same_prior"]:
+                callbacks[row["prior_callback"]] += width
         counts[state] += width
-    return dict(frames=counts, shared_wait=limits)
+    if verify_cli:
+        verify_summary(text, counts, callbacks)
+    return dict(frames=counts, shared_wait=limits, prior_callbacks=callbacks)
 
 
 def identity(left, right):
@@ -107,6 +169,10 @@ def identity(left, right):
     if a["returning"] != b["returning"]:
         return dict(state="system_first" if a["returning"] < b["returning"] else "mic_first", **result)
     result["state"] = "same"
+    if not result["same_prior"]:
+        first, last = sorted(dispatches, key=lambda d: d["iteration"]["prior"])
+        result["prior_callback"] = prior_callback(first, last)
+        result["earlier_input"] = TRACKS[int(a["prior"] > b["prior"])]
     if result["same_prior"] and left["wait_ns"] != right["wait_ns"]:
         raise ValueError("different runnable waits for the same worker interval")
     phases = [d.get("poll_ns") or {} for d in dispatches]
