@@ -1,7 +1,7 @@
-name: Check pre-gain labels with reverse playback order under encoder load
+name: Compare exact pre-gain coverage at two encoder frame rates
 on:
   push:
-    branches: [probe/read-reverse-994-20270102]
+    branches: [probe/label-loads-995-20270102]
 permissions:
   contents: read
 env:
@@ -64,13 +64,15 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for mode in connect absent; do
-                opt="--extra-encoder-fps 30 --extra-encoder-nice 0 --trace-encoder --rejoin-check $mode"
+              for options in 25-connect 25-absent 30-absent; do
+                fps=${options%-*}
+                mode=${options#*-}
+                opt="--extra-encoder-fps $fps --extra-encoder-nice 0 --trace-encoder --rejoin-check $mode"
                 python3 -B /project/benches/full_hd_capture.py /cli /portal /pattern --trace-cycles --negotiated-quantum --decode-audio-gaps --aac-edits --player-frames 256 --temporary-player 128 --numbered-returns --player-first --recorder-lock --paired-workers $opt || failed=1
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 3 || failed=1
           if test "$failed" -ne 0; then
             tail -12 "$RUNNER_TEMP/errors" | cut -c1-200 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -87,8 +89,8 @@ jobs:
           from fixture_admission import review
           from fixture_zero_neighbors import compare
           from collections import Counter
-          assert len(rows)==2
-          for r,mode in zip(rows,("connect","absent")):
+          assert len(rows)==3
+          for r,mode in zip(rows,("connect","absent","absent")):
               c=r.get("capture",{})
               u=r.get("rejoin",{}).get("workers",{})
               print("::notice::capture",mode,r["stage"],[c.get(k) for k in ("frames","drops","repeats","late_slots","system","microphone","both")],len(r.get("files",[])),r.get("external"),u.get("repeated"),u.get("xruns"),r.get("rejected_mix"))
@@ -101,7 +103,7 @@ jobs:
                   assert sum(v["counts"].values())==u["xruns"]["playback"]
                   print("::notice::mix",mode,q["mix"],v["counts"],len(nearby),nearby[:6],[(name,t["rejected"],t["near_gaps"],t["rows"][:6]) for name,t in admission.items() if name in ("system","microphone")])
                   seen=r["pre_gain_labels"]
-                  print("::notice::pre-gain",mode,seen["totals"],seen["runs"],len(seen["refused"]),seen["refused"][:6])
+                  print("::notice::pre-gain",mode,seen["totals"],seen["runs"],len(seen["refused"]),seen["refused"][:6],[(x["packet"],x["positions"]["start"],x["positions"]["within"],x["read"]["both"]) for x in r["stereo_returns"]["system"]["returns"]+r["stereo_returns"]["system"]["other_runs"]][:10])
                   assert sum(seen["totals"].values())==2880000
                   assert len(seen["refused"])==admission["system"]["rejected"]
                   for row in seen["refused"]:
