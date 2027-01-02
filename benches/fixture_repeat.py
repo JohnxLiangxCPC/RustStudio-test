@@ -1,0 +1,118 @@
+"""Count real mixer losses and source skips around repeated 128-frame driver clocks."""
+from fixture_admission import labels, review, skips
+from fixture_cadence import PACKET, TRACKS
+from fixture_windows import regions
+from full_hd_empty_schedule import bounds
+from full_hd_repeat_report import audit
+
+
+def source_match(take, track):
+    """Only a complete loss with both neighbouring labels can confirm a raw skip."""
+    raw = labels(take)
+    edges = [row for row in take["fixture_steps"]["system"]["edges"] if "gap" in row]
+    verified = set()
+    for loss, mix in zip(track["mix_returns"], take["source_blocks"]["mix"], strict=True):
+        a, b = loss["start"], loss["end"]
+        if (mix["start"], mix["end"], mix.get("gap")) != (a, b, loss.get("gap")):
+            raise ValueError("labelled mix range moved")
+        before, after = mix["before"], mix["after"]
+        delta = None if None in (before, after) else after-before-1
+        if mix["source_skip"] != delta:
+            raise ValueError("incorrect mixer source skip")
+        if "gap" not in loss:
+            continue
+        i = loss["gap"]
+        if type(i) is not int or not 0 <= i < len(edges):
+            raise ValueError("invalid source gap")
+        gap = track["gaps"][i]
+        edge = edges[i]
+        packet = edge["packet"]
+        prior, current = raw[packet-1:packet+1]
+        jump = skips(prior, current)
+        left = None if None in (before, prior) else before-prior-PACKET+1
+        right = None if None in (after, current) else after-current
+        if (edge["gap"] != i or mix["packet"] != packet or edge["source_skip"] != jump
+                or edge["offset"] != gap["frames"] or (mix["before_delta"], mix["after_delta"]) != (left, right)):
+            raise ValueError("raw and mixed source evidence disagree")
+        if (a == gap["start"] and jump == delta == b-a == gap["frames"] and left == right == 0
+                and edge["accepted"] is True and edge["late_frames"] == 0):
+            verified.add(a)
+    return verified
+
+
+def empty():
+    return dict(frames=0, system_only=0, microphone_only=0, shared=0, labelled_shared=0, labelled_system_only=0)
+
+
+def partition(zone, tracks, verified, capture):
+    """Intersect half-open ranges. Count the common part only once, splitting at every boundary."""
+    buckets = {key: empty() for key in ("inside", "outside", "unobserved")}
+    windows = {}
+    runs = [tracks[n]["mix_returns"] for n in TRACKS]
+    cuts = sorted({p for rows in runs for r in rows for p in (r["start"], r["end"])} |
+                  {p for a, b, _ in zone for p in (a, b)})
+    k = 0
+    for a, b in zip(cuts, cuts[1:]):
+        while zone[k][1] <= a:
+            k += 1
+        left, right, key = zone[k]
+        if not left <= a < b <= right:
+            raise ValueError("missing worker boundary")
+        active = [next((r for r in rows if r["start"] <= a < r["end"]), None) for rows in runs]
+        system, mic = active
+        group = "shared" if system and mic else "system_only" if system else "microphone_only"
+        owners = [buckets[key]] if isinstance(key, str) else [buckets["inside"], windows.setdefault(key, empty())]
+        for counts in owners:
+            counts["frames"] += b-a
+            if system or mic:
+                counts[group] += b-a
+                if system and system["start"] in verified:
+                    counts["labelled_"+group] += b-a
+
+    def total(key):
+        return sum(row[key] for row in buckets.values())
+
+    shared = total("shared")
+    if (shared != capture["both"] or shared+total("system_only") != capture["system"]
+            or shared+total("microphone_only") != capture["microphone"]
+            or shared+total("system_only")+total("microphone_only") != capture["missing"]):
+        raise ValueError("inconsistent independent and shared loss")
+    return buckets, windows
+
+
+def summarize(take):
+    # Require complete worker counter partitions, raw admissions and labelled mix clocks.
+    checked = audit(take)
+    admission = review(take)
+    data = take["discontinuity"]["unaligned"]
+    if not data.get("mix_clock"):
+        raise ValueError("missing mixer anchor")
+    zone = regions(data, data["mix_clock"])
+    tracks = take["packets"]
+    verified = source_match(take, tracks["system"])
+    buckets, windows = partition(zone, tracks, verified, take["capture"])
+    rows = []
+    for i, (w, paired) in enumerate(zip(data["repeat_details"], take["paired_workers"]["repeats"], strict=True)):
+        if any(s["duration"] != PACKET for s in w["steps"]):
+            raise ValueError("unexpected driver period")
+        sample = bounds(paired["whole"], PACKET)
+        rows.append(dict(mix=windows.get(i, empty()), xruns=w["xruns"],
+                         waits_ns={n: sample[n]["wait_ns"] for n in ("server", "capture")} if sample else None))
+    return dict(continuous_clock=False, repeated_edges=checked["repeated_edges"], mix=buckets,
+                xruns={key: checked[key] for key in ("inside", "outside")},
+                rejections=[admission[n]["rejected"] for n in TRACKS], windows=rows)
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("file", type=Path, help="locked capture with complete repeated clock evidence")
+    args = parser.parse_args()
+    try:
+        result = summarize(json.loads(args.file.read_text()))
+    except (KeyError, AttributeError, ValueError, IndexError, TypeError, OSError):
+        parser.error("invalid or incomplete labelled repeat evidence")
+    print(json.dumps(result, indent=2))
