@@ -1200,7 +1200,8 @@ mod tests {
 
         let ctx = egui::Context::default();
         let visible = |app: &mut crate::Desktop| {
-            let output = ctx.run_ui(Default::default(), |ui| app.settings(ui));
+            let mut output = ctx.run_ui(Default::default(), |ui| app.settings(ui));
+            output.textures_delta.clear();
             let mut counts = [0; 2];
             for shape in output.shapes {
                 if let egui::Shape::Text(t) = shape.shape {
