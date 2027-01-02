@@ -1,7 +1,7 @@
-name: Recheck saved first zero positions against hour-long mixer counts
+name: Verify packet lengths outside the reported EMPTY returns
 on:
   push:
-    branches: [probe/saved-zero-1118-20270102]
+    branches: [probe/review-returns-1119-20270102]
 permissions:
   contents: read
 env:

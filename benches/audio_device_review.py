@@ -183,6 +183,10 @@ def empty_returns(track, result, mixed):
             or "packet_counts" in result and gaps >= result["packet_counts"]["raw"]
             or "raw_frames" in sizes and frames > sizes["raw_frames"]):
         raise ValueError("invalid EMPTY return totals")
+    if "packet_counts" in result:
+        remaining = result["packet_counts"]["raw"]-count
+        if not low*remaining <= sizes["raw_frames"]-frames <= high*remaining:
+            raise ValueError("invalid packet lengths outside EMPTY returns")
     checked = dict(marked=marked, packets=count, frames=frames)
     if "first_read" in row:
         read = {key: integer(row["first_read"], key) for key in ("zero", "signal", "missing", "unchecked")}
@@ -370,6 +374,8 @@ def capture(report, *, baseline):
     if baseline and (seconds < 3600 or frames < HOUR):
         needs.append("short_mix")
     tracks = {name: track_summary(report[name], frames) for name in INPUTS}
+    if report.get("report_type") == "offline_clock_replay" and any("empty_returns" in t for t in tracks.values()):
+        raise ValueError("unexpected PipeWire EMPTY returns in offline replay")
     for field in ("packet_sizes", "packet_counts", "rejected_positions", "packet_transitions",
                   "gap_adjustments", "returning_packets"):
         observed = [field in tracks[name] for name in INPUTS]

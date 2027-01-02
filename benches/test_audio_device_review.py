@@ -45,6 +45,21 @@ system first zero return positions: before gain 80 zero, 16 with signal, 8 missi
         self.assertNotIn("empty_returns", saved["microphone"])
         old = device_row(text.rsplit("\n", 1)[0], "system", HOUR, recovery=False)[-1]
         self.assertNotIn("first_read", old["empty_returns"])
+        with self.assertRaisesRegex(ValueError, "offline replay"):
+            review(dict(row, report_type="offline_clock_replay"), "synthetic")
+
+    def test_remaining_packets_must_still_fit(self):
+        from audio_device_review import track_summary
+
+        track = fixture()["system"]
+        track.update(timestamp_gaps=2, packet_counts=dict(raw=360002, rejected=1),
+                     packet_sizes=dict(raw_frames=HOUR+608, rejected_frames=128,
+                                       minimum=128, maximum=480, changes=1))
+        valid = dict(marked=2, packets=1, frames=128)
+        self.assertEqual(track_summary(dict(track, empty_returns=valid), HOUR)["empty_returns"], valid)
+        # Only one 128-frame packet fits when every other packet must be at most 480.
+        with self.assertRaisesRegex(ValueError, "outside EMPTY"):
+            track_summary(dict(track, empty_returns=dict(valid, packets=2, frames=256)), HOUR)
 
     def test_reject_impossible_saved_positions_and_packet_bounds(self):
         from audio_device_review import track_summary
