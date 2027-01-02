@@ -1068,6 +1068,21 @@ pub(super) fn print_retry_returns(inputs: &[studio_recorder::InputDiagnostics; 2
             write!(line, " {outcome}").unwrap();
         }
         println!("{line}");
+        let mut line = format!("Lite retry repeats {name}");
+        if let Some(t) = timing.dequeue {
+            write!(line, " {}", t.rejected_repeat_after_gap).unwrap();
+            if let Some(first) = t.first_repeat {
+                write!(
+                    line,
+                    " {} {} {}",
+                    first.equal, first.different, first.unavailable
+                )
+                .unwrap();
+            }
+        } else {
+            line.push_str(" unavailable");
+        }
+        println!("{line}");
     }
 }
 

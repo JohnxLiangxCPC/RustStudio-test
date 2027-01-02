@@ -425,6 +425,39 @@ def compare_return_history(counts, lengths, reference, cut_delta, decode):
     return result
 
 
+def verify_repeats(trace, output, action, inputs):
+    """Compare each take's counters with the corresponding clipboard, including absent rows."""
+    prefix = "Lite retry repeats "
+    counts = [line for line in trace.splitlines() if line.startswith(prefix)]
+    total = f"Lite {action} Rejected repeated starts"
+    first = f"Lite {action} First rejected repeat"
+    rows = [line for line in output.splitlines() if line.startswith((total, first))]
+    expected = []
+    for (name, label), line in zip(LABELS.items(), counts, strict=True):
+        if line == prefix+name+" unavailable":
+            inputs[name]["rejected_repeats"] = None
+            continue
+        match = re.fullmatch(prefix+name+r" (\d+)(?: (\d+) (\d+) (\d+))?", line)
+        if not match:
+            raise ValueError("invalid retry repeat counts")
+        count = int(match[1])
+        if count > inputs[name]["gaps"] or bool(count) != (match[2] is not None):
+            raise ValueError("inconsistent repeat count on retry")
+        report = dict(packets=count)
+        if count:
+            equal, different, unavailable = map(int, match.groups()[1:])
+            if not 1 <= equal+different+unavailable <= 9600:
+                raise ValueError("invalid first repeat length on retry")
+            report["first"] = dict(equal=equal, different=different, unavailable=unavailable)
+            expected.append(f"{total}  ·  {label}  ·  {count} immediately after a one-packet gap. "
+                            "Each repeated the previous start and length. Counted separately from missing audio.")
+            expected.append(f"{first}  ·  {label}  ·  Compared with buffered audio at rejection  ·  "
+                            f"{equal} identical, {different} different, {unavailable} unavailable stereo frames")
+        inputs[name]["rejected_repeats"] = report
+    if rows != expected:
+        raise ValueError("wrong repeated packet report on retry")
+
+
 def verify_zero_returns(trace, output, action, inputs):
     """Match the original worker with its later clipboard rows, on each input."""
     from pipewire_audio import graph_markers
@@ -493,6 +526,8 @@ def review(row, text, first, saved, inspect):
     retry_order = [retry] * (2 if repeat in ("retry", "both") else 1) if retry else []
     before = marker_counts(text, first_order, "archived", traced=traced)
     after = copied(text, retry_order, traced=traced)
+    verify_repeats(first_report, retry_report, "archived", before)
+    verify_repeats(retry_report, retry_report, "copied", after)
     verify_zero_returns(first_report, retry_report, "archived", before)
     verify_zero_returns(retry_report, retry_report, "copied", after)
     if access:

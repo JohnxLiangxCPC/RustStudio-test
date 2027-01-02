@@ -630,7 +630,9 @@ impl PriorTake {
             if row.starts_with("Input timestamp gaps  ·")
                 || row.starts_with("PipeWire dequeue  ·")
                 || (pause_retry
-                    && (row.starts_with("First all-zero return positions  ·")
+                    && (row.starts_with("Rejected repeated starts  ·")
+                        || row.starts_with("First rejected repeat  ·")
+                        || row.starts_with("First all-zero return positions  ·")
                         || row.starts_with("First all-zero return clock  ·")
                         || row.starts_with("Pause-marked gaps  ·")
                         || row.starts_with("Pause and EMPTY  ·")

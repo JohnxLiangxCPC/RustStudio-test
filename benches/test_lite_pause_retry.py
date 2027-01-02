@@ -11,6 +11,35 @@ class LitePauseRetry(unittest.TestCase):
             "system": {"left": [], "right": []},
         }
 
+    def test_rejected_repeats_stay_with_the_original_attempt(self):
+        from lite_pause_retry import verify_repeats
+        first = "Lite retry repeats system 1 8 120 0\nLite retry repeats microphone unavailable"
+        saved = "Lite retry repeats system 0\nLite retry repeats microphone 0"
+        text = """Lite archived Rejected repeated starts  ·  System audio  ·  1 immediately after a one-packet gap. Each repeated the previous start and length. Counted separately from missing audio.
+Lite archived First rejected repeat  ·  System audio  ·  Compared with buffered audio at rejection  ·  8 identical, 120 different, 0 unavailable stereo frames"""
+
+        def check(trace=first, output=text, gaps=1):
+            old = dict(system=dict(gaps=gaps), microphone=dict(gaps=0))
+            new = dict(system=dict(gaps=0), microphone=dict(gaps=0))
+            verify_repeats(trace, output, "archived", old)
+            verify_repeats(saved, output, "copied", new)
+            return old, new
+
+        old, new = check()
+        self.assertEqual(old["system"]["rejected_repeats"]["first"]["different"], 120)
+        self.assertIsNone(old["microphone"]["rejected_repeats"])
+        self.assertEqual(new["system"]["rejected_repeats"], dict(packets=0))
+        for bad in (text.splitlines()[0], text.replace("120", "119"), text+"\n"+text,
+                    text.replace("System audio", "Microphone"), text+"\n"+text.replace("archived", "copied")):
+            with self.assertRaises(ValueError):
+                check(output=bad)
+        for bad in (first.splitlines()[0], saved, first.replace(" 8 120 0", ""),
+                    first.replace("8 120", "0 0"), first.replace("120", "9600")):
+            with self.assertRaises(ValueError):
+                check(trace=bad)
+        with self.assertRaises(ValueError):
+            check(gaps=0)
+
     def test_archived_return_and_replacement_are_independent(self):
         from lite_pause_retry import verify_zero_returns
         first = "Lite return counts system 2 1 1 128 80 16 8 24\nLite return counts microphone 0 0 0 0"

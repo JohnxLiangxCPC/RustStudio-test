@@ -2533,6 +2533,8 @@ fn lite_session() {
             assert_eq!(saved, copy_saved(&mut desktop));
             for row in saved.lines() {
                 if row.starts_with("Input timestamp gaps  ·")
+                    || row.starts_with("Rejected repeated starts  ·")
+                    || row.starts_with("First rejected repeat  ·")
                     || row.starts_with("First all-zero return positions  ·")
                     || row.starts_with("First all-zero return clock  ·")
                     || row.starts_with("Pause-marked gaps  ·")
