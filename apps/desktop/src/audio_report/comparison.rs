@@ -1156,7 +1156,11 @@ mod tests {
         let mut other = b;
         other.packets[0] = Some((128, 256));
         pair.current = Some(other);
-        assert!(pair.latency_tip(recorder).unwrap().contains("the mic stayed"));
+        assert!(
+            pair.latency_tip(recorder)
+                .unwrap()
+                .contains("the mic stayed")
+        );
         other.holes[1] = 0;
         pair.current = Some(other);
         assert!(pair.latency_tip(recorder).is_none());
