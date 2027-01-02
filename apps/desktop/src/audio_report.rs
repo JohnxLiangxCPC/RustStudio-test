@@ -1,5 +1,7 @@
 //! Copy audio measurements independently of paths and error messages.
 pub(super) mod comparison;
+#[cfg(all(target_os = "linux", feature = "linux-recording"))]
+pub(super) mod steady;
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
 const SHORT_SLICE_REQUEST: &str = "\nRequested a 500 µs CPU time slice for the audio capture thread.";
@@ -300,6 +302,9 @@ impl Desktop {
         #[cfg(all(target_os = "linux", feature = "linux-recording"))]
         if take.saved_period_request {
             report.push_str("\nRequested a steady PipeWire period during preview and recording.");
+            if let Some(tip) = steady::short_period(take) {
+                write!(report, "\n{tip}").unwrap();
+            }
         } else if let Some(tip) = steady_period_tip(take) {
             write!(report, "\n{tip}").unwrap();
         }

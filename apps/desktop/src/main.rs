@@ -672,6 +672,9 @@ impl Desktop {
                         ui.add(egui::Label::new(RichText::new(
                             "Other apps may have more playback delay during preview and recording."
                         ).size(12.0).color(AMBER)).wrap());
+                        if editable && let Some(tip) = audio_report::steady::short_period(&self.recorder) {
+                            ui.add(egui::Label::new(RichText::new(tip).size(12.0).color(AMBER)).wrap());
+                        }
                     } else if editable && let Some(tip) = audio_report::steady_period_tip(&self.recorder) {
                         ui.add(egui::Label::new(RichText::new(tip).size(12.0).color(AMBER)).wrap());
                     }
