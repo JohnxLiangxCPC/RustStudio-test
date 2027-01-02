@@ -415,6 +415,28 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         self.assertEqual(result["windows"]["unknown"]["count"], 2)
         self.assertNotIn("other", result["windows"])
 
+    def test_skip_totals_match_a_frame_by_frame_reference(self):
+        from random import Random
+        random = Random(20270102)
+        for _ in range(100):
+            # Schedule on the 48 kHz grid, then encode as nanoseconds.
+            positions = [0]
+            while positions[-1] < 500:
+                positions.append(positions[-1]+random.choice((0, 7, 8, 9, 16)))
+            lengths = [random.choice((7, 8, 12)) for _ in positions]
+            samples = [dict(sequence=i, stamp=t*10**9//48000, duration=lengths[i])
+                       for i, t in enumerate(positions)]
+            skipped = {frame for i, t in enumerate(positions[:-1])
+                       for frame in range(t+lengths[i], positions[i+1])}
+            labels = [random.randrange(4) for _ in range(positions[-1])]
+            parts = [dict(start=t, frames=1, **{name: {} for j, name in enumerate(compact.INPUTS)
+                                               if mask & (1 << j)})
+                     for t, mask in enumerate(labels) if mask]
+            rows = compact.skipped_positions(samples, parts, 0, len(labels))["windows"]
+            self.assertEqual(sum(r["frames"] for r in rows.values()), len(skipped))
+            self.assertEqual(sum(r["missing"] for r in rows.values()), sum(bool(labels[i]) for i in skipped))
+            self.assertEqual(sum(r["shared"] for r in rows.values()), sum(labels[i] == 3 for i in skipped))
+
     def test_mix_positions_round_to_half_open_sample_intervals(self):
         points = [(1_000_000, 1_000_001), (2_000_000, 2_000_001)]
         part = dict(start=0, frames=48, microphone=dict(gaps=[]))

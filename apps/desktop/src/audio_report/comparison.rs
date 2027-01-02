@@ -766,7 +766,10 @@ mod tests {
         b.first_intervals[1].as_mut().unwrap().dispatch = None;
         let partial = report(a, b);
         assert_eq!(partial.matches("first repeat dispatch").count(), 1);
-        assert_eq!(partial.matches("return to first rejected repeat").count(), 2);
+        assert_eq!(
+            partial.matches("return to first rejected repeat").count(),
+            2
+        );
         a.first_intervals = [None; 2];
         b.rejected_repeats = [None; 2];
         assert!(!report(a, b).contains("return to first rejected repeat"));
