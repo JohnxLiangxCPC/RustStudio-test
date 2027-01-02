@@ -295,15 +295,18 @@ fn buffered_jump(input: &EndpointStats, gap: &GapStats) -> bool {
 pub(super) fn playback_hints(
     out: &mut impl Write,
     request: AudioLatency,
+    lock_requested: bool,
     stats: &[EndpointStats; 2],
     gaps: &[GapStats; 2],
 ) -> io::Result<()> {
+    let mut shown = false;
     for (index, name) in ["System audio", "Microphone"].into_iter().enumerate() {
         let input = &stats[index];
         let gap = &gaps[index];
         // A larger request cannot force other clients to use a longer period.
         // Keep the measured maximum visible even at the highest setting.
         if buffered_jump(input, gap) && input.longest < request as u64 {
+            shown = true;
             writeln!(
                 out,
                 "{name}: longest packet was {} frames with a {}-frame request ({:.2} ms vs {:.2} ms requested). Keep your source playing. Pause other low-latency playback or increase the player's buffer if available. A larger buffer may add delay.",
@@ -313,6 +316,12 @@ pub(super) fn playback_hints(
                 f64::from(request as u32) * 1000.0 / f64::from(studio_media::SAMPLE_RATE)
             )?;
         }
+    }
+    if shown && lock_requested {
+        writeln!(
+            out,
+            "--lock-quantum asks PipeWire to keep the current period, which may already be short. Adjust playback before starting the next recording, then compare packet sizes and gaps."
+        )?;
     }
     Ok(())
 }
@@ -414,7 +423,7 @@ pub(super) fn write(
             suggested = true;
         }
     }
-    playback_hints(out, request, stats, gaps)
+    playback_hints(out, request, false, stats, gaps)
 }
 
 #[cfg(test)]
@@ -614,7 +623,7 @@ mod tests {
             ([clean, clean], vec![]),
         ] {
             let mut out = Vec::new();
-            playback_hints(&mut out, Frames960, &tracks, &gaps).unwrap();
+            playback_hints(&mut out, Frames960, false, &tracks, &gaps).unwrap();
             let text = String::from_utf8(out).unwrap();
             assert_eq!(text.lines().count(), expected.len());
             for (line, name) in text.lines().zip(expected) {
@@ -624,6 +633,30 @@ mod tests {
                 assert!(line.contains("Keep your source playing. Pause other low-latency playback"));
                 assert!(line.ends_with("A larger buffer may add delay."));
             }
+        }
+    }
+
+    #[test]
+    fn explain_the_shared_period_once_only_for_an_affected_locked_recording() {
+        let clean = GapStats::default();
+        let hole = GapStats {
+            holes: 128,
+            ..clean
+        };
+        for (length, jump, gaps, expected) in [
+            (128, 128, [hole, hole], 1),
+            (256, 256, [clean, hole], 1),
+            (128, 128, [clean, clean], 0),
+            (128, 0, [hole, hole], 0),
+            (960, 960, [hole, hole], 0),
+        ] {
+            let tracks = [input(length, jump), input(length, jump)];
+            let mut out = Vec::new();
+            playback_hints(&mut out, Frames960, true, &tracks, &gaps).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert_eq!(text.matches("--lock-quantum").count(), expected);
+            assert_eq!(text.matches("before starting the next").count(), expected);
+            assert!(!report(Frames960, &tracks, gaps).contains("--lock-quantum"));
         }
     }
 

@@ -272,6 +272,14 @@ class MinuteTests(unittest.TestCase):
         result = hd.recording_hints(output, hint, sizes)
         self.assertEqual(result["system"], dict(request=960, maximum=512, shown=True))
         self.assertEqual(result["microphone"], dict(request=960, maximum=1024, shown=False))
+        note = ("--lock-quantum asks PipeWire to keep the current period, which may already be short. "
+                "Adjust playback before starting the next recording, then compare packet sizes and gaps.\n")
+        self.assertEqual(hd.recording_hints(output, hint+note, sizes, recorder_lock=True), result)
+        for stdout, stderr, locked in ((output, hint, True), (output, hint+note*2, True),
+                                      (output, hint+note, False), (output+note, hint, True),
+                                      (output.replace("holes 128", "holes 0"), note, True)):
+            with self.assertRaisesRegex(ValueError, "recorder lock advice"):
+                hd.recording_hints(stdout, stderr, sizes, recorder_lock=locked)
         for wrong in ("", hint*2, hint.replace("512", "128"), hint.replace("960", "512"),
                       hint.replace("System audio", "Microphone")):
             with self.assertRaises(ValueError):

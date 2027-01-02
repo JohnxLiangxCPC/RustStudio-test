@@ -462,6 +462,7 @@ impl AudioReport {
         let _ = advice::playback_hints(
             &mut std::io::stderr().lock(),
             self.levels.control.audio_latency(),
+            self.levels.control.linux_quantum_lock(),
             &self.stats,
             &self.gaps,
         );

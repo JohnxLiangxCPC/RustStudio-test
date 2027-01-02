@@ -155,7 +155,7 @@ def input_sizes(text):
     return tracks
 
 
-def recording_hints(output, diagnostics, sizes):
+def recording_hints(output, diagnostics, sizes, *, recorder_lock=False):
     """The portal uses the recorder default, independent of the player request."""
     from probe_relink import playback_hint
     result = {}
@@ -168,6 +168,15 @@ def recording_hints(output, diagnostics, sizes):
         result[name] = playback_hint(output, diagnostics, label, 960,
                                      (track["min_frames"], track["max_frames"]),
                                      dict(holes=int(holes), jumps=int(jumps)))
+    # Only the recorder option is known to the CLI. An external client
+    # rule can request the same lock without setting that option.
+    expected = recorder_lock and any(hint["shown"] for hint in result.values())
+    prefix = "--lock-quantum asks"
+    note = ("--lock-quantum asks PipeWire to keep the current period, which may already be short. "
+            "Adjust playback before starting the next recording, then compare packet sizes and gaps.")
+    notes = [line for line in diagnostics.splitlines() if line.startswith(prefix)]
+    if prefix in output or notes != ([note] if expected else []):
+        raise ValueError("unexpected recorder lock advice")
     return result
 
 
@@ -679,7 +688,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             if player_pause_ms is not None:
                 from numbered_player import offsets
                 report["audio_player_pause"]["zero_ticks"] = offsets(text, audio_stop[1])
-        report["playback_hints"] = recording_hints(output, diagnostics, report["input_sizes"])
+        report["playback_hints"] = recording_hints(output, diagnostics, report["input_sizes"],
+                                                   recorder_lock=recorder_lock)
         output, _ = source.communicate(timeout=4)
         match = re.fullmatch(r"slots=(\d+) frames=(\d+) busy=(\d+)\s*", output)
         if source.returncode or not match:
