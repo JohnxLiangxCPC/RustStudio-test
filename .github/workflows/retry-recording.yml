@@ -1,7 +1,7 @@
-name: Publish all four player comparisons within the Actions notice limit
+name: Keep independent file and timing evidence when packet clocks fail
 on:
   push:
-    branches: [probe/compact-player-waits-1063-20270102]
+    branches: [probe/retain-clock-failures-1064-20270102]
 permissions:
   contents: read
 env:
@@ -89,6 +89,9 @@ jobs:
           sys.path.insert(0,"benches")
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
+          for num,r in enumerate(rows,1):
+              c=r.get("capture",{})
+              print("::notice::record",num,r.get("stage"),len(r.get("files",[])),[c.get(k) for k in ("frames","drops","late_slots","repeats","system","microphone","both")],r.get("omitted_gaps"),r.get("capture_schedule",{}).get("wait_ns"),r.get("locks"),r.get("player_request"),r.get("playback_hints"))
           assert len(rows)==4
           for num,r in enumerate(rows,1):
               c=r.get("capture",{})

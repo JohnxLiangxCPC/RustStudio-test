@@ -124,6 +124,34 @@ class MinuteTests(unittest.TestCase):
             hd.finish_ordinary(result, "folder", [before, after])
         self.assertEqual(result["stage"], "decoding")
 
+    @patch("full_hd_capture.verify_files", return_value=[{"video_packets": 300}])
+    def test_truncated_trace_keeps_independent_checks_but_fails_the_take(self, decode):
+        points = [(10, 12, (1, 2, 3)), (57_000_000_012, 57_000_000_015, (11, 2, 30))]
+        text = ("system input: 100 packets, forward gaps 67,\n"
+                "system gap trace: 64 intervals, 3 omitted\n"
+                "system gap positions: 64 from mix start\n"
+                "microphone gap trace: 0 intervals, 0 omitted\n"
+                + "".join(f"system gap cycles: {i} to {i+256}, missing 128 input frames\n"
+                          for i in range(0, 64*256, 256)))
+        report = {}
+        with self.assertRaisesRegex(ValueError, "incomplete recorder gap trace"):
+            hd.finish_ordinary(report, "folder", points, packet_text=text)
+        decode.assert_called_once_with("folder")
+        self.assertEqual(report["stage"], "packet clocks")
+        self.assertEqual(report["omitted_gaps"], dict(system=3, microphone=0))
+        self.assertEqual(report["capture_schedule"]["wait_ns"], 0)
+        self.assertEqual(report["files"], decode.return_value)
+        self.assertNotIn("packet_clocks", report)
+        broken = {}
+        with self.assertRaisesRegex(ValueError, "gap total"):
+            hd.finish_ordinary(broken, "folder", points, packet_text=text.replace("67,", "66,"))
+        self.assertNotIn("omitted_gaps", broken)
+        self.assertEqual(broken["stage"], "packet clocks")
+        decode.side_effect = ValueError("bad MP4")
+        with self.assertRaisesRegex(ValueError, "bad MP4"):
+            hd.finish_ordinary(report, "folder", points, packet_text=text)
+        self.assertEqual(report["stage"], "decoding")
+
     def test_recorder_only_clock_check_excludes_profiler_and_untraced_modes(self):
         for options in (dict(no_gap_trace=True), dict(trace_cycles=True), dict(trace_wakeups=True),
                         dict(capture_slice="native"), dict(paired_workers=True), dict(reference_pause=True)):

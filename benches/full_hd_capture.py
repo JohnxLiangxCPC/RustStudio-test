@@ -711,23 +711,7 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             report["slice_cycles_only"] = True
             report["capture_schedule"] = capture_schedule(*points)
         if no_profiler:
-            if packet_clocks_only:
-                from clock_rejections import packet_rejections
-                from full_hd_cycles import packet_only
-                from full_hd_dispatch import verify_packet_clocks, verify_recorder
-                report["stage"] = "packet clocks"
-                packets = packet_only(text, SECONDS * RATE)
-                verify_recorder(text, packets)
-                report["packet_clocks"] = verify_packet_clocks(text, packets)
-                from fixture_iterations import recorded_spans
-                report["worker_iterations"] = recorded_spans(text, packets, verify_cli=True)
-                if sum(report["worker_iterations"]["frames"].values()) != report["packet_clocks"]["matched"]:
-                    raise ValueError("worker iteration coverage disagrees with packet clocks")
-                report["double_clocks"] = verify_packet_clocks(text, packets, double=True)
-                report["packets"] = packets
-                report["rejections"] = packet_rejections(text, report["input_sizes"], packets)
-                check_rejected_mix(report, text, packets)
-            finish_ordinary(report, folder, points)
+            finish_ordinary(report, folder, points, packet_text=text if packet_clocks_only else None)
             return
         profiler.send_signal(signal.SIGINT)
         if profiler.wait(timeout=5):
@@ -769,13 +753,45 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
             report["stage"] = "complete"
 
 
-def finish_ordinary(report, folder, points):
-    """Only two schedstat reads. No graph timeline or xrun count can be inferred."""
-    report["stage"] = "decoding"
-    report["files"] = verify_files(folder)
-    report["stage"] = "capture counters"
-    report["capture_schedule"] = capture_schedule(*points)
+def check_packet_recording(report, text):
+    from clock_rejections import packet_rejections
+    from full_hd_cycles import packet_only
+    from full_hd_dispatch import verify_packet_clocks, verify_recorder
+    from recording_xruns import gap_history
+
+    omitted = {name: gap_history(text, name, allow_prefix=True)[1] for name in ("system", "microphone")}
+    if any(omitted.values()):
+        report["omitted_gaps"] = omitted
+        raise ValueError("incomplete recorder gap trace")
+    packets = packet_only(text, SECONDS * RATE)
+    verify_recorder(text, packets)
+    report["packet_clocks"] = verify_packet_clocks(text, packets)
+    from fixture_iterations import recorded_spans
+    report["worker_iterations"] = recorded_spans(text, packets, verify_cli=True)
+    if sum(report["worker_iterations"]["frames"].values()) != report["packet_clocks"]["matched"]:
+        raise ValueError("worker iteration coverage disagrees with packet clocks")
+    report["double_clocks"] = verify_packet_clocks(text, packets, double=True)
+    report["packets"] = packets
+    report["rejections"] = packet_rejections(text, report["input_sizes"], packets)
+    check_rejected_mix(report, text, packets)
+
+
+def finish_ordinary(report, folder, points, *, packet_text=None):
+    """Keep independent file and scheduler checks even when a trace is truncated."""
     report["profiler"] = False
+    try:
+        if packet_text is not None:
+            report["stage"] = "packet clocks"
+            check_packet_recording(report, packet_text)
+    finally:
+        # A decoder or counter failure takes precedence. Successful checks
+        # must never promote a rejected packet trace to a completed take.
+        stage = report.get("stage")
+        report["stage"] = "decoding"
+        report["files"] = verify_files(folder)
+        report["stage"] = "capture counters"
+        report["capture_schedule"] = capture_schedule(*points)
+        report["stage"] = stage
     report["stage"] = "complete"
 
 
