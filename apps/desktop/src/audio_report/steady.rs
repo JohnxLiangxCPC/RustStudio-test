@@ -101,9 +101,10 @@ mod tests {
         use crate::RecordingAction::{Start, Stop};
         let ctx = egui::Context::default();
         let tip = |action, through, missing, fixed| {
-            let frame = ctx.run_ui(Default::default(), |ui| {
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
                 preview_tip(ui, action, through, missing, fixed, Frames960);
             });
+            frame.textures_delta.clear();
             frame.shapes.into_iter().find_map(|item| match item.shape {
                 egui::Shape::Text(label) => Some(label.galley.text().to_owned()),
                 _ => None,
