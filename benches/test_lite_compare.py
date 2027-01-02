@@ -66,8 +66,11 @@ class InterveningTake(unittest.TestCase):
         from pipewire_retry_recording import snapshot
 
         read = Mock(return_value={"segments": 1})
-        line = "Lite intervening failure 44 1"
+        repeats = "Lite intervening repeats 2 0"
+        line = repeats+"\nLite intervening failure 44 1"
         self.assertIsNone(intervening_result("", None, None, read))
+        with self.assertRaises(ValueError):
+            intervening_result(repeats, None, None, read)
         with self.assertRaises(ValueError):
             intervening_result(line, None, None, read)
         with TemporaryDirectory() as path:
@@ -77,7 +80,8 @@ class InterveningTake(unittest.TestCase):
             partial.write_bytes(b"partial")
             before = snapshot(folder)
             for wrong in ("", line+"\n"+line, line+"\nLite intervening failure", line[:-1]+"2",
-                          line.replace("44", "0")):
+                          line.replace("44", "0"), line.splitlines()[-1], repeats+"\n"+line,
+                          line.replace("2 0", "2 -1"), line.replace("2 0", f"2 {2**64}")):
                 with self.assertRaises(ValueError):
                     intervening_result(wrong, folder, before, read)
             for file in (saved, partial):
@@ -87,7 +91,8 @@ class InterveningTake(unittest.TestCase):
                     intervening_result(line, folder, before, read)
                 file.write_bytes(previous)
             read.assert_not_called()
-            self.assertEqual(intervening_result(line, folder, before, read), {"segments": 1})
+            self.assertEqual(intervening_result(line, folder, before, read),
+                             {"segments": 1, "rejected_repeats": [2, 0]})
             read.assert_called_once_with(folder, 30, 44, interrupted=True)
             read.return_value = {"segments": 2}
             with self.assertRaises(ValueError):

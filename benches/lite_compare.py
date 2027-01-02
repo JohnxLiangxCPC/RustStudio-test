@@ -464,17 +464,23 @@ def intervening_result(text, folder, preserved, inspect):
     from pipewire_retry_recording import snapshot
 
     lines = [s for s in text.splitlines() if s.startswith("Lite intervening failure")]
-    if folder is None and not lines:
+    repeats = [s for s in text.splitlines() if s.startswith("Lite intervening repeats")]
+    if folder is None and not lines and not repeats:
         return None
     if folder is None or len(lines) != 1:
         raise ValueError("unexpected failure count in a two-take comparison")
     match = re.fullmatch(r"Lite intervening failure ([1-9]\d*) 1", lines[0])
     if not match or snapshot(folder) != preserved:
         raise ValueError("interrupted recording changed or has invalid counters")
+    if len(repeats) != 1:
+        raise ValueError("missing or duplicate interrupted repeat counts")
+    counts = re.fullmatch(r"Lite intervening repeats (\d{1,20}) (\d{1,20})", repeats[0])
+    if not counts or max(map(int, counts.groups())) >= 2**64:
+        raise ValueError("invalid interrupted repeat counts")
     result = inspect(folder, 30, int(match[1]), interrupted=True)
     if result["segments"] != 1:
         raise ValueError("intervening failure publication mismatch")
-    return result
+    return dict(result, rejected_repeats=list(map(int, counts.groups())))
 
 
 def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, *,

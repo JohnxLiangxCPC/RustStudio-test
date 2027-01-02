@@ -99,9 +99,60 @@ pub(super) fn period_pair() -> Option<bool> {
     }
 }
 
+fn check_repeat_interval(report: &str, name: &str, dequeue: Option<studio_recorder::DequeueTiming>) {
+    let interval = dequeue.and_then(|t| t.first_repeat_timing);
+    let prefix = format!("Return to first rejected repeat  ·  {name}  ·  ");
+    let mut intervals = report.lines().filter_map(|s| s.strip_prefix(&prefix));
+    assert_eq!(intervals.next(), interval.map(|v| v.to_string()).as_deref());
+    assert!(intervals.next().is_none());
+    assert_eq!(
+        interval.is_some(),
+        dequeue.is_some_and(|t| t.rejected_repeat_after_gap > 0)
+    );
+}
+
+fn copy_failure_audio(ctx: &egui::Context, app: &mut Desktop, previous: bool) -> String {
+    let animation = ctx.global_style().animation_time;
+    ctx.global_style_mut(|style| style.animation_time = 0.0);
+    let header = "Previous failed recording";
+    let label = if previous {
+        "Copy previous audio report"
+    } else {
+        "Copy interrupted audio report"
+    };
+    retry::scroll_report(ctx, app, 2.0);
+    for target in [header, label] {
+        if target == header && !previous {
+            continue;
+        }
+        for _ in 0..32 {
+            let (frame, _) = draw(ctx, app, None, false);
+            if frame.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(t)
+                    if t.galley.text() == target
+                        && s.clip_rect.contains_rect(t.visual_bounding_rect()))
+            }) {
+                break;
+            }
+            retry::scroll_report(ctx, app, -0.1);
+        }
+        if target == header {
+            retry::click_text(ctx, app, header);
+        }
+    }
+    let copied = retry::click_text(ctx, app, label);
+    let [egui::OutputCommand::CopyText(text)] = copied.platform_output.commands.as_slice() else {
+        panic!("missing interrupted audio clipboard");
+    };
+    assert!(!text.contains(&app.folder));
+    ctx.global_style_mut(|style| style.animation_time = animation);
+    retry::scroll_report(ctx, app, 2.0);
+    text.clone()
+}
+
 // A failed take can leave a playable segment. It must not replace a
 // successful take in the comparison or start another recording by itself.
-fn retry_after_disconnect(ctx: &egui::Context, app: &mut Desktop, first: &str) -> String {
+fn retry_after_disconnect(ctx: &egui::Context, app: &mut Desktop, first: &str) -> (String, String) {
     let source = std::env::var("RUSTSTUDIO_PRIVATE_COMPARE_RETRY").unwrap();
     let (missing, hint) = match source.as_str() {
         "microphone" => ("Microphone missing ", "microphone"),
@@ -129,6 +180,16 @@ fn retry_after_disconnect(ctx: &egui::Context, app: &mut Desktop, first: &str) -
         "Lite intervening failure {} {}",
         app.recorder.frames, files.count
     );
+    let audio = copy_failure_audio(ctx, app, false);
+    assert_eq!(app.recorder.interrupted_audio.as_ref(), Some(&audio));
+    let inputs = control.input_diagnostics().unwrap();
+    let mut counts = [0; 2];
+    for (i, name) in ["System audio", "Microphone"].into_iter().enumerate() {
+        let dequeue = inputs[i].timing.unwrap().dequeue.unwrap();
+        check_repeat_interval(&audio, name, Some(dequeue));
+        counts[i] = dequeue.rejected_repeat_after_gap;
+    }
+    println!("Lite intervening repeats {} {}", counts[0], counts[1]);
     retry::click_text(ctx, app, "Retry preview");
     if std::env::var_os("RUSTSTUDIO_PRIVATE_COMPARE_CANCEL").is_some() {
         let preview = app.recorder.control().unwrap().clone();
@@ -155,6 +216,7 @@ fn retry_after_disconnect(ctx: &egui::Context, app: &mut Desktop, first: &str) -
         assert_eq!(fs::read_dir(&app.folder).unwrap().count(), 2);
         let failure = app.recorder.previous_failure.as_ref().unwrap();
         assert_eq!(failure.message, archived);
+        assert_eq!(failure.audio_report.as_ref(), Some(&audio));
         // The earlier failure is above the idle preview in a small window.
         for _ in 0..12 {
             let (frame, _) = draw(ctx, app, None, false);
@@ -175,7 +237,7 @@ fn retry_after_disconnect(ctx: &egui::Context, app: &mut Desktop, first: &str) -
     assert!(!app.recorder.repeat_pending());
     assert_eq!(app.recorder.frames, 0);
     assert!(app.texture.is_none());
-    archived
+    (archived, audio)
 }
 
 pub(super) fn check(
@@ -288,17 +350,7 @@ pub(super) fn check(
             let timing = input.timing.unwrap();
             let sizes = timing.packet_sizes.unwrap();
             println!("Lite saved packets {} {}", sizes.minimum, sizes.maximum);
-            let interval = timing.dequeue.and_then(|t| t.first_repeat_timing);
-            let prefix = format!("Return to first rejected repeat  ·  {name}  ·  ");
-            let mut intervals = report.lines().filter_map(|s| s.strip_prefix(&prefix));
-            assert_eq!(intervals.next(), interval.map(|v| v.to_string()).as_deref());
-            assert!(intervals.next().is_none());
-            assert_eq!(
-                interval.is_some(),
-                timing
-                    .dequeue
-                    .is_some_and(|t| t.rejected_repeat_after_gap > 0)
-            );
+            check_repeat_interval(&report, name, timing.dequeue);
             let prefix = format!("First rejected repeat  ·  {name}  ·  ");
             let mut rows = report.lines().filter_map(|s| s.strip_prefix(&prefix));
             if let Some(first) = timing.dequeue.and_then(|t| t.first_repeat) {
@@ -421,9 +473,11 @@ pub(super) fn check(
             + usize::from(!cancel)
             + usize::from(interrupted)
     );
-    if let Some(message) = archived {
+    if let Some((message, audio)) = archived {
         let failure = app.recorder.previous_failure.as_ref().unwrap();
         assert_eq!(failure.message, message);
+        assert_eq!(failure.audio_report.as_ref(), Some(&audio));
+        assert!(copy_failure_audio(ctx, app, true) == audio);
     }
     if cancel {
         assert!(!saw_preview && !stopped && !app.can_repeat());
