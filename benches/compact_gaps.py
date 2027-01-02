@@ -162,6 +162,9 @@ def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
             raise ValueError("first repeat graph clock disagrees with rejection")
         events[packet]["first_timing"] = timing
         result["first_timing"] = timing
+        if "first_dispatch" in report:
+            events[packet]["first_dispatch"] = report["first_dispatch"]
+            result["first_dispatch"] = report["first_dispatch"]
     if [s for s in text.splitlines() if s.startswith(prefix)] != expected:
         raise ValueError("repeat coverage differs from compact gaps")
     return result, events
@@ -334,6 +337,12 @@ def rejection_dispatch(text, name, inventory, edges, detailed, events, sizes):
             if "first_timing" in event and (not current or any(
                     current[k] != event["first_timing"][k] for k in ("dequeue_ns", "delivery_ns"))):
                 raise ValueError("first repeat intervals disagree with trace")
+        if "first_dispatch" in event:
+            sample = event["first_dispatch"]
+            if (not transfers or not transfers[packet]["current"] or not clocks
+                    or transfers[packet]["current"]["same_dispatch"] != sample["same_dispatch"]
+                    or clocks[packet]["current"]["queue_change"] != sample["queue_change"]):
+                raise ValueError("first repeat dispatch disagrees with trace")
         index = event["gap"]
         if edges[index]["packet_index"]+1 != packet:
             raise ValueError("rejection dispatch follows another return")

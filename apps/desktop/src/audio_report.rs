@@ -3127,6 +3127,7 @@ mod tests {
                         delivery: std::time::Duration::from_nanos(8482),
                         graph_step: Some(0),
                         stream_step: None,
+                        dispatch: None,
                     }),
                     first_repeat: Some(studio_recorder::RepeatComparison {
                         equal: 32,

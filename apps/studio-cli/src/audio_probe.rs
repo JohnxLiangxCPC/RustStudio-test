@@ -807,7 +807,7 @@ struct Dispatch {
     rejected_repeat_after_gap: u64,
     first_repeat: Option<crate::RepeatComparison>,
     first_repeat_timing: Option<crate::RepeatTiming>,
-    return_clock: Option<studio_platform::linux::audio::GraphTime>,
+    return_clock: Option<graph::DeliveryClock>,
     rejected: Option<studio_core::audio::RejectionStats>,
     // Equal, different and unavailable stereo frames at rejection time.
     repeat_positions: Option<[u64; 3]>,
@@ -907,6 +907,9 @@ impl EndpointStats {
             }
             if let Some(timing) = dispatch.first_repeat_timing {
                 writeln!(out, "{name} return to first rejected repeat: {timing}")?;
+                if let Some(sample) = timing.dispatch {
+                    writeln!(out, "{name} first repeat dispatch: {sample}")?;
+                }
             }
             if let Some([equal, different, unavailable]) = dispatch.repeat_positions {
                 writeln!(
@@ -1073,9 +1076,11 @@ impl EndpointStats {
                         Some(crate::RepeatTiming {
                             dequeue: dequeued.checked_duration_since(prior.dequeued)?,
                             delivery: delivered.checked_duration_since(prior.delivered)?,
-                            graph_step: clocks
-                                .map(|(a, b)| i128::from(b.cycle) - i128::from(a.cycle)),
-                            stream_step: clocks.and_then(|(a, b)| b.advance(a)),
+                            graph_step: clocks.map(|(a, b)| {
+                                i128::from(b.graph.cycle) - i128::from(a.graph.cycle)
+                            }),
+                            stream_step: clocks.and_then(|(a, b)| b.graph.advance(a.graph)),
+                            dispatch: clocks.map(|(a, b)| b.relative_to(a)),
                         })
                     });
                 }
@@ -1227,6 +1232,7 @@ fn rejected_repeat_after_gap_compares_first_packet_with_and_without_tracing() {
         let timing = timing.first_repeat_timing.unwrap();
         assert_eq!(timing.graph_step, None);
         assert_eq!(timing.stream_step, None);
+        assert_eq!(timing.dispatch, None);
         assert!(timing.to_string().contains("graph clock unavailable"));
         assert_eq!(stats.dispatch.repeat_positions.is_some(), traced);
     }

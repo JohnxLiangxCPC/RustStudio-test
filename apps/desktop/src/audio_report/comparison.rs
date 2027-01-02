@@ -710,6 +710,7 @@ mod tests {
             delivery: std::time::Duration::from_nanos(8500),
             graph_step: Some(0),
             stream_step: Some(0),
+            dispatch: None,
         };
         let next = studio_recorder::RepeatTiming {
             graph_step: Some(-1),

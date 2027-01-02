@@ -47,6 +47,22 @@ struct Native {
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct DeliveryClock {
+    pub(super) graph: GraphTime,
+    dispatch: Instant,
+    queued: i128,
+}
+
+impl DeliveryClock {
+    pub(super) fn relative_to(self, prior: Self) -> crate::RepeatDispatch {
+        crate::RepeatDispatch {
+            same_dispatch: self.dispatch == prior.dispatch,
+            queue_change: self.queued - prior.queued,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Boundary {
     native: Native,
     graph: GraphTime,
@@ -1216,9 +1232,14 @@ impl Stats {
         &self,
         dequeued: Instant,
         delivered: Instant,
-    ) -> Option<GraphTime> {
+    ) -> Option<DeliveryClock> {
         let edge = self.previous?;
-        (edge.dequeued == dequeued && edge.delivered == delivered).then_some(edge.graph)
+        let depth = edge.native.queue.depth;
+        (edge.dequeued == dequeued && edge.delivered == delivered).then_some(DeliveryClock {
+            graph: edge.graph,
+            dispatch: edge.dispatch,
+            queued: i128::from(depth.queued_size) + i128::from(depth.buffered_frames),
+        })
     }
 
     // Each delivery is observed and pushed synchronously on this input.

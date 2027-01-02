@@ -235,6 +235,13 @@ def check_first_repeat(summary, minimum, maximum, low, high):
         if "first" not in summary:
             raise ValueError("repeat timing without comparison")
         check_first_timing(summary["first_timing"])
+    if "first_dispatch" in summary:
+        dispatch = summary["first_dispatch"]
+        if ("first_timing" not in summary or summary["first_timing"]["graph_step"] is None
+                or not isinstance(dispatch, dict) or set(dispatch) != {"same_dispatch", "queue_change"}
+                or type(dispatch["same_dispatch"]) is not bool or type(dispatch["queue_change"]) is not int
+                or abs(dispatch["queue_change"]) > 2*(2**64-1)):
+            raise ValueError("invalid first repeat dispatch")
     if "first" not in summary:
         return
     first = summary["first"]
@@ -263,6 +270,9 @@ def repeat_summary(text, name, sizes):
     positions = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat positions")]
     windows = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat windows")]
     timing = [s for s in text.splitlines() if s.startswith(f"{name} return to first rejected repeat")]
+    dispatch = [s for s in text.splitlines() if s.startswith(f"{name} first repeat dispatch")]
+    if dispatch and not timing:
+        raise ValueError("first repeat dispatch without timing")
     if timing and not first:
         raise ValueError("repeat timing without comparison")
     if windows and not positions:
@@ -283,6 +293,11 @@ def repeat_summary(text, name, sizes):
             raise ValueError("invalid first repeat timing")
         fields = ("dequeue_ns", "delivery_ns", "graph_step", "stream_step")
         result["first_timing"] = dict(zip(fields, (None if v is None else int(v) for v in match.groups()), strict=True))
+    if dispatch:
+        pattern = rf"{name} first repeat dispatch: same dispatch (true|false), queue change (-?\d{{1,20}}) frames"
+        if len(dispatch) != 1 or not (match := re.fullmatch(pattern, dispatch[0])):
+            raise ValueError("invalid first repeat dispatch")
+        result["first_dispatch"] = dict(same_dispatch=match[1] == "true", queue_change=int(match[2]))
     if positions:
         pattern = (rf"{name} rejected repeat positions: (\d{{1,20}}) equal, "
                    r"(\d{1,20}) different, (\d{1,20}) unavailable")

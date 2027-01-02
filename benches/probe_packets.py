@@ -100,7 +100,7 @@ def checked_repeats(track):
     from clock_rejections import check_first_repeat, check_windows
 
     repeat = track["repeated_returns"]
-    allowed = {"reported", "positions", "windows", "snapshots", "channels", "first", "first_timing"}
+    allowed = {"reported", "positions", "windows", "snapshots", "channels", "first", "first_timing", "first_dispatch"}
     if not isinstance(repeat, dict) or not set(repeat) <= allowed:
         raise ValueError("invalid repeat fields")
     if "channels" in repeat and ("snapshots" not in repeat or "rejected_positions" not in track):

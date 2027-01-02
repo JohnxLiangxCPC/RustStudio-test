@@ -323,6 +323,17 @@ class DevicePacketReview(unittest.TestCase):
         summary = review(json.loads(json.dumps(base)), "synthetic")["baseline"]["tracks"]["system"]
         timing = summary["repeated_returns"]["first_timing"]
         self.assertEqual(timing, dict(dequeue_ns=0, delivery_ns=100, graph_step=-128, stream_step=None))
+        dispatch = "system first repeat dispatch: same dispatch true, queue change -128 frames\n"
+        attach_packets(track, original+count+line+interval+dispatch, "system", 360002, 1, False)
+        restored = review(json.loads(json.dumps(base)), "synthetic")["baseline"]["tracks"]["system"]
+        sample = restored["repeated_returns"]["first_dispatch"]
+        self.assertEqual(sample, dict(same_dispatch=True, queue_change=-128))
+        for bad in (None, dict(sample, same_dispatch=0), dict(sample, queue_change=True),
+                    dict(sample, queue_change=2**65), dict(sample, extra=0)):
+            track["repeated_returns"]["first_dispatch"] = bad
+            with self.assertRaises(ValueError):
+                review(base, "synthetic")
+        del track["repeated_returns"]["first_dispatch"]
         for bad in (interval*2, interval.replace("100 ns", "100 ms"), interval.replace("0 ns,", "-2 ns,", 1),
                     interval.replace("-128", str(2**64)), interval.replace("unavailable", "-1 frames")):
             with self.assertRaises(ValueError):

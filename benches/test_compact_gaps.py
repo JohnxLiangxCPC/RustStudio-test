@@ -81,6 +81,14 @@ System audio repeat coverage at packet 201: preceding gap 28 of 128 frames missi
         summary, events = read(text+interval)
         self.assertEqual(summary["first_timing"], events[201]["first_timing"])
         self.assertEqual(summary["first_timing"]["stream_step"], 128)
+        dispatch = "\nsystem first repeat dispatch: same dispatch false, queue change -128 frames"
+        summary, events = read(text+interval+dispatch)
+        self.assertEqual(summary["first_dispatch"], dict(same_dispatch=False, queue_change=-128))
+        self.assertEqual(summary["first_dispatch"], events[201]["first_dispatch"])
+        for extra in (dispatch, interval+2*dispatch, interval+dispatch.replace("false", "0"),
+                      interval+dispatch.replace("-128", str(2**65))):
+            with self.assertRaisesRegex(ValueError, "dispatch"):
+                read(text+extra)
         with self.assertRaisesRegex(ValueError, "graph clock"):
             read(text+interval.replace("clock 100", "clock 128"))
         self.assertEqual(read(text, sizes | dict(max_frames=256)), (None, None))
@@ -174,6 +182,23 @@ system post-gap packet: 0 packet 1 clock accepted, successor clock rejected, una
                      ("256/256", "128/256"), ("256/256", "256/257")):
             with self.subTest(a=a), self.assertRaises(ValueError):
                 read(text.replace(a, b))
+
+    def test_first_dispatch_must_match_both_independent_traces(self):
+        text = """system rejection dispatch: packet 2, unavailable
+system rejection transfers ns: packet 2, prior unavailable, current dequeue 20 delivery 1 hold 3 producer 17 consumer 12 same dispatch true callback unavailable wait unavailable
+system rejection queues: packet 2, 0/0/0/0, 0/1/128/0, 0/0/0/0, steps start/graph/stream 256/256/128 0/0/0"""
+        inventory = ({2: (dict(start_step=0, cycle_step=0),)}, dict(omitted=0))
+
+        def check(value, same=True, change=-128):
+            event = dict(gap=0, first_dispatch=dict(same_dispatch=same, queue_change=change))
+            compact.rejection_dispatch(value, "system", inventory, [dict(packet_index=1, before=500, after=756)],
+                                       0, {2: event}, dict(min_frames=128, max_frames=128))
+
+        check(text)
+        for value, same, change in ((text, False, -128), (text, True, 128),
+                                    (text.split("system rejection queues")[0], True, -128)):
+            with self.assertRaisesRegex(ValueError, "dispatch disagrees"):
+                check(value, same, change)
 
     def test_transfer_pairs_keep_measured_zero_and_require_delivery_identity(self):
         sample = "dequeue 100 delivery 151 hold 5 producer 35 consumer 11 same dispatch false callback 37 wait 0"

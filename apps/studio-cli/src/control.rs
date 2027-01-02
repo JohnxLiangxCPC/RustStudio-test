@@ -117,6 +117,24 @@ impl std::fmt::Display for RepeatComparison {
     }
 }
 
+/// Queue and dispatch observations for the same two deliveries as RepeatTiming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepeatDispatch {
+    pub same_dispatch: bool,
+    /// Change in queued plus buffered audio, excluding the buffer count.
+    pub queue_change: i128,
+}
+
+impl std::fmt::Display for RepeatDispatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "same dispatch {}, queue change {} frames",
+            self.same_dispatch, self.queue_change
+        )
+    }
+}
+
 /// Elapsed time from the accepted return to the first rejected repeat.
 /// Clock offsets use 48 kHz frames. Only relative readings leave the probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +143,7 @@ pub struct RepeatTiming {
     pub delivery: Duration,
     pub graph_step: Option<i128>,
     pub stream_step: Option<u64>,
+    pub dispatch: Option<RepeatDispatch>,
 }
 
 impl std::fmt::Display for RepeatTiming {

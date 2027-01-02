@@ -415,6 +415,25 @@ mod tests {
     }
 
     #[test]
+    fn repeat_dispatch_needs_matched_deliveries_and_keeps_wide_queue_changes() {
+        let mut stats = Stats::default();
+        let mut edge = Stats::test_boundary(clock(128), 128, 128);
+        stats.previous = Some(edge);
+        let prior = stats.delivery_clock(edge.dequeued, edge.delivered).unwrap();
+        let later = edge.delivered + std::time::Duration::from_nanos(1);
+        assert!(stats.delivery_clock(edge.dequeued, later).is_none());
+        edge.delivered = later;
+        edge.native.queue.depth.queued_size = u64::MAX;
+        edge.native.queue.depth.buffered_frames = u64::MAX;
+        stats.previous = Some(edge);
+        let next = stats.delivery_clock(edge.dequeued, edge.delivered).unwrap();
+        let change = next.relative_to(prior);
+        assert!(change.same_dispatch);
+        assert_eq!(change.queue_change, 2 * i128::from(u64::MAX));
+        assert_eq!(prior.relative_to(next).queue_change, -change.queue_change);
+    }
+
+    #[test]
     fn first_repeat_timing_uses_only_the_first_pair_in_each_timeline() {
         use super::super::super::EndpointStats;
         use std::time::{Duration, Instant};
@@ -437,6 +456,14 @@ mod tests {
                 edge.dequeued = base + Duration::from_nanos(20000 * i as u64);
                 edge.requeued = edge.dequeued;
                 edge.dispatch = edge.dequeued;
+                if i == 1 {
+                    edge.native.queue.depth.queued_size = 128;
+                    edge.native.queue.depth.buffered_frames = 4;
+                }
+                if i == 2 {
+                    edge.native.queue.depth.queued_buffers = 9;
+                    edge.native.queue.depth.buffered_frames = if traced { 260 } else { 4 };
+                }
                 edge.delivered =
                     edge.dequeued + Duration::from_nanos(if i == 1 { 500 } else { 10 });
                 stats.dispatch.graph.observe_boundary(edge);
@@ -456,10 +483,14 @@ mod tests {
             assert_eq!(first.stream_step, ticks);
             assert_eq!(first.dequeue.as_nanos(), 20000);
             assert_eq!(first.delivery.as_nanos(), 19510);
+            let sample = first.dispatch.unwrap();
+            assert!(!sample.same_dispatch);
+            assert_eq!(sample.queue_change, if traced { 128 } else { -128 });
             let mut out = Vec::new();
             stats.write_dequeue(&mut out, "system").unwrap();
             let text = String::from_utf8(out).unwrap();
             assert!(text.contains(&format!("system return to first rejected repeat: {first}")));
+            assert!(text.contains(&format!("system first repeat dispatch: {sample}")));
         }
     }
 
