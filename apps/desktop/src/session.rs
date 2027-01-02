@@ -215,6 +215,11 @@ impl Recorder {
         self.saved_incomplete_gap = None;
     }
 
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub fn audio_latency(&self) -> studio_platform::linux::audio::AudioLatency {
+        self.audio_latency
+    }
+
     pub fn mode(&self) -> RecordingMode {
         self.mode
     }

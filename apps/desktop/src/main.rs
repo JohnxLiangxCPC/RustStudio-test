@@ -707,6 +707,9 @@ impl Desktop {
                     )
                     .on_hover_text(help)
                     .on_disabled_hover_text(help);
+                    if editable && let Some(tip) = self.recorder.gap_comparison.short_slice_tip(&self.recorder) {
+                        ui.add(egui::Label::new(RichText::new(tip).size(12.0).color(AMBER)).wrap());
+                    }
                 }
                 if let Some(text) = self.shared_gap_notice() {
                     ui.add(egui::Label::new(RichText::new(text).color(CORAL).size(12.0)).wrap())

@@ -295,6 +295,44 @@ impl Comparison {
         (before > 0 || after > 0 || temporary).then_some((previous, current))
     }
 
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    pub(crate) fn short_slice_tip(&self, take: &crate::Recorder) -> Option<String> {
+        take.saved_files()?;
+        let (previous, current) = self.pair()?;
+        if !take.short_audio_slice
+            || previous.short_audio_slice
+            || !current.short_audio_slice
+            || take.mode() != current.mode
+            || take.audio_latency() as u32 != current.request
+            || take.hold_period != current.steady_requested
+        {
+            return None;
+        }
+        let (a, b) = comparable_packets(previous, current)?;
+        let cpus = current.worker_cpus.filter(|n| *n > 0)?;
+        if a != b
+            || previous.worker_cpus != Some(cpus)
+            || previous.worker_cpus_at_open != Some(cpus)
+            || current.worker_cpus_at_open != Some(cpus)
+        {
+            return None;
+        }
+        let before = previous.distinct()?;
+        let after = current.distinct()?;
+        if u128::from(after) * u128::from(previous.frames)
+            <= u128::from(before) * u128::from(current.frames)
+        {
+            return None;
+        }
+        let (old, new) = (previous.rate(before), current.rate(after));
+        // Suppress differences smaller than the displayed precision.
+        (old != new).then(|| {
+            format!(
+                "Saved buffer gaps rose from {old} to {new} ms/min with the short time slice on. Try turning it off for another take under similar load."
+            )
+        })
+    }
+
     pub(super) fn show(&self, ui: &mut Ui) {
         let Some((previous, current)) = self.pair() else {
             return;
@@ -344,7 +382,6 @@ fn comparable_packets(previous: Saved, current: Saved) -> Option<(u64, u64)> {
     if previous.mode != current.mode
         || previous.request != current.request
         || previous.steady_requested != current.steady_requested
-        || previous.short_audio_slice != current.short_audio_slice
     {
         return None;
     }
@@ -360,6 +397,9 @@ fn comparable_packets(previous: Saved, current: Saved) -> Option<(u64, u64)> {
 
 #[cfg(all(target_os = "linux", feature = "linux-recording"))]
 fn packet_change(previous: Saved, current: Saved) -> Option<(u64, u64)> {
+    if previous.short_audio_slice != current.short_audio_slice {
+        return None;
+    }
     let (before, after) = comparable_packets(previous, current)?;
     (before != after).then_some((before, after))
 }
@@ -1053,6 +1093,68 @@ mod tests {
         ] {
             assert!(packet_change(a, other).is_none());
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-recording"))]
+    #[test]
+    fn short_slice_tip_requires_comparable_saves_and_current_settings() {
+        let mut app = crate::Desktop::new(false);
+        let recorder = &mut app.recorder;
+        recorder.short_audio_slice = true;
+        super::super::tests::finish_take(recorder, 1);
+        let mut a = take(48_000, [24, 24], 24);
+        a.mode = recorder.mode();
+        a.request = recorder.audio_latency() as u32;
+        a.packets = [Some((128, 128)); 2];
+        a.worker_cpus = Some(3);
+        a.worker_cpus_at_open = Some(3);
+        let b = Saved {
+            frames: 96_000,
+            holes: [96, 96],
+            shared: 96,
+            short_audio_slice: true,
+            ..a
+        };
+        let mut pair = Comparison::default();
+        pair.push(Some(a));
+        pair.push(Some(b));
+        let note = pair.short_slice_tip(recorder).unwrap();
+        assert!(note.contains("30.00 to 60.00 ms/min"));
+        recorder.hold_period = true;
+        assert!(pair.short_slice_tip(recorder).is_none());
+        recorder.hold_period = false;
+        recorder.short_audio_slice = false;
+        assert!(pair.short_slice_tip(recorder).is_none());
+        recorder.short_audio_slice = true;
+        let mut others = [b; 8];
+        others[0].frames = 192_000;
+        others[1].frames = 240_000;
+        others[2].worker_cpus = Some(2);
+        others[3].worker_cpus_at_open = None;
+        others[4].packets = [Some((256, 256)); 2];
+        others[5].packets = [Some((64, 128)); 2];
+        others[6].request += 1;
+        others[7].short_audio_slice = false;
+        for other in others {
+            pair.current = Some(other);
+            assert!(pair.short_slice_tip(recorder).is_none());
+        }
+        pair.current = Some(b);
+        recorder.gap_comparison = pair;
+        let ctx = egui::Context::default();
+        let shows_tip = |app: &mut crate::Desktop| {
+            let mut output = ctx.run_ui(Default::default(), |ui| app.settings(ui));
+            output.textures_delta.clear();
+            output.shapes.iter().any(|item| {
+                matches!(&item.shape, egui::Shape::Text(t) if t.galley.text() == note)
+            })
+        };
+        assert!(shows_tip(&mut app));
+        app.confirm = true;
+        assert!(!shows_tip(&mut app));
+        app.confirm = false;
+        app.recorder.short_audio_slice = false;
+        assert!(!shows_tip(&mut app));
     }
 
     #[cfg(all(target_os = "linux", feature = "linux-recording"))]
