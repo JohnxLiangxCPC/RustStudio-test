@@ -89,6 +89,28 @@ def channel_comparisons(text, name, sizes, snapshots):
     return checked_channels(parse_channels(lines, name), snapshots, totals)
 
 
+def alignments(text, name, snapshots):
+    """A consumed prefix is fixed by the mix cursor, even across block boundaries."""
+    lines = [s for s in text.splitlines() if s.startswith(name+" repeat alignment:")]
+    pattern = (rf"{name} repeat alignment: packet (\d{{1,20}}), gap minus corrected end (-?\d{{1,20}}), "
+               r"gap minus cursor (unread|-?\d{1,20}), marked return (true|false)")
+    result = {}
+    for row, line in zip(snapshots, lines, strict=True):
+        match = re.fullmatch(pattern, line)
+        if not match or int(match[1]) != row["packet"]:
+            raise ValueError("misaligned repeat boundary")
+        offset = int(match[2])
+        lead = None if match[3] == "unread" else int(match[3])
+        size = row["frames"]
+        passed = -(lead or 0)
+        if (abs(offset) >= 2**64 or abs(passed) >= 2**64
+                or row["gap"]["passed"] != min(size, max(0, passed))
+                or row["returned"]["passed"] != min(size, max(0, passed-size))):
+            raise ValueError("mix cursor disagrees with snapshot")
+        result[row["packet"]] = dict(offset=offset, lead=lead, marked=match[4] == "true")
+    return result
+
+
 def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
     """Verify both sides of each repeat independently of the detailed gap limit."""
     rows, info = inventory
@@ -103,6 +125,7 @@ def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
     if len(snapshots) != report.get("reported", 0):
         raise ValueError("missing repeat snapshots")
     channels = channel_comparisons(text, name, sizes, snapshots)
+    alignment = alignments(text, name, snapshots)
     label = "System audio" if name == "system" else "Microphone"
     prefix = label + " repeat coverage"
     expected = []
@@ -127,7 +150,7 @@ def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
         # Only the profiler join needs the raw driver tick. Never include
         # it in the public compact summary, including on partial failure.
         events[packet] = dict(gap=index, cycle=cycle, intact=event["intact"], channels=channels[packet],
-                              prior=prior["missing"], repeated=repeated["missing"])
+                              alignment=alignment[packet], prior=prior["missing"], repeated=repeated["missing"])
         result["pairs"] += 1
         result["compact"] += index >= detailed
         result["prior_missing"] += prior["missing"]

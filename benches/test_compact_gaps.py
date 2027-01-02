@@ -54,6 +54,7 @@ system clock rejections: 1 retained, 0 omitted, 0 omitted frames
 system clock rejection: packet 201 starts 128 for 128 frames, cycle 1200, steps start 0 cycle 100, reasons none, empty none
 system rejected repeated starts immediately after one-packet gaps: 1
 system rejected positions: 0 consumed, 0 expired, 0 holes, 0 beyond, 128 equal, 0 left differs, 0 right differs, 0 both differ
+system repeat alignment: packet 201, gap minus corrected end 0, gap minus cursor 0, marked return false
 system repeat channels: packet 201, 0 left only, 0 right only, 0 both differ
 system rejected repeat positions: 128 equal, 0 different, 0 unavailable
 system rejected repeat windows: 128 open, 0 occupied, 0 unavailable, 1 intact pairs
@@ -73,9 +74,10 @@ System audio repeat coverage at packet 201: preceding gap 28 of 128 frames missi
         self.assertEqual(summary, dict(rejected=1, pairs=1, compact=1, prior_missing=28, repeated_missing=2))
         channels = dict(equal=128, left_only=0, right_only=0, both=0, unavailable=0)
         self.assertEqual(events, {201: dict(gap=64, cycle=1200, intact=True, prior=28,
-                                           repeated=2, channels=channels)})
+                                           repeated=2, channels=channels, alignment=dict(offset=0, lead=0, marked=False))})
         self.assertEqual(read(text, sizes | dict(max_frames=256)), (None, None))
         for old, new in (("cycle 100", "cycle 99"), ("2 of 22", "0 of 22"), ("starts 128", "starts 129"),
+                         ("alignment: packet 201", "alignment: packet 200"), ("repeat alignment", "other"),
                          ("snapshot: packet 201", "snapshot: packet 200"), ("28 of 128", "29 of 128")):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 read(text.replace(old, new))
@@ -84,6 +86,20 @@ System audio repeat coverage at packet 201: preceding gap 28 of 128 frames missi
 
         with self.assertRaisesRegex(ValueError, "packet order"):
             read(text.split("system rejected repeated starts")[0])
+
+    def test_repeat_alignment_accounts_for_both_consumed_prefixes(self):
+        def read(cursor, gap, returned):
+            line = ("system repeat alignment: packet 18, gap minus corrected end -1, "
+                    f"gap minus cursor {cursor}, marked return true")
+            row = dict(packet=18, frames=128, gap=dict(passed=gap), returned=dict(passed=returned))
+            return compact.alignments(line, "system", [row])[18]
+        for value, gap, returned in (("unread", 0, 0), (960, 0, 0), (-13, 13, 0),
+                                     (-128, 128, 0), (-140, 128, 12), (-420, 128, 128)):
+            expected = None if value == "unread" else value
+            self.assertEqual(read(value, gap, returned), dict(offset=-1, lead=expected, marked=True))
+        for args in ((-1, 0, 0), (-130, 128, 1), ("unread", 1, 0), (2**64, 0, 0), ("true", 0, 0)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                read(*args)
 
     def test_channel_counts_respect_partial_retention_and_nonrepeat_budget(self):
         text = """system rejected positions: 5 consumed, 0 expired, 0 holes, 0 beyond, 153 equal, 30 left differs, 33 right differs, 35 both differ

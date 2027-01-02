@@ -1,7 +1,7 @@
 name: Measure remaining mix distance and corrected spacing on rejection
 on:
   push:
-    branches: [probe/mix-distance-1083-20270102]
+    branches: [probe/mix-cursor-1084-20270102]
 permissions:
   contents: read
 env:
@@ -27,7 +27,6 @@ jobs:
           echo "::notice::$(rustup show active-toolchain)"
           cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
       - name: Install Linux development libraries
-        shell: bash
         timeout-minutes: 6
         shell: bash
         run: |
