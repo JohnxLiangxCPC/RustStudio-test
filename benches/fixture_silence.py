@@ -37,7 +37,7 @@ def check(text, take, tracks, name):
     mix_window(dict(runs=runs), tracks[name], take["capture"][name])
 
     edges = {e["packet"]: e for e in take["fixture_steps"][name]["edges"] if "gap" in e}
-    prefix = f"{name} stereo silence after gap "
+    prefix = f"{name} stereo zero run after gap "
     lines = [s for s in text.splitlines() if s.startswith(prefix)]
     expected = []
     events = []
@@ -53,8 +53,8 @@ def check(text, take, tracks, name):
             raise ValueError("stereo return does not match timestamp gap")
         read = run["read"]
         other = read["neither"]+read["left"]+read["right"]
-        expected.append(f"{prefix}{i} began at packet {p}. The retained run had {count} accepted packets "
-                        f"and {count*PACKET} frames. Before gain at those positions, {read['both']} frames "
+        expected.append(f"{prefix}{i} began at packet {p}. Retained frames {count*PACKET} "
+                        f"(accepted packet count {count}). Before gain at those positions, {read['both']} frames "
                         f"were zero on both channels, {other} had signal, {read['missing']} were missing "
                         f"and {read['unchecked']} were unchecked.")
         events.append(dict(gap=i, packet=p, count=count, read=read, empty=gap["empty"]))

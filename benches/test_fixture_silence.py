@@ -7,7 +7,7 @@ TEXT = """system zero packets: 1 retained, 0 omitted
 system zero packet: 0 starts 1128 for 128 frames, channels 3, clock accepted
 system zero cycles: 0 packet 21 cycle 512, previous 256 offset 128, next 640 offset 0
 system zero read: packet 21 pre-gain zeros neither 2, left 4, right 2, both 120, missing 0, unchecked 0
-system stereo silence after gap 0 began at packet 21. The retained run had 1 accepted packets and 128 frames. Before gain at those positions, 120 frames were zero on both channels, 8 had signal, 0 were missing and 0 were unchecked."""
+system stereo zero run after gap 0 began at packet 21. Retained frames 128 (accepted packet count 1). Before gain at those positions, 120 frames were zero on both channels, 8 had signal, 0 were missing and 0 were unchecked."""
 
 
 def trial():

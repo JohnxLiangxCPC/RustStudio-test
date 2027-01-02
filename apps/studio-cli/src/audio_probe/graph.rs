@@ -1381,8 +1381,8 @@ impl Stats {
             };
             writeln!(
                 out,
-                "{name} stereo silence after gap {index} began at packet {}. The retained run had {} accepted packets and {} frames. Before gain at those positions, {both} frames were zero on both channels, {other} had signal, {missing} were missing and {unchecked} were unchecked.",
-                run.sequence, run.packets, run.frames
+                "{name} stereo zero run after gap {index} began at packet {}. Retained frames {} (accepted packet count {}). Before gain at those positions, {both} frames were zero on both channels, {other} had signal, {missing} were missing and {unchecked} were unchecked.",
+                run.sequence, run.frames, run.packets
             )?;
         }
         Ok(())
@@ -2217,7 +2217,7 @@ mod tests {
         stats.write_stereo_returns(&mut output, "system").unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
-            "system stereo silence after gap 0 began at packet 1. The retained run had 3 accepted packets and 384 frames. Before gain at those positions, 128 frames were zero on both channels, 64 had signal, 32 were missing and 160 were unchecked.\n"
+            "system stereo zero run after gap 0 began at packet 1. Retained frames 384 (accepted packet count 3). Before gain at those positions, 128 frames were zero on both channels, 64 had signal, 32 were missing and 160 were unchecked.\n"
         );
     }
 
@@ -2242,8 +2242,8 @@ mod tests {
         let mut output = Vec::new();
         stats.write_deliveries(&mut output, "mic", 0).unwrap();
         let text = String::from_utf8(output).unwrap();
-        assert_eq!(text.matches("stereo silence after gap").count(), 1);
-        assert!(text.contains("mic stereo silence after gap 2 began at packet 5."));
+        assert_eq!(text.matches("stereo zero run after gap").count(), 1);
+        assert!(text.contains("mic stereo zero run after gap 2 began at packet 5."));
         assert!(text.contains("0 were missing and 128 were unchecked."));
     }
 
