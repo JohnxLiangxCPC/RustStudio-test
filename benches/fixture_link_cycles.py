@@ -87,4 +87,7 @@ def capture(records, graph, text, target, timeline, *, window=None, sizes=None):
               for key, node in ROLES.items()}
     for i, (_, row) in enumerate(events):
         row["xruns"] = {key: values[i] for key, values in counts.items()}
+    if window is not None and sizes is not None:
+        from fixture_playback import attach
+        attach(result, inner, records, text, sizes["system"])
     return result
