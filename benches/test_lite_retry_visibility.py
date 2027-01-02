@@ -5,6 +5,20 @@ from lite_retry_visibility import REASON, checked_change, reported_loss
 
 
 class VisibilityTests(unittest.TestCase):
+    def test_interrupted_reports_need_their_own_repeat_counts(self):
+        from lite_retry_visibility import failed_repeats
+
+        text = """Lite retry repeats system 0
+Lite retry repeats microphone 0
+Lite failed Input timestamp gaps  ·  System audio  ·  0 before mixing, widest 0 frames
+Lite failed Input timestamp gaps  ·  Microphone  ·  1 before mixing, widest 512 frames"""
+        self.assertEqual(failed_repeats(text), dict(system=dict(packets=0), microphone=dict(packets=0)))
+        for bad in (text+"\n"+text, text.replace("Microphone", "System audio"),
+                    text.replace("microphone 0", "microphone 1 0 512 0"),
+                    text+"\nLite failed First rejected repeat  ·  System audio"):
+            with self.assertRaises(ValueError):
+                failed_repeats(bad)
+
     def test_only_one_specific_source_permission_may_change(self):
         default = ("default", "rwxm-")
         hidden = ("33", "-----")

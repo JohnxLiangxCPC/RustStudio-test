@@ -96,6 +96,23 @@ def reported_loss(text):
     return [[original["missing"].get(k, 0) for k in ("System", "Microphone")], counts]
 
 
+def failed_repeats(text):
+    """Each failure has its own joined counters and interrupted audio report."""
+    from lite_pause_report import LABELS
+    from lite_pause_retry import verify_repeats
+
+    inputs = {}
+    prefix = "Lite failed Input timestamp gaps  ·  "
+    rows = [s for s in text.splitlines() if s.startswith(prefix)]
+    for (name, label), line in zip(LABELS.items(), rows, strict=True):
+        match = re.match(prefix+label+r"  ·  (\d+) before mixing,", line)
+        if not match:
+            raise ValueError("unexpected failed input report")
+        inputs[name] = dict(gaps=int(match[1]))
+    verify_repeats(text, text, "failed", inputs)
+    return {name: item["rejected_repeats"] for name, item in inputs.items()}
+
+
 def review_visibility(records, observations, folders, text, hashes):
     if (len(folders) != 2 or set(folders[0].parent.iterdir()) != set(folders)
             or published(folders[1]) != hashes):
@@ -105,6 +122,7 @@ def review_visibility(records, observations, folders, text, hashes):
             or any(first[k] != second[k] for k in ("Dummy-Driver", "test-output", "tone-mic"))):
         raise ValueError("expected a new recording on the same private sources")
     losses = reported_loss(text)
+    repeats = [failed_repeats(part) for part in text.split("Lite finished first attempt.")]
     tails = copied_tails(folders, text, long_retry=True)
     result = []
     for count, (folder, (graph, points), missing, tail) in enumerate(
@@ -118,6 +136,7 @@ def review_visibility(records, observations, folders, text, hashes):
             raise ValueError("unexpected published picture count")
         drivers = check["drivers"]
         result.append(dict(saved=pictures*1600, missing=missing, aac_tail=tail, weak=video["weak"],
+                           rejected_repeats=repeats[count-1],
                            connected=dict(elapsed_ns=wall, cpu_ns=cpu, wait_ns=wait, slices=slices,
                                           cycles=drivers["system"]["cycles"],
                                           xruns=[drivers[k]["xruns"] for k in ("system", "microphone")])))

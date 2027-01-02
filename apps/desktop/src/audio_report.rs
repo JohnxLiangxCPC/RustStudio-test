@@ -1270,6 +1270,17 @@ pub(super) fn interrupted(control: &studio_recorder::Control, mix: Option<&str>)
 
 #[cfg(all(test, target_os = "linux", feature = "linux-recording"))]
 pub(super) fn check_interrupted_tail(control: &studio_recorder::Control, audio: &str) {
+    if std::env::var_os("RUSTSTUDIO_PRIVATE_RETRY_VISIBILITY").is_some() {
+        print_retry_returns(&control.input_diagnostics().unwrap());
+        for line in audio.lines() {
+            if line.starts_with("Input timestamp gaps  ·")
+                || line.starts_with("Rejected repeated starts  ·")
+                || line.starts_with("First rejected repeat  ·")
+            {
+                println!("Lite failed {line}");
+            }
+        }
+    }
     for line in audio.lines() {
         if line.starts_with("Before final gap  ·") || line.starts_with("Pre-gap silence  ·") {
             println!("Lite copied {line}");
