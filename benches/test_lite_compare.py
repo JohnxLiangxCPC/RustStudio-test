@@ -5,6 +5,19 @@ from lite_compare import check, single_worker_rates, worker_rates
 
 
 class PacketDuration(unittest.TestCase):
+    def test_slice_retry_checks_both_workers_against_the_unchanged_leader(self):
+        from lite_compare import check_slices
+        from capture_slice import SHORT_NS
+        default = dict(worker_ns=2100000, leader_ns=2100000)
+        short = dict(default, worker_ns=SHORT_NS)
+        check_slices([default, default], retried=True)
+        check_slices([default, short], retried=False)
+        for first, second, retried in ((short, default, True), (default, short, True),
+                                       (default, default, False), (default, dict(default, leader_ns=2100001), True),
+                                       (dict(short, leader_ns=SHORT_NS), short, False)):
+            with self.subTest(first=first, second=second, retried=retried), self.assertRaises(ValueError):
+                check_slices([first, second], retried=retried)
+
     def test_slice_retry_excludes_other_changes(self):
         from lite_compare import run
         from unittest.mock import patch

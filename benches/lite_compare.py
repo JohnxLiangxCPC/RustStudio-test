@@ -528,16 +528,28 @@ def scheduling_change(text):
     return text
 
 
-def read_slice(task, proc, portal, cli):
+def read_slice(task, proc, portal, cli, *, nice=0):
     from capture_slice import read_slice as parse
     from pipewire_retry_recording import verify_recorder
 
     verify_recorder(task, proc, portal, cli)
     tid = int(task.parent.name)
-    if os.sched_getscheduler(tid) != os.SCHED_OTHER or os.getpriority(os.PRIO_PROCESS, tid) != 0:
+    if any(os.sched_getscheduler(pid) != os.SCHED_OTHER or os.getpriority(os.PRIO_PROCESS, pid) != nice
+           for pid in (tid, int(task.parents[2].name))):
         raise ValueError("unexpected audio scheduling policy")
     return dict(worker_ns=parse(task.with_name("sched").read_text()),
                 leader_ns=parse((task.parents[2]/"sched").read_text()))
+
+
+def check_slices(slices, *, retried):
+    """Read scheduling state from the two live workers, independent of UI selections."""
+    from capture_slice import SHORT_NS
+    first, second = slices
+    if not first["worker_ns"] == first["leader_ns"] == second["leader_ns"] > SHORT_NS:
+        raise ValueError("need a stable inherited time slice longer than the experimental request")
+    expected = second["leader_ns"] if retried else SHORT_NS
+    if second["worker_ns"] != expected:
+        raise ValueError("unexpected time slice on the second audio worker")
 
 
 def fixed_short_suggestions(text, takes, held, second_request):
@@ -620,8 +632,10 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
         time.sleep(.28)
         task = capture_task(json.loads(dump()), graph)
         cpus = len(os.sched_getaffinity(int(task.parent.name)))
-        if row.get("short_second"):
-            row["slices"] = [read_slice(task, proc, portal, cli)]
+        retried = row.get("retry_slice", False)
+        if row.get("short_second") or retried:
+            nice = 5 if retried else 0
+            row["slices"] = [read_slice(task, proc, portal, cli, nice=nice)]
         if row.get("pin_first"):
             from pipewire_retry_recording import pressure_placement, verify_recorder
 
@@ -656,16 +670,14 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
                 second_graph = connect(second_graph[NODES[1]][1])
         else:
             second_graph = connect(graph[NODES[1]][1])
-        if row.get("short_second"):
-            from capture_slice import SHORT_NS
+        if row.get("short_second") or retried:
             if any(second_graph[k][1] == graph[k][1] for k in NODES):
                 raise ValueError("capture nodes did not reopen")
             if first_partial(folder, wait) == first:
                 raise ValueError("repeat did not open a new output")
-            row["slices"].append(read_slice(capture_task(json.loads(dump()), second_graph), proc, portal, cli))
-            a, b = row["slices"]
-            if not a["worker_ns"] == a["leader_ns"] == b["leader_ns"] > b["worker_ns"] == SHORT_NS:
-                raise ValueError("short slice was not limited to the second audio worker")
+            second_task = capture_task(json.loads(dump()), second_graph)
+            row["slices"].append(read_slice(second_task, proc, portal, cli, nice=nice))
+            check_slices(row["slices"], retried=retried)
             if row.get("pause_short"):
                 time.sleep(.28)
                 task = capture_task(json.loads(dump()), second_graph)
