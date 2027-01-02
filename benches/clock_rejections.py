@@ -214,8 +214,27 @@ def repeat_count(text, name, sizes, gaps, returns, rows, omitted, *, current=Fal
     return dict(result, located=located, upper=upper)
 
 
+def check_first_timing(timing):
+    """Offsets are expressed in 48 kHz frames. A stream reset can hide only its tick delta."""
+    fields = {"dequeue_ns", "delivery_ns", "graph_step", "stream_step"}
+    if not isinstance(timing, dict) or set(timing) != fields:
+        raise ValueError("invalid first repeat timing fields")
+    for key in fields:
+        n = timing[key]
+        if n is None and key in ("graph_step", "stream_step"):
+            continue
+        if type(n) is not int or not -(2**64) < n < 2**64 or (key != "graph_step" and n < 0):
+            raise ValueError("invalid first repeat timing value")
+    if timing["graph_step"] is None and timing["stream_step"] is not None:
+        raise ValueError("stream step without graph clock")
+
+
 def check_first_repeat(summary, minimum, maximum, low, high):
     """Intersect the first packet and remaining repeats with the whole-input budget."""
+    if "first_timing" in summary:
+        if "first" not in summary:
+            raise ValueError("repeat timing without comparison")
+        check_first_timing(summary["first_timing"])
     if "first" not in summary:
         return
     first = summary["first"]
@@ -243,6 +262,9 @@ def repeat_summary(text, name, sizes):
     first = [line for line in text.splitlines() if line.startswith(f"{name} first rejected repeat")]
     positions = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat positions")]
     windows = [line for line in text.splitlines() if line.startswith(f"{name} rejected repeat windows")]
+    timing = [s for s in text.splitlines() if s.startswith(f"{name} return to first rejected repeat")]
+    if timing and not first:
+        raise ValueError("repeat timing without comparison")
     if windows and not positions:
         raise ValueError("repeat windows without positions")
     if not lines and (positions or first):
@@ -253,6 +275,14 @@ def repeat_summary(text, name, sizes):
         raise ValueError("invalid rejected repeat count")
     count = int(m[1])
     result = dict(reported=count)
+    if timing:
+        pattern = (rf"{name} return to first rejected repeat: dequeue (\d{{1,20}}) ns, "
+                   r"mixer delivery (\d{1,20}) ns, graph clock (?:(-?\d{1,20}) frames|unavailable), "
+                   r"stream ticks (?:(\d{1,20}) frames|unavailable)")
+        if len(timing) != 1 or not (match := re.fullmatch(pattern, timing[0])):
+            raise ValueError("invalid first repeat timing")
+        fields = ("dequeue_ns", "delivery_ns", "graph_step", "stream_step")
+        result["first_timing"] = dict(zip(fields, (None if v is None else int(v) for v in match.groups()), strict=True))
     if positions:
         pattern = (rf"{name} rejected repeat positions: (\d{{1,20}}) equal, "
                    r"(\d{1,20}) different, (\d{1,20}) unavailable")

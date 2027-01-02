@@ -75,6 +75,14 @@ System audio repeat coverage at packet 201: preceding gap 28 of 128 frames missi
         channels = dict(equal=128, left_only=0, right_only=0, both=0, unavailable=0)
         self.assertEqual(events, {201: dict(gap=64, cycle=1200, intact=True, prior=28,
                                            repeated=2, channels=channels, alignment=dict(offset=0, lead=0, marked=False))})
+        interval = ("\nsystem first rejected repeat vs buffered audio: 128 identical, 0 different, "
+                    "0 unavailable stereo frames\nsystem return to first rejected repeat: dequeue 100 ns, "
+                    "mixer delivery 50 ns, graph clock 100 frames, stream ticks 128 frames")
+        summary, events = read(text+interval)
+        self.assertEqual(summary["first_timing"], events[201]["first_timing"])
+        self.assertEqual(summary["first_timing"]["stream_step"], 128)
+        with self.assertRaisesRegex(ValueError, "graph clock"):
+            read(text+interval.replace("clock 100", "clock 128"))
         self.assertEqual(read(text, sizes | dict(max_frames=256)), (None, None))
         for old, new in (("cycle 100", "cycle 99"), ("2 of 22", "0 of 22"), ("starts 128", "starts 129"),
                          ("alignment: packet 201", "alignment: packet 200"), ("repeat alignment", "other"),
@@ -191,6 +199,23 @@ system post-gap packet: 0 packet 1 clock accepted, successor clock rejected, pri
                 read(text.replace(old, new, 1))
         with self.assertRaises(ValueError):
             read(text.split("\nsystem rejection dispatch: packet 8")[0])
+
+    def test_first_repeat_transfer_requires_independent_intervals(self):
+        text = ("system rejection dispatch: packet 2, unavailable\n"
+                "system rejection transfers ns: packet 2, prior unavailable, current "
+                "dequeue 100 delivery 50 hold 5 producer 35 consumer 11 same dispatch false "
+                "callback 37 wait unavailable")
+        event = dict(gap=0, first_timing=dict(dequeue_ns=100, delivery_ns=50))
+
+        def read(data):
+            compact.rejection_dispatch(data, "system", ({2: ()}, dict(omitted=0)), [dict(packet_index=1)],
+                                       0, {2: event}, dict(min_frames=128, max_frames=128))
+
+        read(text)
+        for wrong in (text.replace("100", "99"), text.replace("50", "51"),
+                      text.split("dequeue")[0]+"unavailable"):
+            with self.assertRaisesRegex(ValueError, "intervals disagree"):
+                read(wrong)
 
     def test_distinct_rejected_positions_are_not_per_pair_totals(self):
         rows = [dict(start=x, frames=128) for x in (-64, 0, 0, 64)]

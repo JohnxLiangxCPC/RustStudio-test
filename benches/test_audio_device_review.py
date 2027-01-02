@@ -317,6 +317,23 @@ class DevicePacketReview(unittest.TestCase):
         attach_packets(track, original+count+line, "system", 360002, 1, False)
         saved = review(json.loads(json.dumps(base)), "synthetic")["baseline"]["tracks"]["system"]["repeated_returns"]
         self.assertEqual(saved, dict(reported=1, first=dict(equal=8, different=110, unavailable=10)))
+        interval = ("system return to first rejected repeat: dequeue 0 ns, mixer delivery 100 ns, "
+                    "graph clock -128 frames, stream ticks unavailable\n")
+        attach_packets(track, original+count+line+interval, "system", 360002, 1, False)
+        summary = review(json.loads(json.dumps(base)), "synthetic")["baseline"]["tracks"]["system"]
+        timing = summary["repeated_returns"]["first_timing"]
+        self.assertEqual(timing, dict(dequeue_ns=0, delivery_ns=100, graph_step=-128, stream_step=None))
+        for bad in (interval*2, interval.replace("100 ns", "100 ms"), interval.replace("0 ns,", "-2 ns,", 1),
+                    interval.replace("-128", str(2**64)), interval.replace("unavailable", "-1 frames")):
+            with self.assertRaises(ValueError):
+                attach_packets(dict(coverage=track["coverage"], timestamp_gaps=1),
+                               original+count+line+bad, "system", 360002, 1, False)
+        for invalid in (None, {}, dict(timing, stream_step=True), dict(timing, delivery_ns=None),
+                        dict(timing, graph_step=None, stream_step=128), dict(timing, absolute=0)):
+            track["repeated_returns"]["first_timing"] = invalid
+            with self.assertRaises(ValueError):
+                review(base, "synthetic")
+        del track["repeated_returns"]["first_timing"]
         traced = self.system.replace("172800608", "172799904")
         with self.assertRaisesRegex(ValueError, "exceeds all rejection"):
             attach_packets(dict(coverage=track["coverage"], timestamp_gaps=1),
