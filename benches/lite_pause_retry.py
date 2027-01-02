@@ -466,6 +466,9 @@ def verify_repeat_intervals(trace, output, action, inputs):
     from clock_rejections import check_first_timing
     prefix = f"Lite {action} Return to first rejected repeat"
     intervals = [s for s in trace.splitlines() if s.startswith("Lite stopped interval")]
+    dispatches = [s for s in trace.splitlines() if s.startswith("Lite stopped dispatch")]
+    dispatch_prefix = f"Lite {action} First repeat dispatch"
+    decisions = []
     expected = []
     for name, label in LABELS.items():
         report = inputs[name]["rejected_repeats"]
@@ -480,9 +483,18 @@ def verify_repeat_intervals(trace, output, action, inputs):
         timing = dict(zip(("dequeue_ns", "delivery_ns", "graph_step", "stream_step"), values, strict=True))
         check_first_timing(timing)
         report["first_timing"] = timing
+        if dispatches and dispatches[0].startswith(f"Lite stopped dispatch {name} "):
+            sample = re.fullmatch(rf"Lite stopped dispatch {name} (true|false) (-?\d{{1,20}})", dispatches.pop(0))
+            if not sample or timing["graph_step"] is None or abs(int(sample[2])) > 2*(2**64-1):
+                raise ValueError("invalid stopped repeat dispatch")
+            report["first_dispatch"] = dict(same_dispatch=sample[1] == "true", queue_change=int(sample[2]))
+            decisions.append(f"{dispatch_prefix}  ·  {label}  ·  same dispatch {sample[1]}, "
+                             f"queue change {sample[2]} frames")
         graph, stream = ("unavailable" if v is None else f"{v} frames" for v in values[2:])
         expected.append(f"{prefix}  ·  {label}  ·  dequeue {values[0]} ns, mixer delivery {values[1]} ns, "
                         f"graph clock {graph}, stream ticks {stream}")
+    if dispatches or [s for s in output.splitlines() if s.startswith(dispatch_prefix)] != decisions:
+        raise ValueError("wrong repeat dispatch for this attempt")
     if intervals or [s for s in output.splitlines() if s.startswith(prefix)] != expected:
         raise ValueError("wrong repeat interval for this attempt")
 

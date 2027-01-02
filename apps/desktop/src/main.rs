@@ -2544,6 +2544,7 @@ fn lite_session() {
                     || row.starts_with("Rejected repeated starts  ·")
                     || row.starts_with("First rejected repeat  ·")
                     || row.starts_with("Return to first rejected repeat  ·")
+                    || row.starts_with("First repeat dispatch  ·")
                     || row.starts_with("First all-zero return positions  ·")
                     || row.starts_with("First all-zero return clock  ·")
                     || row.starts_with("Pause-marked gaps  ·")

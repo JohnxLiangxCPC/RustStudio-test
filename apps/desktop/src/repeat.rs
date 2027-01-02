@@ -109,6 +109,11 @@ fn check_repeat_interval(
     let mut intervals = report.lines().filter_map(|s| s.strip_prefix(&prefix));
     assert_eq!(intervals.next(), interval.map(|v| v.to_string()).as_deref());
     assert!(intervals.next().is_none());
+    let prefix = format!("First repeat dispatch  ·  {name}  ·  ");
+    let mut rows = report.lines().filter_map(|s| s.strip_prefix(&prefix));
+    let expected = interval.and_then(|v| v.dispatch).map(|s| s.to_string());
+    assert_eq!(rows.next(), expected.as_deref());
+    assert!(rows.next().is_none());
     assert_eq!(
         interval.is_some(),
         dequeue.is_some_and(|t| t.rejected_repeat_after_gap > 0)

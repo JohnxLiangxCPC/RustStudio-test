@@ -40,6 +40,15 @@ Lite archived Return to first rejected repeat  ·  System audio  ·  dequeue 500
         verify_repeats(original, mic, "archived", inputs)
         self.assertEqual(inputs["microphone"]["rejected_repeats"]["packets"], 1)
         self.assertEqual(inputs["microphone"]["rejected_repeats"]["first_timing"]["stream_step"], 0)
+        sample = original+"\nLite stopped dispatch microphone true -128"
+        decision = mic+"\nLite archived First repeat dispatch  ·  Microphone  ·  same dispatch true, queue change -128 frames"
+        verify_repeats(sample, decision, "archived", inputs)
+        self.assertEqual(inputs["microphone"]["rejected_repeats"]["first_dispatch"],
+                         dict(same_dispatch=True, queue_change=-128))
+        for stale in (mic, decision.replace("-128", "128"), decision.replace("true", "false"),
+                      decision.replace("First repeat dispatch", "Other")):
+            with self.assertRaisesRegex(ValueError, "dispatch"):
+                verify_repeats(sample, stale, "archived", inputs)
         replacement = original.replace("500 100", "40 125")
         copied = mic.replace("archived", "copied").replace("500 ns", "40 ns").replace("100 ns", "125 ns")
         verify_repeats(replacement, mic+"\n"+copied, "copied", inputs)

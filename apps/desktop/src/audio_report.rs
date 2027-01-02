@@ -1087,6 +1087,12 @@ pub(super) fn print_retry_returns(inputs: &[studio_recorder::InputDiagnostics; 2
                     first.dequeue.as_nanos(),
                     first.delivery.as_nanos()
                 );
+                if let Some(sample) = first.dispatch {
+                    println!(
+                        "Lite stopped dispatch {name} {} {}",
+                        sample.same_dispatch, sample.queue_change
+                    );
+                }
             }
         } else {
             line.push_str(" unavailable");
@@ -1287,6 +1293,7 @@ pub(super) fn check_interrupted_tail(control: &studio_recorder::Control, audio: 
                 || line.starts_with("Rejected repeated starts  ·")
                 || line.starts_with("First rejected repeat  ·")
                 || line.starts_with("Return to first rejected repeat  ·")
+                || line.starts_with("First repeat dispatch  ·")
             {
                 println!("Lite failed {line}");
             }
@@ -1782,6 +1789,9 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                         "\nReturn to first rejected repeat  ·  {name}  ·  {interval}"
                     )
                     .unwrap();
+                    if let Some(sample) = interval.dispatch {
+                        write!(report, "\nFirst repeat dispatch  ·  {name}  ·  {sample}").unwrap();
+                    }
                 }
             }
             write!(
@@ -3127,7 +3137,10 @@ mod tests {
                         delivery: std::time::Duration::from_nanos(8482),
                         graph_step: Some(0),
                         stream_step: None,
-                        dispatch: None,
+                        dispatch: Some(studio_recorder::RepeatDispatch {
+                            same_dispatch: true,
+                            queue_change: -128,
+                        }),
                     }),
                     first_repeat: Some(studio_recorder::RepeatComparison {
                         equal: 32,
@@ -3147,6 +3160,10 @@ mod tests {
         assert!(report.contains("Counted separately from missing audio."));
         assert_eq!(report.matches("First rejected repeat").count(), 1);
         assert!(report.contains("First rejected repeat  ·  Microphone"));
+        assert_eq!(report.matches("First repeat dispatch").count(), 1);
+        assert!(report.contains(
+            "First repeat dispatch  ·  Microphone  ·  same dispatch true, queue change -128 frames"
+        ));
         assert_eq!(report.matches("Return to first rejected repeat").count(), 1);
         assert!(report.contains(concat!(
             "Return to first rejected repeat  ·  Microphone  ·  dequeue 20200 ns, ",
