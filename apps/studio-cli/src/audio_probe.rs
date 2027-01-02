@@ -897,7 +897,10 @@ impl EndpointStats {
                 dispatch.rejected_repeat_after_gap
             )?;
             if let Some(first) = dispatch.first_repeat {
-                writeln!(out, "{name} first rejected repeat vs buffered audio: {first}")?;
+                writeln!(
+                    out,
+                    "{name} first rejected repeat vs buffered audio: {first}"
+                )?;
             }
             if let Some([equal, different, unavailable]) = dispatch.repeat_positions {
                 writeln!(

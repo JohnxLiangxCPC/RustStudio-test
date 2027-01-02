@@ -1,7 +1,7 @@
-name: Check untraced first repeat counts on a consistent pair of inputs
+name: Check the first comparison formatting and probe readback
 on:
   push:
-    branches: [probe/first-readback-1167-20270102]
+    branches: [probe/summary-format-1168-20270102]
 permissions:
   contents: read
 env:
@@ -36,3 +36,17 @@ jobs:
           if python3 -B full_hd_capture.py cli portal pattern --paired-delay-us 1000 2> "$RUNNER_TEMP/invalid"; then exit 1; fi
           grep -F -- '--paired-delay-us requires --paired-workers' "$RUNNER_TEMP/invalid"
           grep '^Ran ' "$RUNNER_TEMP/checks" | sed 's/^/::notice::/'
+      - name: Review changed Rust blocks in the reduced snapshot
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import subprocess as sp,difflib,pathlib
+          for name in ("apps/studio-cli/src/audio_probe.rs","apps/studio-cli/src/control.rs","apps/desktop/src/audio_report.rs"):
+              before=pathlib.Path(name).read_text().splitlines()
+              after=sp.check_output(["rustfmt","--edition","2024","--config","skip_children=true","--emit","stdout"],input="\n".join(before)+"\n",text=True).splitlines()
+              for tag,i,j,k,l in difflib.SequenceMatcher(None,before,after,autojunk=False).get_opcodes():
+                  if tag=="equal":continue
+                  if any(x in "\n".join(before[max(0,i-2):j+2]) for x in ("RepeatComparison","first_repeat","first rejected repeat","First rejected repeat","counts.left_differs","read_first","identical,")):
+                      print("::error::",name,i,repr(after[k:l])[:400])
+                      raise SystemExit(1)
+          PY
