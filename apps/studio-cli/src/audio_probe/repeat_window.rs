@@ -8,6 +8,8 @@ const LIMIT: usize = 64;
 struct Snapshot {
     packet: u64,
     size: u64,
+    alignment: (i128, bool),
+    cursor_lead: Option<i128>,
     open: u64,
     occupied: u64,
     passed: u64,
@@ -29,6 +31,8 @@ pub(super) struct Windows {
     pub occupied: u64,
     pub unavailable: u64,
     pub intact: u64,
+    // Gap start minus the preceding corrected end, and the return's restart flag.
+    alignment: (i128, bool),
     rows: Option<Vec<Snapshot>>,
     omitted: u64,
 }
@@ -36,6 +40,13 @@ pub(super) struct Windows {
 impl Windows {
     pub(super) fn enable_trace(&mut self) {
         self.rows.get_or_insert_with(|| Vec::with_capacity(LIMIT));
+    }
+
+    /// Observe before a rejection can obscure the prior interpolation boundary.
+    pub(super) fn observe_return(&mut self, gap: u64, end: u64, marked: bool) {
+        if self.rows.is_some() {
+            self.alignment = (i128::from(gap) - i128::from(end), marked);
+        }
     }
 
     pub(super) fn confirms(&self, packet: u64, size: u64, total: u64) -> bool {
@@ -65,8 +76,11 @@ impl Windows {
             if rows.len() == LIMIT {
                 self.omitted += 1;
             } else {
+                let cursor = input.consumed_until();
                 rows.push(Snapshot {
                     packet,
+                    alignment: self.alignment,
+                    cursor_lead: (cursor != 0).then(|| i128::from(first - size) - i128::from(cursor)),
                     equal,
                     left_only,
                     right_only,
@@ -147,6 +161,14 @@ impl Windows {
                     "{name} repeat channels: packet {}, {} left only, {} right only, {} both differ",
                     r.packet, r.left_only, r.right_only, r.both
                 )?;
+                let lead = r
+                    .cursor_lead
+                    .map_or_else(|| "unread".into(), |n| n.to_string());
+                writeln!(
+                    out,
+                    "{name} repeat alignment: packet {}, gap minus corrected end {}, gap minus cursor {lead}, marked return {}",
+                    r.packet, r.alignment.0, r.alignment.1
+                )?;
             }
         }
         Ok(())
@@ -174,6 +196,8 @@ mod tests {
             let trace = &stats.dispatch.repeat_windows;
             let row = &trace.rows.as_ref().unwrap()[0];
             assert_eq!((row.packet, row.size), (2, 128));
+            assert_eq!(row.cursor_lead, Some(i128::from(gap) - 480));
+            assert_eq!(row.alignment, (0, false));
             assert_eq!((row.passed, row.open), (passed, 128 - passed));
             assert_eq!((row.consumed, row.both), (consumed, 128 - consumed));
             assert_eq!(row.left_only + row.right_only, 0);
@@ -247,6 +271,27 @@ mod tests {
         assert!(text.contains("system repeat snapshots: 64 retained, 2 omitted"));
         assert_eq!(text.matches("system repeat snapshot: packet ").count(), LIMIT);
         assert_eq!(text.matches("system repeat channels: packet ").count(), LIMIT);
+        assert_eq!(text.matches("system repeat alignment: packet ").count(), LIMIT);
+    }
+
+    #[test]
+    fn previous_interpolation_end_is_sampled_before_the_return_resets_it() {
+        let mut stats = EndpointStats::default();
+        stats.dispatch.rejected = Some(Default::default());
+        stats.dispatch.repeat_windows.enable_trace();
+        let mut input = ClockedInput::default();
+        let pcm = [[0.25; 2]; 128];
+        stats.observe(&mut input, 0, &pcm, false);
+        stats.observe(&mut input, 129, &pcm, false);
+        assert_eq!(input.corrected_end(), Some(256));
+        stats.observe(&mut input, 385, &pcm, true);
+        stats.observe(&mut input, 385, &pcm, false);
+        assert_eq!(input.corrected_end(), Some(513));
+        let mut report = Vec::new();
+        stats.write_dequeue(&mut report, "system").unwrap();
+        assert!(String::from_utf8(report).unwrap().contains(
+            "system repeat alignment: packet 3, gap minus corrected end 1, gap minus cursor unread, marked return true"
+        ));
     }
 
     #[test]

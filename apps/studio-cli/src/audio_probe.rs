@@ -1056,6 +1056,11 @@ impl EndpointStats {
                 && length > studio_core::audio::TIMESTAMP_TOLERANCE
                 && same_size
                     .is_some_and(|(start, _, _)| first.checked_sub(start) == Some(2 * length));
+            if dispatch.returned_after_gap && let Some(end) = prior_end {
+                dispatch
+                    .repeat_windows
+                    .observe_return(first - length, end, discontinuity);
+            }
             dispatch.previous_accepted = reading.is_some();
             repeat
         };
