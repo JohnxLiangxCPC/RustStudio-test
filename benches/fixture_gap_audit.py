@@ -52,6 +52,41 @@ def check_window(row, edge, name, period=PACKET):
     return "rise" if item["minimum"] else "ambiguous" if item["maximum"] else "flat"
 
 
+def repeat_timing(steps, pairs, snapshots, spans, name, period):
+    """Decompose both timestamp steps, but attribute worker data only to the gap."""
+    by_packet = {e["packet"]: e for e in steps}
+    if len(by_packet) != len(steps) or snapshots["omitted"]:
+        raise ValueError("need complete, unique repeat edges")
+    events = []
+    previous = -1
+    for pair, snapshot in zip(pairs, snapshots["rows"], strict=True):
+        p, i = pair["packet"], pair["gap"]
+        if (not previous < p or p != snapshot["packet"] or snapshot["frames"] != period
+                or not 0 <= i < len(spans) or p-1 not in by_packet or p not in by_packet):
+            raise ValueError("unmatched repeat timing")
+        previous = p
+        left, right = by_packet[p-1], by_packet[p]
+        if left.get("gap") != i or "gap" in right:
+            raise ValueError("wrong repeated gap")
+        terms = {}
+        for key in ("cycle_extra", "queue", "buffer", "delay"):
+            values = [left[key], right[key]]
+            if any(type(v) is not int for v in values):
+                raise ValueError("invalid timestamp component")
+            if any(values):
+                terms[key] = values
+        for j, edge in enumerate((left, right)):
+            if (edge["prior"] != period or edge["width"] != period
+                    or edge["cycle_extra"] != edge["cycle"]-period
+                    or edge["offset"] != (period if j == 0 else -period)
+                    or sum(v[j] for v in terms.values()) != edge["offset"]):
+                raise ValueError("inconsistent repeat steps")
+        state = check_window(spans[i], left, name, period)
+        events.append(dict(packet=p, driver=[left["driver"], right["driver"]], terms=terms,
+                           gap_wait=spans[i]["paired"], gap_xrun=state, intact=snapshot["intact"]))
+    return events
+
+
 def audit(take):
     report = inspect(take)
     period = take.get("numbered_period", PACKET)
@@ -92,6 +127,10 @@ def audit(take):
         result[name] = dict(gaps=len(rows), neighbors=details,
                             unmatched_frames=take["capture"][name]-sum(groups.values()),
                             groups=[[pair, state, labelled, n] for (pair, state, labelled), n in groups.items()])
+        snapshots = take["rejections"][name].get("repeated_returns", {}).get("snapshots")
+        if snapshots is not None:
+            result[name]["repeats"] = repeat_timing(take["fixture_steps"][name]["edges"],
+                                                   take["repeat_mix"][name], snapshots, spans, name, period)
     return result
 
 

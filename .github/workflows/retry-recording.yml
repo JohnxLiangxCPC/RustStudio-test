@@ -1,7 +1,7 @@
-name: Check isolated timestamp shifts against labelled reads under encoder load
+name: Reconcile shifted timestamps with both worker and driver histories
 on:
   push:
-    branches: [probe/controlled-stamp-1021-20270102]
+    branches: [probe/repeat-step-timing-1022-20270102]
 permissions:
   contents: read
 env:
@@ -41,7 +41,7 @@ jobs:
           sudo timeout 300 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Build the native source with Ubuntu headers
         run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
-      - name: Shift three system stamps in this disposable test build only
+      - name: Shift three stamps per input in this disposable test build only
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -50,7 +50,9 @@ jobs:
           marker = "            // Only the first packet per input may start a new sequence."
           assert s.count(marker) == 1
           s = s.replace(marker, """            let mut packet = packet;
-                      if i == 0 && matches!(self.stats[i].stamps.packets, 1000 | 5000 | 9000) {
+                      let sequence = self.stats[i].stamps.packets;
+                      if (i == 0 && matches!(sequence, 1000 | 5000 | 9000))
+                          || (i == 1 && matches!(sequence, 3000 | 7000 | 11000)) {
                           packet.first_sample += packet.samples.len() as u64;
                       }
           """ + marker)
@@ -79,7 +81,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for setting in 128-25 256-25; do
+              for setting in 128-25; do
                 fps=${setting#*-}
                 n=${setting%-*}
                 opt="--extra-encoder-fps $fps --extra-encoder-nice 0"
@@ -87,7 +89,7 @@ jobs:
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 1 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -101,9 +103,9 @@ jobs:
           with open(sys.argv[1]) as stream:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
           from fixture_gap_audit import audit
-          assert len(rows)==2
+          assert len(rows)==1
           errors=0
-          for num,(r,n) in enumerate(zip(rows,(128,256)),1):
+          for num,(r,n) in enumerate(zip(rows,(128,)),1):
               u=r.get("period_workers",{})
               c=r.get("capture",{})
               retained={}
@@ -136,6 +138,13 @@ jobs:
                   assert sum(seen["repeat_skips"]["states"].values())==len(r["repeat_mix"]["system"])
                   print("::notice::controls",num,recovery,direct,json.dumps(checks,separators=(",",":")))
                   data=audit(r)
+                  for name,selected in (("system",forced),("microphone",{3001,7001,11001})):
+                      chosen=[e for e in data[name]["repeats"] if e["packet"] in selected]
+                      print("::notice::timing",name,chosen)
+                      assert len(chosen)==3
+                      for e in chosen:
+                          assert e["terms"]==dict(delay=[n,-n]) and e["driver"]==[n,n] and e["intact"]
+                      data[name].pop("repeats")
                   for name in ("system","microphone"):
                       result=data[name]
                       assert sum(g[3] for g in result["groups"])+result["unmatched_frames"]==c[name]

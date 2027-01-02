@@ -46,6 +46,37 @@ def wide():
 
 
 class Audit(TestCase):
+    def test_separate_graph_step_and_delay_in_repeats(self):
+        from fixture_gap_audit import repeat_timing
+        for n in (128, 256):
+            edge = dict(prior=n, width=n, cycle=n, driver=n, cycle_extra=0, queue=0, buffer=0)
+            left = dict(edge, packet=20, offset=n, delay=n, gap=0, xrun_delta=0)
+            right = dict(edge, packet=21, offset=-n, delay=-n)
+            pair = dict(packet=21, gap=0)
+            snapshot = dict(packet=21, frames=n, intact=True)
+            span = dict(packet=20, step=n, paired="short_unknown",
+                        wait_bounds_ns=dict(server=[0, 10], capture=[0, None]),
+                        xruns={k: dict(minimum=0, maximum=0, observations=[1, 1]) for k in ROLES})
+
+            def report():
+                row, = repeat_timing([left, right], [pair], dict(rows=[snapshot], omitted=0),
+                                     [span], "system", n)
+                return row
+
+            self.assertEqual(report(), dict(packet=21, driver=[n, n], terms=dict(delay=[n, -n]),
+                                            gap_wait="short_unknown", gap_xrun="flat", intact=True))
+            left.update(cycle=2*n, cycle_extra=n, delay=0, driver=2*n)
+            right.update(cycle=0, cycle_extra=-n, delay=0, driver=0)
+            span["step"] = 2*n
+            self.assertEqual(report()["terms"], dict(cycle_extra=[n, -n]))
+            right.update(queue=-64, delay=64)
+            self.assertEqual(report()["terms"], dict(cycle_extra=[n, -n], queue=[0, -64], delay=[0, 64]))
+            for target, key in ((right, "queue"), (left, "offset"), (snapshot, "packet"), (span, "packet")):
+                target[key] += 1
+                with self.assertRaises(ValueError):
+                    report()
+                target[key] -= 1
+
     def test_wider_period_uses_two_blocks_and_one_wait_threshold(self):
         t = wide()
         report = audit(t)
