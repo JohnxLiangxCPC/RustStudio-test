@@ -58,6 +58,55 @@ class CompactXruns(unittest.TestCase):
         self.assertIsNone(pair["during"])
         self.assertIsNone(pair["following"])
 
+    def test_outer_counts_are_relative_to_each_followers_lifetime(self):
+        system, mic = compact.NODES
+        graph = {"Dummy-Driver": (5,), system: (6,), mic: (7,)}
+        records = []
+        for i in range(10):
+            records.extend([dict(type="info", count=i), dict(type="clock", id=5, rate="1/48000",
+                            duration=144, nsec=3_000_000*i), dict(type="driver", id=5)])
+            if i < 9:
+                records.append(dict(type="follower", id=6, name=system, xrun_count=11+i))
+            if i > 0:
+                records.append(dict(type="follower", id=7, name=mic, xrun_count=4))
+        history = compact.observed_clocks(records, graph)
+        for name, node, start, counts in (("system", system, 3, [3, 2, 3]), ("microphone", mic, 2, [0, 0, 0])):
+            samples = history[name]
+            self.assertEqual(len(samples), 9)
+            worker = samples[start:start+3]
+            view = compact.loss_phases(name, node, samples, worker, [], [])
+            self.assertEqual(view["extra_cycles"], dict(before=start, after=6-start))
+            self.assertEqual(list(view["deltas"].values()), counts)
+            self.assertEqual(view["loss"], {})
+            with self.assertRaisesRegex(ValueError, "disagrees"):
+                compact.loss_phases(name, node, samples, worker[::2], [], [])
+        for change in (dict(id=9), dict(xrun_count=0)):
+            with self.assertRaises(ValueError):
+                compact.observed_clocks(records[:-1]+[dict(records[-1], **change)], graph)
+
+    def test_missing_frames_partition_by_both_counter_transitions(self):
+        counts = [2, 2, 3, 3, 3, 3, 6, 6]
+        history = [dict(sequence=i, stamp=i*3000000, duration=144, inputs=dict(node=c))
+                   for i, c in enumerate(counts)]
+        edges = [dict(before=i*144, after=(i+1)*144) for i in range(7)]
+        ranges = [dict(system=dict(gaps=[i]), frames=i+1) for i in range(7)]
+        ranges[2]["microphone"] = dict(gaps=[])
+        ranges += [dict(system=dict(gaps=g), frames=9) for g in ([], [0, 1])]
+        def read():
+            return compact.loss_phases("system", "node", history, history[2:6], edges, ranges)
+        result = read()
+        self.assertEqual(result["deltas"], dict(before=1, worker=0, after=3))
+        self.assertEqual(result["loss"], dict(
+            before=dict(rise=dict(missing=1, shared=0)), after=dict(rise=dict(missing=6, shared=0)),
+            crossing=dict(rise=dict(missing=7, shared=0)), worker=dict(flat=dict(missing=7, shared=3)),
+            unassigned=dict(outside=dict(missing=7, shared=0), multiple=dict(missing=9, shared=0),
+                            no_gap=dict(missing=9, shared=0))))
+        history[-1]["sequence"] += 1
+        self.assertEqual(read()["loss"]["unassigned"]["skipped"]["missing"], 6)
+        history[1]["sequence"] = 0
+        with self.assertRaisesRegex(ValueError, "unordered"):
+            read()
+
     def test_duplicate_clock_does_not_pick_a_rejection_cycle(self):
         self.assertEqual(compact.rejection_tick((0, 1), [2, 3]), "ambiguous")
         self.assertEqual(compact.rejection_tick("ambiguous", [2]), "unknown")

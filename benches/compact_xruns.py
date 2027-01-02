@@ -88,10 +88,84 @@ def compare(name, node, cycles, edges, packets, ranges, events=None):
     return dict(scopes=dict(scopes), windows=windows, increments=changes, repeat_windows=pairs)
 
 
+def observed_clocks(records, graph):
+    """Include startup and shutdown only where the same capture followers were observed."""
+    stamp = lower = upper = None
+    for item in records:
+        kind = item.get("type")
+        if kind == "info":
+            stamp = None
+        elif kind == "clock":
+            stamp = item.get("nsec")
+        elif kind == "follower" and item.get("name") in NODES:
+            if type(stamp) is not int or stamp < 0:
+                raise ValueError("capture follower without driver time")
+            lower = stamp if lower is None else min(lower, stamp)
+            upper = stamp if upper is None else max(upper, stamp)
+    if lower is None:
+        raise ValueError("no capture observations")
+    # As in period-switch trials, one node can appear before its peer.
+    # Never use cycles without that input to establish an xrun count.
+    history = verify(records, lower, upper, graph, dict(separate="shared", switch=True),
+                     sequence=True, repeated=True)
+    return {name: [c for c in history[name] if node in c["inputs"]]
+            for name, node in zip(INPUTS, NODES, strict=True)}
+
+
+def loss_phases(name, node, history, worker, edges, ranges):
+    """Separate observed counter deltas from their possible overlap with mixed loss."""
+    by_frame = defaultdict(list)
+    counts = []
+    for i, cycle in enumerate(history):
+        if i and cycle["sequence"] <= history[i-1]["sequence"]:
+            raise ValueError("unordered capture history")
+        by_frame[ticks(cycle["stamp"])].append(i)
+        counts.append(cycle["inputs"][node])
+    start = next((i for i, c in enumerate(history) if c == worker[0]), None)
+    if start is None or history[start:start+len(worker)] != worker:
+        raise ValueError("worker sample disagrees with capture history")
+    end = start+len(worker)-1
+    deltas = dict(before=counts[start]-counts[0], worker=counts[end]-counts[start],
+                  after=counts[-1]-counts[end])
+    buckets = {}
+    for part in ranges:
+        if name not in part:
+            continue
+        owners = part[name]["gaps"]
+        phase = "unassigned"
+        state = "multiple" if owners else "no_gap"
+        if len(owners) == 1:
+            edge = edges[owners[0]]
+            match = scope(history, by_frame, edge["before"], edge["after"])
+            if isinstance(match, str):
+                state = match
+            else:
+                left, right = match
+                # Both transitions up to the return and the very next
+                # increment belong to this comparison. Split no boundary.
+                stop = right+1
+                if stop <= start:
+                    phase = "before"
+                elif left >= end:
+                    phase = "after"
+                elif start <= left and stop <= end:
+                    phase = "worker"
+                else:
+                    phase = "crossing"
+                state = "flat" if counts[left] == counts[stop] else "rise"
+        item = buckets.setdefault(phase, {}).setdefault(state, dict(missing=0, shared=0))
+        item["missing"] += part["frames"]
+        if all(key in part for key in INPUTS):
+            item["shared"] += part["frames"]
+    return dict(extra_cycles=dict(before=start, after=len(history)-end-1), deltas=deltas, loss=buckets)
+
+
 def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
     first, last = points
     profile = dict(separate="shared")
-    clocks = verify(json.load(raw), first[1], last[0], graph, profile, sequence=True, repeated=True)
+    records = json.load(raw)
+    outer = observed_clocks(records, graph)
+    clocks = verify(records, first[1], last[0], graph, profile, sequence=True, repeated=True)
     if clocks["system"] != clocks["microphone"]:
         raise ValueError("expected a shared driver")
     result = {}
@@ -112,5 +186,10 @@ def analyze(raw, graph, points, text, sizes, summary, tracks, ranges):
         losses = summary[name]["mix"]
         if attributed != sum(losses[k] for k in ("detailed", *WAITS.values())):
             raise ValueError("inconsistent ownership in compact profiler windows")
-        result[name] = dict(view, cycles=info["cycles"], frames=info["step_frames"], xruns=info["xruns"])
+        phases = loss_phases(name, node, outer[name], clocks[name], edges, ranges)
+        if (phases["deltas"]["worker"] != info["xruns"]
+                or sum(v["missing"] for phase in phases["loss"].values() for v in phase.values()) != sum(losses.values())):
+            raise ValueError("inconsistent full capture accounting")
+        result[name] = dict(view, cycles=info["cycles"], frames=info["step_frames"], xruns=info["xruns"],
+                            observed=phases)
     return result

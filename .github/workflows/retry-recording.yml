@@ -1,7 +1,7 @@
-name: Cross 256 verified intervals with an isolated 660 Hz label fixture
+name: Compare worker xrun deltas with the visible lifetime of each follower
 on:
   push:
-    branches: [probe/label-boundary-1092-20270102]
+    branches: [probe/outer-history-1093-20270102]
 permissions:
   contents: read
 env:
@@ -53,18 +53,6 @@ jobs:
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
-      - name: Skip 800 labels every 80 packets without changing the tone phase
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("benches/numbered_returns.py")
-          old="word = ((1 << 20) + i) << 7"
-          s=p.read_text()
-          assert s.count(old)==1
-          s=s.replace("range(seconds):","range(90):").replace(old,"word = ((1 << 20) + i + 800*(i//10240)) << 7")
-          assert (90*48000 + 800*(90*48000//10240)) < 100*48000
-          p.write_text(s)
-          PY
       - name: Check private capture and every MP4
         id: capture
         shell: bash
@@ -82,8 +70,8 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              slots=4
-              for take in 128L; do
+              slots=3
+              for take in 128 128L; do
                 n=${take%L}
                 lock=
                 if [ "$take" != "$n" ]; then lock=--recorder-lock; fi
@@ -96,7 +84,7 @@ jobs:
               done
               exit "$failed"
             ' 2> "$RUNNER_TEMP/errors" > "$RUNNER_TEMP/results" || failed=1
-          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 1 || failed=1
+          test "$(grep -c '^{' "$RUNNER_TEMP/results")" = 2 || failed=1
           if test "$failed" -ne 0; then
             grep -E '^(ModuleNotFoundError|ImportError|TypeError|IndexError|KeyError|ValueError|RuntimeError|worker_trace_pair.ProfileBreak|AssertionError|subprocess.TimeoutExpired|subprocess.CalledProcessError):' "$RUNNER_TEMP/errors" | cut -c1-125 | tail -12 | paste -sd '|' | sed 's/^/::error::/'
             exit 1
@@ -112,7 +100,7 @@ jobs:
           for num,r in enumerate(rows,1):
               c=r.get("capture",{})
               print("::notice::record",num,r.get("stage"),len(r.get("files",[])),[c.get(k) for k in ("frames","drops","late_slots","repeats","system","microphone","both")],r.get("omitted_gaps"),r.get("capture_schedule",{}).get("wait_ns"),r.get("locks"),r.get("player_request"),r.get("playback_hints"))
-          assert len(rows)==1
+          assert len(rows)==2
           for num,r in enumerate(rows,1):
               obs={"source":r.get("compact_source")}
 
@@ -121,9 +109,15 @@ jobs:
               assert r["gap_trace"] and "packet_clocks" not in r and not r["released_locks"]
               for name,data in r["compact_gaps"].items():
                   view=r["compact_xruns"][name]
+                  phases=view["observed"]
+                  losses=[v for p in phases["loss"].values() for v in p.values()]
+                  assert sum(v["shared"] for v in losses)==r["capture"]["both"]
+                  assert sum(v["missing"] for v in losses)==r["capture"][name]
+                  assert phases["deltas"]["worker"]==view["xruns"]
+                  print("::notice::phase",num,name,json.dumps(phases,separators=(",",":")))
                   pairs=view["repeat_windows"]
                   obs[name]=dict(cycles=view["cycles"],xruns=view["xruns"],rejected=data["repeats"]["rejected"],pairs=len(pairs),
-                                 sample=[[p["gap"],p["scope"],p["during"],p["following"],p["alignment"],p["intact"],p["dispatch"]["wait_ns"],p["prior_missing"],p["repeated_missing"],p.get("source",{}).get("order")] for p in pairs[:8]])
+                                 sample=[[p["gap"],p["scope"],p["during"],p["following"],p["alignment"],p["intact"],p["dispatch"]["wait_ns"],p["prior_missing"],p["repeated_missing"],p.get("source",{}).get("order")] for p in pairs[:2]])
                   assert pairs is not None and len(pairs)==data["repeats"]["pairs"]
                   assert sum(data["rejection_dispatch"].values())==data["repeats"]["rejected"]
                   if name=="system" and complete:
@@ -138,7 +132,7 @@ jobs:
                   assert sum(view["increments"].values())==view["xruns"]
                   assert sum(view["scopes"].values())==data["detailed"]+data["compact"]
                   assert sum(data["mix"].values())==r["capture"][name]
-              if complete: assert 256<obs["source"]["runs"]<=512
+              if complete: assert 0<obs["source"]["runs"]<=512
               print("::notice::profile",num,json.dumps(obs,separators=(",",":")))
           assert all(r["stage"]=="compact coverage" for r in rows)
           PY
