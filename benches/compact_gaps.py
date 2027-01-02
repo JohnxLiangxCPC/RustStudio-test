@@ -1,6 +1,8 @@
 """Check compact gap metadata on isolated 48 kHz recordings without inferring xruns."""
 import re
 
+from clock_rejections import rejected, repeat_count
+from fixture_admission import _repeat_line
 from lite_mixer_onsets import mix_origin
 from lite_steady_edges import compact_edges
 from recording_xruns import gap_edges, gap_history, mixer_report
@@ -75,6 +77,48 @@ def partition(ranges, name, rows, prefix):
     return totals
 
 
+def repeats(text, name, sizes, edges, detailed, ranges, frames):
+    """Verify both sides of each repeat independently of the detailed gap limit."""
+    rows, info = rejected(text, name, sizes)
+    size = sizes["min_frames"]
+    if info["omitted"] or size != sizes["max_frames"]:
+        # The tail does not store the previous packet size or acceptance flags.
+        return None
+    returns = {edge["packet_index"]: i for i, edge in enumerate(edges)}
+    gaps = [dict(edge, prior_frames=size) for edge in edges]
+    report = repeat_count(text, name, sizes, gaps, returns, rows, 0) or {}
+    snapshots = report.get("snapshots", {}).get("rows", [])
+    if len(snapshots) != report.get("reported", 0):
+        raise ValueError("missing repeat snapshots")
+    label = "System audio" if name == "system" else "Microphone"
+    prefix = label + " repeat coverage"
+    expected = []
+    result = dict(rejected=len(rows), pairs=0, compact=0, prior_missing=0, repeated_missing=0)
+
+    def coverage(start):
+        left, right = max(start, 0), min(start+size, frames)
+        lost = sum(max(0, min(part["start"]+part["frames"], right)-max(part["start"], left))
+                   for part in ranges if name in part)
+        return dict(positions=max(0, right-left), missing=lost)
+
+    for event in snapshots:
+        packet = event["packet"]
+        row, cycle = rows[packet]
+        index = returns[packet-1]
+        gap = edges[index]
+        if cycle-row["cycle_step"] != gap["after"]:
+            raise ValueError("repeated packet disagrees with return clock")
+        prior, repeated = coverage(gap["start"]), coverage(row["start"])
+        expected.append(_repeat_line(prefix, packet, prior, repeated))
+        result["pairs"] += 1
+        result["compact"] += index >= detailed
+        result["prior_missing"] += prior["missing"]
+        result["repeated_missing"] += repeated["missing"]
+    if [s for s in text.splitlines() if s.startswith(prefix)] != expected:
+        raise ValueError("repeat coverage differs from compact gaps")
+    return result
+
+
 def summarize(text, sizes, capture, frames):
     mix_origin(text, INPUTS)
     tracks = {}
@@ -86,7 +130,9 @@ def summarize(text, sizes, capture, frames):
     if total != frames or not mix or mix["ranges"] is None or mix["shared"] != capture["both"]:
         raise ValueError("need complete mixer coverage for compact gaps")
     for name, stats in summary.items():
-        stats["mix"] = partition(mix["ranges"], name, tracks[name]["gaps"], stats["detailed"])
+        edges = tracks[name]["gaps"]
+        stats["mix"] = partition(mix["ranges"], name, edges, stats["detailed"])
+        stats["repeats"] = repeats(text, name, sizes[name], edges, stats["detailed"], mix["ranges"], frames)
         if sum(stats["mix"].values()) != capture[name]:
             raise ValueError("inconsistent compact mixer loss")
     return summary

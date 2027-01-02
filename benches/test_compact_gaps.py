@@ -48,6 +48,33 @@ class CompactGaps(unittest.TestCase):
         self.assertEqual(compact.partition(ranges, "system", rows, 64),
                          dict(detailed=1, below=2, ambiguous=3, unmatched=4, reached=5, unavailable=6))
 
+    def test_repeat_requires_matching_clock_snapshot_and_mixer_positions(self):
+        text = """system: 400/500 aligned frames, rejected 1, latest rate unavailable
+system clock rejections: 1 retained, 0 omitted, 0 omitted frames
+system clock rejection: packet 201 starts 128 for 128 frames, cycle 1200, steps start 0 cycle 100, reasons none, empty none
+system rejected repeated starts immediately after one-packet gaps: 1
+system rejected repeat positions: 128 equal, 0 different, 0 unavailable
+system rejected repeat windows: 128 open, 0 occupied, 0 unavailable, 1 intact pairs
+system repeat snapshots: 1 retained, 0 omitted
+system repeat snapshot: packet 201 for 128 frames, gap 128 open, 0 occupied, 0 passed, 0 expired, 0 pending, return 128 equal, 0 different, 0 passed, 0 expired, 0 holes, 0 pending
+System audio repeat coverage at packet 201: preceding gap 28 of 128 frames missing, repeated position 2 of 22 frames missing."""
+        edges = [dict(packet_index=i, start=-400, frames=256) for i in range(1, 65)]
+        edges.append(dict(packet_index=200, start=0, frames=128, after=1100))
+        sizes = dict(packets=300, min_frames=128, max_frames=128, rejected_frames=128)
+        ranges = [dict(system={}, start=100, frames=30), dict(microphone={}, start=130, frames=10)]
+
+        def read(value, widths=sizes):
+            return compact.repeats(value, "system", widths, edges, 64, ranges, 150)
+
+        self.assertEqual(read(text), dict(rejected=1, pairs=1, compact=1, prior_missing=28, repeated_missing=2))
+        self.assertIsNone(read(text, sizes | dict(max_frames=256)))
+        for old, new in (("cycle 100", "cycle 99"), ("2 of 22", "0 of 22"), ("starts 128", "starts 129"),
+                         ("snapshot: packet 201", "snapshot: packet 200"), ("28 of 128", "29 of 128")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                read(text.replace(old, new))
+        with self.assertRaises(ValueError):
+            read(text.split("system repeat snapshots")[0])
+
     def test_private_compact_review_cannot_satisfy_packet_clock_checks(self):
         opts = dict(compact_gap_tail=True, player_frames=128)
         for bad in (dict(packet_clocks_only=True), dict(trace_cycles=True), dict(capture_slice="native"),
