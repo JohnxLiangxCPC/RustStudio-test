@@ -443,6 +443,31 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         with self.assertRaisesRegex(ValueError, "inconsistent repeated driver"):
             compact.shared_losses(tracks, ranges)
 
+    def test_trigger_spacing_uses_the_same_route_and_nominal_period(self):
+        cycles = [dict(stamp=t*3000000, duration=144, flags=0, followers={}) for t in (1, 1, 1, 4)]
+        cycles[1]["flags"] = 2
+        cycles[2]["followers"]["mic"] = dict(status="triggered", signal=9000000)
+        cycles[3]["followers"]["mic"] = dict(status="awake", signal=9999999, awake=10000000)
+
+        def timing():
+            return compact.trigger_spacing(cycles, 0, 2, "mic")
+
+        self.assertEqual(timing(), dict(recovery=True, step_frames=432, duration=144,
+                                        offset="multiple", interval="below"))
+        self.assertIsNone(compact.trigger_spacing(cycles, 0, 2, "system")["interval"])
+        for delta, expected in [(-1, "earlier"), (0, "same"), (2999999, "below"),
+                                (3000000, "one"), (6000000, "multiple")]:
+            cycles[3]["followers"]["mic"]["signal"] = 9000000+delta
+            self.assertEqual(timing()["interval"], expected)
+        cycles[3]["followers"]["mic"]["status"] = "not-triggered"
+        self.assertIsNone(timing()["interval"])
+        cycles[1]["flags"] = None
+        self.assertIsNone(timing()["recovery"])
+        cycles[1]["flags"] = 0
+        self.assertFalse(timing()["recovery"])
+        cycles[2]["followers"]["mic"]["signal"] = 1
+        self.assertEqual(timing()["offset"], "early")
+
     def test_schedule_repeats_include_groups_without_gaps_and_without_owned_loss(self):
         from collections import Counter, defaultdict
         cycles = [dict(sequence=i, stamp=t*3000000, duration=144, inputs=dict(node=0))
@@ -455,13 +480,16 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
 
         def census(*edges):
             counts = [int(i >= 4) for i in range(len(cycles))]
-            return compact.schedule_repeats(cycles, by_frame, edges, counts, Counter({0: 144}), Counter({0: 8}))
+            return compact.schedule_repeats(cycles, by_frame, edges, counts, Counter({0: 144}), Counter({0: 8}), "node")
 
         def gap(a, b):
             return dict(before=a*144, after=b*144, wait_class="S")
 
         first, second, third, last = census(gap(1, 6), gap(6, 8))
         self.assertEqual([r["observations"] for r in (first, second, third, last)], [3, 2, 2, 2])
+        self.assertNotIn("triggers", last)
+        self.assertEqual(first.pop("triggers"), dict(recovery=None, step_frames=144, duration=144,
+                                                     offset=None, interval=None))
         self.assertEqual(first, dict(start=2, observations=3, flanked=True, xruns=1, relation="inside",
                                      gap=0, wait="below", loss="shared"))
         self.assertEqual(second["gap"], 0)
@@ -475,6 +503,7 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
             cycle["sequence"] += 1
         broken = census(gap(1, 6))[0]
         self.assertFalse(broken["flanked"])
+        self.assertNotIn("triggers", broken)
         self.assertEqual(broken["relation"], "unresolved")
 
     def test_common_loss_counts_stop_at_return_and_keep_endpoint_uncertainty(self):

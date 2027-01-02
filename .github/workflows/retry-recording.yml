@@ -1,7 +1,7 @@
-name: Compare all repeated driver timestamps to captured gaps and mix loss
+name: Measure capture trigger spacing around repeated driver stamps under load
 on:
   push:
-    branches: [probe/schedule-repeats-1174-20270102]
+    branches: [probe/recovery-triggers-1175-20270102]
 permissions:
   contents: read
 env:
@@ -67,7 +67,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              for slots in 3 4; do
+              for slots in 3 3; do
                 n=128
                 mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
@@ -131,6 +131,8 @@ jobs:
               from collections import Counter
               census=Counter()
               shapes=Counter()
+              spacing=Counter()
+              loss=Counter()
               gap_ids=[set(),set()]
               for pair in zip(*(r["compact_xruns"][name]["schedule_repeats"] for name in ("system","microphone")),strict=True):
                   a,b=pair
@@ -141,8 +143,15 @@ jobs:
                           gap_ids[i].add(v["gap"])
                           assert v["flanked"] and v.get("loss")
                       else: assert "loss" not in v
+                  if a["flanked"]:
+                      ta,tb=a["triggers"],b["triggers"]
+                      assert all(ta[k]==tb[k] for k in ("recovery","duration","step_frames"))
+                      key=(ta["recovery"],ta["duration"],ta["step_frames"],ta["offset"],tb["offset"],ta["interval"],tb["interval"])
+                      spacing[key]+=1
+                      loss[a.get("loss"),b.get("loss"),ta["interval"],tb["interval"]]+=1
                   shapes[a["observations"],a["flanked"],a["xruns"],b["xruns"]]+=1
                   census[tuple((v["relation"],v.get("loss"),v.get("wait")) for v in pair)]+=1
+              print("::notice::signals",num,sum(spacing.values()),json.dumps(spacing.most_common(15)),json.dumps(loss.most_common(15)))
               print("::notice::census",num,sum(census.values()),list(map(len,gap_ids)),json.dumps(shapes.most_common(8)),json.dumps(census.most_common(16)))
               counts=Counter()
               target=Counter()

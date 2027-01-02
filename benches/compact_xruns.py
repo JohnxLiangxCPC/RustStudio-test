@@ -78,7 +78,7 @@ def route_window(route, match):
             for key, values in route.items()}
 
 
-def schedule_repeats(cycles, by_frame, edges, counts, owned, shared):
+def schedule_repeats(cycles, by_frame, edges, counts, owned, shared, node):
     """Census of equal driver timestamps, independent of packet or mixer loss."""
     from bisect import bisect_left, bisect_right
 
@@ -108,6 +108,8 @@ def schedule_repeats(cycles, by_frame, edges, counts, owned, shared):
                    and cycles[end+1]["sequence"]-cycles[start-1]["sequence"] == end-start+2)
         row = dict(start=start, observations=end-start+1, flanked=flanked,
                    xruns=counts[end]-counts[start], relation="multiple" if gaps else "none")
+        if flanked:
+            row["triggers"] = trigger_spacing(cycles, start, end, node)
         if len(gaps) == 1:
             gap, = gaps
             edge = edges[gap]
@@ -205,7 +207,7 @@ def compare(name, node, cycles, edges, packets, ranges, events=None, zero_return
         raise ValueError("unmatched zero returns")
     return dict(scopes=dict(scopes), windows=windows, increments=changes, repeat_windows=pairs,
                 zero_windows=zeros,
-                schedule_repeats=schedule_repeats(cycles, by_frame, edges, counts, owned, shared))
+                schedule_repeats=schedule_repeats(cycles, by_frame, edges, counts, owned, shared, node))
 
 
 def clock_history(records, lower, upper, graph, profile):
@@ -297,33 +299,63 @@ def follower_report(pair):
     return row
 
 
-def repeated_driver(history, first, last, *, node=None):
-    """Describe equal scheduled times without exporting clock or signal values."""
+def unsigned_clock(value):
+    return type(value) is int and 0 <= value < 2**64
+
+def recovery_flag(cycle):
+    flags = cycle.get("flags")
+    return bool(flags & 2) if unsigned_clock(flags) else None
+
+
+def node_observation(cycle, node):
     from driver_recovery import STATES
 
-    def unsigned(value):
-        return type(value) is int and 0 <= value < 2**64
+    row = (cycle.get("driver_observation", {}) if node is None
+           else cycle.get("followers", {}).get(node, {}))
+    recovery = recovery_flag(cycle)
+    status = row.get("status")
+    if status not in STATES:
+        status = "unknown"
+    signal, awake, finish = (row.get(k) for k in ("signal", "awake", "finish"))
 
+    def valid(value):
+        return unsigned_clock(value) and value > 0 and abs(value-cycle["stamp"]) <= 10**9
+
+    if status not in ("triggered", "awake", "finished") or not valid(signal):
+        signal = None
+    # Pending nodes may still hold a wake or completion from a previous run.
+    if (status not in ("awake", "finished") or signal is None or not valid(awake) or awake < signal
+            or status == "finished" and (not valid(finish) or finish < awake)):
+        awake = None
+    return recovery, status, signal, awake, finish if status == "finished" and awake is not None else None
+
+
+def trigger_spacing(cycles, start, end, node):
+    """Compare adjacent submissions, without inferring an unobserved completion."""
+    last, following = cycles[end], cycles[end+1]
+    step = last["duration"]
+
+    def periods(ns):
+        if ns < 0:
+            return "early"
+        return ("below", "one", "multiple")[min(2, ns*48000//(step*10**9))]
+
+    flags = [recovery_flag(row) for row in cycles[start:end+1]]
+    recovery = True if any(flags) else None if None in flags else False
+    _, _, signal, _, _ = node_observation(last, node)
+    _, _, after, _, _ = node_observation(following, node)
+    interval = None
+    if signal is not None and after is not None:
+        interval = "earlier" if after < signal else "same" if after == signal else periods(after-signal)
+    return dict(recovery=recovery, step_frames=ticks(following["stamp"])-ticks(last["stamp"]),
+                duration=step, offset=periods(signal-last["stamp"]) if signal is not None else None,
+                interval=interval)
+
+
+def repeated_driver(history, first, last, *, node=None):
+    """Describe equal scheduled times without exporting clock or signal values."""
     def read(cycle):
-        row = (cycle.get("driver_observation", {}) if node is None
-               else cycle.get("followers", {}).get(node, {}))
-        flags = cycle.get("flags")
-        recovery = bool(flags & 2) if unsigned(flags) else None
-        status = row.get("status")
-        if status not in STATES:
-            status = "unknown"
-        signal, awake, finish = (row.get(k) for k in ("signal", "awake", "finish"))
-
-        def valid(value):
-            return unsigned(value) and value > 0 and abs(value-cycle["stamp"]) <= 10**9
-
-        if status not in ("triggered", "awake", "finished") or not valid(signal):
-            signal = None
-        # Pending nodes may still hold a wake or completion from a previous run.
-        if (status not in ("awake", "finished") or signal is None or not valid(awake) or awake < signal
-                or status == "finished" and (not valid(finish) or finish < awake)):
-            awake = None
-        return recovery, status, signal, awake, finish if status == "finished" and awake is not None else None
+        return node_observation(cycle, node)
 
     def direction(a, b):
         if a is None or b is None:
@@ -357,7 +389,7 @@ def repeated_driver(history, first, last, *, node=None):
         if left["stamp"] != right["stamp"]:
             continue
         a, b = left.get("cycle"), right.get("cycle")
-        same = a == b if unsigned(a) and unsigned(b) else None
+        same = a == b if unsigned_clock(a) and unsigned_clock(b) else None
         prior, state, signal, awake, _ = read(left)
         current, next_state, next_signal, next_awake, _ = read(right)
         changes = (state, next_state), direction(signal, next_signal), direction(awake, next_awake)
