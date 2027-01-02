@@ -441,6 +441,22 @@ system pause return: 1 dequeue"""
             with self.assertRaises(ValueError):
                 pause_empty(bad, "microphone", row, archived=False)
 
+    def test_input_marker_can_trace_a_single_switch_without_extra_interruptions(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from lite_pause_retry import run
+
+        def complete(lite, portal, rate, row, **options):
+            row["stage"] = "complete"
+
+        with patch("pipewire_retry_recording.trial", side_effect=complete):
+            for case in ("switch-clean", "switch-mic", "switch-system"):
+                row = run(Path(__file__), Path(__file__), case, input_marker=True)
+                self.assertTrue(row["input_marker"])
+                self.assertNotIn("repeat", row)
+            with self.assertRaisesRegex(ValueError, "microphone switch"):
+                run(None, None, "mic", input_marker=True)
+
     def test_early_first_outage_requires_a_repeated_first_take(self):
         from lite_pause_retry import run
         for repeat, delay in ((None, 100), ("retry", 100), ("both", 0), ("first", 300)):

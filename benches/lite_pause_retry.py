@@ -595,7 +595,7 @@ def review(row, text, first, saved, inspect):
                 separate = edited_window_pcm(separate, continuous, length)
             if row.get("input_marker"):
                 from lite_input_marker import check_input, original_marker
-                measured = original_marker(original if failed else replacement, count*1600, length,
+                measured = original_marker(first_report if failed else retry_report, count*1600, length,
                                            separate, continuous)
                 result["original_440"] = measured
                 try:
@@ -663,9 +663,8 @@ def review(row, text, first, saved, inspect):
             row[key]["syncs"] = file_sync_timings(copied_timing, row[key]["files"], peak, complete=key == "saved")
             row[key]["finalization"] = peak
     if "Lite last packets ns" in text:
-        original, replacement = text.split("Lite finished first attempt.")
-        offsets = re.findall(r"^Lite last packets ns (-?[0-9]{1,20}) (-?[0-9]{1,20})$", original, re.M)
-        if len(offsets) != 1 or "Lite last packets ns" in replacement:
+        offsets = re.findall(r"^Lite last packets ns (-?[0-9]{1,20}) (-?[0-9]{1,20})$", first_report, re.M)
+        if len(offsets) != 1 or "Lite last packets ns" in retry_report:
             raise ValueError("expected last packet timings only on the interrupted attempt")
         row["archived"]["last_delivery_to_stop_ns"] = dict(zip(LABELS, map(int, offsets[0]), strict=True))
     if "Lite worker timing ns" in text:
@@ -745,8 +744,8 @@ def run(lite, portal, case, *, profile=False, packet_edges=False, right_first=Fa
             raise ValueError("edited AAC retry analysis expects the 660 Hz system tone")
         row["aac_edits"] = True
     if input_marker:
-        if not repeat or case not in ("switch-mic", "switch-system"):
-            raise ValueError("input marker requires a repeated microphone switch trial")
+        if case not in ("switch-clean", "switch-mic", "switch-system"):
+            raise ValueError("input marker requires a microphone switch trial")
         row["input_marker"] = True
     if first_delay_ms != 200:
         if first_delay_ms != 100 or repeat not in ("first", "both"):
