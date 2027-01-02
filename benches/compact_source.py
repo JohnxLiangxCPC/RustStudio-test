@@ -82,7 +82,7 @@ def zero_spacing(bracket, width, zeros):
     return "zeros" if skip == zeros else "other"
 
 
-def zero_returns(text, track, packets, bad, boundaries):
+def zero_returns(text, track, packets, bad, boundaries, *, details=None):
     """Count consecutive accepted all-zero deliveries without crossing another gap."""
     import re
     from pipewire_retry_recording import native_span
@@ -135,6 +135,8 @@ def zero_returns(text, track, packets, bad, boundaries):
         bracket = brackets.get((p-1, end)) if following == "verified" else None
         source = zero_spacing(bracket, edge["frames"], (end-p)*PACKET)
         position = empty_coverage(span, edge["frames"])
+        if details is not None:
+            details[p] = dict(empty=empty, count=end-p, following=following, source=source)
         key = (empty, following, position, source)
         row = groups.setdefault(key, dict(empty=empty, following=following, position=position, source=source,
                                           returns=0, packets=0, longest=0, gap_frames=0,
@@ -172,7 +174,9 @@ def attach(text, sizes, track):
     # The profiler can still use the original events if a later bracket fails.
     steps = source_steps(data, track)
     bad = {row["packet"]: classify(row) for row in data["channels"]}
-    zeros = zero_returns(text, track, data["packets"], bad, history["boundaries"])
+    details = {}
+    zeros = zero_returns(text, track, data["packets"], bad, history["boundaries"], details=details)
+    track["zero_returns"] = details
     for edge in track.get("gaps", []):
         p = edge["packet_index"]
         edge["source_step"] = steps[p]

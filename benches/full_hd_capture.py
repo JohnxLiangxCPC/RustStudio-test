@@ -824,10 +824,15 @@ def finish_ordinary(report, folder, points, *, packet_text=None, compact=False, 
         # must never promote a rejected packet trace to a completed take.
         stage = report.get("stage")
         report["stage"] = "decoding"
-        report["files"] = verify_files(folder)
+        decoded = array("f") if compact and numbered and "compact_source" in report else None
+        report["files"] = verify_files(folder, decoded=decoded) if decoded is not None else verify_files(folder)
         report["stage"] = "capture counters"
         report["capture_schedule"] = capture_schedule(*points)
         report["stage"] = stage
+    if decoded is not None:
+        from compact_audio import compare
+        report["stage"] = "compact audio"
+        report["compact_audio"] = compare(packet_text, tracks, report["files"], SECONDS*RATE, decoded)
     report["stage"] = "compact coverage" if compact else "complete"
 
 
