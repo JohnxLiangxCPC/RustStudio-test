@@ -101,17 +101,25 @@ pub(super) fn period_pair() -> Option<bool> {
 
 // A failed take can leave a playable segment. It must not replace a
 // successful take in the comparison or start another recording by itself.
-fn retry_after_disconnect(ctx: &egui::Context, app: &mut Desktop, first: &str) {
+fn retry_after_disconnect(ctx: &egui::Context, app: &mut Desktop, first: &str) -> String {
+    let source = std::env::var("RUSTSTUDIO_PRIVATE_COMPARE_RETRY").unwrap();
+    let (missing, hint) = match source.as_str() {
+        "microphone" => ("Microphone missing ", "microphone"),
+        "system" => ("System missing ", "playback device"),
+        _ => panic!("unknown interrupted input"),
+    };
     let control = app.recorder.control().unwrap().clone();
     let deadline = Instant::now() + Duration::from_secs(10);
     while app.recorder.control().is_some() {
-        assert!(Instant::now() < deadline, "expected microphone loss");
+        assert!(Instant::now() < deadline, "expected input loss");
         draw(ctx, app, None, false);
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(matches!(app.recorder.state(), State::Failed(_)));
     let message = app.recorder.result.as_ref().unwrap().as_ref().unwrap_err();
-    assert!(message.contains("Microphone missing "));
+    assert!(message.contains(missing));
+    assert!(app.recorder.retry_hint.unwrap().contains(hint));
+    let archived = message.clone();
     assert!(message.contains("00002.partial.mp4"));
     assert_ne!(app.recorder.published_folder().unwrap(), first);
     let files = app.recorder.interrupted_files().unwrap();
@@ -122,10 +130,36 @@ fn retry_after_disconnect(ctx: &egui::Context, app: &mut Desktop, first: &str) {
         app.recorder.frames, files.count
     );
     retry::click_text(ctx, app, "Retry preview");
+    if std::env::var_os("RUSTSTUDIO_PRIVATE_COMPARE_CANCEL").is_some() {
+        let preview = app.recorder.control().unwrap().clone();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.texture.is_none() {
+            assert!(Instant::now() < deadline && app.recorder.control().is_some());
+            draw(ctx, app, None, false);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(preview.waiting() && !app.recorder.repeat_pending());
+        retry::click_text(ctx, app, "Cancel preview");
+        while app.recorder.control().is_some() {
+            assert!(Instant::now() < deadline);
+            draw(ctx, app, None, false);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(app.recorder.outcome, Some(studio_recorder::Outcome::Cancelled));
+        assert!(preview.waiting() && preview.stop_requested());
+        assert_eq!(preview.frames(), 0);
+        assert_eq!(preview.completed_segments(), 0);
+        assert_eq!(fs::read_dir(&app.folder).unwrap().count(), 2);
+        let failure = app.recorder.previous_failure.as_ref().unwrap();
+        assert_eq!(failure.message, archived);
+        retry::click_text(ctx, app, "Select source");
+        println!("Lite retry preview cancelled before recording");
+    }
     assert!(app.recorder.control().unwrap().waiting());
     assert!(!app.recorder.repeat_pending());
     assert_eq!(app.recorder.frames, 0);
     assert!(app.texture.is_none());
+    archived
 }
 
 pub(super) fn check(
@@ -312,10 +346,10 @@ pub(super) fn check(
     assert_eq!(app.recorder.published_folder(), None);
     assert!(app.recording_action().is_none());
     let interrupted = std::env::var_os("RUSTSTUDIO_PRIVATE_COMPARE_RETRY").is_some();
-    if interrupted {
+    let archived = interrupted.then(|| {
         assert!(compare && !cancel && !keyboard);
-        retry_after_disconnect(ctx, app, first);
-    }
+        retry_after_disconnect(ctx, app, first)
+    });
     let control = app.recorder.control().unwrap().clone();
     assert_eq!(control.audio_latency(), app.recorder.audio_latency);
     let target = if period_pair().is_some() { 123 } else { 33 };
@@ -360,9 +394,9 @@ pub(super) fn check(
             + usize::from(!cancel)
             + usize::from(interrupted)
     );
-    if interrupted {
+    if let Some(message) = archived {
         let failure = app.recorder.previous_failure.as_ref().unwrap();
-        assert!(failure.message.contains("Microphone missing "));
+        assert_eq!(failure.message, message);
     }
     if cancel {
         assert!(!saw_preview && !stopped && !app.can_repeat());

@@ -37,6 +37,27 @@ class PacketDuration(unittest.TestCase):
 
 
 class InterveningTake(unittest.TestCase):
+    def test_retry_input_and_cancel_option(self):
+        from unittest.mock import patch
+        from lite_compare import run
+
+        with patch("pipewire_retry_recording.trial") as trial:
+            def read(source, cancel):
+                return run(".", ".", 128, repeat_period=512, uninterrupted=True,
+                           retry_between=source, cancel_retry=cancel)
+
+            for source in (None, 1, "video", ""):
+                with self.assertRaises(ValueError):
+                    read(source, True)
+            with self.assertRaises(ValueError):
+                read(False, True)
+            trial.assert_not_called()
+            self.assertEqual(read(True, False)["retry_between"], "microphone")
+            for route in ("system", "microphone"):
+                row = read(route, True)
+                self.assertEqual(row["retry_between"], route)
+                self.assertTrue(row["cancel_retry"])
+
     def test_retry_requires_a_single_unchanged_interrupted_take(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

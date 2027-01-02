@@ -1748,8 +1748,11 @@ def trial(cli, portal, fps, row, *, relink=False, profile=False, standalone=Fals
             folder.mkdir()
             audio["RUSTSTUDIO_PRIVATE_COMPARE"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_COMPARE_RETRY", None)
+            audio.pop("RUSTSTUDIO_PRIVATE_COMPARE_CANCEL", None)
             if row.get("retry_between"):
-                audio["RUSTSTUDIO_PRIVATE_COMPARE_RETRY"] = "1"
+                audio["RUSTSTUDIO_PRIVATE_COMPARE_RETRY"] = row["retry_between"]
+                if row.get("cancel_retry"):
+                    audio["RUSTSTUDIO_PRIVATE_COMPARE_CANCEL"] = "1"
             audio.pop("RUSTSTUDIO_PRIVATE_REPEAT_SLICE", None)
             if row.get("short_second"):
                 audio["RUSTSTUDIO_PRIVATE_REPEAT_SLICE"] = "1"

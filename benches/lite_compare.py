@@ -545,10 +545,13 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
                 raise ValueError("interrupted recording reused the first folder")
             time.sleep(.59)
             initial = capture_links(json.loads(dump()), second_graph)
-            link(*ROUTES["microphone"], "-d")
-            check_detached(json.loads(dump()), second_graph, initial, ("microphone",))
+            source = row["retry_between"]
+            link(*ROUTES[source], "-d")
+            check_detached(json.loads(dump()), second_graph, initial, (source,))
             second_graph = connect(second_graph[NODES[1]][1])
             preserved = snapshot(interrupted)
+            if row.get("cancel_retry"):
+                second_graph = connect(second_graph[NODES[1]][1])
         else:
             second_graph = connect(graph[NODES[1]][1])
         if row.get("short_second"):
@@ -589,6 +592,9 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
     second, = set(folder.iterdir())-{first, interrupted}
     log.seek(0)
     text = log.read()
+    cancelled = text.splitlines().count("Lite retry preview cancelled before recording")
+    if cancelled != int(row.get("cancel_retry", False)):
+        raise ValueError("unexpected number of cancelled previews")
     failure = intervening_result(text, interrupted, preserved, inspect)
     if failure is not None:
         row["interrupted"] = failure
@@ -634,7 +640,8 @@ def exercise(row, folder, proc, log, connect, wait, dump, inspect, portal, cli, 
 
 
 def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_period=None, middle_period=None,
-        hold_second=False, pause_held=False, short_second=False, uninterrupted=False, retry_between=False):
+        hold_second=False, pause_held=False, short_second=False, uninterrupted=False, retry_between=False,
+        cancel_retry=False):
     from pipewire_retry_recording import trial
 
     if period not in (128, 256, 512):
@@ -642,10 +649,18 @@ def run(lite, portal, period, *, second_request=960, pin_first=False, repeat_per
     if second_request not in (960, 1024, 2048):
         raise ValueError("unsupported PipeWire request")
     row = dict(lite_compare=period, second_request=second_request)
-    if retry_between:
+    if retry_between is True:
+        retry_between = "microphone"
+    if retry_between is not False:
+        if retry_between not in ("microphone", "system"):
+            raise ValueError("unknown interrupted input")
         if not uninterrupted or {period, repeat_period} != {128, 512} or short_second or hold_second:
             raise ValueError("retry comparison requires distinct periods on the two successful saves")
-        row["retry_between"] = True
+        row["retry_between"] = retry_between
+    if cancel_retry:
+        if not retry_between:
+            raise ValueError("cancelling the retry preview requires an interrupted take")
+        row["cancel_retry"] = True
     if uninterrupted:
         if not short_second and (repeat_period in (None, period) and middle_period in (None, period) or pin_first):
             raise ValueError("uninterrupted comparison requires a time slice or packet duration change")
