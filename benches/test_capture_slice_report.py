@@ -120,6 +120,41 @@ class SliceSummary(TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 recovery_order(copy)
 
+    def test_wide_recovery_uses_shared_endpoint_flags_and_own_periods(self):
+        from capture_slice_report import wide_recovery
+        from copy import deepcopy
+        done = dict(status="finished", signal="below", awake="below", finish="below")
+        nodes = {k: done.copy() for k in ("driver", "system", "microphone")}
+        wide = dict(step=0, recovery=[False, True], before=nodes, after=deepcopy(nodes))
+        repeat = dict(step=1, recovery=(True, False))
+        row = dict(wide_steps=[wide], repeated_driver=[repeat])
+        self.assertEqual(wide_recovery(row), dict(spacing="adjacent", recovery="enters_exits",
+                                                  before="all_below", after="all_below"))
+        nodes["microphone"]["finish"] = "multiple"
+        self.assertEqual(wide_recovery(row)["before"], "mixed")
+        for key in ("before", "after"):
+            for bad in (dict(status="awake"), dict(status="other"), dict(signal="one", awake="below"),
+                        dict(awake=None), dict(finish=None), dict(signal=False)):
+                sample = deepcopy(row)
+                sample["wide_steps"][0][key]["system"].update(bad)
+                with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                    wide_recovery(sample)
+        for flags in ((False, False), (True, 0), (), None):
+            repeat["recovery"] = flags
+            with self.assertRaises(ValueError):
+                wide_recovery(row)
+        repeat.update(step=2, recovery=[None, False])
+        self.assertEqual(wide_recovery(row)["spacing"], "one")
+        self.assertEqual(wide_recovery(row)["recovery"], "unknown")
+        repeat.update(step=4, recovery=[False, False])
+        self.assertEqual(wide_recovery(row)["spacing"], "several")
+        self.assertEqual(wide_recovery(row)["recovery"], "other")
+        del wide["before"]
+        with self.assertRaises(ValueError):
+            wide_recovery(row)
+        del wide["after"]
+        self.assertEqual(wide_recovery(row)["before"], "unknown")
+
     def test_compact_positions_keep_shared_ambiguous_and_boundary_frames(self):
         from copy import deepcopy
         from capture_slice_report import compact_positions

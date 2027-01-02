@@ -126,6 +126,52 @@ def recovery_order(row):
     return order, "accepted"
 
 
+def wide_recovery(row):
+    """Only called for a last wide step known to precede the first repeat."""
+    from driver_recovery import STATES
+    wide = row["wide_steps"][-1]
+    repeated = row["repeated_driver"][0]
+    between = repeated["step"]-wide["step"]-1
+    if between < 0:
+        raise ValueError("wide step must precede repeat")
+    result = dict(spacing="adjacent" if not between else "one" if between == 1 else "several")
+    left, right = wide["recovery"], repeated["recovery"]
+    for flags in (left, right):
+        if (not isinstance(flags, (list, tuple)) or len(flags) != 2
+                or any(v is not None and type(v) is not bool for v in flags)):
+            raise ValueError("invalid recovery flags")
+    if not between and left[1] != right[0]:
+        raise ValueError("inconsistent recovery at shared observation")
+    flags = (*left, *right)
+    result["recovery"] = ("unknown" if None in flags else "enters_exits"
+                          if flags == (False, True, True, False) else "other")
+
+    def completion(sample):
+        order = ("early", "below", "one", "multiple")
+        status = sample["status"]
+        values = [sample[k] for k in ("signal", "awake", "finish")]
+        used = {"triggered": 1, "awake": 2, "finished": 3}.get(status, 0)
+        present = [v for v in values if v is not None]
+        if (status not in STATES or len(present) > used or values[:len(present)] != present
+                or any(v not in order for v in present) or sorted(present, key=order.index) != present
+                or status == "finished" and len(present) == 2):
+            raise ValueError("inconsistent scheduled node timing")
+        if status in ("triggered", "awake"):
+            return "pending"
+        return values[-1] or "unknown"
+
+    for point in ("before", "after"):
+        if not {"before", "after"}.intersection(wide):
+            result[point] = "unknown"  # Older recordings have step order only.
+            continue
+        nodes = wide.get(point)
+        if not isinstance(nodes, dict) or set(nodes) != {"driver", "system", "microphone"}:
+            raise ValueError("incomplete wide step observations")
+        driver, system, mic = (completion(nodes[k]) for k in ("driver", "system", "microphone"))
+        result[point] = "all_"+driver if driver == system == mic else "mixed"
+    return result
+
+
 def compact_positions(take):
     """Count each mix frame once, even when the two gap clocks cannot be paired."""
     names = ("system", "microphone")
@@ -157,6 +203,8 @@ def compact_positions(take):
         if category == "flat" and frames:
             facts = flat_evidence(row)
             facts["order"], facts["packets"] = recovery_order(row)
+            if facts["order"] == "prior_wide":
+                facts.update(wide_recovery(row))
             for field, state in facts.items():
                 evidence[f"flat_{field}_{state}"] += frames
 
