@@ -1279,6 +1279,19 @@ fn append_timing(report: &mut String, name: &str, input: &studio_recorder::Input
                     write!(report, "  ·  {count} with a PipeWire stream pause").unwrap();
                 }
             }
+            let zeros = graph.empty_zero_returns;
+            let frames = graph.empty_zero_return_frames;
+            if (1..=graph.empty_marked).contains(&zeros)
+                && graph.empty_marked <= timing.gaps.saturating_sub(graph.unmarked)
+                && frames >= u128::from(zeros)
+            {
+                write!(
+                    report,
+                    "  ·  First packet entirely zero after {zeros} of {} EMPTY-marked gaps ({frames} raw frames before clock acceptance, separate from missing frames)",
+                    graph.empty_marked
+                )
+                .unwrap();
+            }
             let runs = graph.gap_runs;
             let longest = graph.longest_gap_run;
             // Each other run accounts for at least one gap. Validate the
@@ -1704,6 +1717,37 @@ mod tests {
                 out.contains("Short PipeWire packets  ·  System audio"),
                 show
             );
+        }
+    }
+
+    #[test]
+    fn empty_zero_returns_describe_raw_deliveries_on_the_named_input() {
+        use studio_recorder::{GraphGaps, InputDiagnostics, InputTiming};
+        let report = |marked, zeros, frames| {
+            let input = InputDiagnostics {
+                timing: Some(InputTiming {
+                    gaps: 3,
+                    graph: Some(GraphGaps {
+                        unmarked: 1,
+                        empty_marked: marked,
+                        empty_zero_returns: zeros,
+                        empty_zero_return_frames: frames,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let mut text = String::new();
+            append_timing(&mut text, "Microphone", &input);
+            text
+        };
+        let text = report(2, 1, 128);
+        assert!(text.contains("Microphone"));
+        assert!(text.contains("First packet entirely zero after 1 of 2 EMPTY-marked gaps"));
+        assert!(text.contains("128 raw frames before clock acceptance, separate from missing frames"));
+        for (marked, zeros, frames) in [(2, 0, 0), (3, 1, 128), (1, 2, 256), (2, 2, 1)] {
+            assert!(!report(marked, zeros, frames).contains("entirely zero"));
         }
     }
 

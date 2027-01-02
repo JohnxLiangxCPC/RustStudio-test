@@ -3390,6 +3390,8 @@ fn raw_jumps_do_not_change_mixed_coverage_or_carry_across_attempts() {
             widest_unmarked_frames: 480,
             pause_marked: 0,
             empty_marked: 0,
+            empty_zero_returns: 0,
+            empty_zero_return_frames: 0,
             pause_gap_frames: 0,
             pause_empty_marked: 0,
             pause_empty_positioned: 0,

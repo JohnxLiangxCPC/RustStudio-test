@@ -183,6 +183,11 @@ pub struct GraphGaps {
     /// Forward gaps with a stream pause marker, possibly overlapping EMPTY.
     pub pause_marked: u64,
     pub empty_marked: u64,
+    /// First raw deliveries after EMPTY-marked gaps with both channels
+    /// exactly zero. Measured before clock acceptance, gain or mixing.
+    pub empty_zero_returns: u64,
+    /// Sum of those delivered packet lengths, excluding the gap itself.
+    pub empty_zero_return_frames: u128,
     /// Full widths of those raw gaps, including any overlapping EMPTY markers.
     /// A pause need not account for the entire gap or survive mixing.
     pub pause_gap_frames: u128,

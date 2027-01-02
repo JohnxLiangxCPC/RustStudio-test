@@ -619,6 +619,8 @@ pub(super) struct Stats {
     widest_unmarked_frames: u64,
     pause_marked: u64,
     empty_marked: u64,
+    empty_zero_returns: u64,
+    empty_zero_return_frames: u128,
     pause_gap_frames: u128,
     pause_empty_marked: u64,
     pause_empty_positioned: u128,
@@ -741,6 +743,8 @@ impl Stats {
             widest_unmarked_frames: self.widest_unmarked_frames,
             pause_marked: self.pause_marked,
             empty_marked: self.empty_marked,
+            empty_zero_returns: self.empty_zero_returns,
+            empty_zero_return_frames: self.empty_zero_return_frames,
             pause_gap_frames: self.pause_gap_frames,
             pause_empty_marked: self.pause_empty_marked,
             pause_empty_positioned: self.pause_empty_positioned,
@@ -1114,8 +1118,22 @@ impl Stats {
             scheduler: packet.scheduler,
             delivered,
         };
-        self.trace_zeros(&current, packet.samples);
+        self.observe_samples(current, packet.samples);
+    }
+
+    fn observe_samples(&mut self, current: Boundary, samples: &[studio_media::Stereo]) {
+        self.trace_zeros(&current, samples);
+        let before = self.empty_marked;
         self.observe_boundary(current);
+        // Inspect only the first delivery after a marked forward gap.
+        // An EMPTY flag describes a skipped chunk, never this packet.
+        if self.empty_marked != before
+            && !samples.is_empty()
+            && samples.iter().all(|frame| *frame == [0.0; 2])
+        {
+            self.empty_zero_returns += 1;
+            self.empty_zero_return_frames += samples.len() as u128;
+        }
     }
 
     #[cfg(test)]
@@ -1880,6 +1898,13 @@ impl Stats {
             "{name} pause markers: {} of {gaps} forward gaps with a stream pause",
             self.pause_marked
         )?;
+        if self.empty_marked > 0 {
+            writeln!(
+                out,
+                "{name} all-zero returns: {} of {} EMPTY-marked gaps, {} raw frames before clock acceptance",
+                self.empty_zero_returns, self.empty_marked, self.empty_zero_return_frames
+            )?;
+        }
         if self.unmarked > 0 {
             writeln!(
                 out,
@@ -2924,6 +2949,42 @@ mod tests {
                 "Shared mix gap: 1 starts 100 for 860 frames"
             )
         );
+    }
+
+    #[test]
+    fn count_empty_zero_returns_before_clock_acceptance_without_retaining_samples() {
+        for traced in [false, true] {
+            let mut stats = Stats::default();
+            if traced {
+                stats.enable_trace();
+            }
+            let mut deliver = |first, reasons, samples: &[[f32; 2]]| {
+                let clock = time(first, first * 2);
+                let mut edge = Stats::test_boundary(clock, first, samples.len() as u64);
+                edge.native.reasons = reasons;
+                stats.observe_samples(edge, samples);
+            };
+            let zero = [[0.0, -0.0]; 128];
+            deliver(0, GapReasons::EMPTY_SIZED, &zero);
+            deliver(128, GapReasons::EMPTY_SIZED, &zero);
+            deliver(384, GapReasons::HEADER, &zero);
+            let mut signal = zero;
+            signal[127][1] = f32::MIN_POSITIVE;
+            deliver(640, GapReasons::EMPTY_SIZED, &signal);
+            for i in 0..65 {
+                deliver(896 + i * 256, GapReasons::EMPTY_SIZED, &zero);
+            }
+            deliver(896 + 65 * 256, GapReasons::EMPTY_SIZED, &zero[..64]);
+            let summary = stats.snapshot();
+            assert_eq!(summary.empty_marked, 67);
+            assert_eq!(summary.empty_zero_returns, 66);
+            assert_eq!(summary.empty_zero_return_frames, 65 * 128 + 64);
+            let mut report = Vec::new();
+            stats.write_report(&mut report, "system", 68, 0).unwrap();
+            let report = String::from_utf8(report).unwrap();
+            assert!(report.contains("system all-zero returns: 66 of 67 EMPTY-marked gaps"));
+            assert!(report.contains("8384 raw frames before clock acceptance"));
+        }
     }
 
     #[test]
