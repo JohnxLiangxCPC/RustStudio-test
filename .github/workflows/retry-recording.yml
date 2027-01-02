@@ -1,7 +1,7 @@
-name: Check marked stereo zero returns against pre-gain reads and decoded AAC
+name: Measure mixed audio and decoded AAC on two loaded captures without faults
 on:
   push:
-    branches: [probe/return-audio-1112-20270102]
+    branches: [probe/ordinary-mix-1113-20270102]
 permissions:
   contents: read
 env:
@@ -44,60 +44,12 @@ jobs:
           sudo timeout 300 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || { tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'; exit 1; }
       - name: Build the native source with Ubuntu headers
         run: cc -std=gnu11 -Wall -Wextra -Werror -O2 -o "$RUNNER_TEMP/pattern" benches/pipewire_pattern.c $(pkg-config --cflags --libs libpipewire-0.3)
-      - name: Compare ordinary capture with two marked returns in a temporary test build
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("apps/studio-cli/src/audio_probe.rs")
-          s=p.read_text()
-          marker="            // Only the first packet per input may start a new sequence."
-          assert s.count(marker)==1
-          s=s.replace(marker, """            static COUNTS: [std::sync::atomic::AtomicUsize; 2] = [const {std::sync::atomic::AtomicUsize::new(0)}; 2];
-                      static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-                      let mut packet = packet;
-                      if i == 0 && *PROBE.get_or_init(|| std::env::var_os("MARKED_RETURN_TEST").is_some()) {
-                          use studio_platform::linux::audio::{GapReasons,EmptySpan};
-                          let ordinal = COUNTS[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                          if matches!(ordinal, 1000 | 3000) {
-                              return;
-                          }
-                          if matches!(ordinal, 1001 | 3001) {
-                              packet.discontinuity = true;
-                              packet.reasons = GapReasons::EMPTY_SIZED;
-                              packet.empty_span = EmptySpan::Positioned{first:packet.first_sample-128,frames:128,chunks:1};
-                              packet.samples = if ordinal==1001 { &[[0.0; 2]; 128] } else { &[[0.0,0.0625]; 128] };
-                          }
-                      }
-          """+marker)
-          p.write_text(s)
-          p=Path("benches/full_hd_capture.py")
-          s=p.read_text()
-          marker='                    report["compact_source"] = attach(packet_text, report["input_sizes"]["system"], tracks["system"])'
-          assert s.count(marker)==1
-          s=s.replace(marker,marker+"""
-                              from numbered_returns import parse_labels
-                              from numbered_channels import classify
-                              import re
-                              labels=parse_labels(packet_text,report["input_sizes"]["system"])
-                              zero={r["packet"] for r in labels["channels"] if classify(r)=="both_zero"}
-                              native=re.findall(r"^system gap native: [0-9]+ packet ([0-9]+) driver .* reasons [a-z_+]+ to ([a-z_+]+), empty ",packet_text,re.M)
-                              flagged={int(p) for p,reasons in native if {"empty_sized","empty_zero"}.intersection(reasons.split("+"))}
-                              counts=re.findall(r"^system all-zero returns: ([0-9]+) of ([0-9]+) EMPTY-marked gaps, ([0-9]+) raw frames before clock acceptance$",packet_text,re.M)
-                              assert len(counts)<=1
-                              found,marked,amount=map(int,counts[0]) if counts else (0,0,0)
-                              assert amount==128*found and found<=marked
-                              assert len(native)==min(64,len(tracks["system"]["gaps"]))
-                              assert 0<=found-len(zero & flagged)<=marked-len(flagged)<=len(tracks["system"]["gaps"])-len(native)
-                              report["checked_returns"]=[found,marked,amount,len(zero & flagged),len(flagged)]
-          """)
-          p.write_text(s)
-          PY
       - name: Build recorder
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-cli --bin studio-cli --features linux-codecs,linux-wait-trace
       - name: Verify compressed label history at its new limit
         run: |
-          python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-codecs,linux-wait-trace -- audio_probe::numbered::runs:: count_empty_zero_returns --test-threads=1
+          python3 .github/cargo-check.py test --locked --release -p studio-cli --lib --features linux-codecs,linux-wait-trace -- audio_probe::numbered::runs:: --test-threads=1
       - name: Build test portal
         run: |
           python3 .github/cargo-check.py build --locked --release -p studio-platform --example test_portal --features linux-pipewire,linux-codecs
@@ -118,11 +70,11 @@ jobs:
               apt-get install -y --no-install-recommends python3 dbus-daemon pipewire-bin libpipewire-0.3-modules libspa-0.2-modules ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libxkbcommon0 libfontconfig1 fonts-dejavu-core util-linux libx11-6 libegl1 libwayland-client0
               failed=0
               dpkg-query -W pipewire-bin
-              slots=4
+              slots=3
               for take in 128 128L; do
                 n=${take%L}
                 lock=
-                if [ "$take" != "$n" ]; then lock=--recorder-lock; export MARKED_RETURN_TEST=1; fi
+                if [ "$take" != "$n" ]; then lock=--recorder-lock; fi
                 mask=$(python3 -c "import os; print(\",\".join(map(str,sorted(os.sched_getaffinity(0))[:$slots])))")
                 opt="--extra-encoder-fps 30 --extra-encoder-nice 0"
                 taskset -c "$mask" ffmpeg -nostdin -v error -re -f lavfi -i testsrc2=size=854x480:rate=15 -t 65 -an -c:v libx264 -threads 1 -preset veryfast -f null - &
@@ -187,14 +139,9 @@ jobs:
                   assert sum(view["scopes"].values())==data["detailed"]+data["compact"]
                   assert sum(data["mix"].values())==r["capture"][name]
               if complete:
-                  print("::notice::checked",num,r["checked_returns"])
-                  if num==2:
-                      assert r["checked_returns"][0]>=1 and r["checked_returns"][1]>=2
-                      assert any(z["empty"]=="sized" and z["position"]=="exact" for z in obs["source"]["zero_returns"])
                   source=obs["source"]
                   zeros=source["zero_returns"]
                   audio=r["compact_audio"]
-                  if num==2: assert audio["sized"]["pre_gain"]["both"]>=128
                   assert sum(g["returns"] for g in audio.values())==sum(e["returns"] for e in zeros)
                   for group in audio.values():
                       assert group["returns"]==sum(group["status"].values())
