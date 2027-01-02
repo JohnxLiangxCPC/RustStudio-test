@@ -1,7 +1,7 @@
-name: Validate the first return decision against clock group frame totals
+name: Verify packet sizes in narrow Lite preview and Linux workspace
 on:
   push:
-    branches: [probe/saved-clock-1142-20270102]
+    branches: [probe/preview-size-1143-20270102]
 permissions:
   contents: read
 env:
@@ -23,3 +23,41 @@ jobs:
           cd benches
           python3 -B -m unittest test_audio_device_review test_recording_xrun_windows test_lite_pause_retry test_lite_steady test_compact_audio test_compact_source test_lite_gap_markers test_numbered_channels test_lite_compare test_numbered_coverage test_compact_xruns test_compact_gaps test_lite_steady_edges test_probe_relink.PlaybackHintTests test_repeat_clocks test_worker_trace_pair test_fixture_iterations test_full_hd_cycles test_full_hd_capture test_fixture_steps test_fixture_callback_report test_clock_rejections test_fixture_intact test_fixture_intact_report test_fixture_read_labels test_fixture_silence test_fixture_native test_fixture_repeat test_fixture_recovery test_numbered_zero_reads test_fixture_admission 2>&1 | tee "$RUNNER_TEMP/read" || { tail -12 "$RUNNER_TEMP/read" | sed 's/^/::error::/'; exit 1; }
           grep '^Ran ' "$RUNNER_TEMP/read" | sed 's/^/::notice::/'
+      - name: Identify locked workspace
+        run: |
+          echo "::notice::$(rustup show active-toolchain)"
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["workspace_members"])==6; print("::notice::"+" ".join(sorted(p["name"] for p in d["packages"])))'
+      - name: Install Linux development libraries
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          if test -e /etc/apt/sources.list.d/ubuntu.sources; then
+            sudo sed -i -E 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          sudo timeout 95 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update -qq || echo '::warning::Reuse preinstalled package indexes where available'
+          sudo timeout 255 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::ForceIPv4=true install -y --no-install-recommends dbus fonts-noto-cjk pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev 2>&1 | tee "$RUNNER_TEMP/packages" || {
+            tail -8 "$RUNNER_TEMP/packages" | cut -c1-180 | sed 's/^/::error::/'
+            exit 1
+          }
+      - name: Verify the saved report and interactive setting
+        run: |
+          python3 .github/cargo-check.py test --locked -p studio-cli --features linux-codecs,linux-pipewire --lib -- count_empty_zero_returns first_zero_return --test-threads=1
+          python3 .github/cargo-check.py test --locked -p desktop --features linux-recording -- mix_warning:: silent_mix_warns record_requires_a_preview audio_report::tests::empty_zero_returns audio_report::tests::gap_runs_only_describe audio_report::steady:: --test-threads=1
+      - name: Verify default workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace
+          python3 .github/cargo-check.py test --locked --workspace --no-fail-fast
+      - name: Check all recording features in the workspace
+        run: |
+          python3 .github/cargo-check.py build --locked --workspace --all-features
+          python3 .github/cargo-check.py test --locked --workspace --all-features --no-fail-fast
+
+
+      - name: Verify Lite preview formatting
+        if: always()
+        run: |
+          set -o pipefail
+          rustfmt --edition 2024 --check apps/desktop/src/audio_report/steady.rs | tee "$RUNNER_TEMP/format" || {
+            head -50 "$RUNNER_TEMP/format" | paste -sd '|' | sed 's/^/::error::/'
+            exit 1
+          }

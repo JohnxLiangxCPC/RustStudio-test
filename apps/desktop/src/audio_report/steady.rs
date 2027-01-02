@@ -13,17 +13,19 @@ pub(crate) fn preview_tip(
         return;
     }
     let affected = |i: usize| {
-        (1..=through).contains(&missing[i])
-            && fixed[i].is_some_and(|n| (1..request as u64).contains(&n))
+        fixed[i].filter(|n| (1..=through).contains(&missing[i]) && (1..request as u64).contains(n))
     };
-    let subject = match (affected(0), affected(1)) {
-        (true, true) => "Both inputs",
-        (true, false) => "System audio",
-        (false, true) => "The microphone",
+    let observed = match (affected(0), affected(1)) {
+        (Some(a), Some(b)) if a == b => format!("Both inputs received {a} frames per packet"),
+        (Some(a), Some(b)) => {
+            format!("Both inputs had short packets ({a} frames for system audio, {b} for mic)")
+        }
+        (Some(a), None) => format!("System audio received {a} frames per packet"),
+        (None, Some(b)) => format!("The microphone received {b} frames per packet"),
         _ => return,
     };
     let text = format!(
-        "{subject} had preview gaps and only short packets so far ({} frames requested). Try a larger player buffer and preview again.",
+        "{observed}, with {} frames requested. Preview had gaps. Try a larger player buffer and preview again.",
         request as u32
     );
     let label = crate::RichText::new(text).size(12.0).color(crate::AMBER);
@@ -102,11 +104,16 @@ mod tests {
         let ctx = egui::Context::default();
         let tip = |action, through, missing, fixed| {
             let mut frame = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(190.0);
                 preview_tip(ui, action, through, missing, fixed, Frames960);
             });
             frame.textures_delta.clear();
             frame.shapes.into_iter().find_map(|item| match item.shape {
-                egui::Shape::Text(label) => Some(label.galley.text().to_owned()),
+                egui::Shape::Text(label) => {
+                    assert!(label.galley.rows.len() > 1);
+                    assert!(label.galley.size().x <= 191.0);
+                    Some(label.galley.text().to_owned())
+                }
                 _ => None,
             })
         };
@@ -119,12 +126,22 @@ mod tests {
             assert!(tip(start, 48_000, [0, 128], [Some(128), mic]).is_none());
         }
         let message = tip(start, 48_000, [0, 128], packets).unwrap();
-        assert!(message.starts_with("The microphone"));
+        assert!(message.starts_with("The microphone received 256 frames per packet"));
+        assert!(!message.contains("128"));
         assert!(message.contains("960 frames requested"));
         let both = tip(start, 48_000, [256, 128], packets).unwrap();
         assert!(both.starts_with("Both inputs"));
+        assert!(both.contains("128 frames for system audio, 256 for mic"));
+        let same = tip(start, 48_000, [1, 128], [Some(128); 2]).unwrap();
+        assert!(same.starts_with("Both inputs received 128 frames per packet"));
+        assert_eq!(same.matches("128").count(), 1);
         let system = tip(start, 48_000, [256, 0], packets).unwrap();
-        assert!(system.starts_with("System audio"));
+        assert!(system.starts_with("System audio received 128 frames per packet"));
+        assert!(!system.contains("256"));
+        assert_eq!(
+            tip(start, 48_000, [256, 128], [Some(128), None]),
+            Some(system)
+        );
         assert!(tip(start, 47_999, [256, 0], packets).is_none());
         assert!(tip(start, 48_000, [0, 0], packets).is_none());
         assert!(tip(start, 48_000, [48_001, 0], packets).is_none());
