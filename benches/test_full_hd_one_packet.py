@@ -36,6 +36,55 @@ class OnePacket(unittest.TestCase):
         self.timeline = Timeline([(t*10**6, t*10**6+1,
                                    (t, 3_000_000 if t >= 62 else 0, t), (t, 0, t)) for t in range(131)])
 
+    def phase_trial(self, fps, *, fault=None, missing=False):
+        from encoder_activity import Reading
+        from pipewire_cycles import cycle_reference_ns
+
+        records = []
+        for i in range(1, 81):
+            runs = int(i >= 42)+int(fault == "xrun" and i >= 66)
+            block = cycle(i, (runs, runs))
+            block[1].update(duration=128, nsec=cycle_reference_ns(i*128),
+                            cycle=i, position=i*128+int(fault == "step" and i == 30))
+            records.extend(block)
+        text = "".join(
+            f"{n} gap trace: 1 intervals, 0 omitted\n{n} gap cycles: 5120 to 5376, missing 128 input frames\n"
+            for n in self.tracks)
+        tracks = {n: dict(gaps=[dict(start=6400, frames=128, prior_frames=128, driver_step=256,
+                                    shared_frames=128)], mix_returns=[]) for n in self.tracks}
+        if fault == "mix":
+            tracks["microphone"]["mix_returns"].append(dict(start=9800, end=9801))
+        data = dict(cycles=tracks, aac_losses=[self.loss | dict(start=6400, frames=128)], locks=["both"],
+                    temporary=dict(switch=[128]*3), extra_encoder_fps=fps, labelled_switch=True)
+        if fault == "profile":
+            data["discontinuity"] = {}
+        timeline = Timeline([(t*10**6, t*10**6+1, (t, 0, t), (t, int(t >= 110)*3000000, t))
+                             for t in range(221)])
+        samples = [Reading(i*10**6, i*10**6+1, int(i >= 110)*500000)
+                   for i in range(221) if not missing or i >= 80]
+        return one_packet(data, records, timeline, 0, 220*10**6, text, encoder_rows=samples)[0]
+
+    def test_phase_uses_same_driver_endpoints_for_worker_and_encoder(self):
+        for fps, shift in ((25, 30), (30, 25)):
+            row = self.phase_trial(fps)
+            phase = row["encoder_phase"]
+            self.assertEqual(phase["shift"], shift)
+            self.assertEqual(phase["gap"]["workers"], row["whole"])
+            self.assertEqual(phase["gap"]["workers"]["capture"]["wait_ns"], [3000000]*2)
+            self.assertEqual(phase["gap"]["encoder"]["inner_ns"], 500000)
+            for side in ("before", "after"):
+                self.assertEqual(phase[side]["encoder"]["outer_ns"], 0)
+                span = abs(phase[side]["offset_ns"]-phase["gap"]["offset_ns"])
+                self.assertAlmostEqual(span, 2*10**9/fps, delta=1)
+
+    def test_control_requires_continuous_steps_flat_counters_and_two_intact_routes(self):
+        for fault, side in (("step", "before"), ("xrun", "after"), ("mix", "after")):
+            phase = self.phase_trial(30, fault=fault)["encoder_phase"]
+            self.assertIsNone(phase[side])
+            self.assertIsNotNone(phase["after" if side == "before" else "before"])
+        self.assertNotIn("encoder_phase", self.phase_trial(30, fault="profile"))
+        self.assertIsNone(self.phase_trial(30, missing=True)["encoder_phase"]["before"]["encoder"])
+
     def test_server_counters_stop_at_the_actual_missing_cycle_signal(self):
         self.with_drivers()
         row = self.run_trial()[0]["driver"]

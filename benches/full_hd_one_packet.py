@@ -31,7 +31,7 @@ def driver_window(cycles, left, timeline):
                 through_signal=server(first, last), until_next_tick=server(last, following["stamp"]))
 
 
-def one_packet(report, records, timeline, lower, upper, text):
+def one_packet(report, records, timeline, lower, upper, text, *, encoder_rows=None):
     """Preserve all decoded candidates, including unmatched or ambiguous observations."""
     tracks = report.get("cycles") or report["packets"]
     pairs = {n: [(int(x), int(y)) for x, y in gap_history(text, n)[0]] for n in NAMES}
@@ -55,6 +55,35 @@ def one_packet(report, records, timeline, lower, upper, text):
     def sample(i, period):
         return bounds(interval(timeline, lower, upper, rows[i][0], rows[i+2][0], period), period)
 
+    def phase_windows(i, start, period, fps):
+        from encoder_activity import bounds as cpu_bounds
+
+        # Two nominal encoder frames are exactly 25 or 30 graph periods.
+        if fps not in (25, 30) or period != 128:
+            raise ValueError("unsupported encoder control interval")
+        shift = 2*48000 // (fps*period)
+
+        def window(left):
+            a, b = rows[left][0], rows[left+2][0]
+            cpu = cpu_bounds(encoder_rows, (a, a), (b, b))
+            return dict(offset_ns=a-lower, span_ns=b-a, workers=sample(left, period), encoder=cpu)
+
+        result = dict(shift=shift, gap=window(i), before=None, after=None)
+        for name, offset in (("before", -shift), ("after", shift)):
+            left = i+offset
+            if not regular(min(i, left), max(i+2, left+2), period):
+                continue
+            if not adjacent(clocks, rows, counts, NAMES, pairs, lower, upper, left, left+2, period):
+                continue
+            # Include the complete PCM packet at each endpoint in the mix check.
+            first = start+(offset-1)*period
+            end = first+3*period
+            if first < 0 or end > 60*48000 or any(
+                    x["start"] < end and x["end"] > first for n in NAMES for x in tracks[n]["mix_returns"]):
+                continue
+            result[name] = window(left)
+        return result
+
     results = []
     for loss in report["aac_losses"]:
         if any(len(loss["inputs"].get(n, [])) != 1 for n in NAMES):
@@ -76,6 +105,10 @@ def one_packet(report, records, timeline, lower, upper, text):
         i = index.get(a)
         if i is None or index.get(b) != i+2 or not regular(i, i+2, period):
             continue
+        if (encoder_rows is not None and report.get("labelled_switch") and report.get("locks")
+                and "cycles" in report and "discontinuity" not in report
+                and report["temporary"]["switch"] == [128]*3 and period == 128):
+            entry["encoder_phase"] = phase_windows(i, loss["start"], period, report["extra_encoder_fps"])
         whole = sample(i, period)
         # Leave exactly one cycle on each side. In particular, the first
         # cycle after the return may still be charged an xrun.
