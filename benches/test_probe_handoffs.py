@@ -69,19 +69,23 @@ class Review(unittest.TestCase):
         from probe_handoffs import repeat_gaps
         track = repeated()["system"]
         changes = track["packet_transitions"]
-        # Only packet identity, size and clock acceptance are used in this join.
-        before = dict(packet=359999, before=128, after=480, clock="reset")
-        after = dict(packet=360002, before=480, after=128, clock="continuous")
+        # Exercise the join with an interior triple and matching scheduler readings.
+        track["repeated_returns"]["snapshots"]["rows"][0]["packet"] = 41
+        for index, packet in enumerate((39, 40)):
+            track["gap_adjustments"]["events"][index]["packet"] = packet
+            track["gap_handoffs"][index]["packet"] = packet
+        before = dict(packet=39, before=128, after=480, clock="reset", wait_ns=0)
+        after = dict(packet=42, before=480, after=128, clock="continuous", wait_ns=None)
         for edges in ([before], [after], [before, after]):
             changes.update(events=edges, omitted=0)
             self.assertEqual(len(repeat_gaps(track)["rows"]), 1)
-        for invalid in (dict(before, clock="rejected"), dict(before, packet=360000),
-                        dict(before, packet=360001), dict(after, before=256),
-                        dict(before, packet=359998, after=256)):
+        for invalid in (dict(before, clock="rejected"), dict(before, packet=40, wait_ns=None),
+                        dict(before, packet=41), dict(after, before=256),
+                        dict(before, packet=38, after=256)):
             changes.update(events=[invalid], omitted=0)
             with self.assertRaisesRegex(ValueError, "repeat"):
                 repeat_gaps(track)
-        changes.update(events=[dict(before, packet=359995, after=256)], omitted=1)
+        changes.update(events=[dict(before, packet=35, after=256)], omitted=1)
         self.assertEqual(len(repeat_gaps(track)["rows"]), 1)
 
     def test_repeat_after_last_retained_gap_is_not_assigned_to_it(self):
