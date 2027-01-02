@@ -316,11 +316,14 @@ def validate_gap_start(value, delay):
     raise ValueError("inconsistent gap start evidence")
 
 
-def gap_start_counts(result, row, frames):
+def gap_start_counts(result, row, frames, group):
     """Charge each missing frame once per signal, preserving the order of the two inputs."""
+    if "gap_start" not in row["system"]:
+        result[f"{group}_start_legacy"] += frames
+        return
     for clock in ("driver", "input"):
         states = [row[name]["gap_start"][clock] for name in ("system", "microphone")]
-        result[f"far_start_{clock}_{states[0]}__{states[1]}"] += frames
+        result[f"{group}_start_{clock}_{states[0]}__{states[1]}"] += frames
 
 
 def return_wakes(row, *, with_prior=False, with_next=False, with_start=False):
@@ -481,10 +484,11 @@ def distance_xruns(take, rows):
             if label == "far" and change == "both_rise" and waits == ["below", "below"]:
                 distant_wakes(result, row, readings, n)
                 pending_signals(result, row, n)
-                if with_start:
-                    gap_start_counts(result, row, n)
-                else:
-                    result["far_start_legacy"] += n
+                gap_start_counts(result, row, n, "far")
+            elif label == "no_skip" and change == "both_rise":
+                # No observed driver skip means no nearest distance. Retain
+                # both runnable-wait categories even when they disagree.
+                gap_start_counts(result, row, n, f"no_skip_{waits[0]}_{waits[1]}")
     if with_waits and partitions != by_distance:
         raise ValueError("shared distances disagree with endpoint pairs")
     if (shared != expected or any(channels[label, name] != n for label, row in rows.items()

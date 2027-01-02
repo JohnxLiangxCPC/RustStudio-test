@@ -373,6 +373,28 @@ class SliceSummary(TestCase):
         del b["gap_start"]
         self.assertEqual(read()["far_start_legacy"], 6)
 
+    def test_no_skip_keeps_both_wait_classes_separate_from_distant_skips(self):
+        from capture_slice_report import distance_xruns
+
+        def side(wait, source):
+            return dict(wait=wait, xruns="rise", return_wake=dict(driver_to_callback="below", follower="unavailable"),
+                        wake_follow=dict(status="triggered", next_state="changed"),
+                        prior_activation=dict(state="pending", phase=None, retained=None),
+                        next_signal=dict(driver="dequeued_before", input="callback_at_or_after"),
+                        gap_start=dict(driver="in_wait", input=source))
+
+        groups = [("below", "below", 128), ("reached", "reached", 256),
+                  ("reached", "below", 64), ("below", "unavailable", 32)]
+        rows = [dict(system=side(a, "before_dispatch"), microphone=side(b, "same"),
+                     mix_positions=dict(worker=n), worker_distances=dict(no_skip=n)) for a, b, n in groups]
+        item = dict(system="rise", microphone="rise", distance="no_skip", frames=480)
+        take = dict(compact_shared=rows, compact_skips=dict(xrun_distances=[item]))
+        values = distance_xruns(take, dict(no_skip=dict(system=0, microphone=0, shared=480)))
+        for a, b, n in groups:
+            self.assertEqual(values[f"no_skip_{a}_{b}_start_driver_in_wait__in_wait"], n)
+            self.assertEqual(values[f"no_skip_{a}_{b}_start_input_before_dispatch__same"], n)
+        self.assertFalse(any(key.startswith("far_") for key in values))
+
     def test_pending_signals_group_driver_and_input_separately_and_preserve_denominators(self):
         from capture_slice_report import distance_xruns
         def side(driver, source):
@@ -539,6 +561,7 @@ class SliceSummary(TestCase):
         self.assertEqual(pooled["shared_worker"], 256)
         self.assertEqual(pooled["unclassified_shared_wait"], 128)
         self.assertEqual(pooled["shared_wait_no_skip_both_rise_below_reached"], 128)
+        self.assertEqual(pooled["no_skip_below_reached_start_legacy"], 128)
         with self.assertRaisesRegex(ValueError, "mixed versions"):
             compare(modern[:3]+rows[3:], compact=True)
         for path, value in (("stage", "complete"), ("profiler", False), ("compact_source verified", 0),
