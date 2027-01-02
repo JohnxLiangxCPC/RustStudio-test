@@ -66,6 +66,35 @@ pub(crate) fn copy(app: &Desktop, live: bool) -> (String, String) {
     (text, report.clone())
 }
 
+pub(crate) fn check_counts(report: &str, snapshot: studio_recorder::PreviewLoss) {
+    let through = super::audio_time(snapshot.through);
+    let cutoff = format!("Preview audio through {through}");
+    assert!(report.lines().any(|line| line == cutoff));
+    let names = ["System audio", "Microphone"];
+    for (name, frames) in names.into_iter().zip(snapshot.missing) {
+        let prefix = format!("{name}  ·  Missing frames  ·  {frames} (");
+        assert_eq!(report.lines().filter(|s| s.starts_with(&prefix)).count(), 1);
+    }
+    if snapshot.through <= 144_000 {
+        assert!(!report.contains("First 3 s") && !report.contains("After 3 s"));
+        return;
+    }
+    let first = snapshot.first_three_seconds.unwrap();
+    let [system, mic] = snapshot.missing;
+    let [a, b] = first.missing;
+    for (label, x, y, shared) in [
+        ("First 3 s", a, b, first.both),
+        ("After 3 s", system - a, mic - b, snapshot.both - first.both),
+    ] {
+        let expected = format!(
+            "{label}  ·  Missing frames  ·  System only {}, microphone only {}, both {shared}",
+            x - shared,
+            y - shared
+        );
+        assert_eq!(report.lines().filter(|line| *line == expected).count(), 1);
+    }
+}
+
 #[test]
 fn preview_buttons_copy_only_the_selected_snapshot() {
     let mut app = Desktop::new(false);
@@ -87,8 +116,19 @@ fn preview_buttons_copy_only_the_selected_snapshot() {
     assert!(report.contains("Live snapshot"));
     assert!(report.contains("Frames [48000..48128)"));
     assert!(!report.contains("private"));
+    check_counts(&report, snapshot);
+    let final_snapshot = studio_recorder::PreviewLoss {
+        through: 168_000,
+        missing: [256, 80],
+        both: 48,
+        first_three_seconds: Some(studio_recorder::PreviewGapCounts {
+            missing: snapshot.missing,
+            both: snapshot.both,
+        }),
+        ..snapshot
+    };
     let cancelled = Desktop::last_preview_report(
-        snapshot,
+        final_snapshot,
         app.recorder.control().unwrap(),
         &Ok(studio_recorder::Outcome::Cancelled),
     )
@@ -102,6 +142,7 @@ fn preview_buttons_copy_only_the_selected_snapshot() {
     }
     app.recorder.last_preview_report = Some(cancelled.clone());
     let (_, report) = copy(&app, false);
+    check_counts(&report, final_snapshot);
     assert_eq!(report, cancelled);
     assert!(report.contains("Cancelled preview"));
     assert!(!report.contains("Live snapshot"));
