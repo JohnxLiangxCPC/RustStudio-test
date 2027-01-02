@@ -75,32 +75,53 @@ def check_windows(windows, positions, count, sizes):
         raise ValueError("repeat windows disagree with packet counts")
 
 
-def repeat_snapshots(lines, name, sizes, summary, candidates, last, omitted):
-    """Validate both sides of each retained repeat at the instant of rejection."""
-    count = summary["reported"]
+GAP_FIELDS = ("open", "occupied", "passed", "expired", "pending")
+RETURN_FIELDS = ("equal", "different", "passed", "expired", "holes", "pending")
+
+
+def parse_snapshots(lines, name):
     header = re.fullmatch(rf"{name} repeat snapshots: (\d{{1,2}}) retained, (\d{{1,20}}) omitted", lines[0])
-    if (not header or "windows" not in summary or int(header[1]) != min(count, 64)
-            or int(header[2]) != count-int(header[1]) or len(lines) != 1+int(header[1])):
+    if not header or len(lines) != 1+int(header[1]) or int(header[1]) > 64:
         raise ValueError("incomplete repeat snapshots")
-    fields = ("open", "occupied", "passed", "expired", "pending")
-    other = ("equal", "different", "passed", "expired", "holes", "pending")
     pattern = (rf"{name} repeat snapshot: packet (\d{{1,20}}) for (\d{{1,20}}) frames, gap "
-               + ", ".join(r"(\d{1,20}) "+k for k in fields)
-               + ", return " + ", ".join(r"(\d{1,20}) "+k for k in other))
-    remaining = dict(**summary["positions"], **{k: summary["windows"][k] for k in ("open", "occupied", "intact")})
-    hidden = summary["windows"]["unavailable"]
-    previous = -1
-    result = []
+               + ", ".join(r"(\d{1,20}) "+k for k in GAP_FIELDS)
+               + ", return " + ", ".join(r"(\d{1,20}) "+k for k in RETURN_FIELDS))
+    rows = []
     for line in lines[1:]:
         if not (m := re.fullmatch(pattern, line)):
             raise ValueError("invalid repeat snapshot")
         p, n, *values = map(int, m.groups())
-        if (not previous < p < sizes["packets"] or not max(97, sizes["min_frames"]) <= n <= sizes["max_frames"]
-                or candidates.get(p) != n):
-            raise ValueError("repeat snapshot differs from rejected packet")
+        gap = dict(zip(GAP_FIELDS, values[:5], strict=True))
+        returned = dict(zip(RETURN_FIELDS, values[5:], strict=True))
+        intact = gap["open"] == n and returned["equal"]+returned["different"] == n
+        rows.append(dict(packet=p, frames=n, gap=gap, returned=returned, intact=intact))
+    return dict(rows=rows, omitted=int(header[2]))
+
+
+def check_snapshots(data, sizes, summary):
+    """Recheck a bounded snapshot inventory even without a full recording trace."""
+    count = summary["reported"]
+    if (not isinstance(data, dict) or set(data) != {"rows", "omitted"} or "windows" not in summary
+            or not isinstance(data["rows"], list) or len(data["rows"]) != min(count, 64)
+            or type(data["omitted"]) is not int or data["omitted"] != count-len(data["rows"])):
+        raise ValueError("incomplete repeat snapshots")
+    remaining = dict(**summary["positions"], **{k: summary["windows"][k] for k in ("open", "occupied", "intact")})
+    hidden = summary["windows"]["unavailable"]
+    previous = -1
+    for row in data["rows"]:
+        if not isinstance(row, dict) or set(row) != {"packet", "frames", "gap", "returned", "intact"}:
+            raise ValueError("invalid repeat fields")
+        p, n = row["packet"], row["frames"]
+        # A new repeat needs two adjacent accepted deliveries after the last refusal.
+        if (type(p) is not int or type(n) is not int or not previous+3 <= p < sizes["packets"]
+                or not max(97, sizes["min_frames"]) <= n <= sizes["max_frames"]):
+            raise ValueError("invalid repeat delivery")
         previous = p
-        gap = dict(zip(fields, values[:5], strict=True))
-        returned = dict(zip(other, values[5:], strict=True))
+        gap, returned = row["gap"], row["returned"]
+        for part, fields in ((gap, GAP_FIELDS), (returned, RETURN_FIELDS)):
+            if (not isinstance(part, dict) or set(part) != set(fields)
+                    or any(type(v) is not int or v < 0 for v in part.values())):
+                raise ValueError("invalid repeat coverage counts")
         if (sum(gap.values()) != n or sum(returned.values()) != n
                 or returned["passed"] and gap["passed"] != n
                 or returned["expired"] and gap["passed"]+gap["expired"] != n
@@ -115,22 +136,33 @@ def repeat_snapshots(lines, name, sizes, summary, candidates, last, omitted):
         remaining["unavailable"] -= unavailable
         remaining["intact"] -= int(intact)
         hidden -= n-gap["open"]-gap["occupied"]
-        result.append(dict(packet=p, frames=n, gap=gap, returned=returned, intact=intact))
+        if row["intact"] is not intact:
+            raise ValueError("wrong repeat status")
+    if previous+3*data["omitted"] >= sizes["packets"] or min(hidden, *remaining.values()) < 0:
+        raise ValueError("snapshot exceeds live totals")
+    check_windows(dict(open=remaining["open"], occupied=remaining["occupied"],
+                       unavailable=hidden, intact=remaining["intact"]),
+                  {k: remaining[k] for k in ("equal", "different", "unavailable")}, data["omitted"], sizes)
+
+
+def repeat_snapshots(lines, name, sizes, summary, candidates, last, omitted):
+    """Check delivery identities using the independent recording trace."""
+    data = parse_snapshots(lines, name)
+    check_snapshots(data, sizes, summary)
+    result = data["rows"]
+    if any(candidates.get(row["packet"]) != row["frames"] for row in result):
+        raise ValueError("repeat snapshot differs from rejected packet")
+    previous = result[-1]["packet"]
     # The repeat prefix can extend past the independent rejection prefix.
     # It still has to follow a recorded gap and respect the remaining budget.
     tail = sum(row["packet"] > last for row in result)
-    if tail > omitted or int(header[2]) > min(omitted-tail, sum(p > previous for p in candidates)):
+    if tail > omitted or data["omitted"] > min(omitted-tail, sum(p > previous for p in candidates)):
         raise ValueError("unaccounted repeat snapshot suffix")
     if sizes["min_frames"] == sizes["max_frames"]:
         known = [p for p in candidates if p <= last]
         if [row["packet"] for row in result if row["packet"] <= last] != known:
             raise ValueError("missing known repeated delivery")
-    if min(hidden, *remaining.values()) < 0:
-        raise ValueError("snapshot exceeds live totals")
-    check_windows(dict(open=remaining["open"], occupied=remaining["occupied"],
-                       unavailable=hidden, intact=remaining["intact"]),
-                  {k: remaining[k] for k in ("equal", "different", "unavailable")}, int(header[2]), sizes)
-    return dict(rows=result, omitted=int(header[2]))
+    return data
 
 
 def repeat_count(text, name, sizes, gaps, returns, rows, omitted):

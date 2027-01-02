@@ -228,6 +228,41 @@ class DevicePacketReview(unittest.TestCase):
             with self.assertRaises(ValueError):
                 review(dict(row, system=dict(track, **change)), "synthetic")
 
+    def test_review_preserves_snapshot_categories_without_raw_stamps(self):
+        from copy import deepcopy
+        from probe_packets import attach_packets
+        base = self.sample()
+        track = base["system"]
+        track["timestamp_gaps"] = 1
+        track["coverage"]["accepted"] -= 704
+        track["coverage"]["measured"] -= RATE
+        track["coverage"]["pending"] += RATE-704
+        track["clock"].update(windows=3599, input_frames=HOUR-RATE, elapsed_ticks=HOUR-RATE)
+        original = self.system.replace("172800608", "172799904")
+        report = original + """system rejected repeated starts immediately after one-packet gaps: 1
+system rejected repeat positions: 8 equal, 110 different, 10 unavailable
+system rejected repeat windows: 0 open, 0 occupied, 128 unavailable, 0 intact pairs
+system repeat snapshots: 1 retained, 0 omitted
+system repeat snapshot: packet 41 for 128 frames, gap 0 open, 0 occupied, 128 passed, 0 expired, 0 pending, return 8 equal, 110 different, 1 passed, 2 expired, 3 holes, 4 pending
+"""
+        attach_packets(track, report, "system", 360002, 1, False)
+        saved = review(base, "synthetic")["baseline"]["tracks"]["system"]["repeated_returns"]
+        row, = saved["snapshots"]["rows"]
+        self.assertEqual(row["packet"], 41)
+        self.assertEqual(row["gap"]["passed"], 128)
+        self.assertFalse(row["intact"])
+        self.assertNotIn("located", saved)
+        for changes in (dict(packet=1), dict(packet=360002), dict(intact=0), dict(stamp=0),
+                        dict(gap=dict(row["gap"], expired=False)),
+                        dict(returned=dict(row["returned"], expired=1, holes=4))):
+            bad = deepcopy(base)
+            bad["system"]["repeated_returns"]["snapshots"]["rows"][0].update(changes)
+            with self.assertRaises(ValueError):
+                review(bad, "synthetic")
+        with self.assertRaisesRegex(ValueError, "without summary"):
+            attach_packets(track, original+report[report.index("system repeat snapshots"):],
+                           "system", 360002, 1, False)
+
     def test_repeated_return_requires_two_possible_accepted_lengths(self):
         from probe_packets import checked_repeats
         row = self.sample()["system"]

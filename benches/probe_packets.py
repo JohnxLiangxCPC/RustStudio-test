@@ -57,7 +57,7 @@ def checked_repeats(track):
     from clock_rejections import check_windows
 
     repeat = track["repeated_returns"]
-    if not isinstance(repeat, dict) or not set(repeat) <= {"reported", "positions", "windows"}:
+    if not isinstance(repeat, dict) or not set(repeat) <= {"reported", "positions", "windows", "snapshots"}:
         raise ValueError("invalid repeat fields")
     sizes, counts = track["packet_sizes"], track["packet_counts"]
     n = repeat.get("reported")
@@ -77,7 +77,7 @@ def checked_repeats(track):
     if low > high:
         raise ValueError("repeat lengths disagree with accepted and rejected packets")
     if "positions" not in repeat:
-        if "windows" in repeat:
+        if "windows" in repeat or "snapshots" in repeat:
             raise ValueError("repeat windows without position counts")
         return
     positions = repeat["positions"]
@@ -90,8 +90,18 @@ def checked_repeats(track):
         if (positions["equal"] > track["rejected_positions"]["equal"]
                 or any(positions[k] > totals[k] for k in ("different", "unavailable"))):
             raise ValueError("repeat comparison exceeds all rejection comparisons")
+    limits = dict(min_frames=a, max_frames=b, packets=counts["raw"])
     if "windows" in repeat:
-        check_windows(repeat["windows"], positions, n, dict(min_frames=a, max_frames=b))
+        check_windows(repeat["windows"], positions, n, limits)
+    if "snapshots" in repeat:
+        from clock_rejections import check_snapshots
+        check_snapshots(repeat["snapshots"], limits, repeat)
+        if "rejected_positions" in track:
+            for key, total in (("passed", "consumed"), ("expired", "expired"),
+                               ("holes", "holes"), ("pending", "beyond")):
+                seen = sum(r["returned"][key] for r in repeat["snapshots"]["rows"])
+                if seen > track["rejected_positions"][total]:
+                    raise ValueError("repeat retention exceeds rejection totals")
 
 
 def transitions(text, name, *, rejections=None):
@@ -189,8 +199,9 @@ def attach_packets(row, text, name, packets, rejected, host):
     queues = " gap queue:" in text or " gap queues:" in text
     if " returning packets:" in text and not queues:
         raise ValueError("returning packets require gap snapshots")
+    snapshots = [line for line in text.splitlines() if line.startswith(f"{name} repeat snapshot")]
     if " packet sizes:" not in text:
-        if traced or queues or " rejected positions:" in text or " rejected repeat" in text:
+        if traced or queues or snapshots or " rejected positions:" in text or " rejected repeat" in text:
             raise ValueError("packet details require packet sizes")
         return
     if host or "coverage" not in row:
@@ -210,11 +221,15 @@ def attach_packets(row, text, name, packets, rejected, host):
             row["gap_handoffs"] = capture(text, name, row)
     if " rejected positions:" in text:
         row["rejected_positions"] = rejected_positions(text, name, sizes["rejected_frames"])
-    if " rejected repeat" in text:
-        from clock_rejections import repeat_summary
+    if " rejected repeat" in text or snapshots:
+        from clock_rejections import parse_snapshots, repeat_summary
         limits = dict(min_frames=sizes["minimum"], max_frames=sizes["maximum"],
                       rejected_frames=sizes["rejected_frames"])
         repeat = repeat_summary(text, name, limits)
+        if snapshots:
+            if repeat is None:
+                raise ValueError("repeat snapshot without summary")
+            repeat["snapshots"] = parse_snapshots(snapshots, name)
         if repeat is not None:
             row["repeated_returns"] = repeat
             checked_repeats(row)
