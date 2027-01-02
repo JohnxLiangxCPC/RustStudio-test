@@ -82,20 +82,49 @@ system channel failure: 3 0 0 1 - 0 0 1 - 128 0"""
         text = "\n".join(line(i, p, i == 0) for i, p in enumerate(positions))
         bad = {p: "both_zero" for p in positions+[2, 6]}
         bad[9] = "invalid"
-        rows = source.zero_returns(text, track, 14, bad)
-        self.assertEqual(rows[0], dict(empty="sized", following="verified", returns=1, packets=2, longest=2))
+        bounds = dict(brackets=[dict(before=0, after=3, source_skip=384, rejected=[])])
+        rows = source.zero_returns(text, track, 14, bad, bounds)
+        self.assertEqual(rows[0], dict(empty="sized", following="verified", returns=1, packets=2, longest=2,
+                                       position="exact", source="gap_plus_zeros", gap_frames=128, covered=128))
+        self.assertTrue(all(row["source"] == "unknown" for row in rows[1:]))
         self.assertEqual([r["following"] for r in rows[1:]], ["gap", "rejected", "unverified", "end"])
         self.assertEqual(sum(r["packets"] for r in rows), 6)
         for malformed in [text.replace("0 packet 1 ", "0 packet 2 "), text.replace("empty_sized", "pause")]:
             with self.assertRaises(ValueError):
-                source.zero_returns(malformed, track, 14, bad)
+                source.zero_returns(malformed, track, 14, bad, bounds)
+
+    def test_verified_brackets_and_native_coverage_are_independent(self):
+        text = """system numbered packets: 2 of 3 verified, 0 retained, 0 omitted
+system label runs: 2 retained, 0 packets omitted
+system label run: 0 0 1
+system label run: 2 512 1
+system channel failures: 1 retained, 0 omitted
+system channel failure: 1 128 0 0 - 128 0 0 - 0 0
+system gap native: 0 packet 1 driver 384, available 0 to 0, discontinuity false to true, reasons none to empty_sized, empty 1 chunks 128 frames at 128"""
+        track = dict(events={}, rejected=set(), gaps=[dict(packet_index=1, frames=256)])
+        sizes = dict(packets=3, min_frames=128, max_frames=128)
+        for offset, width, position, overlap in [(0, 256, "exact", 256), (0, 128, "partial", 128),
+                                                  (-128, 384, "extends", 256), (256, 128, "outside", 0),
+                                                  (128, 128, "suffix", 128)]:
+            report = source.attach(text.replace("128 frames at 128", f"{width} frames at {offset}"), sizes, track)
+            row, = report["zero_returns"]
+            self.assertEqual((row["position"], row["covered"], row["source"]), (position, overlap, "gap_plus_zeros"))
+            self.assertEqual(track["gaps"][0]["source_step"], "unknown")
+        for label, expected in [(0, "overlap"), (128, "continuous"), (256, "zeros"), (384, "gap"), (640, "other")]:
+            row, = source.attach(text.replace("2 512", f"2 {label}"), sizes, track)["zero_returns"]
+            self.assertEqual(row["source"], expected)
+        track["rejected"].add(0)
+        row, = source.attach(text, sizes, track)["zero_returns"]
+        self.assertEqual(row["source"], "unknown")
+        self.assertEqual(source.zero_spacing(dict(source_skip=128, rejected=[]), 128, 128), "same_width")
 
     def test_no_native_flags_in_the_tail_means_unavailable(self):
         text = "\n".join(f"system gap native: {i} packet {i+1} driver 256, available 0 to 0, "
                          "discontinuity false to false, reasons none to none, empty none" for i in range(64))
         track = dict(gaps=[dict(packet_index=p, frames=128) for p in range(1, 66)], rejected=set())
-        rows = source.zero_returns(text, track, 67, {65: "both_zero"})
-        self.assertEqual(rows, [dict(empty="unavailable", following="verified", returns=1, packets=1, longest=1)])
+        rows = source.zero_returns(text, track, 67, {65: "both_zero"}, dict(brackets=[]))
+        self.assertEqual(rows, [dict(empty="unavailable", following="verified", returns=1, packets=1, longest=1,
+                                     position="unavailable", source="unknown", gap_frames=128, covered=None)])
 
     def test_incomplete_labels_keep_the_profiler_and_still_fail_the_take(self):
         text = """system numbered packets: 5 of 5 verified, 1 retained, 0 omitted

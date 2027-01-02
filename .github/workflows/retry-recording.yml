@@ -1,7 +1,7 @@
-name: Check native EMPTY declarations and runs of zero-valued returns
+name: Measure EMPTY coverage and independent skips across zero returns
 on:
   push:
-    branches: [probe/recovery-1107-20270102]
+    branches: [probe/empty-coverage-1108-20270102]
 permissions:
   contents: read
 env:
@@ -143,6 +143,8 @@ jobs:
                   zeros=source["zero_returns"]
                   assert sum(e["packets"] for e in zeros)<=source["unverified"].get("both_zero",0)
                   assert all(e["returns"]<=e["packets"] and 1<=e["longest"]<=e["packets"] for e in zeros)
+                  assert all(e["covered"] is None or 0<=e["covered"]<=e["gap_frames"] for e in zeros)
+                  assert all(e["source"]=="unknown" or e["following"]=="verified" for e in zeros)
                   assert 0<obs["source"]["runs"]<=512
                   assert sum(obs["source"]["unverified"].values())==obs["source"]["packets"]-obs["source"]["verified"]
               print("::notice::profile",num,json.dumps(obs,separators=(",",":")))

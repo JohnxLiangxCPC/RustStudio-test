@@ -47,7 +47,42 @@ def source_steps(data, track):
     return steps
 
 
-def zero_returns(text, track, packets, bad):
+def empty_coverage(span, width):
+    """Compare the native declaration with the raw gap, never with returned PCM."""
+    if span is None:
+        return "unavailable"
+    if span["status"] != "positioned":
+        return span["status"]
+    if span["offset"] == 0 and span["frames"] == width:
+        return "exact"
+    if span["overlap"] == width:
+        return "extends"
+    if not span["overlap"]:
+        return "outside"
+    if span["trailing"] == 0 and span["offset"] > 0:
+        return "suffix"
+    return "partial"
+
+
+def zero_spacing(bracket, width, zeros):
+    """The skip excludes the preceding verified packet. Zero PCM has no label."""
+    if bracket is None or bracket["rejected"]:
+        return "unknown"
+    skip = bracket["source_skip"]
+    if skip < 0:
+        return "overlap"
+    if not skip:
+        return "continuous"
+    if skip == width+zeros:
+        return "gap_plus_zeros"
+    if skip == width == zeros:
+        return "same_width"
+    if skip == width:
+        return "gap"
+    return "zeros" if skip == zeros else "other"
+
+
+def zero_returns(text, track, packets, bad, boundaries):
     """Count consecutive accepted all-zero deliveries without crossing another gap."""
     import re
     from pipewire_retry_recording import native_span
@@ -58,11 +93,13 @@ def zero_returns(text, track, packets, bad):
     native = [line for line in text.splitlines() if line.startswith("system gap native:")]
     if len(native) != min(64, len(edges)):
         raise ValueError("incomplete native return history")
+    brackets = {(r["before"], r["after"]): r for r in boundaries["brackets"]}
     groups = {}
     for i, edge in enumerate(edges):
         p = edge["packet_index"]
         if p in rejected or bad.get(p) != "both_zero":
             continue
+        span = None
         empty = "unavailable"
         if i < len(native):
             match = re.match(rf"system gap native: {i} packet {p} driver (unknown|\d+), ", native[i])
@@ -71,6 +108,7 @@ def zero_returns(text, track, packets, bad):
             step = None if match[1] == "unknown" else int(match[1])
             raw = dict(driver=step, prior=PACKET, frames=edge["frames"])
             item = native_span(native[i], i, raw, "system")
+            span = item["empty"]
             reasons = item["reasons"][1]
             if "empty_sized" in reasons and "empty_zero" in reasons:
                 empty = "both"
@@ -92,8 +130,18 @@ def zero_returns(text, track, packets, bad):
             following = "rejected"
         else:
             following = "unverified" if end in bad else "verified"
-        row = groups.setdefault((empty, following), dict(empty=empty, following=following,
-                                                        returns=0, packets=0, longest=0))
+        # Only use an exact bracket. Do not cross a second raw gap,
+        # another unverified delivery, or a rejected endpoint.
+        bracket = brackets.get((p-1, end)) if following == "verified" else None
+        source = zero_spacing(bracket, edge["frames"], (end-p)*PACKET)
+        position = empty_coverage(span, edge["frames"])
+        key = (empty, following, position, source)
+        row = groups.setdefault(key, dict(empty=empty, following=following, position=position, source=source,
+                                          returns=0, packets=0, longest=0, gap_frames=0,
+                                          covered=0 if span and span["status"] == "positioned" else None))
+        row["gap_frames"] += edge["frames"]
+        if span and span["status"] == "positioned":
+            row["covered"] += span["overlap"]
         row["returns"] += 1
         row["packets"] += end-p
         row["longest"] = max(row["longest"], end-p)
@@ -124,7 +172,7 @@ def attach(text, sizes, track):
     # The profiler can still use the original events if a later bracket fails.
     steps = source_steps(data, track)
     bad = {row["packet"]: classify(row) for row in data["channels"]}
-    zeros = zero_returns(text, track, data["packets"], bad)
+    zeros = zero_returns(text, track, data["packets"], bad, history["boundaries"])
     for edge in track.get("gaps", []):
         p = edge["packet_index"]
         edge["source_step"] = steps[p]
