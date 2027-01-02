@@ -284,13 +284,27 @@ def validate_prior(side, delay):
         raise ValueError("unexpected prior activation evidence")
 
 
-def return_wakes(row, *, with_prior=False):
+SIGNAL_ORDER = ("dequeued_before", "during_transfer", "callback_at_or_after", "uncertain")
+SIGNAL_OBSERVED = SIGNAL_ORDER + ("same", "reversed", "no_signal")
+
+
+def validate_next_signal(result):
+    if not isinstance(result, dict) or set(result) != {"driver", "input"}:
+        raise ValueError("incomplete next signal observation")
+    driver, source = result["driver"], result["input"]
+    if driver in SIGNAL_OBSERVED and source in SIGNAL_OBSERVED:
+        return
+    if driver != source or driver not in ("unmatched", "disconnected", "unavailable", "no_callback"):
+        raise ValueError("inconsistent next signal coverage")
+
+
+def return_wakes(row, *, with_prior=False, with_next=False):
     """Validate both routes even when an interval is excluded from the latency cohort."""
     readings = []
     for name in ("system", "microphone"):
         side = row[name]
         if side["wait"] in ("no_gap", "multiple"):
-            if "return_wake" in side or "prior_activation" in side:
+            if any(key in side for key in ("return_wake", "prior_activation", "next_signal")):
                 raise ValueError("return callback without a unique gap")
             readings.append(None)
             continue
@@ -306,8 +320,38 @@ def return_wakes(row, *, with_prior=False):
             raise ValueError("invalid return callback classification")
         if with_prior:
             validate_prior(side, delay)
+        if with_next:
+            validate_next_signal(side.get("next_signal"))
+            follow = side.get("wake_follow")
+            if not isinstance(follow, dict) or not {"status", "next_state"} <= follow.keys():
+                raise ValueError("missing adjacent input observation")
+            if delay in ("unmatched", "no_callback", "unknown_flags", "recovery") and (
+                    side["next_signal"]["driver"] in SIGNAL_OBSERVED):
+                raise ValueError("signal comparison without valid callback clocks")
         readings.append((delay, phase))
     return readings
+
+
+def pending_signals(result, row, frames):
+    """Partition the far short-wait cohort once, independently of wake attribution."""
+    routes = [row["system"], row["microphone"]]
+    if "next_signal" not in routes[0]:
+        result["far_next_legacy"] += frames
+        return
+    if not row.get("same_ticks") or not all(
+            side["prior_activation"]["state"] == "pending"
+            and side["wake_follow"]["status"] == "triggered"
+            and side["wake_follow"]["next_state"] == "changed" for side in routes):
+        result["far_next_other"] += frames
+        return
+    result["far_next_pending"] += frames
+    for key in ("driver", "input"):
+        system, mic = (side["next_signal"][key] for side in routes)
+        if system not in SIGNAL_ORDER or mic not in SIGNAL_ORDER:
+            category = "unmeasured"
+        else:
+            category = system+"_"+mic
+        result[f"pending_{key}_{category}"] += frames
 
 
 def distant_wakes(result, row, readings, frames):
@@ -377,15 +421,17 @@ def distance_xruns(take, rows):
     expected = Counter()
     by_distance = Counter()
     with_waits = any("worker_distances" in row for row in take["compact_shared"])
-    with_prior = any("prior_activation" in row[name] for row in take["compact_shared"]
-                     for name in ("system", "microphone"))
+    with_next = any("next_signal" in row[name] for row in take["compact_shared"]
+                    for name in ("system", "microphone"))
+    with_prior = with_next or any("prior_activation" in row[name] for row in take["compact_shared"]
+                                  for name in ("system", "microphone"))
     with_wakes = with_prior or any("return_wake" in row[name] for row in take["compact_shared"]
                                    for name in ("system", "microphone"))
     for row in take["compact_shared"]:
         a, b = (state(row[name]) for name in ("system", "microphone"))
         frames = row["mix_positions"].get("worker", 0)
         expected[a, b] += frames
-        readings = return_wakes(row, with_prior=with_prior) if with_wakes else None
+        readings = return_wakes(row, with_prior=with_prior, with_next=with_next) if with_wakes else None
         if not with_waits:
             continue
         split = row.get("worker_distances")
@@ -404,6 +450,7 @@ def distance_xruns(take, rows):
             result[f"shared_wait_{label}_{change}_{waits[0]}_{waits[1]}"] += n
             if label == "far" and change == "both_rise" and waits == ["below", "below"]:
                 distant_wakes(result, row, readings, n)
+                pending_signals(result, row, n)
     if with_waits and partitions != by_distance:
         raise ValueError("shared distances disagree with endpoint pairs")
     if (shared != expected or any(channels[label, name] != n for label, row in rows.items()
@@ -479,20 +526,13 @@ def distance_counts(take, positions):
 def repeat_signal_counts(pairs):
     """Count transfers, not lost frames. A legacy pair has neither observation."""
     counts = Counter()
-    known = ("dequeued_before", "during_transfer", "callback_at_or_after", "uncertain",
-             "same", "reversed", "no_signal")
-    missing = ("unmatched", "disconnected", "unavailable", "no_callback")
     for pair in pairs:
         if "return_next" not in pair and "rejected_next" not in pair:
             counts["repeat_next_legacy"] += 1
             continue
         for role in ("return", "rejected"):
             result = pair.get(role+"_next")
-            if not isinstance(result, dict) or set(result) != {"driver", "input"}:
-                raise ValueError("incomplete repeat signal observation")
-            driver, source = result["driver"], result["input"]
-            if not (driver in known and source in known or driver == source and driver in missing):
-                raise ValueError("inconsistent repeat signal coverage")
+            validate_next_signal(result)
             for key, state in result.items():
                 counts[f"repeat_next_{role}_{key}_{state}"] += 1
         # With the same graph stamp both transfers are tested against the
@@ -502,7 +542,7 @@ def repeat_signal_counts(pairs):
             for key, state in pair["return_next"].items():
                 after = pair["rejected_next"][key]
                 if (state in ("during_transfer", "callback_at_or_after")
-                        and after in known and after != "callback_at_or_after"):
+                        and after in SIGNAL_OBSERVED and after != "callback_at_or_after"):
                     raise ValueError("rejection contradicts the preceding dequeue")
     return counts
 

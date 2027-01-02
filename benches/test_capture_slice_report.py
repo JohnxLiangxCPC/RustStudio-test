@@ -339,6 +339,35 @@ class SliceSummary(TestCase):
         group["microphone"]["wait"] = "reached"
         self.assertFalse(any(k.startswith("far_wake_") for k in read()))
 
+    def test_pending_signals_group_driver_and_input_separately_and_preserve_denominators(self):
+        from capture_slice_report import distance_xruns
+        def side(driver, source):
+            return dict(wait="below", xruns="rise", return_wake=dict(driver_to_callback="below", follower="unavailable"),
+                        wake_follow=dict(status="triggered", next_state="changed"),
+                        prior_activation=dict(state="pending", phase=None, retained=None),
+                        next_signal=dict(driver=driver, input=source))
+        a = side("during_transfer", "dequeued_before")
+        b = side("callback_at_or_after", "uncertain")
+        row = dict(system=a, microphone=b, same_ticks=True, mix_positions=dict(worker=6), worker_distances=dict(far=6))
+        item = dict(system="rise", microphone="rise", distance="far", frames=6)
+        def read():
+            return distance_xruns(dict(compact_shared=[row], compact_skips=dict(xrun_distances=[item])),
+                                  dict(far=dict(system=0, microphone=0, shared=6)))
+        values = read()
+        self.assertEqual(values["far_next_pending"], 6)
+        self.assertEqual(values["pending_driver_during_transfer_callback_at_or_after"], 6)
+        self.assertEqual(values["pending_input_dequeued_before_uncertain"], 6)
+        self.assertEqual(values["far_wake_unconfirmed_execution"], 6)
+        b["next_signal"]["driver"] = "no_signal"
+        self.assertEqual(read()["pending_driver_unmeasured"], 6)
+        a["wake_follow"]["status"] = "awake"
+        self.assertEqual(read()["far_next_other"], 6)
+        del b["next_signal"]
+        with self.assertRaises(ValueError):
+            read()
+        del a["next_signal"]
+        self.assertEqual(read()["far_next_legacy"], 6)
+
     def test_prior_activation_never_substitutes_for_current_execution(self):
         from capture_slice_report import distance_xruns
         prior = dict(state="ordered", phase="inside", retained="both")
