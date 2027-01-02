@@ -476,6 +476,37 @@ def distance_counts(take, positions):
     return counts
 
 
+def repeat_signal_counts(pairs):
+    """Count transfers, not lost frames. A legacy pair has neither observation."""
+    counts = Counter()
+    known = ("dequeued_before", "during_transfer", "callback_at_or_after", "uncertain",
+             "same", "reversed", "no_signal")
+    missing = ("unmatched", "disconnected", "unavailable", "no_callback")
+    for pair in pairs:
+        if "return_next" not in pair and "rejected_next" not in pair:
+            counts["repeat_next_legacy"] += 1
+            continue
+        for role in ("return", "rejected"):
+            result = pair.get(role+"_next")
+            if not isinstance(result, dict) or set(result) != {"driver", "input"}:
+                raise ValueError("incomplete repeat signal observation")
+            driver, source = result["driver"], result["input"]
+            if not (driver in known and source in known or driver == source and driver in missing):
+                raise ValueError("inconsistent repeat signal coverage")
+            for key, state in result.items():
+                counts[f"repeat_next_{role}_{key}_{state}"] += 1
+        # With the same graph stamp both transfers are tested against the
+        # same following signal. The second callback cannot precede the
+        # preceding dequeue when the dispatches are independent.
+        if pair["deliveries"]["rejected_step"] == 0:
+            for key, state in pair["return_next"].items():
+                after = pair["rejected_next"][key]
+                if (state in ("during_transfer", "callback_at_or_after")
+                        and after in known and after != "callback_at_or_after"):
+                    raise ValueError("rejection contradicts the preceding dequeue")
+    return counts
+
+
 def compact_schedule(take):
     """Use only the worker interval for xruns and both counter reads for rates."""
     if (take.get("profiler") is not True or take.get("gap_trace") is not True
@@ -544,6 +575,7 @@ def compact_schedule(take):
         metrics = dict(worker_xruns=view["xruns"], rejected=counts["rejected"], repeats=len(pairs),
                        stream_unchanged=still, stream_advanced=advanced, stream_unknown=unknown,
                        unassigned=unassigned, **missing)
+        metrics.update(repeat_signal_counts(pairs))
         result.update({name+"_"+k: v for k, v in metrics.items()})
     return result
 

@@ -398,6 +398,25 @@ class SliceSummary(TestCase):
         with self.assertRaises(ValueError):
             distance_xruns(take, rows)
 
+    def test_repeat_signals_keep_unknown_transfers_and_old_captures_distinct(self):
+        from capture_slice_report import repeat_signal_counts
+
+        before = dict(driver="during_transfer", input="dequeued_before")
+        row = dict(deliveries=dict(rejected_step=0), return_next=before,
+                   rejected_next=dict(driver="callback_at_or_after", input="uncertain"))
+        counts = repeat_signal_counts([{}, row])
+        self.assertEqual(counts["repeat_next_legacy"], 1)
+        self.assertEqual(counts["repeat_next_return_driver_during_transfer"], 1)
+        self.assertEqual(counts["repeat_next_rejected_input_uncertain"], 1)
+        for bad in (None, {}, before, dict(driver="no_callback", input="no_signal"),
+                    dict(driver="incorrect", input="incorrect")):
+            with self.assertRaises(ValueError):
+                repeat_signal_counts([dict(row, rejected_next=bad)])
+        row["rejected_next"] = dict(driver="no_callback", input="no_callback")
+        self.assertEqual(repeat_signal_counts([row])["repeat_next_rejected_input_no_callback"], 1)
+        row.update(deliveries=dict(rejected_step=128), rejected_next=before)
+        self.assertEqual(repeat_signal_counts([row])["repeat_next_rejected_driver_during_transfer"], 1)
+
     def test_compact_pairs_separate_worker_xruns_and_whole_recording_losses(self):
         from copy import deepcopy
 
@@ -424,6 +443,7 @@ class SliceSummary(TestCase):
         result = compare(rows, compact=True)
         self.assertEqual(result["inherited"]["system_worker_xruns"], 3)
         self.assertEqual(result["inherited"]["system_stream_unchanged"], 2)
+        self.assertEqual(result["inherited"]["system_repeat_next_legacy"], 2)
         self.assertEqual(result["inherited"]["microphone_below"], 128)
         self.assertEqual(result["inherited"]["shared"], 128)
         self.assertEqual(result["native"]["microphone_stream_unknown"], 1)

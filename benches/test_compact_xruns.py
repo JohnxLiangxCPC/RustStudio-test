@@ -297,6 +297,50 @@ system gap poll: 0 0 intervening, before final poll 100 ns, until dequeue 100050
         self.assertIsNone(pair["during"])
         self.assertIsNone(pair["following"])
 
+    def test_duplicate_replay_crosses_driver_before_input_signal(self):
+        from compact_gaps import rejection_transfers
+        from capture_slice_report import repeat_signal_counts
+
+        node, peer = compact.NODES
+        history = []
+        for i in range(1, 7):
+            stamp = i*3_000_000
+            history.append(dict(sequence=i, stamp=stamp, duration=144, flags=0,
+                                inputs={node: int(i >= 4), peer: 0},
+                                driver_observation=dict(status="finished", signal=stamp,
+                                                        awake=stamp+1, finish=stamp+10),
+                                followers={node: dict(status="triggered", signal=stamp+100)}))
+        # Raw trace durations. The return starts 60 ns before the next
+        # driver signal, is dequeued 20 ns after it, then rejected on repeat.
+        def sample(n, delay):
+            return (f"dequeue {n} delivery {n} hold 1 producer 1 consumer 0 "
+                    f"same dispatch false callback {delay} wait 0")
+        text = f"system rejection transfers ns: packet 12, prior {sample(999, 80)}, current {sample(120, 50)}"
+        transfers = rejection_transfers(text, "system", [12])[12]
+        self.assertEqual(transfers["steps"]["callback_ns"], 150)
+
+        def replay(tick):
+            callback = dict(from_cycle_ns=[2_999_940]*2, to_dequeue_ns=80, prior_frames=144)
+            edge = dict(packet_index=11, before=288, after=576, frames=144, wait_class="S", callback=callback)
+            event = dict(gap=0, cycle=tick, intact=True, prior=144, repeated=0, dispatch=None,
+                         channels={}, alignment={}, transfers=transfers)
+            view = compact.compare("system", node, history, [edge], 30, [], {12: event})
+            windows = view["repeat_windows"]
+            compact.loss_phases("system", node, history, history, [edge], [], windows=windows)
+            self.assertEqual(windows[0]["deliveries"]["packet"], 12)
+            return repeat_signal_counts(windows)
+
+        same = replay(576)
+        self.assertEqual(same["repeat_next_return_driver_during_transfer"], 1)
+        self.assertEqual(same["repeat_next_return_input_dequeued_before"], 1)
+        self.assertEqual(same["repeat_next_rejected_driver_callback_at_or_after"], 1)
+        self.assertEqual(same["repeat_next_rejected_input_during_transfer"], 1)
+        moved = replay(720)
+        self.assertEqual(moved["repeat_next_rejected_driver_dequeued_before"], 1)
+        self.assertEqual(moved["repeat_next_rejected_input_dequeued_before"], 1)
+        history[-1]["sequence"] += 1
+        self.assertEqual(replay(720)["repeat_next_rejected_driver_unmatched"], 1)
+
     def test_zero_windows_follow_deliveries_and_keep_missing_separate(self):
         info = dict(empty="sized", count=2, following="verified", source="gap_plus_zeros")
         self.edges[0].update(wait_ns=3100000, frames=144)
