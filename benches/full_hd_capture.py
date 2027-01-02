@@ -797,12 +797,13 @@ def finish_ordinary(report, folder, points, *, packet_text=None, compact=False, 
         if compact:
             from compact_gaps import summarize
             report["stage"] = "compact gaps"
-            report["compact_gaps"] = summarize(packet_text, report["input_sizes"], report["capture"], SECONDS*RATE)
+            summary, tracks, ranges = summarize(packet_text, report["input_sizes"], report["capture"], SECONDS*RATE)
+            report["compact_gaps"] = summary
             if profile is not None:
                 from compact_xruns import analyze
                 report["stage"] = "compact profiler"
                 report["compact_xruns"] = analyze(*profile, points, packet_text, report["input_sizes"],
-                                                  report["compact_gaps"])
+                                                  summary, tracks, ranges)
         elif packet_text is not None:
             report["stage"] = "packet clocks"
             check_packet_recording(report, packet_text)

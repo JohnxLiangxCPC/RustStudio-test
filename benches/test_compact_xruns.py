@@ -36,13 +36,40 @@ class CompactXruns(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.read()
 
+    def test_pair_uses_delivery_identity_and_separate_rejection_cycle(self):
+        def joined(events):
+            return compact.compare("system", "node", self.cycles, self.edges, 30,
+                                   self.ranges, events)["repeat_windows"]
+
+        self.assertEqual(joined({}), [])
+        self.assertIsNone(joined(None))
+        event = dict(gap=1, cycle=288, intact=True, prior=2, repeated=0)
+        self.assertEqual(joined({12: event}), [dict(gap=1, wait="below", scope="matched", during=1,
+                                                  following=2, intact=True, rejection_tick="same",
+                                                  prior_missing=2, repeated_missing=0)])
+        for cycle, expected in [(432, "next"), (144, "earlier"), (700, "unknown")]:
+            self.assertEqual(joined({12: dict(event, cycle=cycle)})[0]["rejection_tick"], expected)
+        for packet in (11, 13):
+            with self.assertRaises(ValueError):
+                joined({packet: event})
+        self.cycles[3]["sequence"] += 1
+        pair, = joined({12: event})
+        self.assertEqual((pair["scope"], pair["rejection_tick"]), ("skipped", "unknown"))
+        self.assertIsNone(pair["during"])
+        self.assertIsNone(pair["following"])
+
+    def test_duplicate_clock_does_not_pick_a_rejection_cycle(self):
+        self.assertEqual(compact.rejection_tick((0, 1), [2, 3]), "ambiguous")
+        self.assertEqual(compact.rejection_tick("ambiguous", [2]), "unknown")
+        self.assertEqual(compact.rejection_tick((0, 1), [3]), "later")
+
     def test_profiler_failure_retains_audio_and_decoding_checks(self):
         for bad in (dict(compact_gap_tail=True), dict(no_profiler=True), dict(player_frames=None),
                     dict(server_pause_ms=10), dict(packet_clocks_only=True)):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 hd.trial(None, None, None, None, {}, compact_xruns=True, **(dict(player_frames=128) | bad))
         report = dict(input_sizes={}, capture={})
-        with (patch("compact_gaps.summarize", return_value={"system": {}}),
+        with (patch("compact_gaps.summarize", return_value=({"system": {}}, {"cycle": 123}, [])),
               patch.object(compact, "analyze", side_effect=ValueError("bad profile")),
               patch.object(hd, "verify_files", return_value=[1]), patch.object(hd, "capture_schedule"),
               self.assertRaisesRegex(ValueError, "bad profile")):
@@ -50,5 +77,6 @@ class CompactXruns(unittest.TestCase):
         self.assertTrue(report["profiler"])
         self.assertEqual(report["stage"], "compact profiler")
         self.assertEqual(report["compact_gaps"], {"system": {}})
+        self.assertNotIn("cycle", str(report))
         self.assertEqual(report["files"], [1])
         self.assertIn("capture_schedule", report)

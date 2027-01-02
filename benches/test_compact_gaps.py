@@ -67,8 +67,10 @@ System audio repeat coverage at packet 201: preceding gap 28 of 128 frames missi
             inventory = compact.rejected(value, "system", widths)
             return compact.repeats(value, "system", widths, edges, 64, ranges, 150, inventory)
 
-        self.assertEqual(read(text), dict(rejected=1, pairs=1, compact=1, prior_missing=28, repeated_missing=2))
-        self.assertIsNone(read(text, sizes | dict(max_frames=256)))
+        summary, events = read(text)
+        self.assertEqual(summary, dict(rejected=1, pairs=1, compact=1, prior_missing=28, repeated_missing=2))
+        self.assertEqual(events, {201: dict(gap=64, cycle=1200, intact=True, prior=28, repeated=2)})
+        self.assertEqual(read(text, sizes | dict(max_frames=256)), (None, None))
         for old, new in (("cycle 100", "cycle 99"), ("2 of 22", "0 of 22"), ("starts 128", "starts 129"),
                          ("snapshot: packet 201", "snapshot: packet 200"), ("28 of 128", "29 of 128")):
             with self.subTest(old=old), self.assertRaises(ValueError):
@@ -93,7 +95,7 @@ System audio repeat coverage at packet 201: preceding gap 28 of 128 frames missi
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 hd.trial(None, None, None, None, {}, **(opts | bad))
         report = dict(input_sizes={}, capture={})
-        with (patch.object(compact, "summarize", return_value={}), patch.object(hd, "verify_files"),
+        with (patch.object(compact, "summarize", return_value=({}, {}, [])), patch.object(hd, "verify_files"),
               patch.object(hd, "capture_schedule")):
             hd.finish_ordinary(report, None, (0, 1), packet_text="", compact=True)
         self.assertEqual(report["stage"], "compact coverage")

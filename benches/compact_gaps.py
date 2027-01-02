@@ -83,7 +83,7 @@ def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
     size = sizes["min_frames"]
     if info["omitted"] or size != sizes["max_frames"]:
         # The tail does not store the previous packet size or acceptance flags.
-        return None
+        return None, None
     returns = {edge["packet_index"]: i for i, edge in enumerate(edges)}
     gaps = [dict(edge, prior_frames=size) for edge in edges]
     report = repeat_count(text, name, sizes, gaps, returns, rows, 0, current=True)
@@ -93,6 +93,7 @@ def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
     label = "System audio" if name == "system" else "Microphone"
     prefix = label + " repeat coverage"
     expected = []
+    events = {}
     result = dict(rejected=len(rows), pairs=0, compact=0, prior_missing=0, repeated_missing=0)
 
     def coverage(start):
@@ -110,16 +111,21 @@ def repeats(text, name, sizes, edges, detailed, ranges, frames, inventory):
             raise ValueError("repeated packet disagrees with return clock")
         prior, repeated = coverage(gap["start"]), coverage(row["start"])
         expected.append(_repeat_line(prefix, packet, prior, repeated))
+        # Only the profiler join needs the raw driver tick. Never include
+        # it in the public compact summary, including on partial failure.
+        events[packet] = dict(gap=index, cycle=cycle, intact=event["intact"],
+                              prior=prior["missing"], repeated=repeated["missing"])
         result["pairs"] += 1
         result["compact"] += index >= detailed
         result["prior_missing"] += prior["missing"]
         result["repeated_missing"] += repeated["missing"]
     if [s for s in text.splitlines() if s.startswith(prefix)] != expected:
         raise ValueError("repeat coverage differs from compact gaps")
-    return result
+    return result, events
 
 
 def summarize(text, sizes, capture, frames):
+    """Return public counters followed by the private profiler inputs."""
     mix_origin(text, INPUTS)
     tracks = {}
     summary = {}
@@ -138,10 +144,11 @@ def summarize(text, sizes, capture, frames):
         tracks[name]["mix_returns"] = [dict(start=r["start"], end=r["start"]+r["frames"])
                                        for r in mix["ranges"] if name in r]
         stats["mix"] = partition(mix["ranges"], name, edges, stats["detailed"])
-        stats["repeats"] = repeats(text, name, sizes[name], edges, stats["detailed"], mix["ranges"], frames, inventory)
+        stats["repeats"], tracks[name]["events"] = repeats(
+            text, name, sizes[name], edges, stats["detailed"], mix["ranges"], frames, inventory)
         if sum(stats["mix"].values()) != capture[name]:
             raise ValueError("inconsistent compact mixer loss")
     unions = verify_mix(text, traces, tracks, coverage=packet_union)
     for name, trace in traces.items():
         summary[name]["rejected_mix"] = None if trace["omitted"] else unions.get(name, dict(positions=0, missing=0))
-    return summary
+    return summary, tracks, mix["ranges"]
