@@ -8,6 +8,17 @@ from test_numbered_return_report import example
 
 
 class LabelRuns(TestCase):
+    def test_high_pressure_runs_are_bounded_and_must_be_complete(self):
+        def parse_count(n, omitted=0):
+            rows = [f"system label runs: {n} retained, {omitted} packets omitted"]
+            rows.extend(f"system label run: {i} 0 1" for i in range(n))
+            return parse_runs("\n".join(rows), dict(packets=n, verified=n))
+        for count in (256, 257, 512):
+            self.assertEqual(len(parse_count(count)), count)
+        for args in ((513, 0), (512, 1), (256, 1)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                parse_count(*args)
+
     def test_round_trip_duplicate_and_nonadjacent_partial_overlap(self):
         text = ("system numbered packets: 6 of 6 verified, 1 retained, 0 omitted\n"
                 "system numbered repeat: 2 0 128 256 384\n"

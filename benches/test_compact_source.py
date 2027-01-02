@@ -26,6 +26,7 @@ system channel failures: 0 retained, 0 omitted"""
         sizes = dict(packets=5, min_frames=128, max_frames=128)
         track = dict(events={2: {}}, rejected={2})
         result = source.attach(text, sizes, track)
+        self.assertEqual(result["runs"], 5)
         self.assertEqual(result["orders"], dict(reversed=1))
         event = track["events"][2]["source"]
         self.assertEqual(event["absent"], [0, 0])

@@ -46,5 +46,6 @@ def attach(text, sizes, track):
     for packet, result in pending.items():
         events[packet]["source"] = result
     return dict(verified=data["verified"], packets=data["packets"], orders=dict(by_order),
+                runs=len(data["runs"]),
                 unknown=history["unknown_packets"], distinct_rejected=history["distinct_rejected"],
                 absent=history["rejected_absent_from_accepted"])

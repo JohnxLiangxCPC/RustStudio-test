@@ -1,7 +1,9 @@
 //! Compress successive verified 128-frame labels without assuming clock continuity.
 use std::io::{self, Write};
 
-const LIMIT: usize = 256;
+// Only private numbered playback uses this preallocated table. At a
+// 128-frame quantum the profiler can span hundreds of separate runs.
+const LIMIT: usize = 512;
 const PACKET: u64 = 128;
 
 struct Run {
@@ -95,7 +97,8 @@ mod tests {
         runs.observe(LIMIT as u64, Some(128), 128);
         runs.observe(LIMIT as u64 + 1, Some(128), 128);
         runs.observe(LIMIT as u64 + 2, Some(256), 128);
-        assert_eq!(runs.rows.len(), LIMIT);
+        assert_eq!(runs.rows.len(), 512);
+        assert_eq!(runs.rows[256].packet, 256);
         assert_eq!(runs.rows[LIMIT - 1].count, 2);
         assert_eq!(runs.omitted, 2);
     }

@@ -3,13 +3,15 @@ import re
 
 from numbered_returns import FRAMES, PACKET
 
+MAX_LABEL_RUNS = 512
+
 
 def expand(data):
     """Reject truncated, overlapping or unbounded delivery intervals."""
     runs = data["runs"]
     if (type(data["packets"]) is not int or type(data["verified"]) is not int
             or not 0 < data["verified"] <= data["packets"] <= FRAMES // PACKET
-            or not 0 < len(runs) <= 256):
+            or not 0 < len(runs) <= MAX_LABEL_RUNS):
         raise ValueError("invalid label run count")
     end = 0
     labels = {}
@@ -29,7 +31,7 @@ def expand(data):
 def parse_runs(text, data):
     lines = [s for s in text.splitlines() if s.startswith("system label run")]
     header = re.fullmatch(r"system label runs: (\d+) retained, 0 packets omitted", lines[0] if lines else "")
-    if not header or int(header[1]) != len(lines)-1:
+    if not header or not 0 < int(header[1]) == len(lines)-1 <= MAX_LABEL_RUNS:
         raise ValueError("missing or truncated system label runs")
     runs = []
     for line in lines[1:]:
