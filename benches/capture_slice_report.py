@@ -298,13 +298,38 @@ def validate_next_signal(result):
         raise ValueError("inconsistent next signal coverage")
 
 
-def return_wakes(row, *, with_prior=False, with_next=False):
+START_STAGES = ("before_dispatch", "before_poll", "in_poll", "before_wait", "in_wait",
+                "after_wait", "before_input", "in_callback", "after_dequeue", "uncertain",
+                "no_signal", "reversed", "same")
+
+
+def validate_gap_start(value, delay):
+    if not isinstance(value, dict) or set(value) != {"driver", "input"}:
+        raise ValueError("incomplete gap start evidence")
+    driver, source = value["driver"], value["input"]
+    if driver == source and driver in ("no_timing", "no_start", "unavailable", "unmatched"):
+        if (driver == "unmatched") == (delay == "unmatched"):
+            return
+    elif (driver in START_STAGES and source in START_STAGES
+          and delay not in ("unmatched", "no_callback")):
+        return
+    raise ValueError("inconsistent gap start evidence")
+
+
+def gap_start_counts(result, row, frames):
+    """Charge each missing frame once per signal, preserving the order of the two inputs."""
+    for clock in ("driver", "input"):
+        states = [row[name]["gap_start"][clock] for name in ("system", "microphone")]
+        result[f"far_start_{clock}_{states[0]}__{states[1]}"] += frames
+
+
+def return_wakes(row, *, with_prior=False, with_next=False, with_start=False):
     """Validate both routes even when an interval is excluded from the latency cohort."""
     readings = []
     for name in ("system", "microphone"):
         side = row[name]
         if side["wait"] in ("no_gap", "multiple"):
-            if any(key in side for key in ("return_wake", "prior_activation", "next_signal")):
+            if any(key in side for key in ("return_wake", "prior_activation", "next_signal", "gap_start")):
                 raise ValueError("return callback without a unique gap")
             readings.append(None)
             continue
@@ -320,6 +345,8 @@ def return_wakes(row, *, with_prior=False, with_next=False):
             raise ValueError("invalid return callback classification")
         if with_prior:
             validate_prior(side, delay)
+        if with_start:
+            validate_gap_start(side.get("gap_start"), delay)
         if with_next:
             validate_next_signal(side.get("next_signal"))
             follow = side.get("wake_follow")
@@ -421,8 +448,10 @@ def distance_xruns(take, rows):
     expected = Counter()
     by_distance = Counter()
     with_waits = any("worker_distances" in row for row in take["compact_shared"])
-    with_next = any("next_signal" in row[name] for row in take["compact_shared"]
-                    for name in ("system", "microphone"))
+    with_start = any("gap_start" in row[name] for row in take["compact_shared"]
+                     for name in ("system", "microphone"))
+    with_next = with_start or any("next_signal" in row[name] for row in take["compact_shared"]
+                                  for name in ("system", "microphone"))
     with_prior = with_next or any("prior_activation" in row[name] for row in take["compact_shared"]
                                   for name in ("system", "microphone"))
     with_wakes = with_prior or any("return_wake" in row[name] for row in take["compact_shared"]
@@ -431,7 +460,8 @@ def distance_xruns(take, rows):
         a, b = (state(row[name]) for name in ("system", "microphone"))
         frames = row["mix_positions"].get("worker", 0)
         expected[a, b] += frames
-        readings = return_wakes(row, with_prior=with_prior, with_next=with_next) if with_wakes else None
+        readings = return_wakes(row, with_prior=with_prior, with_next=with_next,
+                                with_start=with_start) if with_wakes else None
         if not with_waits:
             continue
         split = row.get("worker_distances")
@@ -451,6 +481,10 @@ def distance_xruns(take, rows):
             if label == "far" and change == "both_rise" and waits == ["below", "below"]:
                 distant_wakes(result, row, readings, n)
                 pending_signals(result, row, n)
+                if with_start:
+                    gap_start_counts(result, row, n)
+                else:
+                    result["far_start_legacy"] += n
     if with_waits and partitions != by_distance:
         raise ValueError("shared distances disagree with endpoint pairs")
     if (shared != expected or any(channels[label, name] != n for label, row in rows.items()

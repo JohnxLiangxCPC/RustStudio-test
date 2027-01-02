@@ -339,6 +339,40 @@ class SliceSummary(TestCase):
         group["microphone"]["wait"] = "reached"
         self.assertFalse(any(k.startswith("far_wake_") for k in read()))
 
+    def test_gap_start_preserves_independent_phases_and_rejects_partial_inventory(self):
+        from capture_slice_report import distance_xruns
+
+        def side(driver, source):
+            return dict(wait="below", xruns="rise", return_wake=dict(driver_to_callback="below", follower="unavailable"),
+                        wake_follow=dict(status="triggered", next_state="changed"),
+                        prior_activation=dict(state="pending", phase=None, retained=None),
+                        next_signal=dict(driver="dequeued_before", input="callback_at_or_after"),
+                        gap_start=dict(driver=driver, input=source))
+        a = side("before_poll", "in_wait")
+        b = side("uncertain", "same")
+        row = dict(system=a, microphone=b, same_ticks=True, mix_positions=dict(worker=6), worker_distances=dict(far=6))
+        item = dict(system="rise", microphone="rise", distance="far", frames=6)
+
+        def read():
+            return distance_xruns(dict(compact_shared=[row], compact_skips=dict(xrun_distances=[item])),
+                                  dict(far=dict(system=0, microphone=0, shared=6)))
+
+        values = read()
+        self.assertEqual(values["far_start_driver_before_poll__uncertain"], 6)
+        self.assertEqual(values["far_start_input_in_wait__same"], 6)
+        a["gap_start"] = dict(driver="no_timing", input="no_timing")
+        self.assertEqual(read()["far_start_driver_no_timing__uncertain"], 6)
+        for bad in (dict(driver="in_poll"), dict(driver="unmatched", input="unmatched"),
+                    dict(driver="before_poll", input="unavailable"), dict(driver="late", input="same")):
+            a["gap_start"] = bad
+            with self.assertRaises(ValueError):
+                read()
+        del a["gap_start"]
+        with self.assertRaises(ValueError):
+            read()
+        del b["gap_start"]
+        self.assertEqual(read()["far_start_legacy"], 6)
+
     def test_pending_signals_group_driver_and_input_separately_and_preserve_denominators(self):
         from capture_slice_report import distance_xruns
         def side(driver, source):
