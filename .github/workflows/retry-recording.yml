@@ -1,7 +1,7 @@
-name: Check Windows loopback received only outside the saved video
+name: Check Windows idle playback hints before and during a recording
 on:
   push:
-    branches: [probe/windows-playback-after-save-1302-20270102]
+    branches: [probe/windows-live-notice-1303-20270102]
 permissions:
   contents: read
 env:
@@ -20,29 +20,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Locate the FFmpeg decoder
-        shell: pwsh
-        run: |
-          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          ffmpeg -version | Select-Object -First 1 | ForEach-Object { Write-Host "::notice::$_" }
-      - name: Check timestamps and decode eight Media Foundation segments
+      - name: Verify idle, muted and interrupted inputs in Lite
         shell: bash
         run: |
-          set -eo pipefail
           rustup target add x86_64-pc-windows-gnu
-          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p studio-cli --lib -- control::pictures:: windows_idle_playback windows_only_times_out_a_previously_live_microphone_clock startup_diagnostics_identify_the_missing_input
-          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu --release -p studio-cli --lib -- windows_idle_loopback_mp4 windows_idle_cadence_mp4 --ignored --nocapture --test-threads=1 2>&1 | tee trial.log || {
-            tail -28 trial.log | cut -c1-225 | sed 's/^/::error::/'
-            exit 1
-          }
-          grep 'Idle MP4 late=' trial.log | sed 's/^.*Idle MP4/::notice::Idle MP4/'
-          test "$(grep -c 'Idle MP4 late=' trial.log)" = 8
-          grep 'Picture cadence' trial.log | sed 's/^.*Picture cadence/::notice::Picture cadence/'
-      - name: Check Windows CLI and Lite saved reports
-        shell: bash
-        run: |
-          python .github/cargo-check.py build --locked --target x86_64-pc-windows-gnu -p studio-cli --bin studio-cli
-          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu -p desktop --bin desktop -- saved_playback_notice waiting_for_playback saved_activity_keeps_silence
+          python .github/cargo-check.py test --locked --target x86_64-pc-windows-gnu -p desktop --bin desktop -- saved_playback_notice waiting_for_playback saved_activity_keeps_silence repeated_loss_requires gap_warnings_distinguish --test-threads=1
