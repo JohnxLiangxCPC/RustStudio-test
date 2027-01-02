@@ -24,6 +24,51 @@ def check_tail(rows, expected):
     return counts
 
 
+def callback_window(poll, prior):
+    """Compare this input's callback to the scheduled cycle, allowing for tick rounding."""
+    from full_hd_schedule import ROUNDING_NS
+
+    if poll is None or poll.get("input_after_first_ns") is None:
+        return None
+    delay = poll["input_after_first_ns"]
+    first, last = poll["callback_cycle_ns"]
+    lo, hi = first+delay-ROUNDING_NS, last+delay+ROUNDING_NS
+    period = prior*10**9
+    reached = "reached" if lo*48000 >= period else "below" if hi*48000 < period else "uncertain"
+    return dict(from_cycle_ns=[lo, hi], after_first_ns=delay, to_dequeue_ns=poll["input_to_dequeue_ns"],
+                prior_frames=prior, period=reached)
+
+
+def tail_callbacks(text, name, edges, sizes):
+    """Bind each optional callback to both its compact gap index and packet number."""
+    headers = [s for s in text.splitlines() if s.startswith(f"Private tail callbacks {name}")]
+    rows = [s for s in text.splitlines() if s.startswith(f"Private tail callback {name}")]
+    if not headers and not rows:
+        return None
+    if headers != [f"Private tail callbacks {name}: {len(edges)}"] or len(rows) != len(edges):
+        raise ValueError("incomplete tail callback history")
+    measured = 0
+    for i, (row, gap) in enumerate(zip(rows, edges, strict=True), 64):
+        prefix = f"Private tail callback {name}: {i} {gap['packet_index']} "
+        if not row.startswith(prefix):
+            raise ValueError("tail callback on the wrong delivery")
+        timing = row[len(prefix):]
+        if timing == "unavailable":
+            gap["callback"] = None
+            continue
+        match = re.fullmatch(r"(\d{1,20}) (-?\d{1,20}) (-?\d{1,20}) (\d{1,20}) (\d{1,20})", timing)
+        if not match:
+            raise ValueError("invalid tail callback")
+        prior, low, high, offset, remaining = map(int, match.groups())
+        if (not 0 < sizes["min_frames"] <= prior <= sizes["max_frames"] < 2**64
+                or not -(2**63) <= low <= high < 2**63 or offset+remaining >= 2**64):
+            raise ValueError("invalid tail callback bounds")
+        gap["callback"] = callback_window(dict(callback_cycle_ns=[low, high], input_after_first_ns=offset,
+                                                input_to_dequeue_ns=remaining), prior)
+        measured += 1
+    return dict(measured=measured, unavailable=len(rows)-measured)
+
+
 def read_track(text, name, sizes):
     pairs, omitted = gap_history(text, name, allow_prefix=True)
     prefix = gap_edges(text, name, {}, pairs)
@@ -54,6 +99,9 @@ def read_track(text, name, sizes):
     if total and coverage is None:
         raise ValueError("missing whole-take wait counters")
     stats = dict(detailed=len(prefix), compact=omitted)
+    callbacks = tail_callbacks(text, name, tail["rows"], sizes)
+    if callbacks is not None:
+        stats["tail_callbacks"] = callbacks
     if coverage:
         stats["waits"] = check_tail(tail["rows"], coverage["omitted"])
         if "ready_order" in coverage:

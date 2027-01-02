@@ -2,27 +2,12 @@
 from collections import Counter, defaultdict, namedtuple
 import json
 
-from compact_gaps import INPUTS, WAITS
+from compact_gaps import INPUTS, WAITS, callback_window
 from lite_steady_edges import adjacent_returns, scope
 from pipewire_cycles import ticks
 from probe_drivers import verify
 from probe_relink import trace_timing
 from worker_trace_pair import NODES
-
-
-def callback_window(poll, prior):
-    """Compare this input's callback to the scheduled cycle, allowing for tick rounding."""
-    from full_hd_schedule import ROUNDING_NS
-
-    if poll is None or poll.get("input_after_first_ns") is None:
-        return None
-    delay = poll["input_after_first_ns"]
-    first, last = poll["callback_cycle_ns"]
-    lo, hi = first+delay-ROUNDING_NS, last+delay+ROUNDING_NS
-    period = prior*10**9
-    reached = "reached" if lo*48000 >= period else "below" if hi*48000 < period else "uncertain"
-    return dict(from_cycle_ns=[lo, hi], after_first_ns=delay, to_dequeue_ns=poll["input_to_dequeue_ns"],
-                prior_frames=prior, period=reached)
 
 
 def wait_classes(text, name, edges, detailed):

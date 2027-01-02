@@ -66,6 +66,26 @@ class CompactGaps(unittest.TestCase):
                   self.assertRaisesRegex(ValueError, reason)):
                 compact.summarize("", sizes, dict(both=1), 128)
 
+    def test_tail_callbacks_match_gap_identity_and_preserve_unknown_input_timing(self):
+        def read(extra):
+            return compact.read_track(fixture()+"\n"+extra, "system",
+                                      dict(packets=70, min_frames=128, max_frames=256))
+        lines = ("Private tail callbacks system: 2\n"
+                 "Private tail callback system: 64 65 128 -20 10 180 17\n"
+                 "Private tail callback system: 65 66 unavailable")
+        gaps, summary = read(lines)
+        self.assertEqual(summary["tail_callbacks"], dict(measured=1, unavailable=1))
+        self.assertIsNone(gaps[65]["callback"])
+        self.assertEqual(gaps[64]["callback"], dict(from_cycle_ns=[-10258, 10608], after_first_ns=180,
+                                                    to_dequeue_ns=17, prior_frames=128, period="below"))
+        self.assertNotIn("tail_callbacks", read("")[1])
+        for bad in (lines+"\n"+lines, lines.split("\n", 1)[1], lines.rsplit("\n", 1)[0],
+                    lines.replace("64 65", "64 66"), lines.replace("65 66", "64 66"),
+                    lines.replace("128", "127"), lines.replace("-20 10", "11 10"),
+                    lines.replace("180 17", f"{2**64-1} 1"), lines.replace("unavailable", "")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                read(bad)
+
     def test_validate_wait_classes_and_boundary(self):
         text = fixture()
         def read(value):
