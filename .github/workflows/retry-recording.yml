@@ -1,7 +1,7 @@
-name: Verify compact worker slice report with reversed take order
+name: Check unlocked periods and conservative CPU bounds with native slice first
 on:
   push:
-    branches: [probe/slice-reverse-1210-20270102]
+    branches: [probe/slice-locks-1211-20270102]
 permissions:
   contents: read
 env:
@@ -94,7 +94,7 @@ jobs:
               rows=[json.loads(s) for s in stream if s.startswith("{")]
           for num,r in enumerate(rows,1):
               c=r.get("capture",{})
-              print("::notice::record",num,r.get("stage"),len(r.get("files",[])),[c.get(k) for k in ("frames","drops","late_slots","repeats","system","microphone","both")],r.get("omitted_gaps"),r.get("capture_schedule",{}).get("wait_ns"),r.get("locks"),r.get("player_request"),r.get("playback_hints"),r.get("failure"))
+              print("::notice::record",num,r.get("stage"),len(r.get("files",[])),[c.get(k) for k in ("frames","drops","late_slots","repeats","system","microphone","both")],r.get("omitted_gaps"),r.get("capture_schedule",{}).get("wait_ns"),r.get("locks"),r.get("player_request"),r.get("capture_slice"),r.get("failure"))
           assert len(rows)==4
           from capture_slice_report import recording_conditions
           settings=set()

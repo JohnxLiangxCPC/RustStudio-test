@@ -312,7 +312,8 @@ def trial(cli, portal, pattern, quantum, report, *, extra_encoder=False, trace_c
                     and not (aac_edits or reference_pause or trace_wakeups or paired_workers or trace_encoder
                              or trace_driver_timers or gst_aac or numbered_returns or no_gap_trace))
     steady_player = ((packet_clocks_only or profile_lock) and player_frames in (128, 256, 512)
-                     and capture_slice is None and not (player_first or lock_period))
+                     and (capture_slice is None or compact_slice and not recorder_lock)
+                     and not (player_first or lock_period))
     if (no_gap_trace or packet_clocks_only) and (
             trace_cycles or trace_wakeups or trace_encoder or reference_pause or decode_audio_gaps
             or aac_edits or temporary_player is not None or (recorder_lock and not steady_player)

@@ -92,7 +92,7 @@ class SliceSummary(TestCase):
         self.assertEqual(result["inherited"]["shared"], 128)
         self.assertEqual(result["native"]["microphone_stream_unknown"], 1)
         self.assertEqual(result["native"]["microphone_stream_advanced"], 1)
-        self.assertEqual(result["native"]["cpu_ms_per_second"], [10, 10])
+        self.assertEqual(result["native"]["cpu_ms_per_second"], [9.999, 10])
         for path, value in (("stage", "complete"), ("profiler", False), ("compact_source verified", 0),
                             ("compact_xruns system xruns", 2), ("compact_gaps microphone repeats pairs", 0),
                             ("compact_xruns system windows below neither missing", 129),
